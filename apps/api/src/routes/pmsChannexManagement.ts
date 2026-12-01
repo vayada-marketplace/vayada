@@ -203,10 +203,12 @@ export async function registerPmsChannexManagementRoutes(
       if (alert.eventType !== "booking_not_imported")
         enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
       // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import; VAY-2622:
-      // nor has a cancellation of a booking the PMS has no link to.
+      // nor has a cancellation of a booking the PMS has no link to. VAY-2623: the drift check
+      // itself resends and closes an availability drift alert.
       if (
         alert.eventType === "booking_on_closed_night" ||
-        alert.eventType === "booking_cancel_unlinked"
+        alert.eventType === "booking_cancel_unlinked" ||
+        alert.eventType === "availability_drift"
       )
         return reply.code(409).send({ code: "alert_not_recoverable" });
       const booking = [

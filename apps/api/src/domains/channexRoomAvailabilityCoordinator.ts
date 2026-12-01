@@ -14,6 +14,7 @@ import {
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { prepareChannexRoomAvailabilityDispatch } from "./channexRoomAvailabilityDispatch.js";
 import { boundedProviderCall } from "./channexRoomAvailabilityEvidence.js";
+import { parseResendNights } from "../jobs/channexAvailabilityDrift.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 
 type Inventory = Pick<
@@ -205,6 +206,9 @@ export async function lockCurrentChannexRoomAvailability(
         coverage.materializedRevision,
         input.roomTypeId,
         mappings.rows.map((row) => row.externalRoomTypeId),
+        // Activation runs once the sync's own nights are current; it resends none of its own.
+        "[]",
+        null,
       ]),
     )
   ).rows[0];
@@ -311,12 +315,18 @@ async function readScope(
         ))
     )
       return unavailable("room_availability_authority_unavailable");
-    const unrestricted = await client.query(
-      `SELECT 1 FROM platform.jobs WHERE id=$1::uuid
-       AND COALESCE(payload->'restrictionsOnly','false'::jsonb)='false'::jsonb`,
-      [lease.jobId],
-    );
-    if (!unrestricted.rowCount) return unavailable("room_availability_authority_unavailable");
+    const unrestricted = (
+      await client.query<{ resendNights: unknown; queuedAt: Date }>(
+        `SELECT payload->'resendNights' AS "resendNights",created_at AS "queuedAt"
+         FROM platform.jobs WHERE id=$1::uuid
+         AND COALESCE(payload->'restrictionsOnly','false'::jsonb)='false'::jsonb`,
+        [lease.jobId],
+      )
+    ).rows[0];
+    if (!unrestricted) return unavailable("room_availability_authority_unavailable");
+    // VAY-2623: nights the drift check found Channex showing more free rooms than it confirmed.
+    const resendNights = parseResendNights(unrestricted.resendNights);
+    if (!resendNights) return unavailable("room_availability_authority_unavailable");
     const mappings = await client.query<{
       mappingId: string;
       roomTypeId: string;
@@ -431,6 +441,8 @@ async function readScope(
           provisionRoomTypeId,
           // VAY-2623: the room's Channex ids, so a one-room scan reads only that room's sends.
           provisionRoomTypeId ? scope.externalRoomTypeIds : null,
+          JSON.stringify(resendNights),
+          resendNights.length ? unrestricted.queuedAt : null,
         ]),
       )
     ).rows[0];
@@ -633,7 +645,8 @@ WITH mapped AS (
   SELECT DISTINCT ON (attempt.external_room_type_id,attempt.service_date)
     attempt.id,attempt.state,attempt.mapping_id,attempt.room_type_id,
     attempt.external_room_type_id,attempt.service_date,attempt.available_count,
-    attempt.request_body,attempt.inventory_evidence_sha256,attempt.reconciliation_evidence
+    attempt.request_body,attempt.inventory_evidence_sha256,attempt.reconciliation_evidence,
+    attempt.created_at
   FROM pms.channex_room_availability_attempts attempt
   WHERE attempt.state<>'not_sent' AND attempt.property_id=$1
     AND attempt.connection_id=$2 AND attempt.binding_generation=$4
@@ -642,6 +655,11 @@ WITH mapped AS (
     AND ($9::text[] IS NULL OR attempt.external_room_type_id=ANY($9::text[]))
   ORDER BY attempt.external_room_type_id,attempt.service_date,attempt.created_at DESC,
     attempt.id DESC
+), resend AS MATERIALIZED (
+  -- VAY-2623 (decision of 2026-12-01): nights the drift check found Channex showing more free
+  -- rooms than this send confirmed. They are unsent until a send made after the job was queued.
+  SELECT night->>'externalRoomTypeId' AS external_room_type_id,(night->>'date')::date AS service_date
+  FROM jsonb_array_elements($10::jsonb) night
 ), covered AS MATERIALIZED (
   -- The night-independent checks of a confirmed send live here, the per-night ones in uncovered.
   -- VAY-2623: the send's saved inventory evidence is not compared with today's. A new calendar
@@ -674,6 +692,9 @@ WITH mapped AS (
     AND attempt.reconciliation_evidence->'taskCount'=to_jsonb(cardinality(receipt.task_ids))
     AND (SELECT count(*) FROM pms.channex_room_availability_receipts other
       WHERE other.attempt_id=attempt.id)=1
+    AND ($11::timestamptz IS NULL OR attempt.created_at>=$11::timestamptz OR NOT EXISTS (
+      SELECT 1 FROM resend WHERE resend.external_room_type_id=attempt.external_room_type_id
+        AND resend.service_date=attempt.service_date))
 ), uncovered AS (
   -- A join, not NOT EXISTS under the OR, so the match can hash; duplicates are harmless here.
   SELECT evidence.* FROM evidence

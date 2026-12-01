@@ -1,6 +1,12 @@
 import pg from "pg";
 import { createPgProviderWebhookStore } from "../platform/providerWebhooks.js";
 import { promotePulledChannexBookingRevision } from "../routes/providerWebhooks.js";
+import {
+  AVAILABILITY_DRIFT_BUCKET_MS,
+  AVAILABILITY_DRIFT_CHECK_JOB,
+  checkChannexAvailabilityDrift,
+  type AvailabilityDriftResult,
+} from "./channexAvailabilityDrift.js";
 import { readChannexFeed } from "./channexRevisionFeed.js";
 
 // VAY-2108: the scheduled Channex booking-feed pull for hotels the target owns under the claimed
@@ -9,6 +15,8 @@ import { readChannexFeed } from "./channexRevisionFeed.js";
 // revisions become ordinary revision_feed ingest jobs; that worker persists and acknowledges them.
 // The same loop runs the one-off resync the attach executor queues: the hotel's upcoming bookings,
 // which legacy already acknowledged, read from the bookings collection instead of the feed.
+// VAY-2623: with claimed ARI on, a hotel's availability drift check (every 15 minutes) runs right
+// after its pull succeeds, so a booking Channex already holds is on its way in before the compare.
 const QUEUE = "pms.channex.webhooks";
 const TYPE = "channex.pull-booking-feed";
 const RESYNC_TYPE = "channex.resync-bookings";
@@ -20,6 +28,8 @@ const RESYNC_RETRY_MS = 5 * 60_000;
 /** A resync pauses after this long so the 5-minute pulls of the other hotels keep running. */
 const RESYNC_BUDGET_MS = 8 * 60_000;
 const PRODUCTION_HOST = "app.channex.io";
+/** A drift check waiting this long for a booking or sync job is logged (it may never end). */
+const DRIFT_WAIT_LOGGED_MS = 60 * 60_000;
 
 type Options = {
   apiBaseUrl: string;
@@ -35,6 +45,8 @@ type Options = {
   resyncPaceMs?: number;
   /** How long one resync run may take before it pauses and keeps its progress; tests shorten it. */
   resyncBudgetMs?: number;
+  /** VAY-2623: run the availability drift check (only while the target sends the hotels' ARI). */
+  availabilityDrift?: boolean;
 };
 type PullJob = {
   id: string;
@@ -55,11 +67,43 @@ type PullJob = {
  */
 export async function enqueueChannexFeedPulls(
   pool: Pick<pg.Pool, "query">,
-  input: Pick<Options, "ownedPropertyIds" | "excludedIds" | "apiBaseUrl"> & { now: Date },
+  input: Pick<Options, "ownedPropertyIds" | "excludedIds" | "apiBaseUrl" | "availabilityDrift"> & {
+    now: Date;
+  },
 ): Promise<number> {
   if (!input.ownedPropertyIds.length) return 0;
+  let queued = 0;
+  for (const [type, bucketMs] of [
+    [TYPE, BUCKET_MS],
+    ...(input.availabilityDrift
+      ? ([[AVAILABILITY_DRIFT_CHECK_JOB, AVAILABILITY_DRIFT_BUCKET_MS]] as const)
+      : []),
+  ] as const)
+    queued += await enqueueBucket(pool, input, type, bucketMs);
+  // A resync a crashed task left running gets its next attempt (it has no heartbeat).
+  await pool.query(
+    `UPDATE platform.jobs SET
+       status = CASE WHEN attempts_count < max_attempts THEN 'pending' ELSE 'failed' END,
+       run_after = now(),
+       finished_at = CASE WHEN attempts_count < max_attempts THEN NULL ELSE now() END,
+       locked_at = NULL, locked_by = NULL, updated_at = now(),
+       job_metadata = job_metadata || '{"lastErrorCode":"worker_lease_expired"}'::jsonb
+     WHERE queue_name = $1 AND job_type = $2 AND status = 'running'
+       AND locked_at < now() - interval '2 hours'`,
+    [QUEUE, RESYNC_TYPE],
+  );
+  return queued;
+}
+
+/** One kind of bucketed job (feed pull, drift check): queue, cancel stale, reap, prune. */
+async function enqueueBucket(
+  pool: Pick<pg.Pool, "query">,
+  input: Pick<Options, "ownedPropertyIds" | "excludedIds" | "apiBaseUrl"> & { now: Date },
+  type: string,
+  bucketMs: number,
+) {
   const owned = [...input.ownedPropertyIds];
-  const bucket = String(Math.floor(input.now.getTime() / BUCKET_MS));
+  const bucket = String(Math.floor(input.now.getTime() / bucketMs));
   const host = new URL(input.apiBaseUrl).host;
   const result = await pool.query(
     `INSERT INTO platform.jobs (job_key, queue_name, job_type, tenant_scope, property_id,
@@ -76,13 +120,13 @@ export async function enqueueChannexFeedPulls(
        AND c.property_id::text = ANY($4::text[])
        AND NOT (c.property_id::text = ANY($5::text[]) OR lower(c.external_property_id) = ANY($5::text[]))
      ON CONFLICT (queue_name, job_key) DO NOTHING`,
-    [TYPE, bucket, QUEUE, owned, [...input.excludedIds], host],
+    [type, bucket, QUEUE, owned, [...input.excludedIds], host],
   );
   await pool.query(
     `UPDATE platform.jobs SET status = 'canceled', finished_at = now(), updated_at = now()
      WHERE queue_name = $1 AND job_type = $2 AND property_id::text = ANY($3::text[])
        AND payload->>'channexHost' = $5 AND status = 'pending' AND job_key NOT LIKE '%:' || $4`,
-    [QUEUE, TYPE, owned, bucket, host],
+    [QUEUE, type, owned, bucket, host],
   );
   await pool.query(
     `UPDATE platform.jobs SET status = 'failed', finished_at = now(), locked_at = NULL,
@@ -90,24 +134,12 @@ export async function enqueueChannexFeedPulls(
        job_metadata = job_metadata || '{"lastErrorCode":"worker_lease_expired"}'::jsonb
      WHERE queue_name = $1 AND job_type = $2 AND status = 'running'
        AND locked_at < now() - interval '1 hour'`,
-    [QUEUE, TYPE],
-  );
-  // A resync a crashed task left running gets its next attempt (it has no heartbeat).
-  await pool.query(
-    `UPDATE platform.jobs SET
-       status = CASE WHEN attempts_count < max_attempts THEN 'pending' ELSE 'failed' END,
-       run_after = now(),
-       finished_at = CASE WHEN attempts_count < max_attempts THEN NULL ELSE now() END,
-       locked_at = NULL, locked_by = NULL, updated_at = now(),
-       job_metadata = job_metadata || '{"lastErrorCode":"worker_lease_expired"}'::jsonb
-     WHERE queue_name = $1 AND job_type = $2 AND status = 'running'
-       AND locked_at < now() - interval '2 hours'`,
-    [QUEUE, RESYNC_TYPE],
+    [QUEUE, type],
   );
   await pool.query(
     `DELETE FROM platform.jobs WHERE queue_name = $1 AND job_type = $2
        AND status IN ('succeeded', 'failed', 'canceled') AND finished_at < now() - interval '2 days'`,
-    [QUEUE, TYPE],
+    [QUEUE, type],
   );
   return result.rowCount ?? 0;
 }
@@ -120,8 +152,19 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
     max: 2,
     channexExcludedIds: options.excludedIds,
   });
-  const counters = { queued: 0, pulled: 0, failed: 0, revisions: 0, resynced: 0, resyncFailed: 0 };
+  const counters = {
+    queued: 0,
+    pulled: 0,
+    failed: 0,
+    revisions: 0,
+    resynced: 0,
+    resyncFailed: 0,
+    driftChecked: 0,
+    driftFailed: 0,
+  };
   const failures: Array<{ propertyId: string; code: string }> = [];
+  /** Drift checks that found a night Channex shows differently, or skipped the hotel. */
+  const drift: Array<{ propertyId: string } & AvailabilityDriftResult> = [];
   /** Hotels whose feed held more revisions than one run reads (the rest wait for later runs). */
   const truncated: Array<{ propertyId: string; total: number | null; unpaged: boolean }> = [];
   try {
@@ -132,6 +175,7 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
     for (let index = 0; index < (options.limit ?? 10) && !options.signal?.aborted; index += 1) {
       const job = await claim(pool, options);
       if (!job) break;
+      let pulled = false;
       try {
         const feed = await readFeed(pool, job, options);
         if (feed.truncated)
@@ -150,6 +194,7 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
         if (failedRevisionIds.length) throw new PullFailure("revision_failed", failedRevisionIds);
         await finish(pool, job, options, "succeeded", { revisions: revisions.length });
         counters.pulled += 1;
+        pulled = true;
       } catch (error) {
         // The next bucket pulls again; a failed pull is recorded, never retried in place.
         const failure = error instanceof PullFailure ? error : new PullFailure("pull_failed");
@@ -162,6 +207,7 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
         failures.push({ propertyId: job.propertyId, code: failure.message });
         counters.failed += 1;
       }
+      if (pulled && options.availabilityDrift) await runDriftCheck(pool, job.propertyId);
     }
     // One resync per tick: it reads every upcoming booking of the hotel.
     const resync = options.signal?.aborted ? null : await claim(pool, options, RESYNC_TYPE);
@@ -181,9 +227,55 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
         counters.resyncFailed += 1;
       }
     }
-    return { ...counters, failures, truncated };
+    return { ...counters, failures, truncated, drift };
   } finally {
     await Promise.all([pool.end(), store.close?.()]);
+  }
+
+  async function runDriftCheck(pool: pg.Pool, propertyId: string) {
+    const check = options.signal?.aborted
+      ? null
+      : await claim(pool, options, AVAILABILITY_DRIFT_CHECK_JOB, propertyId);
+    if (!check) return;
+    try {
+      const result = await checkChannexAvailabilityDrift(pool, check, {
+        get: (path) => readJson(path, options),
+        now: options.now?.() ?? new Date(),
+      });
+      await finish(pool, check, options, "succeeded", { ...result });
+      counters.driftChecked += 1;
+      // Skips while a booking or sync is on its way are routine, unless it has waited over an hour;
+      // one for an alert with no nights (the whole hotel goes unchecked) is not.
+      const longWait =
+        result.waitingSince !== undefined &&
+        Date.parse(result.waitingSince) <
+          (options.now?.() ?? new Date()).getTime() - DRIFT_WAIT_LOGGED_MS;
+      if (
+        result.more ||
+        result.fewer ||
+        longWait ||
+        result.skipped === "booking_alert_without_nights"
+      ) {
+        // The log names counts only; the nights themselves stay in the job row.
+        const summary: AvailabilityDriftResult = { ...result };
+        delete summary.drift;
+        drift.push({ propertyId, ...summary });
+      }
+    } catch (error) {
+      // The next 15-minute bucket checks again; a failed check is recorded, never retried in place.
+      // Only our own codes reach the job row; a pg error keeps its SQLSTATE, never its text.
+      const code =
+        error instanceof Error && /^[a-z_]{1,64}$/.test(error.message)
+          ? error.message
+          : "drift_check_failed";
+      const sqlState = (error as { code?: unknown } | null)?.code;
+      await finish(pool, check, options, "failed", {
+        lastErrorCode: code,
+        ...(typeof sqlState === "string" && /^[0-9A-Z]{5}$/.test(sqlState) ? { sqlState } : {}),
+      });
+      failures.push({ propertyId, code });
+      counters.driftFailed += 1;
+    }
   }
 }
 
@@ -204,7 +296,12 @@ class PullFailure extends Error {
   }
 }
 
-async function claim(pool: pg.Pool, options: Options, type = TYPE): Promise<PullJob | null> {
+async function claim(
+  pool: pg.Pool,
+  options: Options,
+  type = TYPE,
+  propertyId: string | null = null,
+): Promise<PullJob | null> {
   // Pulls carry the Channex host. The attach executor queues a resync without one: only the
   // production worker takes it (a canary lists production hotels too), and the claim stamps the
   // host so every later attempt stays on it.
@@ -221,6 +318,7 @@ async function claim(pool: pg.Pool, options: Options, type = TYPE): Promise<Pull
          payload = payload || jsonb_build_object('channexHost', $5::text)
        WHERE id = (SELECT id FROM platform.jobs WHERE queue_name = $1 AND job_type = $2
          AND status = 'pending' AND run_after <= now() AND property_id::text = ANY($4::text[])
+         AND ($8::text IS NULL OR property_id::text = $8::text)
          AND (payload->>'channexHost' = $5::text
            OR ($2::text = $6::text AND payload->>'channexHost' IS NULL AND $5::text = $7::text))
          ORDER BY run_after DESC, created_at DESC FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -234,6 +332,7 @@ async function claim(pool: pg.Pool, options: Options, type = TYPE): Promise<Pull
         new URL(options.apiBaseUrl).host,
         RESYNC_TYPE,
         PRODUCTION_HOST,
+        propertyId,
       ],
     )
   ).rows[0];
@@ -375,12 +474,10 @@ async function resyncBookings(
   return { bookings: bookings.length, promoted: done.size, skipped, resyncDone: [] };
 }
 
-/** One Channex GET; `data` is a list (collections) or one object (a single revision). */
-async function read(url: URL, options: Options, list = true) {
-  let response: Response;
+async function get(url: URL, options: Options) {
   try {
     const timeout = AbortSignal.timeout(30_000);
-    response = await (options.fetch ?? fetch)(url, {
+    return await (options.fetch ?? fetch)(url, {
       method: "GET",
       headers: { "user-api-key": options.apiKey },
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
@@ -388,15 +485,32 @@ async function read(url: URL, options: Options, list = true) {
   } catch {
     throw new PullFailure("provider_unavailable");
   }
+}
+
+function failed(response: Response) {
+  return new PullFailure(
+    response.status === 429
+      ? "rate_limited"
+      : response.status >= 500
+        ? "provider_unavailable"
+        : "provider_rejected",
+  );
+}
+
+/** One Channex GET of a path on the API host (the drift check's reads). */
+async function readJson(path: string, options: Options): Promise<unknown> {
+  const response = await get(new URL(path, `${options.apiBaseUrl}/`), options);
+  if (!response.ok) throw failed(response);
+  return response.json().catch(() => {
+    throw new PullFailure("invalid_response");
+  });
+}
+
+/** One Channex GET; `data` is a list (collections) or one object (a single revision). */
+async function read(url: URL, options: Options, list = true) {
+  const response = await get(url, options);
   if (!list && response.status === 404) throw new PullFailure("revision_missing");
-  if (!response.ok)
-    throw new PullFailure(
-      response.status === 429
-        ? "rate_limited"
-        : response.status >= 500
-          ? "provider_unavailable"
-          : "provider_rejected",
-    );
+  if (!response.ok) throw failed(response);
   const body = record(await response.json().catch(() => null));
   const data = body?.["data"];
   const items = list ? data : [data];

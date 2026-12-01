@@ -33,6 +33,7 @@ import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin
 import { createTargetPmsInventoryReservationPort } from "./pmsInventoryReservation.js";
 import { createHash, randomUUID } from "node:crypto";
 import { runChannexBookingJobs } from "../jobs/channexBookings.js";
+import { checkChannexAvailabilityDrift } from "../jobs/channexAvailabilityDrift.js";
 import { persistChannexAssignments } from "./channexBookingAssignments.js";
 import { applyChannexAlterationRevision } from "./channexAlterationRevision.js";
 
@@ -4451,6 +4452,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         tasks = new Map<string, unknown>(),
         posts: { date: string; availability: number }[] = [],
         readbacks: string[] = [],
+        windowReads: [string, string][] = [],
         taskReads: string[] = [],
         foreign: unknown[] = [];
       // Channex applies the next POST but its response never arrives (timeout or dropped link).
@@ -4510,6 +4512,16 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         }
         if (init?.method === "GET" && url.pathname === "/api/v1/availability") {
           const date = url.searchParams.get("filter[date][gte]")!;
+          const through = url.searchParams.get("filter[date][lte]") ?? date;
+          if (through !== date) {
+            // VAY-2623: the drift check reads the whole window in one request.
+            windowReads.push([date, through]);
+            const dates: Record<string, number> = {};
+            for (const [night, count] of nights)
+              if (night >= date && night <= through) dates[night] = count;
+            for (const night of closed) if (night >= date && night <= through) dates[night] = 0;
+            return respond({ data: { [f.externalRoomTypeId]: dates }, meta: { warnings: [] } });
+          }
           readbacks.push(date);
           return respond({
             data: { [f.externalRoomTypeId]: { [date]: closed.has(date) ? 0 : nights.get(date) } },
@@ -4555,6 +4567,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         overwriteNight: (date: string, availability: number) => nights.set(date, availability),
         foreign,
         readbacks,
+        windowReads,
         taskReads,
         loseNextResponse: () => {
           loseNextResponse = true;
@@ -5091,6 +5104,43 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       }
     }
 
+    /** The production worker role with exactly its granted privileges, for this hotel. */
+    async function restrictedChannexLogin(propertyId: string) {
+      const role = CHANNEX_MANAGEMENT_WORKER_ROLE;
+      await admin.query(
+        `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+      const login = new URL(TEST_DATABASE_URL!);
+      login.username = role;
+      login.password = "fixture";
+      const pool = new pg.Pool({ connectionString: login.toString() });
+      const close = async () => {
+        await pool.end();
+        await admin.query(
+          "DELETE FROM platform.channex_management_worker_properties WHERE property_id=$1",
+          [propertyId],
+        );
+        await admin.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+      };
+      try {
+        await admin.query(
+          `GRANT USAGE ON SCHEMA platform,pms,identity,hotel_catalog,booking,finance TO ${role}`,
+        );
+        for (const [table, grants] of Object.entries(channexManagementWorkerPrivileges))
+          for (const [kind, columns] of Object.entries(grants))
+            await admin.query(
+              `GRANT ${kind}${columns === true ? "" : `(${columns.join(",")})`} ON ${table} TO ${role}`,
+            );
+        await admin.query("INSERT INTO platform.channex_management_worker_properties VALUES($1)", [
+          propertyId,
+        ]);
+      } catch (error) {
+        await close();
+        throw error;
+      }
+      return { pool, close };
+    }
+
     // VAY-2623: a night is current when its latest send was confirmed with the count the PMS has
     // now, for the same mapping, Channex room and binding. On 30 Nov two room units renamed at Tiga
     // made a new calendar revision, and every night of the year was sent again (631 sends in two
@@ -5100,44 +5150,6 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         ariSyncMutating: true,
         claimedOwnedPropertyIds: [f.propertyId],
       });
-
-      /** The production worker role with exactly its granted privileges, for this hotel. */
-      async function restrictedChannexLogin(propertyId: string) {
-        const role = CHANNEX_MANAGEMENT_WORKER_ROLE;
-        await admin.query(
-          `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
-        );
-        const login = new URL(TEST_DATABASE_URL!);
-        login.username = role;
-        login.password = "fixture";
-        const pool = new pg.Pool({ connectionString: login.toString() });
-        const close = async () => {
-          await pool.end();
-          await admin.query(
-            "DELETE FROM platform.channex_management_worker_properties WHERE property_id=$1",
-            [propertyId],
-          );
-          await admin.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
-        };
-        try {
-          await admin.query(
-            `GRANT USAGE ON SCHEMA platform,pms,identity,hotel_catalog,booking,finance TO ${role}`,
-          );
-          for (const [table, grants] of Object.entries(channexManagementWorkerPrivileges))
-            for (const [kind, columns] of Object.entries(grants))
-              await admin.query(
-                `GRANT ${kind}${columns === true ? "" : `(${columns.join(",")})`} ON ${table} TO ${role}`,
-              );
-          await admin.query(
-            "INSERT INTO platform.channex_management_worker_properties VALUES($1)",
-            [propertyId],
-          );
-        } catch (error) {
-          await close();
-          throw error;
-        }
-        return { pool, close };
-      }
 
       const release = (f: HeldHotel, reservation: Awaited<ReturnType<typeof hold>>) =>
         onApiLogin(channelPool, (transaction) =>
@@ -5299,6 +5311,357 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           }
         },
       );
+    });
+
+    // VAY-2623 (decision of 2026-12-01): something other than our sync can change Channex. Every
+    // 15 minutes after the booking-feed pull, nights whose latest send was confirmed with today's
+    // count are compared with Channex. More free rooms there is sent again at once; fewer never
+    // is (a booking may be on its way in), and either one still wrong at the next check alerts.
+    describe("availability drift check (VAY-2623)", () => {
+      /** One check as the feed-pull runner runs it, on the test login; the result ends the job. */
+      async function driftCheck(
+        f: HeldHotel,
+        channex: ReturnType<typeof fakeChannex>,
+        now = new Date(),
+      ) {
+        const binding = (
+          await admin.query<{ generation: string }>(
+            `SELECT binding_generation::text AS generation FROM pms.channel_connections
+             WHERE property_id=$1 AND provider='channex'`,
+            [f.propertyId],
+          )
+        ).rows[0]!.generation;
+        const id = (
+          await admin.query<{ id: string }>(
+            `INSERT INTO platform.jobs(job_key,queue_name,job_type,tenant_scope,property_id,
+               resource_product,resource_type,resource_id,max_attempts,payload,status,attempts_count,
+               locked_at,locked_by)
+             VALUES('vay-2623-drift:'||gen_random_uuid(),'pms.channex.webhooks',
+               'channex.check-availability-drift','property',$1::uuid,'pms','channex_connection',
+               $1::text,1,jsonb_build_object('propertyId',$1::text,'providerPropertyId',$1::text,
+                 'bindingGeneration',$2::text),'running',1,now(),'vay-2623-test')
+             RETURNING id::text`,
+            [f.propertyId, binding],
+          )
+        ).rows[0]!.id;
+        const result = await checkChannexAvailabilityDrift(
+          channelPool,
+          {
+            id,
+            propertyId: f.propertyId,
+            providerPropertyId: f.propertyId,
+            bindingGeneration: binding,
+          },
+          {
+            get: async (path) =>
+              (
+                await channex.send(new URL(path, "https://staging.channex.io/"), { method: "GET" })
+              ).json(),
+            now,
+          },
+        );
+        await admin.query(
+          `UPDATE platform.jobs SET status='succeeded',finished_at=now(),locked_at=NULL,
+             locked_by=NULL,job_metadata=job_metadata||$2::jsonb
+           WHERE id=$1::uuid`,
+          [id, JSON.stringify(result)],
+        );
+        return result;
+      }
+
+      const resendJobs = async (propertyId: string) =>
+        (
+          await admin.query(
+            `SELECT payload->'resendNights' AS nights,status FROM platform.jobs
+             WHERE property_id=$1 AND queue_name='pms.channex.management'
+               AND job_metadata->>'source'='channex-availability-drift'
+             ORDER BY created_at,id`,
+            [propertyId],
+          )
+        ).rows;
+
+      /** A booking the PMS refused (VAY-2108 W1d): an open "not imported" alert with this impact. */
+      async function notImportedAlert(f: HeldHotel, impact: Record<string, unknown>) {
+        const connection = (
+          await admin.query<{ id: string; generation: string }>(
+            `SELECT id::text,binding_generation::text AS generation FROM pms.channel_connections
+             WHERE property_id=$1 AND provider='channex'`,
+            [f.propertyId],
+          )
+        ).rows[0]!;
+        return (
+          await admin.query<{ id: string }>(
+            `INSERT INTO pms.channel_operational_alerts(property_id,connection_id,binding_generation,
+               problem_key,event_type,impact,first_occurred_at,last_occurred_at)
+             VALUES($1,$2,$3,gen_random_uuid()::text,'booking_not_imported',$4::jsonb,now(),now())
+             RETURNING id::text`,
+            [f.propertyId, connection.id, connection.generation, JSON.stringify(impact)],
+          )
+        ).rows[0]!.id;
+      }
+
+      const driftAlerts = async (propertyId: string) =>
+        (
+          await admin.query(
+            `SELECT impact,resolved_at IS NOT NULL AS resolved FROM pms.channel_operational_alerts
+             WHERE property_id=$1 AND event_type='availability_drift' ORDER BY first_occurred_at,id`,
+            [propertyId],
+          )
+        ).rows;
+
+      it.each(["test", "restricted Channex"] as const)(
+        "sends again only a night Channex shows with more free rooms, on the %s login",
+        async (loginKind) => {
+          const hotel = await ownedHotel();
+          const { f, channex, schedule } = hotel;
+          const [d0, d1, d2, d3] = f.days;
+          const restricted =
+            loginKind === "restricted Channex" ? await restrictedChannexLogin(f.propertyId) : null;
+          // On the restricted login the worker reads the job's nights as the production role.
+          const worker = restricted
+            ? managementWorker(
+                f,
+                channex,
+                { ariSyncMutating: true, claimedOwnedPropertyIds: [f.propertyId] },
+                undefined,
+                restricted.pool,
+              )
+            : hotel.worker;
+          try {
+            await switchOn({ ...hotel, worker });
+            // Channex changed a night by itself: it sells 3 rooms where the PMS has 2.
+            channex.overwriteNight(d1, 3);
+            expect(await driftCheck(f, channex)).toMatchObject({
+              compared: 4,
+              more: 1,
+              fewer: 0,
+              resendJobId: expect.any(String),
+            });
+            expect(channex.windowReads).toEqual([[d0, d3]]);
+            // Audited on the hotel, not on the drift-check job (pruned after two days).
+            expect(
+              (
+                await admin.query(
+                  `SELECT tenant_scope AS scope,job_id AS "jobId",redacted_payload->>'nights' AS nights
+                   FROM platform.product_audit_events
+                   WHERE property_id=$1 AND action='channex.availability_drift.resend_queued'`,
+                  [f.propertyId],
+                )
+              ).rows,
+            ).toEqual([{ scope: "property", jobId: null, nights: "1" }]);
+            expect(await resendJobs(f.propertyId)).toEqual([
+              {
+                nights: [{ externalRoomTypeId: f.externalRoomTypeId, date: d1 }],
+                status: "pending",
+              },
+            ]);
+            await worker.drain();
+            expect(channex.sent()).toEqual([{ date: d1, availability: 2 }]);
+            expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 2, [d2]: 2, [d3]: 2 });
+            // The next check finds Channex matching: nothing queued, nothing raised.
+            expect(await driftCheck(f, channex)).toMatchObject({ compared: 4, more: 0, fewer: 0 });
+            expect((await resendJobs(f.propertyId)).map((job) => job.status)).toEqual([
+              "succeeded",
+            ]);
+            expect(await driftAlerts(f.propertyId)).toEqual([]);
+            // The job's nights were sent after it was queued: a new sync sends nothing again.
+            await hold(channelPool, f, d2, d3);
+            expect(await schedule.enqueue()).toBe(1);
+            await worker.drain();
+            expect(channex.sent()).toEqual([{ date: d2, availability: 1 }]);
+          } finally {
+            await hotel.close();
+            await restricted?.close();
+          }
+        },
+        30_000,
+      );
+
+      it("never sends a night Channex shows with fewer free rooms, and alerts when the next check still finds it", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex, worker } = hotel;
+        const [, , d2] = f.days;
+        try {
+          await switchOn(hotel);
+          // A booking Channex holds that never reached the PMS.
+          channex.overwriteNight(d2, 1);
+          expect(await driftCheck(f, channex)).toMatchObject({ more: 0, fewer: 1 });
+          expect(await driftAlerts(f.propertyId)).toEqual([]);
+          expect(await driftCheck(f, channex)).toMatchObject({ fewer: 1, alerts: ["fewer"] });
+          expect(await driftAlerts(f.propertyId)).toEqual([
+            {
+              impact: {
+                roomTypeId: f.externalRoomTypeId,
+                dateFrom: d2,
+                dateTo: d2,
+                errorType: "channex_shows_fewer",
+                nights: 1,
+              },
+              resolved: false,
+            },
+          ]);
+          expect(await resendJobs(f.propertyId)).toEqual([]);
+          expect(await worker.drain()).toEqual([]);
+          expect(channex.sent()).toEqual([]);
+          // A check that leaves the night out (a refused booking now covers it) closes nothing.
+          const refused = await notImportedAlert(f, {
+            roomTypeId: f.externalRoomTypeId,
+            dateFrom: d2,
+            dateTo: f.days[3],
+          });
+          expect(await driftCheck(f, channex)).toMatchObject({
+            excluded: 1,
+            fewer: 0,
+            resolved: 0,
+          });
+          expect((await driftAlerts(f.propertyId)).map((alert) => alert.resolved)).toEqual([false]);
+          await admin.query(
+            "UPDATE pms.channel_operational_alerts SET resolved_at=now() WHERE id=$1",
+            [refused],
+          );
+          // Channex matches again (the booking was cancelled there): the next check closes it.
+          channex.overwriteNight(d2, 2);
+          expect(await driftCheck(f, channex)).toMatchObject({ fewer: 0, resolved: 1 });
+          expect((await driftAlerts(f.propertyId)).map((alert) => alert.resolved)).toEqual([true]);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("alerts when a night is still more after it was sent again", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex, worker } = hotel;
+        const [, d1] = f.days;
+        try {
+          await switchOn(hotel);
+          channex.overwriteNight(d1, 3);
+          expect(await driftCheck(f, channex)).toMatchObject({ more: 1 });
+          await worker.drain();
+          expect(channex.sent()).toEqual([{ date: d1, availability: 2 }]);
+          // Another writer keeps putting the 3 back.
+          channex.overwriteNight(d1, 3);
+          expect(await driftCheck(f, channex)).toMatchObject({
+            more: 1,
+            alerts: ["more"],
+            resendJobId: expect.any(String),
+          });
+          expect(await driftAlerts(f.propertyId)).toEqual([
+            {
+              impact: expect.objectContaining({ dateFrom: d1, errorType: "channex_shows_more" }),
+              resolved: false,
+            },
+          ]);
+          await worker.drain();
+          expect(channex.sent()).toEqual([{ date: d1, availability: 2 }]);
+          expect(await driftCheck(f, channex)).toMatchObject({ more: 0, resolved: 1 });
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("alerts at once instead of queueing another resend when the last one failed", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex } = hotel;
+        const [, d1] = f.days;
+        try {
+          await switchOn(hotel);
+          channex.overwriteNight(d1, 3);
+          expect(await driftCheck(f, channex)).toMatchObject({ more: 1 });
+          // The hotel's sync can't finish (for any reason): the resend job dead-letters.
+          await admin.query(
+            `UPDATE platform.jobs SET status='dead_lettered',finished_at=now()
+             WHERE property_id=$1 AND job_metadata->>'source'='channex-availability-drift'`,
+            [f.propertyId],
+          );
+          expect(await driftCheck(f, channex)).toMatchObject({
+            more: 1,
+            resendPaused: true,
+            alerts: ["more"],
+          });
+          expect((await resendJobs(f.propertyId)).map((job) => job.status)).toEqual([
+            "dead_lettered",
+          ]);
+          expect(channex.sent()).toEqual([]);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("skips a not-imported booking's nights, and the hotel while a booking or sync is on its way", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex, schedule } = hotel;
+        const [, d1, d2] = f.days;
+        try {
+          await switchOn(hotel);
+          channex.overwriteNight(d1, 3);
+          // A refused OTA booking for d1: the PMS may still have to take it, so d1 is not compared.
+          const refused = await notImportedAlert(f, {
+            roomTypeId: f.externalRoomTypeId,
+            dateFrom: d1,
+            dateTo: d2,
+          });
+          expect(await driftCheck(f, channex)).toMatchObject({
+            compared: 3,
+            excluded: 1,
+            more: 0,
+          });
+          // Without a room or dates it could be any night: the hotel waits.
+          await notImportedAlert(f, { roomTypeId: null, dateFrom: d1, dateTo: d2 });
+          expect(await driftCheck(f, channex)).toMatchObject({
+            compared: 0,
+            skipped: "booking_alert_without_nights",
+          });
+          await admin.query(
+            `UPDATE pms.channel_operational_alerts SET resolved_at=now()
+             WHERE property_id=$1 AND id<>$2`,
+            [f.propertyId, refused],
+          );
+          // A booking on its way in (the feed pull queues it without a property column).
+          const ingest = await admin.query(
+            `INSERT INTO platform.jobs(job_key,queue_name,job_type,tenant_scope,resource_product,
+               resource_type,resource_id,max_attempts,payload)
+             VALUES('vay-2623-ingest:'||gen_random_uuid(),'pms.channex.webhooks','channex.ingest-booking',
+               'external','pms','channel_booking','booking-1',5,jsonb_build_object('propertyId',$1::text))
+             RETURNING id`,
+            [f.propertyId],
+          );
+          expect(await driftCheck(f, channex)).toMatchObject({ skipped: "booking_pending" });
+          await admin.query(
+            "UPDATE platform.jobs SET status='canceled',finished_at=now() WHERE id=$1",
+            [ingest.rows[0].id],
+          );
+          // A sync on its way to Channex.
+          await hold(channelPool, f, d2, f.days[3]);
+          expect(await schedule.enqueue()).toBe(1);
+          expect(await driftCheck(f, channex)).toMatchObject({ skipped: "sync_pending" });
+          expect(await resendJobs(f.propertyId)).toEqual([]);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("leaves out nights Channex's cut-off has closed", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex } = hotel;
+        const [d0, d1] = f.days;
+        try {
+          await switchOn(hotel);
+          // A 02:00 cut-off closes Channex's current date (and one more) all day: both show 0.
+          channex.setCutOff("02:00", 1);
+          channex.closeNight(d0);
+          channex.closeNight(d1);
+          // Midday at the hotel, on its today.
+          const midday = new Date(`${d0}T10:00:00.000Z`);
+          expect(await driftCheck(f, channex, midday)).toMatchObject({
+            compared: 2,
+            excluded: 2,
+            more: 0,
+            fewer: 0,
+          });
+        } finally {
+          await hotel.close();
+        }
+      });
     });
 
     it("resends a night once when a hold lands between its send and its check", async () => {

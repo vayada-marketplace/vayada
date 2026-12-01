@@ -2980,11 +2980,15 @@ const runChannexFeedPull = () => {
     excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
     workerId: channexFeedPullWorkerId,
     signal: channexFeedPullAbort.signal,
+    // VAY-2623: the availability drift check runs only while the target sends the hotels' ARI.
+    availabilityDrift: channexClaimedAri,
   })
-    .then(({ failures, truncated }) => {
+    .then(({ failures, truncated, drift }) => {
       if (failures.length) app.log.warn({ failures }, "Channex booking feed pulls failed");
       if (truncated.length)
         app.log.warn({ truncated }, "Channex booking feed is longer than one pull reads");
+      if (drift.length)
+        app.log.warn({ drift }, "Channex availability differs from the PMS on confirmed nights");
     })
     .catch((error: unknown) => app.log.warn({ err: error }, "Channex booking feed pull failed"))
     .finally(() => {
