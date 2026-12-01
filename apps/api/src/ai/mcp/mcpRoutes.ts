@@ -33,8 +33,17 @@ declare module "fastify" {
   }
 }
 
-function isMcpPath(path: string): boolean {
-  return path === MCP_PATH || (MCP_METADATA_PATHS as readonly string[]).includes(path);
+const MCP_ROUTES: ReadonlySet<string> = new Set([MCP_PATH, ...MCP_METADATA_PATHS]);
+
+/** The Host header's name (and port, when asked), or "" when it is not a plain host. */
+function hostOf(header: string | undefined, withPort: boolean): string {
+  try {
+    const url = new URL(`http://${header ?? ""}`);
+    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return "";
+    return (withPort ? url.host : url.hostname).replace(/\.$/, "");
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -45,13 +54,16 @@ function isMcpPath(path: string): boolean {
  */
 export function mcpHostGuard(resource: string) {
   const url = new URL(resource);
-  const mcpHost = url.host.toLowerCase();
+  // A real deployment compares host names (any port); a local one shares its name with the API.
   const mcpHostOnly = url.protocol === "https:";
+  const mcpHost = mcpHostOnly ? url.hostname : url.host;
   return async (request: FastifyRequest, reply: FastifyReply) => {
     // The Host header as sent, not X-Forwarded-Host.
-    const host = (request.headers.host ?? "").toLowerCase();
-    const onMcpPath = isMcpPath(request.url.split("?", 1)[0] ?? "");
-    if (onMcpPath ? host !== mcpHost : mcpHostOnly && host === mcpHost)
+    const host = hostOf(request.headers.host, !mcpHostOnly);
+    // The route the router matched, so an encoded or odd spelling of a path can't slip past.
+    const route = request.routeOptions.url;
+    const onMcpRoute = route !== undefined && MCP_ROUTES.has(route);
+    if (onMcpRoute ? host !== mcpHost : mcpHostOnly && host === mcpHost)
       return reply.code(404).send({ error: "not_found" });
   };
 }
@@ -81,7 +93,7 @@ export function createPerIpLimiter(limitPerMinute: number, now: () => number = D
 /** The MCP endpoint's sign-in gate and its metadata (VAY-2512). The tools come with VAY-2515. */
 export async function registerMcpRoutes(app: FastifyInstance, options: McpRoutesOptions) {
   app.decorateRequest("mcpToken", undefined);
-  const metadataUrl = new URL(MCP_METADATA_PATHS[0], options.resource).toString();
+  const metadataUrl = `${new URL(options.resource).origin}${MCP_METADATA_PATHS[0]}`;
   const metadata = {
     resource: options.resource,
     authorization_servers: [options.authorizationServer],
