@@ -23,12 +23,15 @@ const purpose = "vayada-account-admin-reauthentication.v1";
 /** "authkit" is WorkOS's hosted page. It stops working once the Login URI is set (VAY-2512), so
  * the PMS moves to our own "Confirm it's you" page ("google" or the password check) first. */
 export type AdminReauthenticationMethod = "authkit" | "google";
+export type PasswordRefusal =
+  | "invalid_credentials"
+  /** The account needs another step (MFA, SSO, email check): the page offers Google instead. */
+  | "method_unavailable"
+  | "unavailable"
+  | "reauthentication_failed";
 export type PasswordReauthenticationResult =
   | { outcome: "verified"; proofId: string }
-  | {
-      outcome: "rejected";
-      reason: "invalid_credentials" | "unavailable" | "reauthentication_failed";
-    };
+  | { outcome: "rejected"; reason: PasswordRefusal };
 
 type ProviderResponse = { accessToken: string; impersonator?: unknown };
 
@@ -43,7 +46,8 @@ export function createWorkOSAdminReauthentication(config: Config) {
   const workos = new WorkOS(config.apiKey, {
     clientId: config.clientId,
     maxRetries: 0,
-    timeout: 10_000,
+    // Two WorkOS calls (sign-in, account pick) plus the session check fit the PMS gateway's 20 s.
+    timeout: 5_000,
   });
   return {
     async start(
@@ -171,13 +175,12 @@ export function createWorkOSAdminReauthentication(config: Config) {
       userAgent?: string;
       onError?: (error: unknown) => void;
     }): Promise<PasswordReauthenticationResult> {
-      const rejected = (
-        reason: "invalid_credentials" | "unavailable" | "reauthentication_failed",
-      ) => ({ outcome: "rejected", reason }) as const;
+      const rejected = (reason: PasswordRefusal) => ({ outcome: "rejected", reason }) as const;
       if (!input.email || !input.password || input.password.length > 1024)
         return rejected("invalid_credentials");
+      let response: ProviderResponse;
       try {
-        const response = await inSourceOrganization(input.binding, input, () =>
+        response = await inSourceOrganization(input.binding, input, () =>
           workos.userManagement.authenticateWithPassword({
             email: input.email,
             password: input.password,
@@ -186,8 +189,6 @@ export function createWorkOSAdminReauthentication(config: Config) {
             userAgent: input.userAgent,
           }),
         );
-        const proofId = await proofFor(input.binding, input.state, response);
-        return proofId ? { outcome: "verified", proofId } : rejected("reauthentication_failed");
       } catch (error) {
         input.onError?.(error);
         const state = mapWorkOSAuthError(error).state;
@@ -196,9 +197,16 @@ export function createWorkOSAdminReauthentication(config: Config) {
             ? "invalid_credentials"
             : state === "auth_unavailable"
               ? "unavailable"
-              : "reauthentication_failed",
+              : state === "mfa_required" ||
+                  state === "sso_required" ||
+                  state === "email_verification_required"
+                ? "method_unavailable"
+                : "reauthentication_failed",
         );
       }
+      // Our own failure storing the proof is a server error, not a refused sign-in.
+      const proofId = await proofFor(input.binding, input.state, response);
+      return proofId ? { outcome: "verified", proofId } : rejected("reauthentication_failed");
     },
   };
 

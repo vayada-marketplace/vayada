@@ -60,6 +60,8 @@ export async function verifyAdminTransferProof(
   if (
     session.workosUserId !== binding.workosUserId ||
     session.workosOrgId !== binding.workosOrgId ||
+    // Support staff signed in as the admin never prove the admin (VAY-2512, second guard).
+    session.impersonated ||
     !session.sessionId ||
     !Number.isSafeInteger(session.authenticatedAt) ||
     !session.authenticatedAt
@@ -73,7 +75,9 @@ export async function verifyAdminTransferProof(
     ), eligible AS MATERIALIZED (
       SELECT id FROM locked WHERE verified_session_id IS NULL AND consumed_at IS NULL
         AND expires_at > clock_timestamp()
-        AND $10 >= floor(extract(epoch FROM created_at))
+        -- A password check signs in within a second of the proof: allow WorkOS's clock to run up
+        -- to 2 s behind ours (VAY-2512).
+        AND $10 >= floor(extract(epoch FROM created_at)) - 2
         AND $10 <= extract(epoch FROM clock_timestamp())
         AND $11 > extract(epoch FROM clock_timestamp())
     )

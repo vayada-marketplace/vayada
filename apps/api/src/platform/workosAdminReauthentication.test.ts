@@ -224,9 +224,11 @@ describe("WorkOS admin reauthentication", () => {
     expect(await check()).toEqual({ outcome: "rejected", reason: "invalid_credentials" });
     mocks.password.mockRejectedValueOnce(Object.assign(new Error("down"), { status: 503 }));
     expect(await check()).toEqual({ outcome: "rejected", reason: "unavailable" });
-    mocks.password.mockRejectedValueOnce(
-      Object.assign(new Error("mfa"), { code: "mfa_challenge" }),
-    );
+    for (const code of ["mfa_challenge", "sso_required", "email_verification_required"]) {
+      mocks.password.mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+      expect(await check()).toEqual({ outcome: "rejected", reason: "method_unavailable" });
+    }
+    mocks.password.mockRejectedValueOnce(new Error("unknown"));
     expect(await check()).toEqual({ outcome: "rejected", reason: "reauthentication_failed" });
     mocks.password.mockResolvedValueOnce({
       accessToken: "token",
@@ -237,6 +239,22 @@ describe("WorkOS admin reauthentication", () => {
     expect(verifyProof).not.toHaveBeenCalled();
     verifyProof.mockResolvedValueOnce(null);
     expect(await check()).toEqual({ outcome: "rejected", reason: "reauthentication_failed" });
+    // Our own failure to store the proof is a server error, not a refused sign-in.
+    verifyProof.mockRejectedValueOnce(new Error("database down"));
+    await expect(check()).rejects.toThrow("database down");
+    // A person in several accounts: the transfer's account is picked after the password too.
+    mocks.password.mockRejectedValueOnce(
+      Object.assign(new Error("organization selection required"), {
+        code: "organization_selection_required",
+        pendingAuthenticationToken: "pending_token",
+        rawData: { organizations: [{ id: binding.workosOrgId }] },
+      }),
+    );
+    expect(await check()).toEqual({ outcome: "verified", proofId: "proof_id" });
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: binding.workosOrgId }),
+    );
+    expect(verifyProof).toHaveBeenLastCalledWith(binding, state, "selected_token");
     mocks.password.mockClear();
     expect(await check({ password: "" })).toEqual({
       outcome: "rejected",

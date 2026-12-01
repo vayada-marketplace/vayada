@@ -302,7 +302,7 @@ describe("AuthKit session routes", () => {
     expect(adminTransfer.start).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: "org_hotel", sessionId: "session_workos" }),
       { complete: true },
-      "f.maliqi@vayada.com",
+      "owner@example.test",
       "authkit",
     );
     expect(adminTransfer.transfer).toHaveBeenCalledWith(
@@ -327,7 +327,7 @@ describe("AuthKit session routes", () => {
     expect(adminTransfer.start).toHaveBeenLastCalledWith(
       expect.objectContaining({ sessionId: "session_workos" }),
       { complete: true },
-      "f.maliqi@vayada.com",
+      "owner@example.test",
       "google",
     );
     const otherMethod = await app.inject({
@@ -358,7 +358,7 @@ describe("AuthKit session routes", () => {
       expect.objectContaining({
         source: expect.objectContaining({ sessionId: "session_workos" }),
         request: { complete: true },
-        email: "f.maliqi@vayada.com",
+        email: "owner@example.test",
         password: "secret",
       }),
     );
@@ -392,6 +392,34 @@ describe("AuthKit session routes", () => {
       });
       expect(refused.statusCode).toBe(attempt.status);
     }
+    expect(adminTransfer.reauthenticateWithPassword).not.toHaveBeenCalled();
+
+    // WorkOS down: "try again", with a pause.
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockResolvedValueOnce({
+      outcome: "rejected",
+      reason: "unavailable",
+    });
+    const tryPassword = () =>
+      app.inject({
+        method: "POST",
+        url: "/auth/admin-transfer/password",
+        headers: csrfHeaders,
+        payload: { transfer: { complete: true }, password: "wrong" },
+      });
+    const down = await tryPassword();
+    expect(down.statusCode).toBe(503);
+    expect(down.headers["retry-after"]).toBe("5");
+    // Five wrong passwords per signed-in session (one above), then a pause before WorkOS is asked.
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockResolvedValue({
+      outcome: "rejected",
+      reason: "invalid_credentials",
+    });
+    for (let attempt = 0; attempt < 4; attempt += 1)
+      expect((await tryPassword()).statusCode).toBe(401);
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
+    const paused = await tryPassword();
+    expect(paused.statusCode).toBe(429);
+    expect(Number(paused.headers["retry-after"])).toBeGreaterThan(800);
     expect(adminTransfer.reauthenticateWithPassword).not.toHaveBeenCalled();
   });
 
