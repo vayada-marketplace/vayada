@@ -267,6 +267,49 @@ describe("staff invitation join routes", () => {
     expect(reconcile).toHaveBeenCalledOnce();
   });
 
+  // VAY-2621: a removed teammate who joins again is linked to the WorkOS membership this sign-in created.
+  it("joins with the new WorkOS membership, and without it when WorkOS can't say", async () => {
+    for (const [lookup, expected] of [
+      [async () => "om_maria_rejoined", { providerMembershipId: "om_maria_rejoined" }],
+      [
+        async () => {
+          throw new Error("WorkOS unavailable");
+        },
+        {},
+      ],
+    ] as const) {
+      const findActiveOrganizationMembershipId = vi.fn(lookup);
+      const reconcile = vi.fn(async () => ({
+        outcome: "accepted" as const,
+        invitationId: "local-invitation",
+        membershipId: "membership_maria",
+      }));
+      app = buildJoinApp({ authKit: { findActiveOrganizationMembershipId }, reconcile });
+
+      const response = await post(app, "/auth/invitations/accept", {
+        surface: "pms-web",
+        invitationToken: TOKEN,
+        password: "existing password",
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(findActiveOrganizationMembershipId).toHaveBeenCalledWith({
+        workosUserId: "user_workos_maria",
+        workosOrganizationId: WORKOS_ORG,
+      });
+      expect(reconcile).toHaveBeenCalledWith({
+        providerEventId: "vayada-invite-accept:invitation_alpenrose",
+        providerInvitationId: "invitation_alpenrose",
+        providerUserId: "user_workos_maria",
+        providerOrganizationId: WORKOS_ORG,
+        invitationEmail: "maria.huber@example.com",
+        ...expected,
+      });
+      await app.close();
+      app = undefined;
+    }
+  });
+
   it("sets up the never-used user WorkOS created with the invitation instead of a second account", async () => {
     const createUser = vi.fn(async () => joinedSession.user);
     const activateInvitedUser = vi.fn(async () => {});

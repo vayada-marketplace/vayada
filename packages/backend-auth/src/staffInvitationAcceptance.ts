@@ -14,6 +14,8 @@ export type StaffInvitationAcceptanceEvent = {
   providerUserId: string;
   providerOrganizationId: string;
   invitationEmail: string;
+  /** The WorkOS membership the acceptance created, when the caller could read it (VAY-2621). */
+  providerMembershipId?: string;
 };
 
 type RejectionReason =
@@ -151,7 +153,16 @@ export function createPgStaffInvitationAcceptanceRepository(config: RepositoryCo
             identity?.user_id === invitation.accepted_user_id &&
             invitation.accepted_membership_id
           ) {
-            await client.query("ROLLBACK");
+            // VAY-2621: WorkOS's invitation.accepted message can join first, without the WorkOS membership;
+            // the sign-in's replay brings it.
+            if (event.providerMembershipId)
+              await client.query(
+                `UPDATE identity.organization_memberships
+                 SET workos_membership_id = $2, updated_at = now()
+                 WHERE id = $1 AND workos_membership_id IS NULL`,
+                [invitation.accepted_membership_id, event.providerMembershipId],
+              );
+            await client.query(event.providerMembershipId ? "COMMIT" : "ROLLBACK");
             return {
               outcome: "idempotent_replay",
               invitationId: invitation.id,
@@ -220,12 +231,17 @@ export function createPgStaffInvitationAcceptanceRepository(config: RepositoryCo
           return reject("invitation_access_invalid", identity);
         }
 
+        // A removed (inactive) teammate joins again whatever team role they had (VAY-2621). Their entry still
+        // holds the WorkOS membership that removal deleted; WorkOS's membership message would read the new one
+        // as a stranger and hold the teammate as pending, so the entry takes the new one, or none until that
+        // message brings it.
         const membershipId = (
           await client.query<{ id: string }>(
             `INSERT INTO identity.organization_memberships
                (organization_id, user_id, status, role_key, permission_overrides,
-                property_access_mode, access_origin, invited_at, pms_access_enabled, booking_access_enabled, role_definition_id)
-             VALUES ($1, $2, 'active', $3, $4::jsonb, $7, 'agency', now(), $5, $6, $8)
+                property_access_mode, access_origin, invited_at, pms_access_enabled, booking_access_enabled, role_definition_id,
+                workos_membership_id)
+             VALUES ($1, $2, 'active', $3, $4::jsonb, $7, 'agency', now(), $5, $6, $8, $9)
              ON CONFLICT (organization_id, user_id) DO UPDATE SET
                status = 'active', role_key = EXCLUDED.role_key,
                permission_overrides = EXCLUDED.permission_overrides,
@@ -234,9 +250,15 @@ export function createPgStaffInvitationAcceptanceRepository(config: RepositoryCo
                pms_access_enabled = EXCLUDED.pms_access_enabled,
                booking_access_enabled = EXCLUDED.booking_access_enabled,
                invited_at = COALESCE(identity.organization_memberships.invited_at, EXCLUDED.invited_at),
+               workos_membership_id = CASE
+                 WHEN EXCLUDED.workos_membership_id IS NOT NULL THEN EXCLUDED.workos_membership_id
+                 WHEN identity.organization_memberships.status = 'inactive' THEN NULL
+                 ELSE identity.organization_memberships.workos_membership_id
+               END,
                updated_at = now()
              WHERE identity.organization_memberships.status <> 'suspended'
-               AND identity.organization_memberships.role_definition_id IS NULL
+               AND (identity.organization_memberships.role_definition_id IS NULL
+                 OR identity.organization_memberships.status = 'inactive')
                AND identity.organization_memberships.access_origin = 'agency'
                AND identity.organization_memberships.role_key NOT IN ('hotel_owner', 'owner', 'operator', 'external_owner')
              RETURNING id`,
@@ -249,6 +271,7 @@ export function createPgStaffInvitationAcceptanceRepository(config: RepositoryCo
               invitation.booking_access_enabled,
               invitation.property_access_mode,
               invitation.role_definition_id,
+              event.providerMembershipId ?? null,
             ],
           )
         ).rows[0]?.id;
@@ -321,13 +344,15 @@ function normalizeEvent(
     event.invitationEmail,
   ];
   if (fields.some((value) => typeof value !== "string" || !value.trim())) return null;
+  const providerMembershipId =
+    typeof event.providerMembershipId === "string" ? event.providerMembershipId.trim() : "";
   return {
-    ...event,
     providerEventId: event.providerEventId.trim(),
     providerInvitationId: event.providerInvitationId.trim(),
     providerUserId: event.providerUserId.trim(),
     providerOrganizationId: event.providerOrganizationId.trim(),
     invitationEmail: event.invitationEmail.trim().toLowerCase(),
+    ...(providerMembershipId ? { providerMembershipId } : {}),
   };
 }
 

@@ -735,6 +735,8 @@ function sendRejection(reply: FastifyReply, reason: string) {
   if (reason === "idempotency_conflict" || reason === "configuration_conflict") {
     return reply.status(409).send({ code: "staff_invitation_conflict" });
   }
+  // VAY-2621: already on the team (or suspended, or an owner); their access is changed, not re-invited.
+  if (reason === "already_member") return reply.status(409).send({ code: "staff_already_member" });
   return reply.status(400).send({ code: "invalid_request" });
 }
 

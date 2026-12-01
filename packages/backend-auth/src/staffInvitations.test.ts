@@ -2498,10 +2498,13 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL staff invitation repository", ()
     expect(await repository.getAccess(org, staffMembership)).toMatchObject({
       productAccess: { pms: false, booking: true },
     });
-    const replacement = await deliveredInvitation(2);
+    // VAY-2621: a new invitation is refused when sent; joining refuses one sent earlier (see the saved
+    // worker role test).
     expect(
-      await acceptanceRepository.reconcile(acceptanceEvent(replacement.providerInvitationId)),
-    ).toMatchObject({ outcome: "rejected", reason: "membership_protected" });
+      await repository.persist(
+        command({ commandId: randomUUID(), idempotencyKey: randomUUID(), revision: 2 }),
+      ),
+    ).toEqual({ outcome: "rejected", reason: "already_member" });
     expect(await repository.getAccess(org, staffMembership)).toMatchObject({
       roleKey: "external_owner",
       roleDefinitionId: role.id,
@@ -2843,6 +2846,102 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL staff invitation repository", ()
       await client.query("DELETE FROM identity.external_identities WHERE user_id = $1", [newUser]);
       await client.query("DELETE FROM identity.users WHERE id = $1", [newUser]);
       await client.query("COMMIT");
+    }
+  });
+
+  // VAY-2621: removing a teammate keeps their entry, its team role and the WorkOS membership removal deleted.
+  it("lets a removed teammate join again, with or without the team role they had", async () => {
+    const roleId = randomUUID();
+    const state = async () =>
+      (
+        await client.query(
+          `SELECT status, role_key, role_definition_id, workos_membership_id
+           FROM identity.organization_memberships WHERE id = $1`,
+          [staffMembership],
+        )
+      ).rows[0];
+    try {
+      await client.query(
+        `INSERT INTO identity.organization_roles (id, organization_id, name, security_class, base_role_key, default_permissions)
+         VALUES ($1, $2, 'Removed role', 'staff', 'hotel_custom', '["pms.inbox.read"]')`,
+        [roleId, org],
+      );
+      for (const [revision, teamRole, providerMembershipId] of [
+        [81, roleId, "om_staff_rejoined"],
+        [82, roleId, undefined],
+        [83, null, "om_staff_rejoined_plain"],
+      ] as const) {
+        await client.query(
+          `UPDATE identity.organization_memberships
+           SET status = 'inactive', role_key = 'hotel_custom', role_definition_id = $2,
+               workos_membership_id = 'om_staff_acceptance'
+           WHERE id = $1`,
+          [staffMembership, teamRole],
+        );
+        const invitation = await deliveredInvitation(revision);
+        await expectAcceptance(
+          invitation,
+          { outcome: "accepted", membershipId: staffMembership },
+          providerMembershipId ? { providerMembershipId } : {},
+        );
+        // The invitation's role and access; the new WorkOS membership, or none until WorkOS's message.
+        expect(await state()).toEqual({
+          status: "active",
+          role_key: "front_desk",
+          role_definition_id: null,
+          workos_membership_id: providerMembershipId ?? null,
+        });
+      }
+      // An active teammate keeps their WorkOS membership when no new one is read.
+      const legacy = await deliveredInvitation(84);
+      await expectAcceptance(legacy, { outcome: "accepted", membershipId: staffMembership });
+      expect(await state()).toMatchObject({ workos_membership_id: "om_staff_rejoined_plain" });
+    } finally {
+      await client.query(
+        "UPDATE identity.organization_memberships SET role_definition_id = NULL WHERE id = $1",
+        [staffMembership],
+      );
+      await client.query("DELETE FROM identity.organization_roles WHERE id = $1", [roleId]);
+    }
+  });
+
+  it("refuses to invite someone joining would refuse, and invites a removed teammate again", async () => {
+    const roleId = randomUUID();
+    try {
+      await client.query(
+        `INSERT INTO identity.organization_roles (id, organization_id, name, security_class, base_role_key, default_permissions)
+         VALUES ($1, $2, 'Current role', 'staff', 'hotel_custom', '["pms.inbox.read"]')`,
+        [roleId, org],
+      );
+      for (const [revision, status, roleKey, teamRole, refused] of [
+        [91, "active", "hotel_custom", roleId, true],
+        [92, "suspended", "housekeeping", null, true],
+        [93, "active", "hotel_owner", null, true],
+        [94, "inactive", "hotel_custom", roleId, false],
+        [95, "active", "housekeeping", null, false],
+      ] as const) {
+        await client.query(
+          `UPDATE identity.organization_memberships
+           SET status = $2, role_key = $3, role_definition_id = $4 WHERE id = $1`,
+          [staffMembership, status, roleKey, teamRole],
+        );
+        const result = await repository.persist(
+          command({
+            commandId: `already-member-${revision}`,
+            idempotencyKey: `already-member-${revision}`,
+            revision,
+          }),
+        );
+        expect(result, `${status} ${roleKey}`).toMatchObject(
+          refused ? { outcome: "rejected", reason: "already_member" } : { outcome: "created" },
+        );
+      }
+    } finally {
+      await client.query(
+        "UPDATE identity.organization_memberships SET role_definition_id = NULL WHERE id = $1",
+        [staffMembership],
+      );
+      await client.query("DELETE FROM identity.organization_roles WHERE id = $1", [roleId]);
     }
   });
 

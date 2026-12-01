@@ -4165,6 +4165,7 @@
   "settings.team.propertyAssigned": "Assigned",
   "settings.team.propertyUnassigned": "Not assigned",
   "settings.team.invitationAlreadyPending": "An invitation is already pending for this address. Close this dialog and resend it from the team list.",
+  "settings.team.alreadyMember": "This person is already on your team. Change their access instead.",
   "settings.team.accountAdmin": "Account admin",
   "settings.team.accountAdminDescription": "One account holds full control over billing, properties and every user. Transfer it if the owner changes.",
   "settings.team.transferAdmin": "Transfer admin",
