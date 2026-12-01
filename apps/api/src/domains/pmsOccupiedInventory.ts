@@ -57,8 +57,11 @@ export async function reconcilePmsOccupiedInventory(
       [total, blocked, assigned, expected, effective].some((value) => value === null) ||
       expected! + blocked! > total!
     ) {
+      // VAY-2622: name the night and its counts, so a refused booking's log line says why.
       throw new PmsOccupiedInventoryInvariantError(
-        "Occupied inventory exceeds physical room capacity",
+        `Occupied inventory exceeds physical room capacity (room type ${day.roomTypeId}, ${day.stayDate}: ` +
+          `${total ?? "unknown"} rooms, ${blocked ?? "unknown"} blocked, ` +
+          `${expected ?? "unknown"} occupied, sellable limit ${effective ?? "unknown"})`,
       );
     }
     if (assigned === expected) continue;
