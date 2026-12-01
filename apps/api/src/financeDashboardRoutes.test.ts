@@ -15,6 +15,8 @@ const propertyId = "11280000-0000-4000-8000-000000000001";
 const otherProperty = "11280000-0000-4000-8000-000000000002";
 const root = `/api/finance/properties/${propertyId}/financials/dashboard`;
 const accessRoot = `/api/finance/properties/${propertyId}/financials/access`;
+// VAY-2614: the PMS that asks for the answer gets "no" instead of a refusal.
+const accessAnswer = `${accessRoot}?answer=1`;
 const zero = money("0.0000");
 const metric = { value: zero, absoluteChange: zero, percentChange: null };
 const response = {
@@ -43,9 +45,42 @@ describe("Financials Dashboard route", () => {
     expect(result.statusCode).toBe(204);
     expect(result.body).toBe("");
     expect(result.headers["cache-control"]).toBe("private, no-store");
+    const answer = await instance.inject({ method: "GET", url: accessAnswer });
+    expect(answer.statusCode).toBe(200);
+    expect(answer.json()).toEqual({ available: true });
+    expect(answer.headers["cache-control"]).toBe("private, no-store");
     expect(options.read.dashboard).not.toHaveBeenCalled();
     await instance.close();
   });
+  it("answers a Hotel Admin who may read finance: yes with Financials on, no without (VAY-2614)", async () => {
+    const hotelAdmin = (entitlements?: ProductEntitlement[]) => {
+      const value = context({
+        permissions: ["pms.dashboard.read", "pms.finance.read", "pms.reservation.read"],
+        ...(entitlements ? { entitlements } : {}),
+      });
+      return {
+        ...value,
+        membership: {
+          ...value.membership,
+          roleKey: "hotel_manager",
+          propertyAccess: { ...value.membership.propertyAccess!, roleKey: "hotel_manager" },
+        },
+      } as RequestContext;
+    };
+    for (const [auth, available] of [
+      [hotelAdmin(), true],
+      [hotelAdmin([entitlement("property-management")]), false],
+    ] as const) {
+      const options = ports(),
+        instance = await app(options, auth),
+        result = await instance.inject({ method: "GET", url: accessAnswer });
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({ available });
+      expect(options.read.dashboard).not.toHaveBeenCalled();
+      await instance.close();
+    }
+  });
+
   it("returns a private property-scoped response for an optional local as-of date", async () => {
     const options = ports(),
       instance = await app(options);
@@ -132,6 +167,14 @@ describe("Financials Dashboard route", () => {
         result = await instance.inject({ method: "GET", url: `${root}?secret=1` });
       expect(result.statusCode).toBe(status);
       expect((await instance.inject({ method: "GET", url: accessRoot })).statusCode).toBe(status);
+      // VAY-2614: asked for the answer, the access check says "no" instead; signed out is still 401.
+      const access = await instance.inject({ method: "GET", url: accessAnswer });
+      if (status === 401) expect(access.statusCode).toBe(401);
+      else {
+        expect(access.statusCode).toBe(200);
+        expect(access.json()).toEqual({ available: false });
+        expect(access.headers["cache-control"]).toBe("private, no-store");
+      }
       expect(options.read.dashboard).not.toHaveBeenCalled();
       await instance.close();
     }
@@ -139,6 +182,9 @@ describe("Financials Dashboard route", () => {
       instance = await app(options, unassigned);
     expect((await instance.inject({ method: "GET", url: root })).statusCode).toBe(403);
     expect((await instance.inject({ method: "GET", url: accessRoot })).statusCode).toBe(403);
+    expect((await instance.inject({ method: "GET", url: accessAnswer })).json()).toEqual({
+      available: false,
+    });
     expect(options.read.dashboard).not.toHaveBeenCalled();
     await instance.close();
   });

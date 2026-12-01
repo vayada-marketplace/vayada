@@ -26,7 +26,13 @@ const mutating: ChannexManagementCapabilityModes = {
 type Access = {
   authenticated?: boolean;
   permission?: boolean;
-  permissions?: Array<"pms.operations.read" | "pms.operations.manage" | "pms.rooms_rates.manage">;
+  permissions?: Array<
+    | "pms.operations.read"
+    | "pms.operations.manage"
+    | "pms.rooms_rates.manage"
+    | "pms.reservation.read"
+    | "pms.channel_manager.read"
+  >;
   entitlement?: "active" | "suspended" | "missing";
   linked?: boolean;
   relationship?: "operator" | "finance_manager";
@@ -198,6 +204,71 @@ describe("PMS Channex management command routes", () => {
     app = disabled.app;
     expect((await call({ waivedFees: false, retry: false })).statusCode).toBe(409);
     expect(disabled.reportSubmit).not.toHaveBeenCalled();
+  });
+
+  it("lets a Hotel Admin read the no-show status and the connection, never report (VAY-2614)", async () => {
+    const harness = await testApp({
+      permissions: ["pms.reservation.read", "pms.channel_manager.read", "pms.rooms_rates.manage"],
+    });
+    app = harness.app;
+    const headers = { authorization: "Bearer valid" };
+    const report = `/properties/${propertyId}/reservations/booking-1/no-show-report`;
+    const status = await app.inject({ method: "GET", url: report, headers });
+    expect(status.statusCode).toBe(200);
+    expect(status.json()).toMatchObject({ eligible: true });
+    const submit = await app.inject({
+      method: "POST",
+      url: report,
+      headers,
+      payload: { waivedFees: false, retry: false },
+    });
+    expect(submit.statusCode).toBe(403);
+    expect(harness.reportSubmit).not.toHaveBeenCalled();
+    const connection = await app.inject({
+      method: "GET",
+      url: `/properties/${propertyId}/channex`,
+      headers,
+    });
+    expect(connection.statusCode).toBe(200);
+    // Only what the calendar's channel legend reads.
+    expect(connection.json()).toEqual({
+      channels: [
+        { key: "booking_com", application: "BookingCom", title: "Booking.com", isActive: true },
+      ],
+    });
+    expect(harness.getSnapshot).toHaveBeenCalledWith(propertyId, mutating);
+    // Another property stays closed.
+    for (const url of [
+      `/properties/${operationId}/reservations/booking-1/no-show-report`,
+      `/properties/${operationId}/channex`,
+    ])
+      expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    await app.close();
+
+    // Bookings access alone opens the no-show status, not the connection; neither key, neither.
+    const member = await testApp({ permissions: ["pms.reservation.read"] });
+    app = member.app;
+    expect((await app.inject({ method: "GET", url: report, headers })).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: "GET", url: `/properties/${propertyId}/channex`, headers }))
+        .statusCode,
+    ).toBe(403);
+    await app.close();
+    const rooms = await testApp({ permissions: ["pms.rooms_rates.manage"] });
+    app = rooms.app;
+    expect((await app.inject({ method: "GET", url: report, headers })).statusCode).toBe(403);
+    expect(rooms.getSnapshot).not.toHaveBeenCalled();
+    await app.close();
+
+    // The owner key still reads the whole snapshot.
+    const owner = await testApp({ permissions: ["pms.operations.read"] });
+    app = owner.app;
+    const full = await app.inject({
+      method: "GET",
+      url: `/properties/${propertyId}/channex`,
+      headers,
+    });
+    expect(full.json()).toMatchObject({ propertyId, activeOperation: { operationId } });
   });
 
   it("denies recovery to a member with read-only PMS permission", async () => {
@@ -873,6 +944,19 @@ async function testApp(
     waivedFees: false,
   });
   enqueue.mockResolvedValue({ ok: true, operation: operation(), replayed: false });
+  const getSnapshot = vi.fn().mockResolvedValue({
+    propertyId,
+    channels: [
+      {
+        externalChannelId: "channel-1",
+        key: "booking_com",
+        application: "BookingCom",
+        title: "Booking.com",
+        isActive: true,
+      },
+    ],
+    activeOperation: operation(),
+  });
   app.decorateRequest("authContext", null);
   app.addHook("onRequest", async (request) => {
     if (request.headers.authorization !== "Bearer valid" || access.authenticated === false) return;
@@ -881,6 +965,7 @@ async function testApp(
   await app.register(registerPmsChannexManagementRoutes, {
     repository: {
       ...repository(),
+      getSnapshot,
       getAlertDiagnostics,
       getAlerts: async () => [
         {
@@ -929,6 +1014,7 @@ async function testApp(
     recoverStagingAlert,
     reportSubmit,
     getAlertDiagnostics,
+    getSnapshot,
   };
 }
 

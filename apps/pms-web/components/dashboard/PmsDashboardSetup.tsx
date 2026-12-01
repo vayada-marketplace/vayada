@@ -55,11 +55,15 @@ const DEFAULT_DEPS: Deps = {
  * VAY-2247 wave 2, VAY-2451: the four-step setup's cards on the PMS dashboard. They show whenever the
  * go-live checklist answers; the API is mounted only with the server's first run (HOTEL_FIRST_RUN_ENABLED),
  * so until then the dashboard keeps today's amber "setup incomplete" banner.
+ * VAY-2614: only for people who may set up the hotel (`canSetUp`); for anyone else it isn't requested.
  */
-export function usePmsSetupChecklist(deps: Deps = DEFAULT_DEPS) {
-  const [state, setState] = useState<PmsSetupChecklistState>({ kind: "loading" });
+export function usePmsSetupChecklist(canSetUp: boolean, deps: Deps = DEFAULT_DEPS) {
+  const [state, setState] = useState<PmsSetupChecklistState>(
+    canSetUp ? { kind: "loading" } : { kind: "unavailable" },
+  );
 
   useEffect(() => {
+    if (!canSetUp) return;
     let active = true;
     void (async () => {
       try {

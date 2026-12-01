@@ -438,7 +438,12 @@ export async function mockBookingAdminShellRoutes(
       json: {
         membershipId: "booking-admin-owner-membership",
         roleKey: "hotel_owner",
-        permissions: ["booking.settings.manage", "finance.billing.manage"],
+        // The dashboard's setup checklist is only asked for with the setup key (VAY-2614).
+        permissions: [
+          "booking.settings.manage",
+          "finance.billing.manage",
+          "hotel_catalog.setup.manage",
+        ],
       },
     }),
   );

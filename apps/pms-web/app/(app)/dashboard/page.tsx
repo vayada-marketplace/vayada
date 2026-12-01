@@ -37,7 +37,7 @@ import {
   isNotCheckedInDeparture,
 } from "@/lib/dashboardBookings";
 import { useTranslation } from "@/lib/i18n";
-import { usePmsAccess } from "@/lib/settings/PmsAccessContext";
+import { useHasPmsPermission, usePmsAccess } from "@/lib/settings/PmsAccessContext";
 import { useGuestStayTimes } from "@/lib/settings/useGuestStayTimes";
 import { pmsSetupExitPropertyId } from "@vayada/product-onboarding";
 import {
@@ -110,8 +110,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [inventoryRefresh, setInventoryRefresh] = useState(0);
   const [incompleteSetupPropertyId, setIncompleteSetupPropertyId] = useState<string | null>(null);
-  // VAY-2247 wave 2: the setup checklist, where the server offers it; else today's banner.
-  const setupChecklist = usePmsSetupChecklist();
+  // VAY-2247 wave 2: the setup checklist, where the server offers it; else today's banner. VAY-2614: only
+  // asked for by people who may set up the hotel.
+  const setupChecklist = usePmsSetupChecklist(useHasPmsPermission("hotel_catalog.setup.manage"));
   const [weekOffset, setWeekOffset] = useState(0);
   const [arrivalDay, setArrivalDay] = useState<string | null>(null);
   const [departureDay, setDepartureDay] = useState<string | null>(null);

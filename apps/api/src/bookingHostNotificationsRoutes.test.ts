@@ -99,6 +99,57 @@ describe("Booking Admin notification routes", () => {
     );
   });
 
+  it("opens the bell to a Hotel Admin who may read the property's PMS bookings (VAY-2614)", async () => {
+    const repository = repositoryFake();
+    const hotelAdmin = [
+      "booking.settings.read",
+      "booking.design.read",
+      "pms.reservation.read",
+      "pms.guest_contact.read",
+    ];
+    app = await routeApp(repository, { permissions: hotelAdmin, pms: true });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(repository.read).toHaveBeenLastCalledWith(propertyId, {
+      userId: actorUserId,
+      organizationId,
+      canReadPromos: false,
+      canReadGuestContact: true,
+      retrySyncDomains: [],
+      canOpenChannelManager: false,
+      canOpenPmsBookings: true,
+    });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `${url}/read`,
+          headers,
+          payload: { keys: [key] },
+        })
+      ).statusCode,
+    ).toBe(204);
+    for (const [path, payload] of [
+      ["done", { keys: [key] }],
+      ["unread", { keys: [key] }],
+      ["read-all", { before: feed.generatedAt }],
+    ] as const)
+      expect(
+        (await app.inject({ method: "POST", url: `${url}/${path}`, headers, payload })).statusCode,
+      ).toBe(204);
+    expect(repository.markDone).toHaveBeenCalledWith(
+      propertyId,
+      expect.objectContaining({ userId: actorUserId }),
+      [key],
+    );
+    await app.close();
+
+    // Without PMS for this property, PMS bookings access doesn't open the bell.
+    repository.read.mockClear();
+    app = await routeApp(repository, { permissions: hotelAdmin });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+    expect(repository.read).not.toHaveBeenCalled();
+  });
+
   it("marks notifications read, one by one or all at once", async () => {
     const repository = repositoryFake();
     app = await routeApp(repository);

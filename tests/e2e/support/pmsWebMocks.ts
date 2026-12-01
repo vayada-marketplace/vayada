@@ -350,8 +350,8 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
   );
   await page
     .context()
-    .route("**/api/finance/properties/*/financials/access", (route) =>
-      route.fulfill({ status: 204 }),
+    .route("**/api/finance/properties/*/financials/access**", (route) =>
+      route.fulfill({ status: 200, json: { available: true } }),
     );
   // The booking page's guest rules (Settings edits them) and their check-in and check-out times, which the
   // dashboard, the booking, the calendar and the check-in show (VAY-2455): none yet, so no time. Context routes, so

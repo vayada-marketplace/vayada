@@ -53,6 +53,7 @@ async function mount(
   load: () => Promise<ReturnType<typeof goLive> | null>,
   navigate = vi.fn(),
   hotelName = "Hotel Alpenrose",
+  canSetUp = true,
 ) {
   const client = {
     loadGoLive: vi.fn(load),
@@ -60,7 +61,7 @@ async function mount(
     setGoLiveViewer: vi.fn(async () => (await load())!),
   };
   function Dashboard() {
-    const setup = usePmsSetupChecklist({
+    const setup = usePmsSetupChecklist(canSetUp, {
       client,
       resolvePropertyId: async () => PROPERTY,
       hotelName: async () => hotelName,
@@ -92,6 +93,14 @@ describe("the go-live cards on the PMS dashboard (VAY-2247 wave 2, VAY-2451)", (
       );
       dashboard.renderer.unmount();
     }
+  });
+
+  it("doesn't ask for the checklist for someone who may not set up the hotel (VAY-2614)", async () => {
+    const dashboard = await mount(async () => goLive(true), vi.fn(), "Hotel Alpenrose", false);
+    expect(dashboard.client.loadGoLive).not.toHaveBeenCalled();
+    expect(dashboard.text()).not.toContain("Get ready to go live");
+    expect(dashboard.text()).not.toContain("Finish setting up");
+    dashboard.renderer.unmount();
   });
 
   it("before Finish setup: the setup card instead of the banner, continuing in setup", async () => {

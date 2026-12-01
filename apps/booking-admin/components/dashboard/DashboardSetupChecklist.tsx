@@ -28,6 +28,7 @@ import {
   SELECTED_HOTEL_CHANGED_EVENT,
 } from "@/services/api/bookingHotelScope";
 import { hotelSetupChecklistApi } from "@/services/api/hotelSetupChecklistClient";
+import { getStaffSelfAccess } from "@/services/api/staffSelfAccessClient";
 import { getAuthCsrfToken } from "@/services/auth/sessionStore";
 
 import { bookingAdminGoLiveMessages } from "./bookingAdminGoLiveMessages";
@@ -46,6 +47,8 @@ type Deps = {
   client: Pick<HotelSetupChecklistClient, "loadGoLive" | "looksGoodGoLive" | "setGoLiveViewer">;
   /** The selected hotel's property, or null while the header hasn't stored a selection yet. */
   resolvePropertyId: () => Promise<string | null>;
+  /** VAY-2614: whether the signed-in person may set up the hotel; the list isn't asked for otherwise. */
+  canSetUp: () => Promise<boolean>;
 };
 
 const DEFAULT_DEPS: Deps = {
@@ -54,6 +57,8 @@ const DEFAULT_DEPS: Deps = {
     const hotelId = getSelectedBookingHotelId();
     return hotelId ? (await getBookingHotelPropertyLink({ hotelId })).propertyId : null;
   },
+  canSetUp: async () =>
+    (await getStaffSelfAccess()).permissions.includes("hotel_catalog.setup.manage"),
 };
 
 /**
@@ -68,10 +73,17 @@ export function useDashboardSetupChecklist(deps: Deps = DEFAULT_DEPS) {
     let active = true;
     let started = false;
     let loadedPropertyId: string | null = null;
+    // Asked once per visit. When the permission read fails, ask for the list anyway: the API decides.
+    const allowed = deps.canSetUp().catch(() => true);
     const load = async () => {
       if (started) return;
       try {
-        const propertyId = await deps.resolvePropertyId();
+        const [canSetUp, propertyId] = await Promise.all([allowed, deps.resolvePropertyId()]);
+        if (!canSetUp) {
+          started = true;
+          if (active) setState({ kind: "unavailable" });
+          return;
+        }
         // With several hotels the header may store the selection after the dashboard mounted.
         if (!propertyId || started || !active) return;
         started = true;

@@ -113,7 +113,6 @@ describe("Channel manager view route (VAY-2606)", () => {
     app = harness.app;
     for (const [method, path] of [
       ["POST", `channex/alerts/${alertId}/acknowledge`],
-      ["GET", "channex"],
       ["GET", "channex/alerts"],
     ] as const) {
       const response = await app.inject({
@@ -125,6 +124,14 @@ describe("Channel manager view route (VAY-2606)", () => {
       expect(response.statusCode, path).toBe(403);
     }
     expect(harness.acknowledgeAlert).not.toHaveBeenCalled();
+    // VAY-2614: the calendar's channel legend reads the connected channels, and nothing else.
+    const connection = await app.inject({
+      method: "GET",
+      url: `/api/pms/properties/${propertyId}/channex`,
+      headers,
+    });
+    expect(connection.statusCode).toBe(200);
+    expect(Object.keys(connection.json())).toEqual(["channels"]);
   });
 
   it("answers 503 when the view isn't wired", async () => {
@@ -139,7 +146,7 @@ async function testApp(access: Access = {}, wired = true) {
   const getChannelManagerView = vi.fn().mockResolvedValue(view);
   const acknowledgeAlert = vi.fn().mockResolvedValue(true);
   const repository: PmsChannexManagementReadRepository = {
-    getSnapshot: vi.fn(),
+    getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
     getAlerts: vi.fn().mockResolvedValue([]),
     acknowledgeAlert,

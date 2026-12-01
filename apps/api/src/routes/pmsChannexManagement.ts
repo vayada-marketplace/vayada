@@ -60,7 +60,13 @@ export async function registerPmsChannexManagementRoutes(
   type ReportParams = { propertyId: string; bookingId: string };
   app.get<{ Params: ReportParams }>(reportPath, async (request, reply) => {
     const { propertyId, bookingId } = request.params;
-    enforcePmsChannexPolicy(request, propertyId, "pms.operations.read");
+    // VAY-2614: the booking page shows the Booking.com no-show status to staff who may read the booking;
+    // reporting a no-show stays on pms.operations.manage.
+    enforcePmsChannexPolicy(
+      request,
+      propertyId,
+      firstHeldPermission(request, ["pms.operations.read", "pms.reservation.read"]),
+    );
     if (!options.noShowReports)
       return reply.code(503).send({ message: "Reporting is unavailable." });
     const result = await options.noShowReports.get(propertyId, bookingId);
@@ -111,8 +117,23 @@ export async function registerPmsChannexManagementRoutes(
     "/properties/:propertyId/channex",
     async (request) => {
       const { propertyId } = request.params;
-      enforcePmsChannexPolicy(request, propertyId, "pms.operations.read");
-      return options.repository.getSnapshot(propertyId, options.capabilityModes);
+      // VAY-2614: the calendar's channel legend reads the connected channels for staff who may read the
+      // Channel manager page too (VAY-2606), and only those; every write stays on pms.operations.manage.
+      const permission = firstHeldPermission(request, [
+        "pms.operations.read",
+        "pms.channel_manager.read",
+      ]);
+      enforcePmsChannexPolicy(request, propertyId, permission);
+      const snapshot = await options.repository.getSnapshot(propertyId, options.capabilityModes);
+      if (permission === "pms.operations.read") return snapshot;
+      return {
+        channels: snapshot.channels.map(({ key, application, title, isActive }) => ({
+          key,
+          application,
+          title,
+          isActive,
+        })),
+      };
     },
   );
 
@@ -533,7 +554,12 @@ function sendCommandResult(
 export function enforcePmsChannexPolicy(
   request: FastifyRequest,
   propertyId: string,
-  permission: "pms.operations.read" | "pms.operations.manage" | "pms.rooms_rates.manage",
+  permission:
+    | "pms.operations.read"
+    | "pms.operations.manage"
+    | "pms.rooms_rates.manage"
+    | "pms.reservation.read"
+    | "pms.channel_manager.read",
 ) {
   return enforceRoutePolicy(request, {
     permission,

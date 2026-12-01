@@ -8,10 +8,13 @@ export function NoShowReporting({
   bookingId,
   onChanged,
   canRecordLocal,
+  canReport,
 }: {
   bookingId: string;
   onChanged: () => void;
   canRecordLocal: boolean;
+  /** VAY-2614: reporting to Booking.com is the owner key's; everyone else only sees its status. */
+  canReport: boolean;
 }) {
   const [state, setState] = useState<Status | null>(null);
   const [localRecorded, setLocalRecorded] = useState(!canRecordLocal);
@@ -124,7 +127,7 @@ export function NoShowReporting({
         </p>
       )}
       {current.status === "not_reported" &&
-        ((canRecordLocal && !localRecorded) || current.localNoShow) &&
+        ((canRecordLocal && !localRecorded) || (current.localNoShow && canReport)) &&
         !confirm && (
           <button
             type="button"
@@ -146,15 +149,17 @@ export function NoShowReporting({
               ? "The local no-show is already recorded."
               : "Record the entire reservation as a no-show and release its occupied inventory?"}
           </p>
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={report}
-              disabled={busy || !current.eligible}
-              onChange={(event) => setReport(event.target.checked)}
-            />
-            Also report the entire reservation to Booking.com. Booking.com may notify the guest.
-          </label>
+          {canReport && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={report}
+                disabled={busy || !current.eligible}
+                onChange={(event) => setReport(event.target.checked)}
+              />
+              Also report the entire reservation to Booking.com. Booking.com may notify the guest.
+            </label>
+          )}
           {report && (
             <p className="text-sm text-gray-600">
               Booking.com checks its remaining reporting restrictions when the report is sent. A
@@ -197,7 +202,7 @@ export function NoShowReporting({
           </div>
         </div>
       )}
-      {state?.retryable && state.waivedFees !== null && (
+      {canReport && state?.retryable && state.waivedFees !== null && (
         <button
           type="button"
           disabled={busy}

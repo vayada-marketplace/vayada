@@ -9,7 +9,7 @@ import {
   type PropertyAccessRepository,
 } from "@vayada/backend-authorization";
 
-import { enforceRoutePolicy } from "./policy.js";
+import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 import { HotelSetupFinancialsUnavailableError } from "../hotelSetupFeatureHubOrdinary.js";
 
 const MODULE_ENTITLEMENT_PREFIX = "module:";
@@ -231,7 +231,9 @@ function enforceModuleActivationReadPolicy(
   requireBaseAccess = true,
 ): RequestContext {
   return enforceRoutePolicy(request, {
-    permission: "pms.operations.read",
+    // VAY-2614: the answer only says whether Financials is on, so people who may read finance (Hotel Admins)
+    // read it too; financialsVisible and canManage below keep their own checks.
+    permission: firstHeldPermission(request, ["pms.operations.read", "pms.finance.read"]),
     ...(requireBaseAccess
       ? {
           entitlement: {
