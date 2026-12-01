@@ -2765,7 +2765,10 @@ const app = buildApp({
   identityPrivacyAllowedOrigins: config.identityPrivacyAllowedOrigins,
   publicHotelProfileRepository,
   aiActivityStore,
-  aiConnections: aiConnectionStore,
+  aiConnections: {
+    store: aiConnectionStore,
+    allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
+  },
   aiPendingActions: aiChanges?.routes,
   aiLimits,
   assistant,

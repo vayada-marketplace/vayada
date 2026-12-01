@@ -56,6 +56,12 @@ export type AiConnectionItem = {
   lastUsedAt: string;
 };
 
+/** Which connections a revoke ends, always inside one account. */
+export type RevokeTarget =
+  | { connectionId: string; userId?: string }
+  | { userId: string }
+  | { wholeAccount: true };
+
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
   /** The person's Yes on the connect page, for the account they picked there. */
@@ -64,20 +70,21 @@ export type AiConnectionStore = {
     userId: string;
     workosUserId: string;
   }): Promise<{ id: string }>;
-  /** Active connections of the account, or only this person's. */
+  /** Live connections of the account, or only this person's. */
   list(query: { organizationId: string; userId?: string }): Promise<AiConnectionItem[]>;
   /**
-   * Revokes the given connections in the account: one by id, or all of a person's (`userId`), or
-   * the whole account's (neither). Returns how many were revoked.
+   * Revokes connections in the account: one by id (and person, unless the owner revokes), all of
+   * a person's, or the whole account's. Revoking a person's or the account's also closes their
+   * open Yeses. Returns how many connections were revoked.
    */
   revoke(input: {
     organizationId: string;
-    connectionId?: string;
-    userId?: string;
+    target: RevokeTarget;
     actorUserId: string;
     reason: "self" | "owner";
   }): Promise<number>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
+  /** Switching off also closes the account's open Yeses. */
   setConnectionsEnabled(input: {
     organizationId: string;
     enabled: boolean;
@@ -104,15 +111,24 @@ type ConnectionRow = {
   enabled: boolean;
 };
 
+/** A connection that no call may use: revoked, too old, or idle too long. */
+const DEAD = (c: string) => `(${c}.status = 'revoked'
+  OR ${c}.created_at <= now() - interval '${CONNECTION_MAX_LIFETIME}'
+  OR ${c}.last_used_at <= now() - interval '${CONNECTION_IDLE_TIMEOUT}')`;
+
 const FIND_CONNECTION = `
   SELECT c.id::text, c.organization_id::text, o.workos_org_id, c.user_id::text,
-         c.status = 'revoked' AS revoked,
-         (c.created_at <= now() - interval '${CONNECTION_MAX_LIFETIME}'
-           OR c.last_used_at <= now() - interval '${CONNECTION_IDLE_TIMEOUT}') AS expired,
-         (o.status = 'active' AND u.status = 'active' AND EXISTS (
-           SELECT 1 FROM identity.organization_memberships m
-            WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
-              AND m.status = 'active')) AS member,
+         c.status = 'revoked' AS revoked, ${DEAD("c")} AS expired,
+         (o.kind = 'hotel_group' AND o.status = 'active' AND u.status = 'active'
+          AND EXISTS (
+            SELECT 1 FROM identity.organization_memberships m
+             WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
+               AND m.status = 'active')
+          -- The row's person is the token's WorkOS user, not only someone the page named.
+          AND EXISTS (
+            SELECT 1 FROM identity.external_identities e
+             WHERE e.user_id = c.user_id AND e.provider = 'workos'
+               AND e.provider_user_id = c.workos_user_id)) AS member,
          COALESCE(s.connections_enabled, true) AS enabled
     FROM platform.ai_connections c
     JOIN identity.organizations o ON o.id = c.organization_id
@@ -121,10 +137,12 @@ const FIND_CONNECTION = `
    WHERE c.workos_user_id = $1 AND c.client_id = $2 AND c.consent_id = $3`;
 
 /**
- * The first call of a new AI app grant: the person's oldest open Yes (for the token's account, if
- * the token names one) becomes this app's connection. Concurrent first calls of the same grant
- * create one row: the second waits for the first's lock and then finds its connection. An
- * approval is used once.
+ * A new grant's first call, or a dead connection's grant coming back: the person's oldest open
+ * Yes for the account the token names becomes this app's connection. WorkOS puts the account in
+ * the token for everyone who has one, so a Yes only binds to the account it was given for; a
+ * token without an account binds nothing. A live connection is never replaced. Concurrent calls
+ * of one grant make one connection: the second waits for the first's lock, then finds it. A Yes
+ * is used once.
  */
 const BIND_APPROVAL = `
   WITH approval AS (
@@ -132,20 +150,30 @@ const BIND_APPROVAL = `
       FROM platform.ai_connect_approvals a
       JOIN identity.organizations o ON o.id = a.organization_id
      WHERE a.workos_user_id = $1 AND a.consumed_at IS NULL AND a.expires_at > now()
-       AND ($4::text IS NULL OR o.workos_org_id = $4::text)
+       AND o.workos_org_id = $4::text
      ORDER BY a.created_at, a.id
      LIMIT 1
      FOR UPDATE OF a
-  ), created AS (
-    INSERT INTO platform.ai_connections
+  ), bound AS (
+    INSERT INTO platform.ai_connections AS existing
       (organization_id, user_id, workos_user_id, client_id, consent_id)
     SELECT organization_id, user_id, $1, $2, $3 FROM approval
-    ON CONFLICT (workos_user_id, client_id, consent_id) DO NOTHING
+    ON CONFLICT (workos_user_id, client_id, consent_id) DO UPDATE
+       SET organization_id = EXCLUDED.organization_id, user_id = EXCLUDED.user_id,
+           status = 'active', created_at = now(), last_used_at = now(), revoked_at = NULL,
+           revoked_by_user_id = NULL, revoked_reason = NULL
+     WHERE ${DEAD("existing")}
     RETURNING id
   )
   UPDATE platform.ai_connect_approvals
-     SET consumed_at = now(), connection_id = (SELECT id FROM created)
-   WHERE id = (SELECT id FROM approval) AND EXISTS (SELECT 1 FROM created)`;
+     SET consumed_at = now(), connection_id = (SELECT id FROM bound)
+   WHERE id = (SELECT id FROM approval) AND EXISTS (SELECT 1 FROM bound)`;
+
+const CLOSE_OPEN_APPROVALS = `
+  UPDATE platform.ai_connect_approvals
+     SET expires_at = GREATEST(now(), created_at + interval '1 microsecond')
+   WHERE organization_id = $1::uuid AND ($2::uuid IS NULL OR user_id = $2::uuid)
+     AND consumed_at IS NULL AND expires_at > now()`;
 
 function refusalOf(row: ConnectionRow, token: ConnectionToken): ConnectionRefusal | null {
   if (row.revoked) return "revoked";
@@ -176,9 +204,11 @@ export function createPgAiConnectionStore(config: {
     ).rows[0];
 
   return {
-    async check(token) {
+    async check(claims) {
+      // An empty account claim is no account claim.
+      const token = { ...claims, workosOrgId: claims.workosOrgId || null };
       let row = await find(token);
-      if (!row) {
+      if ((!row || row.expired) && token.workosOrgId) {
         await db.query(BIND_APPROVAL, [
           token.workosUserId,
           token.clientId,
@@ -186,8 +216,8 @@ export function createPgAiConnectionStore(config: {
           token.workosOrgId,
         ]);
         row = await find(token);
-        if (!row) return { ok: false, reason: "not_connected" };
       }
+      if (!row) return { ok: false, reason: "not_connected" };
       const refusal = refusalOf(row, token);
       if (refusal) return { ok: false, reason: refusal };
       await db.query(
@@ -221,13 +251,17 @@ export function createPgAiConnectionStore(config: {
 
     async list(query) {
       const result = await db.query<Omit<AiConnectionItem, "appName">>(
-        `SELECT id::text, user_id::text AS "userId", client_id AS "clientId",
-                to_json(created_at) #>> '{}' AS "createdAt",
-                to_json(last_used_at) #>> '{}' AS "lastUsedAt"
-           FROM platform.ai_connections
-          WHERE organization_id = $1::uuid AND status = 'active'
-            AND ($2::uuid IS NULL OR user_id = $2::uuid)
-          ORDER BY created_at DESC, id DESC
+        `SELECT c.id::text, c.user_id::text AS "userId", c.client_id AS "clientId",
+                to_json(c.created_at) #>> '{}' AS "createdAt",
+                to_json(c.last_used_at) #>> '{}' AS "lastUsedAt"
+           FROM platform.ai_connections c
+          WHERE c.organization_id = $1::uuid AND NOT ${DEAD("c")}
+            AND ($2::uuid IS NULL OR c.user_id = $2::uuid)
+            AND EXISTS (
+              SELECT 1 FROM identity.organization_memberships m
+               WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
+                 AND m.status = 'active')
+          ORDER BY c.created_at DESC, c.id DESC
           LIMIT 500`,
         [query.organizationId, query.userId ?? null],
       );
@@ -238,6 +272,11 @@ export function createPgAiConnectionStore(config: {
     },
 
     async revoke(input) {
+      const { target } = input;
+      const connectionId = "connectionId" in target ? target.connectionId : null;
+      const userId = "userId" in target ? (target.userId ?? null) : null;
+      if (!connectionId && !userId && !("wholeAccount" in target && target.wholeAccount))
+        throw new Error("revoke needs a connection, a person or the whole account");
       const result = await db.query(
         `UPDATE platform.ai_connections
             SET status = 'revoked', revoked_at = now(), revoked_by_user_id = $4::uuid,
@@ -245,14 +284,10 @@ export function createPgAiConnectionStore(config: {
           WHERE organization_id = $1::uuid AND status = 'active'
             AND ($2::uuid IS NULL OR id = $2::uuid)
             AND ($3::uuid IS NULL OR user_id = $3::uuid)`,
-        [
-          input.organizationId,
-          input.connectionId ?? null,
-          input.userId ?? null,
-          input.actorUserId,
-          input.reason,
-        ],
+        [input.organizationId, connectionId, userId, input.actorUserId, input.reason],
       );
+      // "Revoke all" also stops a Yes given in the last minutes from connecting another app.
+      if (!connectionId) await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, userId]);
       return result.rowCount ?? 0;
     },
 
@@ -275,6 +310,7 @@ export function createPgAiConnectionStore(config: {
                 updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
         [input.organizationId, input.enabled, input.actorUserId],
       );
+      if (!input.enabled) await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, null]);
     },
 
     close: () => db.end(),

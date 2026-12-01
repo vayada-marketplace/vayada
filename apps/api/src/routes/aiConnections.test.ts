@@ -9,6 +9,7 @@ const ORG = "25130000-0000-4000-8000-000000000001";
 const OWNER = "25130000-0000-4000-8000-000000000002";
 const STAFF = "25130000-0000-4000-8000-000000000003";
 const CONNECTION = "25130000-0000-4000-8000-000000000010";
+const ORIGIN = "https://pms.vayada.test";
 
 const item: AiConnectionItem = {
   id: CONNECTION,
@@ -26,6 +27,9 @@ async function routeApp(
     kind?: "hotel_group" | "platform";
     source?: RequestSource;
     revoked?: number[];
+    sessionId?: string | null;
+    impersonated?: boolean;
+    delegated?: boolean;
   } = {},
 ) {
   const revokeAnswers = [...(options.revoked ?? [1])];
@@ -43,7 +47,12 @@ async function routeApp(
     request.authContext = {
       actor: {
         internalUserId: options.userId ?? STAFF,
-        providerIdentity: { provider: "workos", providerUserId: "user_1" },
+        providerIdentity: {
+          provider: "workos",
+          providerUserId: "user_1",
+          ...(options.sessionId === null ? {} : { sessionId: options.sessionId ?? "session_1" }),
+          ...(options.impersonated ? { impersonated: true as const } : {}),
+        },
         email: "user@example.com",
         status: "active",
       },
@@ -68,10 +77,22 @@ async function routeApp(
         source: options.source ?? "api",
         receivedAt: "2026-12-14T10:00:00.000Z",
       },
-    };
+      ...(options.delegated ? { delegation: { access: "read" } } : {}),
+    } as NonNullable<typeof request.authContext>;
   });
-  await app.register(registerAiConnectionRoutes, { prefix: "/api/ai", store });
-  return { app, store };
+  await app.register(registerAiConnectionRoutes, {
+    prefix: "/api/ai",
+    store,
+    allowedOrigins: [ORIGIN],
+  });
+  // Every request comes from a vayada app unless a test says otherwise.
+  const inject = (request: {
+    method: "GET" | "POST" | "PUT";
+    url: string;
+    payload?: object;
+    headers?: Record<string, string>;
+  }) => app.inject({ ...request, headers: { origin: ORIGIN, ...request.headers } });
+  return { app: { inject }, store };
 }
 
 describe("Connected AI apps (VAY-2513)", () => {
@@ -106,8 +127,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     expect(staff.store.revoke).toHaveBeenCalledTimes(1);
     expect(staff.store.revoke).toHaveBeenCalledWith({
       organizationId: ORG,
-      connectionId: CONNECTION,
-      userId: STAFF,
+      target: { connectionId: CONNECTION, userId: STAFF },
       actorUserId: STAFF,
       reason: "self",
     });
@@ -120,7 +140,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     expect([revoked.statusCode, revoked.json()]).toEqual([200, { revoked: 1 }]);
     expect(owner.store.revoke).toHaveBeenLastCalledWith({
       organizationId: ORG,
-      connectionId: CONNECTION,
+      target: { connectionId: CONNECTION },
       actorUserId: OWNER,
       reason: "owner",
     });
@@ -142,7 +162,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     expect([mine.statusCode, mine.json()]).toEqual([200, { revoked: 3 }]);
     expect(staff.store.revoke).toHaveBeenCalledWith({
       organizationId: ORG,
-      userId: STAFF,
+      target: { userId: STAFF },
       actorUserId: STAFF,
       reason: "self",
     });
@@ -168,6 +188,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     expect(everyone.json()).toEqual({ revoked: 7 });
     expect(owner.store.revoke).toHaveBeenCalledWith({
       organizationId: ORG,
+      target: { wholeAccount: true },
       actorUserId: OWNER,
       reason: "owner",
     });
@@ -206,8 +227,45 @@ describe("Connected AI apps (VAY-2513)", () => {
     expect(bad.statusCode).toBe(422);
   });
 
+  it("lets staff signed in as the owner look, never change", async () => {
+    const { app, store } = await routeApp({
+      userId: OWNER,
+      roleKey: "hotel_owner",
+      impersonated: true,
+    });
+    expect((await app.inject({ method: "GET", url: "/api/ai/connections" })).statusCode).toBe(200);
+    for (const [method, url, payload] of [
+      ["POST", `/api/ai/connections/${CONNECTION}/revoke`, {}],
+      ["POST", "/api/ai/connections/revoke-all", { scope: "account" }],
+      ["PUT", "/api/ai/settings", { connectionsEnabled: true }],
+    ] as const)
+      expect((await app.inject({ method, url, payload })).statusCode).toBe(403);
+    expect(store.revoke).not.toHaveBeenCalled();
+    expect(store.setConnectionsEnabled).not.toHaveBeenCalled();
+  });
+
+  it("answers only the vayada apps' own signed-in sessions", async () => {
+    const { app } = await routeApp({ roleKey: "hotel_owner" });
+    for (const origin of ["https://evil.example", ""]) {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/ai/connections",
+        headers: { origin },
+      });
+      expect([origin, response.statusCode]).toEqual([origin, 403]);
+    }
+    const noSession = await routeApp({ roleKey: "hotel_owner", sessionId: null });
+    expect(
+      (await noSession.app.inject({ method: "GET", url: "/api/ai/connections" })).statusCode,
+    ).toBe(403);
+  });
+
   it("refuses AI actions and accounts that are not hotels", async () => {
-    for (const options of [{ source: "agent" as const }, { kind: "platform" as const }]) {
+    for (const options of [
+      { source: "agent" as const },
+      { delegated: true },
+      { kind: "platform" as const },
+    ]) {
       const { app, store } = await routeApp({ ...options, roleKey: "hotel_owner" });
       for (const [method, url] of [
         ["GET", "/api/ai/connections"],

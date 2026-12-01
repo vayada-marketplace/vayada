@@ -16,6 +16,8 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   // One person in two hotel accounts, and a colleague in the first.
   const hotelA = randomUUID();
   const hotelB = randomUUID();
+  const orgA = `org_${prefix}_a`;
+  const orgB = `org_${prefix}_b`;
   const person = randomUUID();
   const colleague = randomUUID();
   const personWorkos = `user_${prefix}`;
@@ -23,36 +25,46 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   let consent = 0;
   const token = (patch: Partial<ConnectionToken> = {}): ConnectionToken => ({
     workosUserId: personWorkos,
-    workosOrgId: null,
+    workosOrgId: orgA,
     clientId: CLAUDE,
     consentId: `app_consent_${prefix}_${consent}`,
     ...patch,
   });
-  /** A new AI app grant: a fresh consent id, connected through an approval for the account. */
+  const yes = (organizationId: string) =>
+    store.approve({ organizationId, userId: person, workosUserId: personWorkos });
+  /** A new AI app grant: a fresh consent id, connected through a Yes for the account. */
   const connect = async (organizationId: string, patch: Partial<ConnectionToken> = {}) => {
     consent += 1;
-    await store.approve({ organizationId, userId: person, workosUserId: personWorkos });
-    const result = await store.check(token(patch));
+    await yes(organizationId);
+    const result = await store.check(
+      token({ workosOrgId: organizationId === hotelA ? orgA : orgB, ...patch }),
+    );
     if (!result.ok) throw new Error(`not connected: ${result.reason}`);
     return result.connection;
   };
 
   beforeAll(async () => {
     await admin.connect();
-    for (const [id, suffix] of [
-      [hotelA, "a"],
-      [hotelB, "b"],
+    for (const [id, suffix, workos] of [
+      [hotelA, "a", orgA],
+      [hotelB, "b", orgB],
     ] as const)
       await admin.query(
         `INSERT INTO identity.organizations (id, kind, name, slug, workos_org_id)
          VALUES ($1::uuid, 'hotel_group', $2, $2, $3)`,
-        [id, `${prefix}-${suffix}`, `org_${prefix}_${suffix}`],
+        [id, `${prefix}-${suffix}`, workos],
       );
-    for (const [id, email] of [
-      [person, `${prefix}@example.test`],
-      [colleague, `${prefix}-2@example.test`],
-    ] as const)
+    for (const [id, email, workos] of [
+      [person, `${prefix}@example.test`, personWorkos],
+      [colleague, `${prefix}-2@example.test`, colleagueWorkos],
+    ] as const) {
       await admin.query(`INSERT INTO identity.users (id, email) VALUES ($1, $2)`, [id, email]);
+      await admin.query(
+        `INSERT INTO identity.external_identities (user_id, provider, provider_user_id)
+         VALUES ($1, 'workos', $2)`,
+        [id, workos],
+      );
+    }
     for (const [org, user, role] of [
       [hotelA, person, "hotel_owner"],
       [hotelB, person, "front_desk"],
@@ -67,32 +79,36 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   });
 
   beforeEach(async () => {
-    await admin.query(
-      `DELETE FROM platform.ai_connect_approvals WHERE organization_id IN ($1, $2)`,
-      [hotelA, hotelB],
-    );
-    await admin.query(`DELETE FROM platform.ai_connections WHERE organization_id IN ($1, $2)`, [
-      hotelA,
-      hotelB,
-    ]);
-    await admin.query(
-      `DELETE FROM platform.ai_account_settings WHERE organization_id IN ($1, $2)`,
-      [hotelA, hotelB],
-    );
+    for (const table of ["ai_connect_approvals", "ai_connections", "ai_account_settings"])
+      await admin.query(`DELETE FROM platform.${table} WHERE organization_id = ANY($1::uuid[])`, [
+        [hotelA, hotelB],
+      ]);
     await admin.query(
       `UPDATE identity.organization_memberships SET status = 'active'
-        WHERE organization_id IN ($1, $2)`,
-      [hotelA, hotelB],
+        WHERE organization_id = ANY($1::uuid[])`,
+      [[hotelA, hotelB]],
     );
+    await admin.query(
+      `UPDATE identity.organizations SET status = 'active' WHERE id = ANY($1::uuid[])`,
+      [[hotelA, hotelB]],
+    );
+    await admin.query(`UPDATE identity.users SET status = 'active' WHERE id = $1`, [person]);
   });
 
   afterAll(async () => {
-    await admin.query(`DELETE FROM identity.organization_memberships WHERE user_id IN ($1, $2)`, [
-      person,
-      colleague,
+    await admin.query(
+      `DELETE FROM identity.organization_memberships WHERE user_id = ANY($1::uuid[])`,
+      [[person, colleague]],
+    );
+    await admin.query(`DELETE FROM identity.organizations WHERE id = ANY($1::uuid[])`, [
+      [hotelA, hotelB],
     ]);
-    await admin.query(`DELETE FROM identity.organizations WHERE id IN ($1, $2)`, [hotelA, hotelB]);
-    await admin.query(`DELETE FROM identity.users WHERE id IN ($1, $2)`, [person, colleague]);
+    await admin.query(`DELETE FROM identity.external_identities WHERE user_id = ANY($1::uuid[])`, [
+      [person, colleague],
+    ]);
+    await admin.query(`DELETE FROM identity.users WHERE id = ANY($1::uuid[])`, [
+      [person, colleague],
+    ]);
     await admin.end();
     await store.close();
   });
@@ -100,55 +116,79 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   it("refuses an AI app nobody said yes to on the connect page", async () => {
     consent += 1;
     expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
-    // Another person's yes never connects this person's app.
+    // Another person's Yes never connects this person's app.
     await store.approve({
       organizationId: hotelA,
       userId: colleague,
       workosUserId: colleagueWorkos,
     });
     expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+    // A token that names no account binds nothing.
+    await yes(hotelA);
+    expect(await store.check(token({ workosOrgId: null }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
   });
 
-  it("turns the connect page's yes into one connection on the first call, used once", async () => {
+  it("turns the connect page's Yes into one connection on the first call, used once", async () => {
     const connection = await connect(hotelA);
     expect(connection).toMatchObject({
       organizationId: hotelA,
-      workosOrgId: `org_${prefix}_a`,
+      workosOrgId: orgA,
       userId: person,
       clientId: CLAUDE,
     });
-    // Later calls find the same connection; the yes is spent.
+    // Later calls find the same connection, also with a token that names no account.
     expect(await store.check(token())).toEqual({ ok: true, connection });
+    expect(await store.check(token({ workosOrgId: null }))).toEqual({ ok: true, connection });
     consent += 1;
     expect(await store.check(token({ clientId: CHATGPT }))).toEqual({
       ok: false,
       reason: "not_connected",
     });
     const rows = await admin.query(
-      `SELECT consumed_at IS NOT NULL AS used, connection_id::text FROM platform.ai_connect_approvals
-        WHERE organization_id = $1`,
+      `SELECT consumed_at IS NOT NULL AS used, connection_id::text
+         FROM platform.ai_connect_approvals WHERE organization_id = $1`,
       [hotelA],
     );
     expect(rows.rows).toEqual([{ used: true, connection_id: connection.id }]);
   });
 
+  it("makes one connection when the first calls of a grant come at once", async () => {
+    consent += 1;
+    await yes(hotelA);
+    await yes(hotelA);
+    const [first, second] = await Promise.all([store.check(token()), store.check(token())]);
+    expect(first).toEqual(second);
+    expect(first.ok).toBe(true);
+    const counts = await admin.query<{ connections: number; open: number }>(
+      `SELECT (SELECT count(*)::int FROM platform.ai_connections WHERE organization_id = $1)
+                AS connections,
+              (SELECT count(*)::int FROM platform.ai_connect_approvals
+                WHERE organization_id = $1 AND consumed_at IS NULL) AS open`,
+      [hotelA],
+    );
+    expect(counts.rows[0]).toEqual({ connections: 1, open: 1 });
+  });
+
   it("never acts in an account other than the one in its row (two-account user)", async () => {
-    // The yes was for hotel B; the token names no account: the connection is B's.
+    // The Yes was for hotel B and the token names B: the connection is B's.
     const inB = await connect(hotelB);
     expect(inB.organizationId).toBe(hotelB);
-    // The same grant's token naming hotel A is refused, never moved to A.
-    expect(await store.check(token({ workosOrgId: `org_${prefix}_a` }))).toEqual({
+    // The same grant's token naming hotel A is refused, never moved to A, even with a Yes for A.
+    await yes(hotelA);
+    expect(await store.check(token({ workosOrgId: orgA }))).toEqual({
       ok: false,
       reason: "account_mismatch",
     });
-    expect(await store.check(token({ workosOrgId: `org_${prefix}_b` }))).toMatchObject({
+    expect(await store.check(token({ workosOrgId: orgB }))).toMatchObject({
       ok: true,
       connection: { organizationId: hotelB },
     });
-    // A yes for A is not used by a token that names B.
+    // A Yes for A is not used by a new grant whose token names B.
     consent += 1;
-    await store.approve({ organizationId: hotelA, userId: person, workosUserId: personWorkos });
-    expect(await store.check(token({ workosOrgId: `org_${prefix}_b` }))).toEqual({
+    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
       ok: false,
       reason: "not_connected",
     });
@@ -159,8 +199,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(
       await store.revoke({
         organizationId: hotelA,
-        connectionId: revoked.id,
-        userId: person,
+        target: { connectionId: revoked.id, userId: person },
         actorUserId: person,
         reason: "self",
       }),
@@ -173,7 +212,10 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         WHERE organization_id = $1 AND user_id = $2`,
       [hotelB, person],
     );
-    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
+      ok: false,
+      reason: "no_access",
+    });
 
     await connect(hotelA);
     await store.setConnectionsEnabled({
@@ -191,7 +233,28 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect((await store.check(token())).ok).toBe(true);
   });
 
-  it("refuses connections older than 90 days or unused for 30, and an expired yes", async () => {
+  it("refuses a suspended person and a closed account, and doesn't count refused calls as use", async () => {
+    const connection = await connect(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '1 hour' WHERE id = $1`,
+      [connection.id],
+    );
+    await admin.query(`UPDATE identity.users SET status = 'suspended' WHERE id = $1`, [person]);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    await admin.query(`UPDATE identity.users SET status = 'active' WHERE id = $1`, [person]);
+    await admin.query(`UPDATE identity.organizations SET status = 'archived' WHERE id = $1`, [
+      hotelA,
+    ]);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    const used = await admin.query<{ stale: boolean }>(
+      `SELECT last_used_at < now() - interval '30 minutes' AS stale
+         FROM platform.ai_connections WHERE id = $1`,
+      [connection.id],
+    );
+    expect(used.rows[0]?.stale).toBe(true);
+  });
+
+  it("refuses connections older than 90 days or unused for 30, and an expired Yes", async () => {
     const old = await connect(hotelA);
     await admin.query(
       `UPDATE platform.ai_connections SET created_at = now() - interval '91 days',
@@ -208,7 +271,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(await store.check(token())).toEqual({ ok: false, reason: "expired" });
 
     consent += 1;
-    await store.approve({ organizationId: hotelA, userId: person, workosUserId: personWorkos });
+    await yes(hotelA);
     await admin.query(
       `UPDATE platform.ai_connect_approvals
           SET created_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute'
@@ -216,6 +279,32 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       [hotelA],
     );
     expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+  });
+
+  it("lets a new Yes bring back a revoked or expired grant with the same consent", async () => {
+    const connection = await connect(hotelA);
+    await store.revoke({
+      organizationId: hotelA,
+      target: { connectionId: connection.id },
+      actorUserId: person,
+      reason: "owner",
+    });
+    expect(await store.check(token())).toEqual({ ok: false, reason: "revoked" });
+    await yes(hotelA);
+    const back = await store.check(token());
+    expect(back).toEqual({ ok: true, connection: { ...connection } });
+    const row = await admin.query(
+      `SELECT status, revoked_reason, created_at > now() - interval '1 minute' AS fresh
+         FROM platform.ai_connections WHERE id = $1`,
+      [connection.id],
+    );
+    expect(row.rows[0]).toEqual({ status: "active", revoked_reason: null, fresh: true });
+    // A live connection is never taken over by a Yes for another account.
+    await yes(hotelB);
+    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
+      ok: false,
+      reason: "account_mismatch",
+    });
   });
 
   it("notes when a connection was last used, at most every few minutes", async () => {
@@ -233,7 +322,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(after.rows[0]?.fresh).toBe(true);
   });
 
-  it("lists, revokes and revokes all within the account only", async () => {
+  it("lists live connections and revokes one or all within the account only", async () => {
     const mine = await connect(hotelA);
     await admin.query(
       `INSERT INTO platform.ai_connections
@@ -242,6 +331,11 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       [hotelA, colleague, colleagueWorkos, CHATGPT, `app_consent_${prefix}_colleague`],
     );
     const inB = await connect(hotelB);
+    const idle = await connect(hotelA, { clientId: CHATGPT });
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '31 days' WHERE id = $1`,
+      [idle.id],
+    );
 
     expect((await store.list({ organizationId: hotelA })).map((c) => c.appName).sort()).toEqual([
       "ChatGPT",
@@ -254,22 +348,39 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(
       await store.revoke({
         organizationId: hotelA,
-        connectionId: inB.id,
+        target: { connectionId: inB.id },
         actorUserId: person,
         reason: "owner",
       }),
     ).toBe(0);
+    // An open Yes is closed by "revoke all", so it can't connect another app afterwards.
+    await yes(hotelA);
     // The owner's "revoke all" ends the account's connections, not the person's other account.
     expect(
-      await store.revoke({ organizationId: hotelA, actorUserId: person, reason: "owner" }),
-    ).toBe(2);
+      await store.revoke({
+        organizationId: hotelA,
+        target: { wholeAccount: true },
+        actorUserId: person,
+        reason: "owner",
+      }),
+    ).toBe(3);
     expect(await store.list({ organizationId: hotelA })).toEqual([]);
     expect(await store.list({ organizationId: hotelB })).toHaveLength(1);
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
     const reasons = await admin.query(
       `SELECT DISTINCT revoked_reason, revoked_by_user_id::text AS by
          FROM platform.ai_connections WHERE organization_id = $1`,
       [hotelA],
     );
     expect(reasons.rows).toEqual([{ revoked_reason: "owner", by: person }]);
+    await expect(
+      store.revoke({
+        organizationId: hotelA,
+        target: {} as never,
+        actorUserId: person,
+        reason: "owner",
+      }),
+    ).rejects.toThrow("revoke needs");
   });
 });
