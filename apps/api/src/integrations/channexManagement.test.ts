@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ChannexManagementJob } from "../jobs/pmsChannexManagementWorker.js";
 import {
+  CHANNEX_TASK_PENDING_LIMIT_MS,
+  CHANNEX_TASK_PENDING_RETRY_MS,
   ChannexAriMappingMissingError,
   channexRequests,
   createChannexManagementProvider,
 } from "./channexManagement.js";
+import { ChannexAriTaskPendingError } from "./channexAriTaskReadback.js";
 
 describe("Channex management provider", () => {
   it("sends one retained published rate creation before the ordinary ARI plan", async () => {
@@ -797,6 +800,76 @@ describe("closed upload worker completion", () => {
       expect(fetcher).not.toHaveBeenCalled();
     },
   );
+  describe("a Channex task still running (VAY-2622)", () => {
+    // Channex writes UTC without a zone and with microseconds.
+    const receivedAgo = (ms: number) =>
+      `${new Date(Date.now() - ms).toISOString().slice(0, -1)}123`;
+    const run = (thrown: { upload?: unknown; availability?: unknown }) =>
+      createChannexManagementProvider({
+        apiBaseUrl: "https://staging.channex.io",
+        apiKey: "synthetic",
+        plans: { plan: async () => ({ requests: [] }) },
+        canSyncAri: true,
+        fetch: vi.fn<typeof fetch>(),
+        reconcileClosedUploads: (async () => {
+          if (thrown.upload) throw thrown.upload;
+          return { kind: "pending_uploads_reconciled" as const, count: 0 };
+        }) as never,
+        dispatchClosedUpload: async () => ({ kind: "no_closed_upload" as const }),
+        reconcileRoomAvailability: (async () => {
+          throw thrown.availability;
+        }) as never,
+        prepareRoomAvailability: vi.fn() as never,
+      }).execute(job("sync_ari"), { workerId: "worker" });
+    const stopped = (reason: string) => ({
+      ok: false,
+      code: "provider_unavailable",
+      message: `Channex availability reconciliation or upload unavailable (${reason}).`,
+    });
+
+    it("gives the try back while the task is young, and retries in a minute", async () => {
+      expect(
+        await run({ availability: new ChannexAriTaskPendingError(receivedAgo(30_000)) }),
+      ).toEqual({
+        ...stopped("channex_task_not_finished"),
+        retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS,
+        inProgress: true,
+      });
+      // The first upload of a new rate plan waits the same way.
+      expect(await run({ upload: new ChannexAriTaskPendingError(receivedAgo(30_000)) })).toEqual({
+        ok: false,
+        code: "provider_unavailable",
+        message: "Channex completion read unavailable.",
+        retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS,
+        inProgress: true,
+      });
+    });
+
+    it("spends tries again once the task is older than the limit or its age is unknown", async () => {
+      for (const receivedAt of [receivedAgo(CHANNEX_TASK_PENDING_LIMIT_MS + 60_000), null])
+        expect(await run({ availability: new ChannexAriTaskPendingError(receivedAt) })).toEqual({
+          ...stopped("channex_task_not_finished"),
+          retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS,
+        });
+    });
+
+    it("names any other reason with fixed codes only", async () => {
+      expect(
+        await run({
+          availability: Object.assign(new Error("availability_readback_mismatch"), {
+            observedCount: 1,
+          }),
+        }),
+      ).toEqual(stopped("availability_readback_mismatch; Channex shows 1"));
+      expect(
+        await run({
+          availability: Object.assign(new Error('duplicate key value violates "secret_index"'), {
+            code: "23505",
+          }),
+        }),
+      ).toEqual(stopped("unclassified; SQLSTATE 23505"));
+    });
+  });
   describe("paced availability turn (VAY-2108)", () => {
     function pacedProvider(
       steps: ReadonlyArray<"send" | "stale" | "current" | "throw">,

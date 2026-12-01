@@ -48,6 +48,8 @@ export type ChannexManagementProviderFailure = {
   providerRequestId?: string;
   /** Earliest retry, when the failure knows when it can pass (VAY-2108: a send settling). */
   retryAfterMs?: number;
+  /** VAY-2622: still in progress at Channex (a task it has not finished); the try is given back. */
+  inProgress?: boolean;
 };
 
 export type ChannexManagementProviderProgress =
@@ -79,7 +81,14 @@ export type ChannexManagementWorkerStore = {
   fail(
     job: ChannexManagementJob,
     failure: ChannexManagementProviderFailure,
-    input: { workerId: string; now: Date; retryable: boolean; retryAt: Date | null },
+    input: {
+      workerId: string;
+      now: Date;
+      retryable: boolean;
+      retryAt: Date | null;
+      /** VAY-2622: give the try back (max_attempts + 1), as a continuation does. */
+      creditAttempt?: boolean;
+    },
   ): Promise<"retry_scheduled" | "dead_lettered">;
   continueUpload(
     job: ChannexManagementJob,
@@ -98,6 +107,9 @@ export type ChannexManagementWorkerResult =
       jobId: string;
       operationType: ChannexManagementOperationType;
       errorCode: string;
+      /** VAY-2622: the hotel and the real reason, so a dead-letter log line names both. */
+      propertyId: string;
+      errorMessage: string;
     };
 
 export async function runPmsChannexManagementWorkerOnce(input: {
@@ -144,9 +156,11 @@ export async function runPmsChannexManagementWorkerOnce(input: {
   }
 
   const retryable = channexManagementFailureIsRetryable(result);
+  // VAY-2622: work still in progress at Channex doesn't use up the job's tries.
+  const creditAttempt = retryable && result.inProgress === true;
   const completedAt = clock();
   const retryAt =
-    retryable && job.attemptNumber < job.maxAttempts
+    retryable && (job.attemptNumber < job.maxAttempts || creditAttempt)
       ? new Date(
           completedAt.getTime() +
             Math.max(retryDelayMs(job.attemptNumber), result.retryAfterMs ?? 0),
@@ -157,12 +171,15 @@ export async function runPmsChannexManagementWorkerOnce(input: {
     now: completedAt,
     retryable,
     retryAt,
+    ...(creditAttempt ? { creditAttempt } : {}),
   });
   return {
     outcome,
     jobId: job.jobId,
     operationType: job.input.operationType,
     errorCode: result.code,
+    propertyId: job.propertyId,
+    errorMessage: result.message.slice(0, 500),
   };
 }
 

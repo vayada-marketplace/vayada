@@ -4,6 +4,7 @@ import type { advancePublishedChannexOfferCreates } from "../domains/channexPubl
 import type { prepareNextChannexRoomAvailabilityDispatch } from "../domains/channexRoomAvailabilityCoordinator.js";
 import type { reconcilePendingChannexRoomAvailability } from "../domains/channexPendingRoomAvailabilityReconciliation.js";
 import { readChannexResponse } from "./channexResponseBody.js";
+import { ChannexAriTaskPendingError } from "./channexAriTaskReadback.js";
 import type { reconcilePendingChannexUploads } from "../domains/channexPendingUploadReconciliation.js";
 import {
   ChannexMealSyncError,
@@ -429,7 +430,11 @@ export function createChannexManagementProvider(config: {
             attemptNumber: job.attemptNumber,
             ...reconciliationFailureCause(error),
           });
-          return failure("provider_unavailable", new Error("Channex completion read unavailable."));
+          // VAY-2622: an upload task Channex is still running waits, as availability does.
+          return {
+            ...failure("provider_unavailable", new Error("Channex completion read unavailable.")),
+            ...channexTaskPendingRetry(error),
+          };
         }
       }
       if (pricingDelivery && !job.input.restrictionsOnly && config.dispatchClosedUpload) {
@@ -615,13 +620,30 @@ export function createChannexManagementProvider(config: {
                   if (activated.kind === "all_targets_active" || (changedTarget && deliveries)) {
                     if (!deliveries) return { ok: true };
                     const delivered = await deliveries.reconcile(lease, readClosedUpload);
-                    if (delivered.kind !== "pending_deliveries_reconciled")
-                      return failure(
+                    if (delivered.kind !== "pending_deliveries_reconciled") {
+                      const stopped = failure(
                         transientDeliveryReason(delivered.reason)
                           ? "provider_unavailable"
                           : "invalid_state",
-                        new Error("Saved Channex offer deliveries still require reconciliation."),
+                        new Error(
+                          `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
+                        ),
                       );
+                      // VAY-2622: a Channex task still running waits, as availability does.
+                      return delivered.reason === "delivery_task_pending"
+                        ? {
+                            ...stopped,
+                            ...channexTaskPendingRetry(
+                              new ChannexAriTaskPendingError(
+                                "receivedAt" in delivered &&
+                                  typeof delivered.receivedAt === "string"
+                                  ? delivered.receivedAt
+                                  : null,
+                              ),
+                            ),
+                          }
+                        : stopped;
+                    }
                     await input.onProgress?.();
                     const delivery = await deliveries.prepare(lease);
                     if (delivery.kind === "offer_ari_current")
@@ -736,12 +758,20 @@ export function createChannexManagementProvider(config: {
                 );
               }
             }
-          } catch {
+          } catch (error) {
             if (sentAttemptId !== undefined) return continued(sentAttemptId);
-            return failure(
-              "provider_unavailable",
-              new Error("Channex availability reconciliation or upload unavailable."),
-            );
+            // VAY-2622: name the real error (it was dropped here), and give a Channex task that
+            // is still running a minute instead of the 1-8 s backoff that dead-lettered Tiga's
+            // syncs while Channex took up to two minutes per task.
+            return {
+              ...failure(
+                "provider_unavailable",
+                new Error(
+                  `Channex availability reconciliation or upload unavailable (${availabilityErrorReason(error)}).`,
+                ),
+              ),
+              ...channexTaskPendingRetry(error),
+            };
           }
         } else if (config.dispatchClosedUpload) {
           return failure(
@@ -1389,6 +1419,45 @@ function requiredUrl(value: string): string {
 
 const channexUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** VAY-2622: the earliest retry after Channex had not finished one of our tasks yet. */
+export const CHANNEX_TASK_PENDING_RETRY_MS = 60_000;
+/** VAY-2622: how long a task Channex has not finished counts as in progress (no try spent). */
+export const CHANNEX_TASK_PENDING_LIMIT_MS = 15 * 60_000;
+
+/**
+ * VAY-2622: a Channex task still running is a send in progress. Retry in a minute; while the task
+ * is younger than the limit the try is given back, so slow Channex tasks can't use up the job.
+ * A task Channex never finishes counts as a normal failure once it is older (or of unknown age).
+ */
+export function channexTaskPendingRetry(
+  error: unknown,
+  now = Date.now(),
+): Pick<ChannexManagementProviderFailure, "retryAfterMs" | "inProgress"> {
+  if (!(error instanceof ChannexAriTaskPendingError)) return {};
+  // Channex writes UTC without a zone and with microseconds ("2026-11-30T23:08:49.217085").
+  const received = error.receivedAt
+    ? Date.parse(`${error.receivedAt.replace(/(\.\d{3})\d+$/, "$1")}Z`)
+    : Number.NaN;
+  return Number.isFinite(received) && now - received < CHANNEX_TASK_PENDING_LIMIT_MS
+    ? { retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS, inProgress: true }
+    : { retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS };
+}
+
+/** VAY-2622: why an availability turn stopped, for the job's error message (which the PMS reads):
+ * fixed reason codes and SQLSTATEs only, never free database text. */
+function availabilityErrorReason(error: unknown): string {
+  if (error instanceof ChannexAriTaskPendingError) return "channex_task_not_finished";
+  const cause = reconciliationFailureCause(error);
+  const observed = (error as { observedCount?: unknown } | null)?.observedCount;
+  return [
+    cause.reason,
+    cause.code ? `SQLSTATE ${cause.code}` : null,
+    typeof observed === "number" || observed === null ? `Channex shows ${String(observed)}` : null,
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
 /** VAY-2108 D3: delivery outcomes the next turn may clear on its own (contention, a moved lease
  * or publication, a readback that is not final yet); everything else is a state the operator
  * must look at. */
@@ -1396,6 +1465,7 @@ function transientDeliveryReason(reason: string): boolean {
   return [
     "delivery_reconciliation_batch_pending",
     "delivery_task_observation_unavailable",
+    "delivery_task_pending",
     "delivery_contention",
     "delivery_stale",
     "delivery_in_flight",

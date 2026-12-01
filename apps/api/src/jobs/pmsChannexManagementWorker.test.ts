@@ -17,11 +17,23 @@ describe("PMS Channex management worker", () => {
   it("continues a retained published rate creation", async () => {
     const claimed = { ...job(), input: { ...job().input, operationType: "sync_ari" as const } };
     const harness = store(claimed);
-    const progress = { ok: false as const, code: "offer_create_retained" as const, attemptId: "saved-rate" };
-    expect(await runPmsChannexManagementWorkerOnce({
-      store: harness.port, provider: { execute: async () => progress }, workerId: "worker-1", now,
-    })).toMatchObject({ outcome: "continued" });
-    expect(harness.continueUpload).toHaveBeenCalledWith(claimed, progress, { workerId: "worker-1", now });
+    const progress = {
+      ok: false as const,
+      code: "offer_create_retained" as const,
+      attemptId: "saved-rate",
+    };
+    expect(
+      await runPmsChannexManagementWorkerOnce({
+        store: harness.port,
+        provider: { execute: async () => progress },
+        workerId: "worker-1",
+        now,
+      }),
+    ).toMatchObject({ outcome: "continued" });
+    expect(harness.continueUpload).toHaveBeenCalledWith(claimed, progress, {
+      workerId: "worker-1",
+      now,
+    });
   });
   it("continues retained uploads even at the retry limit without reporting success or failure", async () => {
     const claimed = {
@@ -216,6 +228,52 @@ describe("PMS Channex management worker", () => {
     }
   });
 
+  // VAY-2622: a Channex task still running is not a failed try, even on the job's last one.
+  it("gives the try back for work still in progress at Channex and retries in a minute", async () => {
+    const claimed = { ...job(), attemptNumber: 5, maxAttempts: 5 };
+    const failure = {
+      ok: false as const,
+      code: "provider_unavailable" as const,
+      message:
+        "Channex availability reconciliation or upload unavailable (channex_task_not_finished).",
+      retryAfterMs: 60_000,
+      inProgress: true,
+    };
+    const harness = store(claimed);
+    harness.fail.mockResolvedValue("retry_scheduled");
+    const result = await runPmsChannexManagementWorkerOnce({
+      store: harness.port,
+      provider: { execute: vi.fn().mockResolvedValue(failure) },
+      workerId: "worker-1",
+      now,
+    });
+    expect(result.outcome).toBe("retry_scheduled");
+    expect(harness.fail).toHaveBeenCalledWith(
+      claimed,
+      failure,
+      expect.objectContaining({
+        retryable: true,
+        retryAt: new Date(now.getTime() + 60_000),
+        creditAttempt: true,
+      }),
+    );
+    // Without the marker the last try still dead-letters.
+    const spent = store(claimed);
+    spent.fail.mockResolvedValue("dead_lettered");
+    await runPmsChannexManagementWorkerOnce({
+      store: spent.port,
+      provider: { execute: vi.fn().mockResolvedValue({ ...failure, inProgress: undefined }) },
+      workerId: "worker-1",
+      now,
+    });
+    expect(spent.fail).toHaveBeenCalledWith(
+      claimed,
+      expect.anything(),
+      expect.not.objectContaining({ creditAttempt: true }),
+    );
+    expect(spent.fail.mock.calls[0]![2]).toMatchObject({ retryAt: null });
+  });
+
   it("dead-letters non-retryable rejection and exhausted transient work", async () => {
     for (const [claimed, failure] of [
       [job(), { ok: false, code: "invalid_state", message: "not connected" }],
@@ -226,7 +284,7 @@ describe("PMS Channex management worker", () => {
     ] as const) {
       const harness = store(claimed);
       harness.fail.mockResolvedValue("dead_lettered");
-      await runPmsChannexManagementWorkerOnce({
+      const result = await runPmsChannexManagementWorkerOnce({
         store: harness.port,
         provider: { execute: vi.fn().mockResolvedValue(failure) },
         workerId: "worker-1",
@@ -237,6 +295,13 @@ describe("PMS Channex management worker", () => {
         failure,
         expect.objectContaining({ retryAt: null }),
       );
+      // VAY-2622: the dead-letter log line names the hotel and the real reason.
+      expect(result).toMatchObject({
+        outcome: "dead_lettered",
+        errorCode: failure.code,
+        propertyId: "property-1",
+        errorMessage: failure.message,
+      });
     }
   });
 

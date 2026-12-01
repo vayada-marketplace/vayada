@@ -395,7 +395,13 @@ async function fail(
   targetState: ChannexManagementTargetStatePort,
   job: ChannexManagementJob,
   failure: ChannexManagementProviderFailure,
-  input: { workerId: string; now: Date; retryable: boolean; retryAt: Date | null },
+  input: {
+    workerId: string;
+    now: Date;
+    retryable: boolean;
+    retryAt: Date | null;
+    creditAttempt?: boolean;
+  },
 ): Promise<"retry_scheduled" | "dead_lettered"> {
   return transaction(pool, async (client) => {
     await assertLease(client, job, input);
@@ -422,8 +428,10 @@ async function fail(
     assertLeaseUpdated(attemptUpdate);
     await targetState.fail(client, job, failure, input);
     if (input.retryAt) {
+      // VAY-2622: a Channex task still running gives the try back, as a continuation does.
       const jobUpdate = await client.query(
         `UPDATE platform.jobs SET status = 'pending', run_after = $4::timestamptz,
+           max_attempts = max_attempts + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
            locked_at = NULL, locked_by = NULL, updated_at = $5::timestamptz,
            job_metadata = job_metadata || jsonb_build_object(
              'lastErrorCode', $6::text, 'lastErrorMessage', $7::text)
@@ -436,6 +444,7 @@ async function fail(
           input.now.toISOString(),
           failure.code,
           failure.message.slice(0, 500),
+          input.creditAttempt === true,
         ],
       );
       assertLeaseUpdated(jobUpdate);

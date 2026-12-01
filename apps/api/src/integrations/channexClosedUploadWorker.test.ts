@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createChannexManagementProvider } from "./channexManagement.js";
+import {
+  CHANNEX_TASK_PENDING_RETRY_MS,
+  createChannexManagementProvider,
+} from "./channexManagement.js";
 import type { ChannexManagementJob } from "../jobs/pmsChannexManagementWorker.js";
 
 const job: ChannexManagementJob = {
@@ -399,7 +402,10 @@ describe("closed upload worker gates", () => {
       order: string[] = [],
       reconcileOfferDeliveries = vi.fn(async (_lease, get) => {
         order.push("reconcile");
-        await get("/api/v1/tasks/00000000-0000-4000-8000-000000000002", new AbortController().signal);
+        await get(
+          "/api/v1/tasks/00000000-0000-4000-8000-000000000002",
+          new AbortController().signal,
+        );
         return { kind: "pending_deliveries_reconciled" as const, count: 1 };
       }),
       prepareOfferDelivery = vi.fn(async () => ({
@@ -412,7 +418,9 @@ describe("closed upload worker gates", () => {
             {
               method: "POST",
               path: "/api/v1/restrictions",
-              body: { values: [{ date_from: "2026-09-17", date_to: "2026-09-18", stop_sell: true }] },
+              body: {
+                values: [{ date_from: "2026-09-17", date_to: "2026-09-18", stop_sell: true }],
+              },
             } as never,
             new AbortController().signal,
           );
@@ -488,6 +496,7 @@ describe("closed upload worker gates", () => {
   it.each([
     ["delivery_reconciliation_batch_pending", "provider_unavailable"],
     ["delivery_task_observation_unavailable", "provider_unavailable"],
+    ["delivery_task_pending", "provider_unavailable"],
     ["delivery_receipt_conflict", "invalid_state"],
   ])("keeps unreconciled deliveries from sending (%s -> %s)", async (reason, code) => {
     const f = setup(),
@@ -498,7 +507,15 @@ describe("closed upload worker gates", () => {
       reconcileOfferDeliveries: async () => ({ kind: "unavailable" as const, reason }),
       prepareOfferDelivery,
     }).execute(job, { workerId: "worker" });
-    expect(result).toMatchObject({ ok: false, code });
+    expect(result).toMatchObject({
+      ok: false,
+      code,
+      message: expect.stringContaining(`(${reason})`),
+    });
+    // VAY-2622: only a Channex task still running waits a minute; the rest keep the backoff.
+    expect((result as { retryAfterMs?: number }).retryAfterMs).toBe(
+      reason === "delivery_task_pending" ? CHANNEX_TASK_PENDING_RETRY_MS : undefined,
+    );
     expect(prepareOfferDelivery).not.toHaveBeenCalled();
   });
   it("reports a transport failure or a 5xx as a retryable failed turn, never a continuation", async () => {
@@ -515,7 +532,11 @@ describe("closed upload worker gates", () => {
           kind: "prepared" as const,
           deliveryId: "delivery",
           targetId: "target",
-          dispatch: async () => ({ kind: "delivery_failed" as const, deliveryId: "delivery", reason }),
+          dispatch: async () => ({
+            kind: "delivery_failed" as const,
+            deliveryId: "delivery",
+            reason,
+          }),
         }),
       }).execute(job, { workerId: "worker" });
       expect(result).toMatchObject({ ok: false, code: "provider_unavailable" });
@@ -632,15 +653,18 @@ describe("closed upload worker gates", () => {
   it.each([
     ["with the delivery hooks", delivering],
     ["before the delivery switch is on", {}],
-  ])("finishes a hotel without published targets after its availability, not in the legacy plan (%s)", async (_label, hooks) => {
-    const f = setup();
-    const result = await createChannexManagementProvider({
-      ...f.config,
-      ...current,
-      ...hooks,
-      activatePublishedOffers: async () => ({ kind: "no_targets" as const }),
-    }).execute(job, { workerId: "worker" });
-    expect(result).toEqual({ ok: true });
-    expect(f.plan).not.toHaveBeenCalled();
-  });
+  ])(
+    "finishes a hotel without published targets after its availability, not in the legacy plan (%s)",
+    async (_label, hooks) => {
+      const f = setup();
+      const result = await createChannexManagementProvider({
+        ...f.config,
+        ...current,
+        ...hooks,
+        activatePublishedOffers: async () => ({ kind: "no_targets" as const }),
+      }).execute(job, { workerId: "worker" });
+      expect(result).toEqual({ ok: true });
+      expect(f.plan).not.toHaveBeenCalled();
+    },
+  );
 });

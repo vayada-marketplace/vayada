@@ -13,6 +13,16 @@ function taskTime(value: unknown): string | null {
   return `${match[1]}.${(match[2] ?? "").padEnd(6, "0")}`;
 }
 
+/** VAY-2622: the task is ours (same id, type and payload) but Channex has not finished it yet.
+ * Under load Channex took up to two minutes. Same message as any unproven observation, so every
+ * caller still refuses it; the sync worker waits instead of spending the job's tries.
+ * `receivedAt` is Channex's own receipt time (UTC, as Channex writes it), when it sent one. */
+export class ChannexAriTaskPendingError extends Error {
+  constructor(readonly receivedAt: string | null = null) {
+    super("ari_task_observation_unavailable");
+  }
+}
+
 /** Historical task finish observation only. Caller owns immutable-receipt
  * provenance, bounded authenticated IO, authority and definitive reconciliation. */
 export async function verifyChannexAriTaskFinish(
@@ -81,6 +91,18 @@ async function verifyTaskFinish(
   const received = taskTime(value.received_at),
     executed = taskTime(value.executed_at),
     finished = taskTime(value.finished_at);
+  // Not finished: no finish time, not reported successful, and no errors so far.
+  if (
+    value.finished_at === null &&
+    value.success !== true &&
+    (value.errors === null ||
+      value.errors === undefined ||
+      (Array.isArray(value.errors) && value.errors.length === 0)) &&
+    value.id === taskId &&
+    value.task === expectedTask &&
+    isDeepStrictEqual(value.payload, request)
+  )
+    throw new ChannexAriTaskPendingError(received ? (value.received_at as string) : null);
   if (
     value.id !== taskId ||
     value.task !== expectedTask ||
