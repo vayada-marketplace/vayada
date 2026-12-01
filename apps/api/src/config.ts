@@ -319,6 +319,8 @@ export type ApiConfig = {
   aiSpendAlertThresholdMicroUsd: number;
   /** VAY-2518: mounts the in-app assistant's API. Off unless AI_ASSISTANT_ENABLED=true. */
   aiAssistantEnabled: boolean;
+  /** VAY-2512: the MCP server's sign-in gate. Unset: no MCP path answers. */
+  mcp?: McpConfig;
   providerWebhooks: ProviderWebhookConfig;
   airbnbImport?: ReturnType<typeof loadAirbnbImportConfig>;
   airbnbAlterations?: { propertyIds: readonly string[] };
@@ -499,6 +501,53 @@ function loadAuthConfig(env: NodeJS.ProcessEnv): ApiAuthConfig | undefined {
     workosIssuer: values["WORKOS_ISSUER"]!,
     workosAudience: values["WORKOS_AUDIENCE"]!,
   };
+}
+
+export type McpConfig = {
+  /** MCP_RESOURCE_URL, e.g. https://mcp.vayada.com/mcp: the tokens' audience. */
+  resource: string;
+  /** MCP_AUTHORIZATION_SERVER: the AuthKit domain, e.g. https://<name>.authkit.app. */
+  authorizationServer: string;
+  /** MCP_PER_IP_LIMIT_PER_MINUTE, default 300. */
+  perIpLimitPerMinute: number;
+};
+
+function loadMcpConfig(env: NodeJS.ProcessEnv): McpConfig | undefined {
+  const resource = readOptionalEnv(env, "MCP_RESOURCE_URL");
+  const authorizationServer = readOptionalEnv(env, "MCP_AUTHORIZATION_SERVER");
+  if (!resource && !authorizationServer) return undefined;
+  if (!resource || !authorizationServer)
+    throw new Error("MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVER must be set together");
+  const resourceUrl = parseMcpUrl(resource, "MCP_RESOURCE_URL");
+  if (resourceUrl.pathname !== "/mcp" || resourceUrl.search || resourceUrl.hash)
+    throw new Error("MCP_RESOURCE_URL must end in /mcp, with no query");
+  const serverUrl = parseMcpUrl(authorizationServer, "MCP_AUTHORIZATION_SERVER");
+  if (serverUrl.pathname !== "/" || serverUrl.search || serverUrl.hash)
+    throw new Error("MCP_AUTHORIZATION_SERVER must be an origin");
+  const limit = Number(readOptionalEnv(env, "MCP_PER_IP_LIMIT_PER_MINUTE") ?? "300");
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw new Error("MCP_PER_IP_LIMIT_PER_MINUTE must be a positive whole number");
+  return {
+    resource: resourceUrl.toString(),
+    // The tokens' `iss` is the bare origin, with no trailing slash.
+    authorizationServer: serverUrl.origin,
+    perIpLimitPerMinute: limit,
+  };
+}
+
+/** https, or http on this computer for the local staging check. */
+function parseMcpUrl(value: string, key: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${key} must be a URL`);
+  }
+  const local =
+    ["localhost", "127.0.0.1"].includes(url.hostname) || url.hostname.endsWith(".localhost");
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local))
+    throw new Error(`${key} must use https`);
+  return url;
 }
 
 function readOptionalCsvEnv(
@@ -1702,6 +1751,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     ),
     aiSpendAlertThresholdMicroUsd: readAiSpendAlertThreshold(env),
     aiAssistantEnabled: readBooleanEnv(env, "AI_ASSISTANT_ENABLED"),
+    mcp: loadMcpConfig(env),
     providerWebhooks: prospectiveConfig.providerWebhooks,
     channexManagement,
     airbnbImport: loadAirbnbImportConfig(env),

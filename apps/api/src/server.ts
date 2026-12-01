@@ -416,6 +416,7 @@ import {
 } from "./ai/assistant/conversationStore.js";
 import { createAiProvider, enabledAiProvidersFromEnv } from "./ai/provider/aiProvider.js";
 import { createAiSpendAlert } from "./ai/usage/spendAlert.js";
+import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
 import {
   createPgGuestProfileLinkStore,
   startGuestProfileLinkWorker,
@@ -2084,6 +2085,18 @@ const hotelSetupChecklist = (() => {
     });
 })();
 const app = buildApp({
+  // VAY-2512: the MCP sign-in gate, only with MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVER.
+  ...(config.mcp
+    ? {
+        mcp: {
+          ...config.mcp,
+          verify: createMcpTokenVerifier({
+            issuer: config.mcp.authorizationServer,
+            resource: config.mcp.resource,
+          }),
+        },
+      }
+    : {}),
   airbnbImports: airbnbImportRuntime?.routes,
   databaseHealth: postgresRuntime.healthCheck(targetDatabaseUrl),
   trustProxy: PRODUCTION_TRUST_PROXY,
