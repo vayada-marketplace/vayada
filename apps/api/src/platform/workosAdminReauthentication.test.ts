@@ -224,7 +224,9 @@ describe("WorkOS admin reauthentication", () => {
     expect(await check()).toEqual({ outcome: "rejected", reason: "invalid_credentials" });
     mocks.password.mockRejectedValueOnce(Object.assign(new Error("down"), { status: 503 }));
     expect(await check()).toEqual({ outcome: "rejected", reason: "unavailable" });
-    mocks.password.mockRejectedValueOnce(Object.assign(new Error("mfa"), { code: "mfa_challenge" }));
+    mocks.password.mockRejectedValueOnce(
+      Object.assign(new Error("mfa"), { code: "mfa_challenge" }),
+    );
     expect(await check()).toEqual({ outcome: "rejected", reason: "reauthentication_failed" });
     mocks.password.mockResolvedValueOnce({
       accessToken: "token",

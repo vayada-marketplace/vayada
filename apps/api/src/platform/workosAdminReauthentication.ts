@@ -171,8 +171,9 @@ export function createWorkOSAdminReauthentication(config: Config) {
       userAgent?: string;
       onError?: (error: unknown) => void;
     }): Promise<PasswordReauthenticationResult> {
-      const rejected = (reason: "invalid_credentials" | "unavailable" | "reauthentication_failed") =>
-        ({ outcome: "rejected", reason }) as const;
+      const rejected = (
+        reason: "invalid_credentials" | "unavailable" | "reauthentication_failed",
+      ) => ({ outcome: "rejected", reason }) as const;
       if (!input.email || !input.password || input.password.length > 1024)
         return rejected("invalid_credentials");
       try {
@@ -228,7 +229,11 @@ export function createWorkOSAdminReauthentication(config: Config) {
     }
   }
 
-  async function proofFor(binding: AdminTransferBinding, state: string, response: ProviderResponse) {
+  async function proofFor(
+    binding: AdminTransferBinding,
+    state: string,
+    response: ProviderResponse,
+  ) {
     // Support staff signed in as the admin must never pass as the admin.
     if (response.impersonator) return null;
     return config.verifyProof(binding, state, response.accessToken);
