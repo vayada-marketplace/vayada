@@ -399,8 +399,9 @@ describe("AuthKit session routes", () => {
       outcome: "rejected",
       reason: "unavailable",
     });
+    const passwordApp = app;
     const tryPassword = () =>
-      app.inject({
+      passwordApp.inject({
         method: "POST",
         url: "/auth/admin-transfer/password",
         headers: csrfHeaders,
