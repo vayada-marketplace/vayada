@@ -583,8 +583,16 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         return reply.code(403).send({ error: "forbidden" });
       const live = await resolveLiveAdminTransferSession(request, reply, options, surfacePolicy);
       if (!live) return;
-      const body = request.body as { transfer?: unknown } | undefined;
-      const result = await options.adminTransfer!.start(live.source, body?.transfer, live.email);
+      const body = request.body as { transfer?: unknown; method?: unknown } | undefined;
+      // No method = WorkOS's hosted page, until the PMS has our own "Confirm it's you" page.
+      if (body?.method !== undefined && body.method !== "google")
+        return reply.code(400).send({ error: "invalid_method" });
+      const result = await options.adminTransfer!.start(
+        live.source,
+        body?.transfer,
+        live.email,
+        body?.method === "google" ? "google" : "authkit",
+      );
       if (result.outcome === "rejected")
         return reply
           .code(
@@ -649,6 +657,59 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         .header("Cache-Control", "private, no-store")
         .header("set-cookie", cookies)
         .redirect(returnUrl.toString());
+    });
+
+    // Our own "Confirm it's you" page: the signed-in admin's password, checked by WorkOS. The
+    // email is the live session's, never the request's. On success the page calls /complete.
+    app.post("/admin-transfer/password", async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      if (
+        !writeCorsHeaders(request, reply, options) ||
+        !passesCsrfCheck(request, options, surfacePolicy)
+      )
+        return reply.code(403).send({ error: "forbidden" });
+      const body = request.body as { transfer?: unknown; password?: unknown } | undefined;
+      if (typeof body?.password !== "string" || !body.password || body.password.length > 1024)
+        return reply.code(400).send({ error: "invalid_password" });
+      const live = await resolveLiveAdminTransferSession(request, reply, options, surfacePolicy);
+      if (!live) return;
+      const result = await options.adminTransfer!.reauthenticateWithPassword({
+        source: live.source,
+        request: body.transfer,
+        email: live.email,
+        password: body.password,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"],
+        onError: (error) =>
+          request.log.warn(safeErrorLog(error), "Administrator transfer password check failed"),
+      });
+      if (result.outcome === "rejected")
+        return reply
+          .code(
+            result.reason === "invalid_credentials"
+              ? 401
+              : result.reason === "unavailable"
+                ? 503
+                : result.reason === "stale_transfer"
+                  ? 409
+                  : result.reason === "forbidden" || result.reason === "reauthentication_failed"
+                    ? 403
+                    : 400,
+          )
+          .send({ error: result.reason });
+      return reply
+        .header(
+          "set-cookie",
+          adminTransferCookieHeader(
+            ADMIN_TRANSFER_PROOF_COOKIE,
+            result.proofId,
+            300,
+            "/auth/admin-transfer/complete",
+            surfacePolicy,
+            options,
+          ),
+        )
+        .send({ verified: true });
     });
 
     app.post("/admin-transfer/complete", async (request, reply) => {

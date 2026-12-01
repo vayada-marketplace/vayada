@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import { WorkOS } from "@workos-inc/node";
 import type { AdminTransferBinding } from "@vayada/backend-auth";
+import { mapWorkOSAuthError } from "./workosAuthState.js";
 
 type SourceSession = Omit<AdminTransferBinding, "targetMembershipId" | "requestDigest">;
 type Config = {
@@ -19,6 +20,18 @@ type Config = {
 };
 const purpose = "vayada-account-admin-reauthentication.v1";
 
+/** "authkit" is WorkOS's hosted page. It stops working once the Login URI is set (VAY-2512), so
+ * the PMS moves to our own "Confirm it's you" page ("google" or the password check) first. */
+export type AdminReauthenticationMethod = "authkit" | "google";
+export type PasswordReauthenticationResult =
+  | { outcome: "verified"; proofId: string }
+  | {
+      outcome: "rejected";
+      reason: "invalid_credentials" | "unavailable" | "reauthentication_failed";
+    };
+
+type ProviderResponse = { accessToken: string; impersonator?: unknown };
+
 /** Internal redirect/callback adapter. Callers authorize the source session and create the
  * validated database intent before start. Store flowCookie only in a Secure, HttpOnly,
  * SameSite=Lax cookie restricted to the callback path, max-age 300. Never put it in a URL.
@@ -33,7 +46,12 @@ export function createWorkOSAdminReauthentication(config: Config) {
     timeout: 10_000,
   });
   return {
-    async start(binding: AdminTransferBinding, state: string, loginHint: string) {
+    async start(
+      binding: AdminTransferBinding,
+      state: string,
+      loginHint: string,
+      method: AdminReauthenticationMethod = "authkit",
+    ) {
       if (!/^[A-Za-z0-9_-]{43}$/.test(state)) throw new Error("Invalid transfer state");
       const codeVerifier = randomBytes(32).toString("base64url");
       const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
@@ -44,17 +62,33 @@ export function createWorkOSAdminReauthentication(config: Config) {
         .setIssuedAt()
         .setExpirationTime("5m")
         .encrypt(key);
-      const authorizationUrl = workos.userManagement.getAuthorizationUrl({
-        provider: "authkit",
-        clientId: config.clientId,
-        redirectUri: config.callbackUrl,
-        organizationId: binding.workosOrgId,
-        loginHint,
-        state,
-        maxAge: 0,
-        codeChallenge,
-        codeChallengeMethod: "S256",
-      });
+      const authorizationUrl = workos.userManagement.getAuthorizationUrl(
+        method === "google"
+          ? {
+              // Straight to Google, never the hosted page. Google has no "sign in again" switch;
+              // the account chooser makes it a visible step, and the proof check still needs a
+              // sign-in newer than this transfer request (auth_time).
+              provider: "GoogleOAuth",
+              providerQueryParams: { prompt: "select_account" },
+              clientId: config.clientId,
+              redirectUri: config.callbackUrl,
+              loginHint,
+              state,
+              codeChallenge,
+              codeChallengeMethod: "S256",
+            }
+          : {
+              provider: "authkit",
+              clientId: config.clientId,
+              redirectUri: config.callbackUrl,
+              organizationId: binding.workosOrgId,
+              loginHint,
+              state,
+              maxAge: 0,
+              codeChallenge,
+              codeChallengeMethod: "S256",
+            },
+      );
       return { authorizationUrl, flowCookie };
     },
 
@@ -107,15 +141,17 @@ export function createWorkOSAdminReauthentication(config: Config) {
         }
         if (!binding.targetMembershipId || !/^[a-f0-9]{64}$/.test(binding.requestDigest))
           return null;
-        const response = await workos.userManagement.authenticateWithCode({
-          code: input.code,
-          codeVerifier: payload.codeVerifier,
-          clientId: config.clientId,
-          ipAddress: input.ipAddress,
-          userAgent: input.userAgent,
-        });
-        if (response.impersonator) return null;
-        const proofId = await config.verifyProof(binding, input.state, response.accessToken);
+        const codeVerifier = payload.codeVerifier;
+        const response = await inSourceOrganization(binding, input, () =>
+          workos.userManagement.authenticateWithCode({
+            code: input.code,
+            codeVerifier,
+            clientId: config.clientId,
+            ipAddress: input.ipAddress,
+            userAgent: input.userAgent,
+          }),
+        );
+        const proofId = await proofFor(binding, input.state, response);
         return proofId ? { proofId, binding } : null;
       } catch (error) {
         // Provider errors can contain authorization codes/tokens; callers receive no raw diagnostics.
@@ -123,5 +159,78 @@ export function createWorkOSAdminReauthentication(config: Config) {
         return null;
       }
     },
+
+    /** Our own "Confirm it's you" page: the password of the signed-in admin (the email comes from
+     * the live session, never the request). One call; the caller prepared the proof just before. */
+    async verifyPassword(input: {
+      binding: AdminTransferBinding;
+      state: string;
+      email: string;
+      password: string;
+      ipAddress?: string;
+      userAgent?: string;
+      onError?: (error: unknown) => void;
+    }): Promise<PasswordReauthenticationResult> {
+      const rejected = (reason: "invalid_credentials" | "unavailable" | "reauthentication_failed") =>
+        ({ outcome: "rejected", reason }) as const;
+      if (!input.email || !input.password || input.password.length > 1024)
+        return rejected("invalid_credentials");
+      try {
+        const response = await inSourceOrganization(input.binding, input, () =>
+          workos.userManagement.authenticateWithPassword({
+            email: input.email,
+            password: input.password,
+            clientId: config.clientId,
+            ipAddress: input.ipAddress,
+            userAgent: input.userAgent,
+          }),
+        );
+        const proofId = await proofFor(input.binding, input.state, response);
+        return proofId ? { outcome: "verified", proofId } : rejected("reauthentication_failed");
+      } catch (error) {
+        input.onError?.(error);
+        const state = mapWorkOSAuthError(error).state;
+        return rejected(
+          state === "invalid_credentials"
+            ? "invalid_credentials"
+            : state === "auth_unavailable"
+              ? "unavailable"
+              : "reauthentication_failed",
+        );
+      }
+    },
   };
+
+  /** A person in several accounts must pick one after Google or a password; pick the account the
+   * transfer is for, and only if WorkOS offers it. The hosted page got it from organization_id. */
+  async function inSourceOrganization(
+    binding: AdminTransferBinding,
+    request: { ipAddress?: string; userAgent?: string },
+    authenticate: () => Promise<ProviderResponse>,
+  ): Promise<ProviderResponse> {
+    try {
+      return await authenticate();
+    } catch (error) {
+      const mapped = mapWorkOSAuthError(error);
+      if (
+        mapped.state !== "organization_selection_required" ||
+        !mapped.pendingAuthenticationToken ||
+        !mapped.organizations?.some(({ id }) => id === binding.workosOrgId)
+      )
+        throw error;
+      return workos.userManagement.authenticateWithOrganizationSelection({
+        organizationId: binding.workosOrgId,
+        pendingAuthenticationToken: mapped.pendingAuthenticationToken,
+        clientId: config.clientId,
+        ipAddress: request.ipAddress,
+        userAgent: request.userAgent,
+      });
+    }
+  }
+
+  async function proofFor(binding: AdminTransferBinding, state: string, response: ProviderResponse) {
+    // Support staff signed in as the admin must never pass as the admin.
+    if (response.impersonator) return null;
+    return config.verifyProof(binding, state, response.accessToken);
+  }
 }
