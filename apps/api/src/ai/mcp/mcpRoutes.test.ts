@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
-import { createPerIpLimiter } from "./mcpRoutes.js";
+import { addressBucket, createPerIpLimiter } from "./mcpRoutes.js";
 import { McpTokenError, type McpTokenClaims } from "./mcpToken.js";
 
 const resource = "https://mcp.vayada.com/mcp";
@@ -21,24 +21,32 @@ afterEach(async () => {
   app = undefined;
 });
 
-function build(perIpLimitPerMinute = 100) {
+const REFUSALS: Record<string, "unknown_app" | "unavailable" | "not_allowed"> = {
+  stranger: "unknown_app",
+  down: "unavailable",
+  agent: "not_allowed",
+};
+
+function build(perIpLimitPerMinute = 100, mcp = true) {
   const verify = vi.fn(async (token: string) => {
     if (token === "good") return claims;
-    throw new McpTokenError(
-      token === "stranger" ? "unknown_app" : token === "down" ? "unavailable" : "invalid_token",
-    );
+    throw new McpTokenError(REFUSALS[token] ?? "invalid_token");
   });
   const appVerifier = vi.fn(async () => {
     throw new Error("the app's token check must not see MCP requests");
   });
   app = buildApp({
     logger: false,
-    mcp: {
-      resource,
-      authorizationServer: "https://example.authkit.app",
-      verify,
-      perIpLimitPerMinute,
-    },
+    ...(mcp
+      ? {
+          mcp: {
+            resource,
+            authorizationServer: "https://example.authkit.app",
+            verify,
+            perIpLimitPerMinute,
+          },
+        }
+      : {}),
     auth: {
       verifier: appVerifier,
       repository: {} as never,
@@ -102,7 +110,12 @@ describe("MCP sign-in gate", () => {
     expect(bad.headers["www-authenticate"]).toBe(
       `Bearer resource_metadata="${metadataUrl}", error="invalid_token"`,
     );
-    expect((await call("stranger")).statusCode).toBe(403);
+    expect(bad.headers["cache-control"]).toBe("no-store");
+    const stranger = await call("stranger");
+    expect([stranger.statusCode, stranger.json()]).toEqual([403, { error: "unknown_app" }]);
+    expect(stranger.headers["www-authenticate"]).toBeUndefined();
+    const agent = await call("agent");
+    expect([agent.statusCode, agent.json()]).toEqual([403, { error: "not_allowed" }]);
     const down = await call("down");
     expect(down.statusCode).toBe(503);
     expect(down.headers["retry-after"]).toBe("5");
@@ -130,6 +143,30 @@ describe("MCP sign-in gate", () => {
     }
     expect(verify).not.toHaveBeenCalled();
     expect((await app.inject({ method: "GET", url: "/health" })).statusCode).not.toBe(404);
+    // The MCP host however it is spelled: case, port, trailing dot.
+    for (const onHost of ["MCP.vayada.com", "mcp.vayada.com:443", "mcp.vayada.com."]) {
+      const mcp = await app.inject({ method: "POST", url: "/mcp", headers: { host: onHost } });
+      expect([onHost, mcp.statusCode]).toEqual([onHost, 401]);
+      const api = await app.inject({ method: "GET", url: "/health", headers: { host: onHost } });
+      expect([onHost, api.statusCode]).toEqual([onHost, 404]);
+    }
+    // The router decodes paths: an encoded /mcp is still /mcp, on its own host only.
+    const encodedElsewhere = await app.inject({
+      method: "POST",
+      url: "/%6Dcp",
+      headers: { host: "next-api.vayada.com" },
+    });
+    expect(encodedElsewhere.statusCode).toBe(404);
+    const encoded = await app.inject({ method: "POST", url: "/%6Dcp", headers: { host } });
+    expect(encoded.statusCode).toBe(401);
+    const head = await app.inject({ method: "HEAD", url: "/mcp", headers: { host } });
+    expect(head.statusCode).toBe(401);
+  });
+
+  it("answers nothing on the MCP paths while MCP is not set up", async () => {
+    const { app } = build(100, false);
+    for (const url of ["/mcp", "/.well-known/oauth-protected-resource/mcp"])
+      expect((await app.inject({ method: "GET", url, headers: { host } })).statusCode).toBe(404);
   });
 
   it("allows only stateless POSTs once signed in", async () => {
@@ -145,7 +182,19 @@ describe("MCP sign-in gate", () => {
     }
   });
 
-  it("limits each IP address before any token work", async () => {
+  it("never counts signed-in calls against the shared address", async () => {
+    const { app } = build(1);
+    for (let call = 0; call < 3; call += 1) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { host, authorization: "Bearer good" },
+      });
+      expect(response.statusCode).toBe(503);
+    }
+  });
+
+  it("limits each IP address's refusals before any token work", async () => {
     const { app, verify } = build(2);
     const call = () =>
       app.inject({ method: "POST", url: "/mcp", headers: { host, authorization: "Bearer x" } });
@@ -159,14 +208,27 @@ describe("MCP sign-in gate", () => {
 });
 
 describe("per-IP limiter", () => {
-  it("counts per address in one-minute windows", () => {
+  it("counts refusals per address in one-minute windows", () => {
     let now = 0;
-    const overLimit = createPerIpLimiter(2, () => now);
-    expect([overLimit("a"), overLimit("a"), overLimit("b")]).toEqual([null, null, null]);
-    expect(overLimit("a")).toBe(60);
+    const limiter = createPerIpLimiter(2, () => now);
+    limiter.refused("a");
+    limiter.refused("b");
+    expect(limiter.retryAfter("a")).toBeNull();
+    limiter.refused("a");
+    expect(limiter.retryAfter("a")).toBe(60);
+    expect(limiter.retryAfter("b")).toBeNull();
     now = 59_500;
-    expect(overLimit("a")).toBe(1);
+    expect(limiter.retryAfter("a")).toBe(1);
     now = 60_000;
-    expect(overLimit("a")).toBeNull();
+    expect(limiter.retryAfter("a")).toBeNull();
+  });
+
+  it("counts IPv6 per /64 and IPv4-mapped addresses as IPv4", () => {
+    expect(addressBucket("203.0.113.7")).toBe("203.0.113.7");
+    expect(addressBucket("::ffff:203.0.113.7")).toBe("203.0.113.7");
+    expect(addressBucket("2001:db8:0:1:aaaa::1")).toBe("2001:db8:0:1::/64");
+    expect(addressBucket("2001:DB8:0000:0001:bbbb:cccc:dddd:eeee")).toBe("2001:db8:0:1::/64");
+    expect(addressBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(addressBucket("::1")).toBe("0:0:0:0::/64");
   });
 });

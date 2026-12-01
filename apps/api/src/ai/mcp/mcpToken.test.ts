@@ -84,15 +84,16 @@ describe("MCP token check", () => {
   });
 
   it("refuses agent tokens, impersonation, missing consent or app, and expired tokens", async () => {
+    // Signed right but a kind we never take: refused for good, so no sign-in loop.
     for (const patch of [
       { sub_profile: "ai_agent" },
       { act: { sub: "support" } },
       { sid: undefined },
       { sid: "" },
       { client_id: undefined },
-      { sub: undefined },
     ])
-      expect(await refusal(sign(connectClaims(patch)))).toBe("invalid_token");
+      expect(await refusal(sign(connectClaims(patch)))).toBe("not_allowed");
+    expect(await refusal(sign(connectClaims({ sub: undefined })))).toBe("invalid_token");
     expect(await refusal(sign(connectClaims(), { expiresIn: "-1s" }))).toBe("invalid_token");
     expect(await refusal(Promise.resolve("not.a.token"))).toBe("invalid_token");
   });

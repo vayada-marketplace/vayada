@@ -666,7 +666,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       delegation: authOptions.delegation ?? aiActionRouteGate,
       // Partner apps send their own tokens to /partner; they are never WorkOS tokens (VAY-2436).
       // MCP tokens are checked by the MCP gate alone (VAY-2512).
-      skipPathPrefixes: ["/partner/", ...MCP_PATH_PREFIXES],
+      skipPathPrefixes: ["/partner/", ...(options.mcp ? MCP_PATH_PREFIXES : [])],
       authorizationResolver,
     });
     // The gate lets an AI write reach the route of an AI change; this holds the request itself to

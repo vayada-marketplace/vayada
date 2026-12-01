@@ -18,7 +18,7 @@ export type McpTokenClaims = {
 export type McpTokenVerifier = (token: string) => Promise<McpTokenClaims>;
 
 export class McpTokenError extends Error {
-  constructor(readonly reason: "invalid_token" | "unknown_app" | "unavailable") {
+  constructor(readonly reason: "invalid_token" | "not_allowed" | "unknown_app" | "unavailable") {
     super(`MCP token refused: ${reason}`);
     this.name = "McpTokenError";
   }
@@ -53,6 +53,7 @@ export function createMcpTokenVerifier(config: {
       throw new McpTokenError(isWorkOSUnavailableError(error) ? "unavailable" : "invalid_token");
     }
     const claims = payload as Record<string, unknown>;
+    // A valid signature on a token kind we never take: refused for good, not "sign in again".
     if (
       claims["sub_profile"] !== undefined ||
       claims["act"] !== undefined ||
@@ -60,7 +61,7 @@ export function createMcpTokenVerifier(config: {
       !claims["sid"] ||
       typeof claims["client_id"] !== "string"
     )
-      throw new McpTokenError("invalid_token");
+      throw new McpTokenError("not_allowed");
     if (!isKnownAiApp(claims["client_id"])) throw new McpTokenError("unknown_app");
     return {
       workosUserId: payload.sub!,

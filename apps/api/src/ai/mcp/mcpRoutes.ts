@@ -68,26 +68,62 @@ export function mcpHostGuard(resource: string) {
   };
 }
 
-/** Fixed one-minute windows per IP address. Returns the seconds to wait once over the limit. */
+/**
+ * Refused requests per address in fixed one-minute windows. Only refusals count: claude.ai and
+ * ChatGPT call from a few shared addresses, so signed-in calls must not use up one shared budget
+ * (they get their own limits per connection, VAY-2510). IPv6 counts per /64.
+ */
 export function createPerIpLimiter(limitPerMinute: number, now: () => number = Date.now) {
   const windows = new Map<string, { resetAt: number; count: number }>();
-  return (ip: string): number | null => {
-    const at = now();
-    let window = windows.get(ip);
-    if (!window || window.resetAt <= at) {
-      if (windows.size >= PER_IP_MAX_TRACKED) {
-        for (const [key, old] of windows) if (old.resetAt <= at) windows.delete(key);
-        // Still full: a flood from many addresses. Forgetting is safer than growing.
-        if (windows.size >= PER_IP_MAX_TRACKED) windows.clear();
-      }
-      window = { resetAt: at + PER_IP_WINDOW_MS, count: 0 };
-      windows.set(ip, window);
-    }
-    window.count += 1;
-    return window.count > limitPerMinute
-      ? Math.max(1, Math.ceil((window.resetAt - at) / 1000))
-      : null;
+  const open = (key: string, at: number) => {
+    const window = windows.get(key);
+    return window && window.resetAt > at ? window : undefined;
   };
+  return {
+    /** Seconds to wait while this address is over its refusals, else null. */
+    retryAfter(ip: string): number | null {
+      const at = now();
+      const window = open(addressBucket(ip), at);
+      return window && window.count >= limitPerMinute
+        ? Math.max(1, Math.ceil((window.resetAt - at) / 1000))
+        : null;
+    },
+    refused(ip: string): void {
+      const at = now();
+      const key = addressBucket(ip);
+      let window = open(key, at);
+      if (!window) {
+        windows.delete(key);
+        if (windows.size >= PER_IP_MAX_TRACKED) {
+          for (const [old, entry] of windows) if (entry.resetAt <= at) windows.delete(old);
+          // Still full (a flood from many addresses): forget the oldest tenth, not everyone.
+          for (const old of [...windows.keys()].slice(0, windows.size - PER_IP_MAX_TRACKED * 0.9))
+            windows.delete(old);
+        }
+        window = { resetAt: at + PER_IP_WINDOW_MS, count: 0 };
+        windows.set(key, window);
+      }
+      window.count += 1;
+    },
+  };
+}
+
+/** An IPv4 address as is; an IPv6 address by its /64 (one household or server gets one budget). */
+export function addressBucket(ip: string): string {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1]!;
+  if (!ip.includes(":")) return ip;
+  const [head = "", tail] = ip.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail ? tail.split(":") : [];
+  const groups =
+    tail === undefined
+      ? front
+      : [...front, ...Array(8 - front.length - back.length).fill("0"), ...back];
+  return `${groups
+    .slice(0, 4)
+    .map((group) => group.toLowerCase().replace(/^0+(?=.)/, ""))
+    .join(":")}::/64`;
 }
 
 /** The MCP endpoint's sign-in gate and its metadata (VAY-2512). The tools come with VAY-2515. */
@@ -105,11 +141,10 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRoutes
       reply.header("cache-control", "public, max-age=300").send(metadata),
     );
 
-  const overLimit = createPerIpLimiter(options.perIpLimitPerMinute);
+  const limiter = createPerIpLimiter(options.perIpLimitPerMinute);
   const signInFirst = (reply: FastifyReply, error?: "invalid_token") =>
     reply
       .code(401)
-      .header("cache-control", "no-store")
       .header(
         "www-authenticate",
         `Bearer resource_metadata="${metadataUrl}"${error ? `, error="${error}"` : ""}`,
@@ -123,22 +158,29 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRoutes
     // onRequest runs before the body is read: ChatGPT probes with empty octet-stream POSTs and
     // must get the 401 with the metadata pointer, not a 415 (research 09).
     onRequest: async (request, reply) => {
-      const retryAfter = overLimit(request.ip);
+      reply.header("cache-control", "no-store");
+      const retryAfter = limiter.retryAfter(request.ip);
       if (retryAfter !== null)
         return reply
           .code(429)
           .header("retry-after", String(retryAfter))
           .send({ error: "rate_limited" });
       const token = extractBearerToken(request.headers.authorization);
-      if (!token) return signInFirst(reply);
+      if (!token) {
+        limiter.refused(request.ip);
+        return signInFirst(reply);
+      }
       try {
         request.mcpToken = await options.verify(token);
       } catch (error) {
         if (!(error instanceof McpTokenError)) throw error;
         if (error.reason === "unavailable")
           return reply.code(503).header("retry-after", "5").send({ error: "auth_unavailable" });
-        // An app outside the known list: signing in again would not help.
-        if (error.reason === "unknown_app") return reply.code(403).send({ error: "unknown_app" });
+        limiter.refused(request.ip);
+        // An app outside the known list, or a token kind we never take (agent, impersonation):
+        // signing in again would give the same token, so no sign-in prompt.
+        if (error.reason === "unknown_app" || error.reason === "not_allowed")
+          return reply.code(403).send({ error: error.reason });
         return signInFirst(reply, "invalid_token");
       }
     },
