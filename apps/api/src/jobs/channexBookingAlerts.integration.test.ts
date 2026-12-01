@@ -2,6 +2,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPgPmsChannexManagementCommandPort } from "../domains/pmsChannexManagementCommandStore.js";
+import { createPgPmsChannexManagementReadRepository } from "../domains/pmsChannexManagementReadModel.js";
 import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import {
   clearChannexAssignmentFixture,
@@ -497,6 +498,117 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     }
   });
 
+  // VAY-2622: Tiga's 3BR has two villas. A block on one villa never refuses a booking that fits the
+  // other; a second booking on that night is refused, and the log line names the night's counts.
+  it("imports a booking onto the free room when the other room of a two-room type is blocked (VAY-2622)", async () => {
+    await fixture(
+      `WITH type AS (SELECT id FROM pms.room_types WHERE property_id=$1 AND name='Channel room'),
+        units AS (INSERT INTO pms.rooms(property_id,room_type_id,room_number,operational_label_status)
+          SELECT $1,type.id,unit,'verified' FROM type,(VALUES ('Villa 3'),('Villa 4')) AS listed(unit)
+          RETURNING id,room_type_id,room_number)
+       INSERT INTO pms.room_blocks(property_id,room_type_id,room_id,starts_on,ends_on,reason)
+       SELECT $1,room_type_id,id,'2026-09-26','2026-09-26','VAY-2622 fixture' FROM units WHERE room_number='Villa 3'`,
+    );
+    await fixture(
+      `UPDATE pms.inventory_days SET total_count=2,generated_sellable_limit_count=2,
+         effective_sellable_limit_count=2,blocked_count=1,available_count=1
+       WHERE property_id=$1 AND stay_date='2026-09-26'`,
+    );
+    await job(revision("bk-villa", { checkIn: "2026-09-26", checkOut: "2026-09-27" }));
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await alerts("bk-villa")).toEqual([]);
+    expect(await unit("bk-villa")).toBe("Villa 4");
+    expect(await night("2026-09-26")).toMatchObject({ assigned: 1, available: 0 });
+
+    await job(revision("bk-villa-twice", { checkIn: "2026-09-26", checkOut: "2026-09-27" }), {
+      maxAttempts: 1,
+    });
+    expect(await run()).toEqual({ succeeded: 0, retryScheduled: 0, deadLettered: 1 });
+    expect(await bookings("bk-villa-twice")).toBe(0);
+    expect(reported.at(-1)).toMatchObject({
+      channelBookingId: "bk-villa-twice",
+      code: "operational_inventory_unavailable",
+      reason: "operational_inventory_unavailable",
+      detail: expect.stringContaining(
+        "2026-09-26: 2 rooms, 1 blocked, 2 occupied, sellable limit 2",
+      ),
+      alert: "raised",
+    });
+    // Leave the rest of the file the 100-room type it started with.
+    await fixture("DELETE FROM pms.room_blocks WHERE property_id=$1");
+    await fixture(
+      "UPDATE pms.operational_booking_assignments SET room_id=NULL WHERE property_id=$1 AND room_id IS NOT NULL",
+    );
+    await fixture("DELETE FROM pms.rooms WHERE property_id=$1");
+    await fixture(
+      `UPDATE pms.inventory_days SET total_count=100,generated_sellable_limit_count=100,
+         effective_sellable_limit_count=100,blocked_count=0,available_count=100-assigned_count
+       WHERE property_id=$1 AND stay_date='2026-09-26'`,
+    );
+  });
+
+  it("tells the hotel once when the OTA cancels a booking no PMS booking is linked to (VAY-2622)", async () => {
+    const cancel = revision("bk-hand-copy", { status: "cancelled", reference: "BDC-HAND" });
+    await job(cancel);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await bookings("bk-hand-copy")).toBe(0);
+    expect(calls).toContain(`POST ${API}/api/v1/booking_revisions/${cancel.id}/ack`);
+    expect(await alerts("bk-hand-copy")).toEqual([
+      expect.objectContaining({
+        type: "booking_cancel_unlinked",
+        resolved: false,
+        impact: expect.objectContaining({
+          errorType: "cancel_without_pms_booking",
+          channel: "BookingCom",
+          reference: "BDC-HAND",
+          dateFrom: "2026-09-01",
+          dateTo: "2026-09-03",
+        }),
+      }),
+    ]);
+    // Nothing to re-import: Retry refuses it. The same cancellation again raises nothing new.
+    const id = await alertId("bk-hand-copy");
+    expect(await commands.recoverAlert?.(context, P, id, 0)).toEqual({
+      ok: false,
+      code: "alert_not_actionable",
+    });
+    await job(cancel);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await alerts("bk-hand-copy")).toHaveLength(1);
+    // Marking it as seen closes it, as for a closed night; a later replay doesn't reopen it.
+    const read = createPgPmsChannexManagementReadRepository({ connectionString: URL!, pool: db });
+    expect(await read.acknowledgeAlert?.(P, id, U)).toBe(true);
+    await job(cancel);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await alerts("bk-hand-copy")).toEqual([
+      expect.objectContaining({ type: "booking_cancel_unlinked", resolved: true }),
+    ]);
+    // Airbnb sends a cancellation without an amount: it is handled the same way, not refused.
+    const bare = revision("bk-hand-copy-bare", { status: "cancelled" });
+    Reflect.deleteProperty(bare.attributes, "amount");
+    await job(bare);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await alerts("bk-hand-copy-bare")).toEqual([
+      expect.objectContaining({ type: "booking_cancel_unlinked", resolved: false }),
+    ]);
+  });
+
+  // The "couldn't be added" card suggests adding the guest by hand, so the cancellation is still told.
+  it("closes a refused booking's alert when the OTA cancels it, and says it was cancelled (VAY-2622)", async () => {
+    await job(revision("bk-refused-cancelled", { rate: "provider-rate-missing" }), {
+      maxAttempts: 1,
+    });
+    expect(await run()).toEqual({ succeeded: 0, retryScheduled: 0, deadLettered: 1 });
+    await job(
+      revision("bk-refused-cancelled", { rate: "provider-rate-missing", status: "cancelled" }),
+    );
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await alerts("bk-refused-cancelled")).toEqual([
+      expect.objectContaining({ type: "booking_not_imported", resolved: true }),
+      expect.objectContaining({ type: "booking_cancel_unlinked", resolved: false }),
+    ]);
+  });
+
   function revision(
     bookingId: string,
     options: {
@@ -596,6 +708,17 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
         [`channex:${P}:${bookingId}`],
       )
     ).rows.map((row) => row.warning);
+  }
+
+  async function unit(bookingId: string) {
+    return (
+      await db.query<{ unit: string | null }>(
+        `SELECT room.room_number AS unit FROM pms.operational_booking_assignments a
+         JOIN booking.guest_bookings b ON b.id=a.guest_booking_id
+         LEFT JOIN pms.rooms room ON room.id=a.room_id WHERE b.source_booking_id=$1`,
+        [`channex:${P}:${bookingId}`],
+      )
+    ).rows[0]?.unit;
   }
 
   async function bookings(bookingId: string) {

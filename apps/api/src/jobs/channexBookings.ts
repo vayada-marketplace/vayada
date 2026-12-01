@@ -62,6 +62,8 @@ export type ChannexBookingWorkerEvent =
       channelBookingId: string;
       code: string;
       reason: string;
+      /** VAY-2622: what refused it, e.g. the full night and its room counts. */
+      detail?: string;
       alert: AlertOutcome;
       alertError?: string;
     }
@@ -69,7 +71,7 @@ export type ChannexBookingWorkerEvent =
   | { kind: "feed_truncated"; propertyId: string; total: number | null; unpaged: boolean };
 // `reason` refines `code` for the hotel's alert; the job keeps the code.
 // prettier-ignore
-class Failure extends Error{constructor(readonly code:string,readonly retryable:boolean,readonly reason:string=code){super(code)}}
+class Failure extends Error{constructor(readonly code:string,readonly retryable:boolean,readonly reason:string=code,readonly detail?:string){super(code)}}
 // prettier-ignore
 class LeaseLost extends Error{constructor(){super("lease_lost")}}
 
@@ -112,9 +114,9 @@ async function processJob(pool:pg.Pool,job:Job,options:Parameters<typeof runChan
     return "succeeded";
   } catch (error) {
     if(error instanceof LeaseLost)throw error;
-    const failure=error instanceof PmsOccupiedInventoryCoverageError?new Failure("operational_inventory_unavailable",true,"inventory_not_open"):error instanceof PmsOccupiedInventoryInvariantError?new Failure("operational_inventory_unavailable",true):error instanceof ChannexAssignmentConflict||error instanceof ChannexRevenueEvidenceConflict?new Failure(error.message,false):error instanceof Failure?error:error instanceof Error&&/^(?:alteration|airbnb_finance|airbnb_alteration)_[a-z_]{1,80}$/.test(error.message)?new Failure(error.message,true):new Failure(pgCode(error)?"write_unavailable":"handler_failed",true);
+    const failure=error instanceof PmsOccupiedInventoryCoverageError?new Failure("operational_inventory_unavailable",true,"inventory_not_open",error.message):error instanceof PmsOccupiedInventoryInvariantError?new Failure("operational_inventory_unavailable",true,"operational_inventory_unavailable",error.message):error instanceof ChannexAssignmentConflict||error instanceof ChannexRevenueEvidenceConflict?new Failure(error.message,false):error instanceof Failure?error:error instanceof Error&&/^(?:alteration|airbnb_finance|airbnb_alteration)_[a-z_]{1,80}$/.test(error.message)?new Failure(error.message,true):new Failure(pgCode(error)?"write_unavailable":"handler_failed",true);
     const finished=await finish(pool,job,failure,current??record(record(job.rawPayload).payload));
-    if(finished.outcome==="deadLettered")report(options,{kind:"dead_lettered",propertyId:job.propertyId,channelBookingId:job.channelBookingId,code:failure.code,reason:failure.reason,...finished.alert});
+    if(finished.outcome==="deadLettered")report(options,{kind:"dead_lettered",propertyId:job.propertyId,channelBookingId:job.channelBookingId,code:failure.code,reason:failure.reason,...(failure.detail?{detail:failure.detail.slice(0,500)}:{}),...finished.alert});
     return finished.outcome;
   }
 }
@@ -237,8 +239,14 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     if(newest&&revision.insertedAt&&revision.insertedAt<newest){await recordHandled(client,job,revision,"stale");return true}
     const isAirbnb=canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource)==="airbnb";
     let guestBookingId = mappings[0]?.guestBookingId,alreadyCanceled=false;
+    if(!guestBookingId&&revision.status==="canceled"){
+      // VAY-2622: the OTA cancelled a booking no PMS booking is linked to. It may be a copy entered by
+      // hand (the "couldn't be added" card suggests one) that still holds a room, so the hotel is told
+      // once per booking and binding, even when its import was refused (that alert closes below).
+      // A cancellation needs no amount, so this runs before the amount check (Airbnb sends none).
+      if(!(await client.query(`SELECT 1 FROM pms.channel_operational_alerts WHERE connection_id=$1::uuid AND binding_generation=$3::uuid AND impact->>'bookingId'=$2 AND event_type='booking_cancel_unlinked' LIMIT 1`,[connection[0]!.id,job.channelBookingId,connection[0]!.bindingGeneration])).rows.length)await alertUnlinkedCancel(client,job,rawRevision);
+      await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});await client.query(`INSERT INTO pms.channel_booking_revision_tombstones(connection_id,property_id,binding_generation,external_booking_id,authoritative_revision_id,inserted_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::timestamptz) ON CONFLICT(connection_id,binding_generation,external_booking_id) DO UPDATE SET authoritative_revision_id=EXCLUDED.authoritative_revision_id,inserted_at=EXCLUDED.inserted_at,resolved_at=NULL,created_at=now(),retention_expires_at=now()+interval '90 days',updated_at=now()`,[connection[0]!.id,job.propertyId,connection[0]!.bindingGeneration,job.channelBookingId,revision.id,revision.insertedAt]);await recordHandled(client,job,revision,"ignored");return true}
     if(!guestBookingId&&revision.amount===null)throw new Failure("invalid_revision",false);
-    if(!guestBookingId&&revision.status==="canceled"){await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});await client.query(`INSERT INTO pms.channel_booking_revision_tombstones(connection_id,property_id,binding_generation,external_booking_id,authoritative_revision_id,inserted_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::timestamptz) ON CONFLICT(connection_id,binding_generation,external_booking_id) DO UPDATE SET authoritative_revision_id=EXCLUDED.authoritative_revision_id,inserted_at=EXCLUDED.inserted_at,resolved_at=NULL,created_at=now(),retention_expires_at=now()+interval '90 days',updated_at=now()`,[connection[0]!.id,job.propertyId,connection[0]!.bindingGeneration,job.channelBookingId,revision.id,revision.insertedAt]);await recordHandled(client,job,revision,"ignored");return true}
     const isModified=(text(record(record(rawRevision).attributes).status)??text(record(rawRevision).status))?.toLowerCase()==="modified";
     if(isAirbnb&&isModified&&guestBookingId&&!applyAlterations&&(await client.query(`SELECT 1 FROM booking.booking_change_requests WHERE guest_booking_id=$1 AND status='pending' AND requested_changes ? 'channex' LIMIT 1`,[guestBookingId])).rows.length)throw new Failure("alteration_runtime_disabled",true);
     const financialHistory=guestBookingId&&(await client.query(`SELECT 1 FROM finance.airbnb_provider_snapshots WHERE property_id=$1 AND guest_booking_id=$2 LIMIT 1`,[job.propertyId,guestBookingId])).rows.length;
@@ -408,6 +416,14 @@ async function alertClosedNights(client:pg.PoolClient,job:Job,rawRevision:unknow
     await raiseChannexBookingAlert(client,{propertyId:job.propertyId,providerPropertyId:job.providerPropertyId,eventType:"booking_on_closed_night",impact:{...bookingAlertImpact(job,rawRevision,warnings.some(warning=>warning.warning==="closed")?"inventory_closed":"inventory_linked_stop_sell"),roomTypeNames:names}});
   }catch(error){await client.query("ROLLBACK TO SAVEPOINT channex_closed_night_alert");job.alertError=pgCode(error)??"alert_write_failed"}
   await client.query("RELEASE SAVEPOINT channex_closed_night_alert");
+}
+/** VAY-2622: written with the tombstone; a failed alert write never stops the cancellation's handling. */
+// prettier-ignore
+async function alertUnlinkedCancel(client:pg.PoolClient,job:Job,rawRevision:unknown){
+  await client.query("SAVEPOINT channex_unlinked_cancel_alert");
+  try{await raiseChannexBookingAlert(client,{propertyId:job.propertyId,providerPropertyId:job.providerPropertyId,eventType:"booking_cancel_unlinked",impact:bookingAlertImpact(job,rawRevision,"cancel_without_pms_booking")})}
+  catch(error){await client.query("ROLLBACK TO SAVEPOINT channex_unlinked_cancel_alert");job.alertError=pgCode(error)??"alert_write_failed"}
+  await client.query("RELEASE SAVEPOINT channex_unlinked_cancel_alert");
 }
 /** What the hotel needs to find the booking: OTA, its reservation code, the stay and the Channex ids. */
 // prettier-ignore

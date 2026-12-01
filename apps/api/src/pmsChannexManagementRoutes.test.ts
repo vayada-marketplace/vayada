@@ -395,6 +395,12 @@ describe("PMS Channex management command routes", () => {
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toEqual({ code: "alert_not_recoverable" });
     expect(landed.recoverAlert).not.toHaveBeenCalled();
+    // VAY-2622: nor is an OTA cancellation of a booking the PMS has no link to.
+    await app.close();
+    const unlinked = await harness("booking_cancel_unlinked");
+    app = unlinked.app;
+    expect((await recover(app)).json()).toEqual({ code: "alert_not_recoverable" });
+    expect(unlinked.recoverAlert).not.toHaveBeenCalled();
   });
 
   it("keeps PMS authorization and approval checks on the scoped observe-only path", async () => {

@@ -85,6 +85,7 @@ export async function clearChannexAssignmentFixture(
     "pms.operating_calendar_room_bindings",
     "pms.operating_calendar_revisions",
     "pms.rate_plans",
+    "pms.room_blocks",
     "pms.rooms",
     "pms.room_types",
   ]) {

@@ -294,6 +294,30 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     });
   });
 
+  it("asks the hotel to cancel a hand-entered copy when the OTA cancels an unlinked booking (VAY-2622)", () => {
+    const cancelled: View = {
+      ...connected,
+      problems: [
+        {
+          ...withProblems.problems[0]!,
+          channel: "BookingCom",
+          eventType: "booking_cancel_unlinked",
+          errorType: "cancel_without_pms_booking",
+        },
+      ],
+    };
+    const root = render(cancelled);
+    const problems = text(section(root, "Problems"));
+    expect(problems).toContain("Booking.com cancelled a booking that isn't linked to your PMS");
+    expect(problems).toContain(
+      "Booking.com cancelled this booking (reference HMABC123). It was never added to your PMS automatically. If you added it by hand, cancel it in your PMS too, so the room can be sold again. Then mark this as seen.",
+    );
+    expect(buttons(root)).toEqual(["Mark as seen"]);
+    expect(
+      root.findAll((node) => node.type === "a" && node.props.href === "/calendar").map(text),
+    ).toEqual(["Open calendar"]);
+  });
+
   it("keeps a seen problem listed, without the badge asking for attention", () => {
     const seen: View = {
       ...connected,

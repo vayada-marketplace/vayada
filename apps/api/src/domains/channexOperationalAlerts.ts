@@ -123,11 +123,14 @@ function record(value: unknown): Record<string, unknown> {
 /**
  * VAY-2108 W1d: alerts our own booking intake raises, never a Channex webhook. "Not imported"
  * means the booking is not in the PMS (recover re-ingests it); "on a closed night" means it landed
- * on nights the hotel does not sell, so the hotel checks it can host the guest.
+ * on nights the hotel does not sell, so the hotel checks it can host the guest. VAY-2622: "cancel
+ * unlinked" means the OTA cancelled a booking no PMS booking is linked to (a copy entered by hand
+ * would still hold its room); like a closed night, there is nothing to re-import and seeing it closes it.
  */
 export const CHANNEX_BOOKING_ALERT_EVENTS = [
   "booking_not_imported",
   "booking_on_closed_night",
+  "booking_cancel_unlinked",
 ] as const;
 export type ChannexBookingAlertEvent = (typeof CHANNEX_BOOKING_ALERT_EVENTS)[number];
 export type ChannexBookingAlertImpact = ReturnType<typeof alertImpact> & {

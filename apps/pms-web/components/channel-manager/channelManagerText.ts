@@ -256,6 +256,13 @@ function alertCard(
         ),
         { openCalendar: true },
       );
+    // VAY-2622: the OTA cancelled a booking the PMS has no link to; a hand-entered copy may hold a room.
+    case "booking_cancel_unlinked":
+      return card(
+        "cancelledUnlinked",
+        t("channelManager.problems.cancelledUnlinkedBody", { channel, reference }),
+        { openCalendar: true },
+      );
     case "booking_unmapped_room":
     case "booking_unmapped_rate":
       return card(

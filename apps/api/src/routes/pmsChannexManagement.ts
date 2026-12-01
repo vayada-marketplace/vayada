@@ -202,8 +202,12 @@ export async function registerPmsChannexManagementRoutes(
       // The Rooms & Rates key re-imports a refused booking only; everything else stays owner-only.
       if (alert.eventType !== "booking_not_imported")
         enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
-      // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import.
-      if (alert.eventType === "booking_on_closed_night")
+      // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import; VAY-2622:
+      // nor has a cancellation of a booking the PMS has no link to.
+      if (
+        alert.eventType === "booking_on_closed_night" ||
+        alert.eventType === "booking_cancel_unlinked"
+      )
         return reply.code(409).send({ code: "alert_not_recoverable" });
       const booking = [
         "booking_unmapped_room",
