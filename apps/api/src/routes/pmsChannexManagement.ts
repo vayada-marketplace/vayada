@@ -16,7 +16,7 @@ import type { PmsChannexManagementCommandPort } from "../domains/pmsChannexManag
 import type { PmsChannexIframeSessionPort } from "../domains/pmsChannexIframeSession.js";
 import type { PmsChannexManagementReadRepository } from "../domains/pmsChannexManagementReadModel.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
-import { enforceRoutePolicy } from "./policy.js";
+import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 
 export type PmsChannexManagementRoutesOptions = {
   repository: PmsChannexManagementReadRepository;
@@ -36,6 +36,9 @@ export type PmsChannexManagementRoutesOptions = {
    * provisioning, inventory rules and ARI alert recovery are refused for everyone (the claimed
    * worker never claims those jobs). */
   claimedOwnedPropertyIds?: readonly string[];
+  /** VAY-2622: under the claimed scope the routes see booking sync as observe_only, but the booking
+   * worker imports these owned hotels' jobs, so their refused bookings can be imported again. */
+  claimedBookingRecoveryPropertyIds?: readonly string[];
   /** VAY-2606: limits the Channel manager page to the hotels a staff member works for. */
   propertyAccessRepository?: PropertyAccessRepository;
 };
@@ -172,7 +175,17 @@ export async function registerPmsChannexManagementRoutes(
         alertId: string;
         action: string;
       };
-      const context = enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
+      // VAY-2622: re-importing a refused OTA booking is Rooms & Rates work, so Hotel Admin
+      // (pms.rooms_rates.manage) may Retry import; every other alert action keeps the owner key.
+      const context = enforcePmsChannexPolicy(
+        request,
+        propertyId,
+        action === "recover"
+          ? (firstHeldPermission(request, ["pms.operations.manage", "pms.rooms_rates.manage"]) as
+              | "pms.operations.manage"
+              | "pms.rooms_rates.manage")
+          : "pms.operations.manage",
+      );
       if (!/^[0-9a-f-]{36}$/i.test(alertId)) return reply.code(400).send({ code: "invalid_alert" });
       if (action === "acknowledge") {
         const found = await options.repository.acknowledgeAlert?.(
@@ -186,6 +199,9 @@ export async function registerPmsChannexManagementRoutes(
       const alerts = await options.repository.getAlerts?.(propertyId);
       const alert = alerts?.find((item) => item.id === alertId);
       if (!alert) return reply.code(404).send({ code: "alert_not_found" });
+      // The Rooms & Rates key re-imports a refused booking only; everything else stays owner-only.
+      if (alert.eventType !== "booking_not_imported")
+        enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
       // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import.
       if (alert.eventType === "booking_on_closed_night")
         return reply.code(409).send({ code: "alert_not_recoverable" });
@@ -199,14 +215,24 @@ export async function registerPmsChannexManagementRoutes(
       const ari = ["rate_error", "sync_error", "sync_warning", "disconnected_channel"].includes(
         alert.eventType,
       );
+      // VAY-2622: our own refused import, for an owned hotel the claimed booking worker serves.
+      const claimedRecovery =
+        alert.eventType === "booking_not_imported" &&
+        Boolean(options.claimedBookingRecoveryPropertyIds?.includes(propertyId));
       const scoped =
-        booking && !ari && options.capabilityModes.bookingSync === "observe_only"
+        !claimedRecovery &&
+        booking &&
+        !ari &&
+        options.capabilityModes.bookingSync === "observe_only"
           ? options.commandPort?.recoverStagingAlert
           : undefined;
       // VAY-2108 D7: the claimed worker never claims recovery jobs (0519 excludes them), so an
       // ARI alert recovery under the claimed scope would queue forever.
       if (
-        (booking && options.capabilityModes.bookingSync !== "mutating" && !scoped) ||
+        (booking &&
+          options.capabilityModes.bookingSync !== "mutating" &&
+          !scoped &&
+          !claimedRecovery) ||
         (ari && (options.capabilityModes.ariSync !== "mutating" || options.claimedOwnedPropertyIds))
       )
         return reply.code(409).send({ code: "channex_capability_not_mutating" });
@@ -503,7 +529,7 @@ function sendCommandResult(
 export function enforcePmsChannexPolicy(
   request: FastifyRequest,
   propertyId: string,
-  permission: "pms.operations.read" | "pms.operations.manage",
+  permission: "pms.operations.read" | "pms.operations.manage" | "pms.rooms_rates.manage",
 ) {
   return enforceRoutePolicy(request, {
     permission,

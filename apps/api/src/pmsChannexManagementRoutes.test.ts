@@ -26,7 +26,7 @@ const mutating: ChannexManagementCapabilityModes = {
 type Access = {
   authenticated?: boolean;
   permission?: boolean;
-  permissions?: Array<"pms.operations.read" | "pms.operations.manage">;
+  permissions?: Array<"pms.operations.read" | "pms.operations.manage" | "pms.rooms_rates.manage">;
   entitlement?: "active" | "suspended" | "missing";
   linked?: boolean;
   relationship?: "operator" | "finance_manager";
@@ -240,6 +240,113 @@ describe("PMS Channex management command routes", () => {
     app = blocked.app;
     expect((await recover()).statusCode).toBe(409);
     expect(blocked.recoverAlert).not.toHaveBeenCalled();
+  });
+
+  // VAY-2622: Retry import is Rooms & Rates work (Hotel Admin); other alert actions stay owner-only.
+  it("lets Rooms & Rates staff retry a refused booking import, never a sync alert or Mark as seen", async () => {
+    const staff: Access = { permissions: ["pms.rooms_rates.manage", "pms.operations.read"] };
+    const post = (target: NonNullable<typeof app>, action: string) =>
+      target.inject({
+        method: "POST",
+        url: `/properties/${propertyId}/channex/alerts/${operationId}/${action}`,
+        headers: { authorization: "Bearer valid" },
+        payload: { round: 0 },
+      });
+    const harness = (eventType: string) =>
+      testApp(
+        staff,
+        mutating,
+        undefined,
+        false,
+        false,
+        propertyId,
+        false,
+        undefined,
+        [propertyId],
+        eventType,
+      );
+    const refused = await harness("booking_not_imported");
+    app = refused.app;
+    expect((await post(app, "recover")).statusCode).toBe(202);
+    expect(refused.recoverAlert).toHaveBeenCalledWith(
+      expect.anything(),
+      propertyId,
+      operationId,
+      0,
+    );
+    expect((await post(app, "acknowledge")).statusCode).toBe(403);
+    await app.close();
+    for (const eventType of ["booking_unmapped_room", "sync_error", "disconnected_channel"]) {
+      const owned = await harness(eventType);
+      app = owned.app;
+      expect((await post(app, "recover")).statusCode).toBe(403);
+      expect(owned.recoverAlert).not.toHaveBeenCalled();
+      await app.close();
+    }
+    app = null;
+  });
+
+  // VAY-2622: under the claimed scope the routes see booking sync as observe_only, but the booking
+  // worker imports an owned hotel's jobs, so its refused bookings can be imported again.
+  it("re-imports a refused booking of an owned hotel under the claimed scope, and nothing else", async () => {
+    const claimed = { ...mutating, bookingSync: "observe_only" as const };
+    const recover = (target: NonNullable<typeof app>) =>
+      target.inject({
+        method: "POST",
+        url: `/properties/${propertyId}/channex/alerts/${operationId}/recover`,
+        headers: { authorization: "Bearer valid" },
+        payload: { round: 0 },
+      });
+    const harness = (eventType: string, owned: readonly string[]) =>
+      testApp(
+        {},
+        claimed,
+        undefined,
+        false,
+        false,
+        propertyId,
+        false,
+        undefined,
+        [propertyId],
+        eventType,
+        owned,
+      );
+    const owned = await harness("booking_not_imported", [propertyId]);
+    app = owned.app;
+    expect((await recover(app)).statusCode).toBe(202);
+    expect(owned.recoverAlert).toHaveBeenCalledWith(expect.anything(), propertyId, operationId, 0);
+    expect(owned.recoverStagingAlert).not.toHaveBeenCalled();
+    await app.close();
+    // Rooms & Rates staff (Hotel Admin) can press it there too.
+    const staffOwned = await testApp(
+      { permissions: ["pms.rooms_rates.manage", "pms.operations.read"] },
+      claimed,
+      undefined,
+      false,
+      false,
+      propertyId,
+      false,
+      undefined,
+      [propertyId],
+      "booking_not_imported",
+      [propertyId],
+    );
+    app = staffOwned.app;
+    expect((await recover(app)).statusCode).toBe(202);
+    expect(staffOwned.recoverAlert).toHaveBeenCalledOnce();
+    await app.close();
+    for (const [eventType, ownedIds] of [
+      ["booking_not_imported", [operationId]],
+      ["booking_unmapped_room", [propertyId]],
+      ["sync_error", [propertyId]],
+    ] as const) {
+      const refused = await harness(eventType, ownedIds);
+      app = refused.app;
+      expect((await recover(app)).statusCode).toBe(409);
+      expect(refused.recoverAlert).not.toHaveBeenCalled();
+      await app.close();
+    }
+    app = null;
   });
 
   // VAY-2108 W1d: our own booking intake alerts.
@@ -742,6 +849,7 @@ async function testApp(
   publishedOfferProvisioningPropertyIds?: readonly string[],
   claimedOwnedPropertyIds?: readonly string[],
   alertEventType?: string,
+  claimedBookingRecoveryPropertyIds?: readonly string[],
 ) {
   const app = Fastify({ logger: false });
   const getAlertDiagnostics = vi.fn().mockResolvedValue(null);
@@ -805,6 +913,7 @@ async function testApp(
     publishedOfferProvisioningPropertyId,
     publishedOfferProvisioningPropertyIds,
     claimedOwnedPropertyIds,
+    claimedBookingRecoveryPropertyIds,
     connectionOnly,
   });
   return {

@@ -10,6 +10,7 @@ import { watchPageHealth } from "../support/pageHealth";
 // VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26).
 const viewUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager`;
 const acknowledgeUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/acknowledge`;
+const recoverUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/recover`;
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
 const connected = {
@@ -198,6 +199,41 @@ test("words problems plainly and lets an account admin mark one as seen", async 
   expect(acknowledged).toEqual([
     `/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/${problem.id}/acknowledge`,
   ]);
+  await assertHealthy();
+});
+
+// VAY-2622: Rooms & Rates staff (Hotel Admin) can import a refused OTA booking again.
+test("lets Rooms & Rates staff retry a refused booking's import and shows it running", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await staff(page, ["pms.channel_manager.read", "pms.rooms_rates.manage"]);
+  let queued = false;
+  await page.route(viewUrl, (route) =>
+    route.fulfill({
+      json: {
+        ...withProblems,
+        problems: [{ ...problem, recoveryRound: queued ? 1 : 0, recoveryRunning: queued }],
+      },
+    }),
+  );
+  const sent: unknown[] = [];
+  await page.route(recoverUrl, (route) => {
+    sent.push(route.request().postDataJSON());
+    queued = true;
+    return route.fulfill({ status: 202, json: { ok: true } });
+  });
+
+  await page.goto("/channel-manager");
+
+  const problems = page.getByRole("region", { name: "Problems" });
+  await problems.getByRole("button", { name: "Retry import" }).click();
+  await expect(problems.getByText("Importing again…")).toBeVisible();
+  await expect(problems.getByRole("button", { name: "Retry import" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Mark as seen" })).toHaveCount(0);
+  expect(sent).toEqual([{ round: 0 }]);
   await assertHealthy();
 });
 

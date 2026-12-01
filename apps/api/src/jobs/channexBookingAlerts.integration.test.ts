@@ -207,6 +207,45 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     feed = [];
   });
 
+  // VAY-2622: under the claimed scope the booking worker serves only its owned hotels; Retry
+  // import of a refused booking is picked up by the worker that owns the hotel, and no other.
+  it("re-imports a refused booking through the claimed worker of the owning hotel (VAY-2622)", async () => {
+    await fixture(
+      "UPDATE pms.inventory_days SET blocked_count=total_count-assigned_count,available_count=0 WHERE property_id=$1 AND stay_date='2026-09-22'",
+    );
+    const refused = revision("bk-claimed", { checkIn: "2026-09-22", checkOut: "2026-09-23" });
+    await job(refused, { maxAttempts: 1 });
+    expect(await run()).toEqual({ succeeded: 0, retryScheduled: 0, deadLettered: 1 });
+    // The hotel frees a room, then presses Retry import.
+    await fixture(
+      "UPDATE pms.inventory_days SET blocked_count=0,available_count=total_count-assigned_count WHERE property_id=$1 AND stay_date='2026-09-22'",
+    );
+    feed = [refused];
+    expect(await commands.recoverAlert!(context, P, await alertId("bk-claimed"), 0)).toEqual({
+      ok: true,
+    });
+    const claimed = (owned: string[]) =>
+      runChannexBookingJobs(URL!, {
+        apiBaseUrl: API,
+        apiKey: "secret",
+        ownsMutation: () => true,
+        fetch: fetcher,
+        workerId: "vay2622-claimed",
+        limit: 1,
+        ownedPropertyIds: owned,
+        onEvent: (event) => reported.push(event),
+      });
+    expect(await claimed(["21084000-0000-4000-8000-0000000000ff"])).toEqual({
+      succeeded: 0,
+      retryScheduled: 0,
+      deadLettered: 0,
+    });
+    expect(await claimed([P])).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await bookings("bk-claimed")).toBe(1);
+    expect((await alerts("bk-claimed"))[0]).toMatchObject({ resolved: true });
+    feed = [];
+  });
+
   it("keeps the alert's details when a retry fails", async () => {
     const refused = revision("bk-gone", { rate: "provider-rate-gone", reference: "BDC-2002" });
     await job(refused);

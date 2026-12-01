@@ -99,6 +99,10 @@ export type ChannelManagerProblem = Readonly<{
   errorType: string | null;
   firstOccurredAt: string;
   acknowledgedAt: string | null;
+  /** VAY-2622: Retry import rounds already used on this problem (the PMS allows 3). */
+  recoveryRound?: number;
+  /** VAY-2622: a Retry import of this problem is still queued or running. */
+  recoveryRunning?: boolean;
 }>;
 
 export type ChannelManagerView = Readonly<{

@@ -351,6 +351,8 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
         errorType: "operational_inventory_unavailable",
         firstOccurredAt: expect.any(String),
         acknowledgedAt: null,
+        recoveryRound: 0,
+        recoveryRunning: false,
       },
       expect.objectContaining({
         eventType: "rate_error",

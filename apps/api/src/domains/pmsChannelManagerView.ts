@@ -182,6 +182,11 @@ export async function readChannelManagerView(
           errorType: impact.errorType ?? null,
           firstOccurredAt: iso(alert.firstOccurredAt)!,
           acknowledgedAt: iso(alert.acknowledgedAt),
+          // VAY-2622: what the Retry import button needs.
+          recoveryRound: alert.recoveryRound,
+          recoveryRunning: alert.recovery.some(
+            (job) => job.status === "pending" || job.status === "running",
+          ),
         };
       }),
   };

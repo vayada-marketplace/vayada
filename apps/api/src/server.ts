@@ -2299,7 +2299,8 @@ const app = buildApp({
           ? config.channexManagement.stagingRestrictionsPropertyId
           : undefined,
         // VAY-2108: under the claimed scope booking sync is per hotel and pull-driven, so the routes
-        // offer no sync_bookings command or booking-alert recovery nobody would ever process.
+        // offer no sync_bookings command. VAY-2622: a refused import of an owned hotel can still be
+        // retried (claimedBookingRecoveryPropertyIds below); the claimed booking worker imports it.
         capabilityModes:
           config.channexManagement.scope === "claimed"
             ? { ...config.channexManagement.capabilityModes, bookingSync: "observe_only" }
@@ -2315,6 +2316,15 @@ const app = buildApp({
         claimedOwnedPropertyIds: channexClaimedAri
           ? (config.channexManagement.ownedPropertyIds ?? [])
           : undefined,
+        // VAY-2622: the claimed booking worker (channexBookingWorkerEnabled below) imports each
+        // owned hotel's jobs, a Retry import included.
+        claimedBookingRecoveryPropertyIds:
+          config.channexManagement.scope === "claimed" &&
+          config.channexManagement.capabilityModes.bookingSync === "mutating" &&
+          config.channexManagement.bookingMutationOwner === "target" &&
+          Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey)
+            ? (config.channexManagement.ownedPropertyIds ?? [])
+            : undefined,
         publishedOfferProvisioningPropertyId:
           config.channexManagement.stagingRestrictionsPropertyId,
         commandPort: pmsChannexManagementCommandPort,

@@ -31,8 +31,9 @@ const CONTACT_URL = `${MARKETING_BASE_URL}/contact`;
 const MEAL_PLANS = new Set(["room_only", "breakfast", "half_board", "full_board", "all_inclusive"]);
 
 /**
- * VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26). The only
- * button that changes anything is "Mark as seen", and only account admins get it.
+ * VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26). The
+ * buttons that change anything are "Mark as seen" (account admins) and, VAY-2622, "Retry import" on a refused
+ * OTA booking (account admins and Rooms & Rates staff).
  */
 export function ChannelManagerView({
   view,
@@ -40,6 +41,10 @@ export function ChannelManagerView({
   markingSeen,
   markSeenFailed,
   onMarkSeen,
+  canRetryImport = false,
+  retryingImport = null,
+  retryImportError = null,
+  onRetryImport = () => undefined,
   now = new Date(),
 }: {
   view: View;
@@ -47,6 +52,12 @@ export function ChannelManagerView({
   markingSeen: string | null;
   markSeenFailed: boolean;
   onMarkSeen: (alertId: string) => void;
+  canRetryImport?: boolean;
+  /** The problem whose Retry import is being sent, if any. */
+  retryingImport?: string | null;
+  /** Message key of the last Retry import that failed to start. */
+  retryImportError?: string | null;
+  onRetryImport?: (alertId: string, round: number) => void;
   now?: Date;
 }) {
   const { t, locale } = useTranslation();
@@ -77,6 +88,10 @@ export function ChannelManagerView({
                 markingSeen={markingSeen}
                 markSeenFailed={markSeenFailed}
                 onMarkSeen={onMarkSeen}
+                canRetryImport={canRetryImport}
+                retryingImport={retryingImport}
+                retryImportError={retryImportError}
+                onRetryImport={onRetryImport}
               />
             )}
             <div className="flex flex-col items-start gap-5 lg:flex-row">
@@ -470,12 +485,20 @@ function Problems({
   markingSeen,
   markSeenFailed,
   onMarkSeen,
+  canRetryImport,
+  retryingImport,
+  retryImportError,
+  onRetryImport,
 }: {
   problems: readonly ProblemCard[];
   canMarkSeen: boolean;
   markingSeen: string | null;
   markSeenFailed: boolean;
   onMarkSeen: (alertId: string) => void;
+  canRetryImport: boolean;
+  retryingImport: string | null;
+  retryImportError: string | null;
+  onRetryImport: (alertId: string, round: number) => void;
 }) {
   const { t } = useTranslation();
   const open = t(`channelManager.problems.open.${problems.length === 1 ? "one" : "other"}`, {
@@ -497,6 +520,11 @@ function Problems({
       {markSeenFailed && (
         <p role="alert" className="text-sm text-red-700">
           {t("channelManager.problems.markSeenError")}
+        </p>
+      )}
+      {retryImportError && (
+        <p role="alert" className="text-sm text-red-700">
+          {t(retryImportError)}
         </p>
       )}
       {problems.map((problem) => (
@@ -533,6 +561,15 @@ function Problems({
                   {t("channelManager.problems.openCalendar")}
                 </Link>
               )}
+              {problem.alertId && problem.importRetry && (
+                <ImportRetry
+                  alertId={problem.alertId}
+                  retry={problem.importRetry}
+                  canRetry={canRetryImport}
+                  sending={retryingImport}
+                  onRetry={onRetryImport}
+                />
+              )}
               {problem.alertId && problem.seen && (
                 <span className="text-xs font-medium text-gray-500">
                   {t("channelManager.problems.seen")}
@@ -553,6 +590,50 @@ function Problems({
         </article>
       ))}
     </section>
+  );
+}
+
+/** VAY-2622: Retry import on a refused OTA booking: the button, "Importing again…" or "Tried 3 times". */
+function ImportRetry({
+  alertId,
+  retry,
+  canRetry,
+  sending,
+  onRetry,
+}: {
+  alertId: string;
+  retry: NonNullable<ProblemCard["importRetry"]>;
+  canRetry: boolean;
+  sending: string | null;
+  onRetry: (alertId: string, round: number) => void;
+}) {
+  const { t } = useTranslation();
+  if (retry.running || sending === alertId)
+    return (
+      <span
+        role="status"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-600"
+      >
+        <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} />
+        {t("channelManager.problems.importRetrying")}
+      </span>
+    );
+  if (retry.usedUp)
+    return (
+      <span className="text-xs font-medium text-gray-500">
+        {t("channelManager.problems.importRetryUsedUp")}
+      </span>
+    );
+  if (!canRetry) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onRetry(alertId, retry.round)}
+      disabled={sending !== null}
+      className="inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3.5 text-[13px] font-semibold leading-4 text-gray-800 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {t("channelManager.problems.retryImport")}
+    </button>
   );
 }
 
