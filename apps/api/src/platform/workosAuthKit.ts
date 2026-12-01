@@ -161,6 +161,17 @@ export function createWorkOSAuthKitClient(config: WorkOSAuthKitClientConfig): Au
       return toAuthKitInvitation(await workos.userManagement.getInvitation(input.invitationId));
     },
 
+    // VAY-2621: read during an invitation sign-in, so it gets the sign-in timeout.
+    async findActiveOrganizationMembershipId(input) {
+      const memberships = await signIn.userManagement.listOrganizationMemberships({
+        userId: input.workosUserId,
+        organizationId: input.workosOrganizationId,
+        statuses: ["active"],
+        limit: 1,
+      });
+      return memberships.data[0]?.id ?? null;
+    },
+
     async findUserByEmail(input) {
       const users = await workos.userManagement.listUsers({ email: input.email, limit: 1 });
       const user = users.data[0];

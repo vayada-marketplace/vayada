@@ -918,6 +918,18 @@ describe("staff invitation routes", () => {
     expect(fake.deliveries).toHaveLength(0);
   });
 
+  // VAY-2621: someone joining would refuse is refused before WorkOS sends anything.
+  it("answers someone already on the team with its own code, without delivery", async () => {
+    const fake = fakes();
+    fake.setResult({ outcome: "rejected", reason: "already_member" });
+    app = await testApp(fake.options);
+    expect(await post(app)).toMatchObject({
+      statusCode: 409,
+      body: { code: "staff_already_member" },
+    });
+    expect(fake.deliveries).toHaveLength(0);
+  });
+
   it("rejects malformed and cross-tenant staff access updates", async () => {
     const fake = fakes();
     app = await testApp(fake.options);

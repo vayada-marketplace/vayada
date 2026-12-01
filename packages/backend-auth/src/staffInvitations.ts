@@ -1170,6 +1170,28 @@ export function createPgStaffInvitationRepository(config: RepositoryConfig) {
             }
           }
         }
+        // VAY-2621: refuse up front whom joining would refuse (staffInvitationAcceptance.ts), so WorkOS never
+        // accepts an invitation Vayada then turns down: someone suspended, an owner, someone who didn't join by
+        // invitation, or a teammate who still has a team role. A removed (inactive) teammate can be invited again.
+        const onTeam = await client.query(
+          `SELECT 1 FROM identity.organization_memberships member
+           JOIN identity.users person ON person.id = member.user_id
+           WHERE member.organization_id = $1
+             AND (lower(person.email) = $2 OR EXISTS (
+               SELECT 1 FROM identity.external_identities external
+               WHERE external.user_id = person.id AND external.provider = 'workos'
+                 AND lower(btrim(external.provider_email)) = $2))
+             AND (member.status = 'suspended'
+               OR (member.role_definition_id IS NOT NULL AND member.status <> 'inactive')
+               OR member.access_origin <> 'agency'
+               OR member.role_key IN ('hotel_owner', 'owner', 'operator', 'external_owner'))
+           LIMIT 1`,
+          [normalized.organizationId, normalized.email],
+        );
+        if (onTeam.rowCount) {
+          await client.query("ROLLBACK");
+          return { outcome: "rejected" as const, reason: "already_member" as const };
+        }
         const previous = await client.query<{ id: string; status: string }>(
           `UPDATE identity.staff_invitations
            SET status = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'revoked' END, updated_at = now()

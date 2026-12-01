@@ -133,6 +133,11 @@ export type AuthKitClient = {
   }): Promise<AuthKitUser>;
   findInvitationByToken(input: { token: string }): Promise<AuthKitInvitation>;
   getInvitation(input: { invitationId: string }): Promise<AuthKitInvitation>;
+  /** The person's active WorkOS membership in the organization, or null (VAY-2621). */
+  findActiveOrganizationMembershipId?(input: {
+    workosUserId: string;
+    workosOrganizationId: string;
+  }): Promise<string | null>;
   findUserByEmail(input: { email: string }): Promise<AuthKitInvitee | null>;
   listInvitationCreatedAts(input: { email: string }): Promise<string[]>;
   activateInvitedUser(input: {
@@ -523,12 +528,21 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
           email: details.email,
         });
       }
+      // VAY-2621: a teammate who joins again is linked to the WorkOS membership this sign-in created, not
+      // the one their removal deleted. Unread, the link waits for WorkOS's membership message.
+      const providerMembershipId = await client
+        .findActiveOrganizationMembershipId?.({
+          workosUserId: session.user.id,
+          workosOrganizationId: invitation.organizationId,
+        })
+        .catch(() => null);
       const result = await join.acceptance.reconcile({
         providerEventId: `vayada-invite-accept:${invitation.id}`,
         providerInvitationId: invitation.id,
         providerUserId: session.user.id,
         providerOrganizationId: invitation.organizationId,
         invitationEmail: details.email,
+        ...(providerMembershipId ? { providerMembershipId } : {}),
       });
       if (result.outcome !== "accepted" && result.outcome !== "idempotent_replay") {
         request.log.error({ result }, "Invitation acceptance was not reconciled");

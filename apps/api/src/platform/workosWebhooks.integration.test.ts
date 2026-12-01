@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { CreateIdentityUserCommand } from "@vayada/backend-auth";
+import {
+  createPgStaffInvitationAcceptanceRepository,
+  type CreateIdentityUserCommand,
+} from "@vayada/backend-auth";
 
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -706,6 +709,188 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL WorkOS webhook store", () => {
         )
       ).rows[0],
     ).toEqual({ recoveryStatus: "resolved", normalizedCount: "1" });
+  });
+
+  // VAY-2621: +test4 was removed as an Agency manager and invited again. The join and WorkOS's message about
+  // the new WorkOS membership can arrive in either order; both must end active, on the new membership.
+  it.each([
+    ["the join first, without the new membership id", "join_first"],
+    ["WorkOS's membership message first", "message_first"],
+    ["WorkOS's messages first, then the sign-in's replay", "webhooks_first"],
+  ] as const)("lets a removed Agency manager join again: %s", async (_name, order) => {
+    const acceptance = createPgStaffInvitationAcceptanceRepository({
+      connectionString: TEST_DATABASE_URL!,
+      max: 1,
+    });
+    const organizationId = randomUUID();
+    const propertyId = randomUUID();
+    const ownerUserId = randomUUID();
+    const invitedUserId = randomUUID();
+    const invitedWorkosUserId = `user_vay_2621_${randomUUID()}`;
+    const workosOrgId = `org_vay_2621_${randomUUID()}`;
+    const invitedEmail = `rejoin-${invitedUserId}@example.test`;
+    const providerInvitationId = `invitation_vay_2621_${randomUUID()}`;
+    const newMembership = `om_vay_2621_new_${randomUUID()}`;
+    const membership = async () =>
+      (
+        await admin.query(
+          `SELECT status, role_key AS "roleKey", role_definition_id AS "roleDefinitionId",
+                  workos_membership_id AS "workosMembershipId"
+           FROM identity.organization_memberships WHERE organization_id = $1 AND user_id = $2`,
+          [organizationId, invitedUserId],
+        )
+      ).rows[0];
+    try {
+      await admin.query(
+        `INSERT INTO identity.users (id, email, name, status)
+         VALUES ($1, $2, 'Owner', 'active'), ($3, $4, 'Removed teammate', 'active')`,
+        [ownerUserId, `owner-${ownerUserId}@example.test`, invitedUserId, invitedEmail],
+      );
+      await admin.query(
+        `INSERT INTO identity.external_identities
+           (user_id, provider, provider_user_id, provider_email, provider_email_verified)
+         VALUES ($1, 'workos', $2, $3, true)`,
+        [invitedUserId, invitedWorkosUserId, invitedEmail],
+      );
+      await admin.query(
+        `INSERT INTO identity.organizations (id, kind, name, slug, status, workos_org_id)
+         VALUES ($1, 'hotel_group', 'VAY-2621 re-invite', $2, 'active', $3)`,
+        [organizationId, `vay-2621-${organizationId}`, workosOrgId],
+      );
+      await admin.query(
+        `INSERT INTO hotel_catalog.properties (id, public_id, display_name)
+         VALUES ($1, $2, 'VAY-2621 property')`,
+        [propertyId, `property-${propertyId}`],
+      );
+      await admin.query(
+        `INSERT INTO identity.organization_resource_links
+           (organization_id, product, resource_type, resource_id, relationship, status)
+         VALUES ($1, 'hotel_catalog', 'property', $2, 'owner', 'active')`,
+        [organizationId, propertyId],
+      );
+      const agencyManager = (
+        await admin.query<{ id: string }>(
+          `SELECT id FROM identity.organization_roles
+           WHERE organization_id = $1 AND preset_key = 'agency_manager'`,
+          [organizationId],
+        )
+      ).rows[0]!.id;
+      const ownerMembershipId = (
+        await admin.query<{ id: string }>(
+          `INSERT INTO identity.organization_memberships
+             (organization_id, user_id, status, role_key, property_access_mode, access_origin)
+           VALUES ($1, $2, 'active', 'hotel_owner', 'all', 'agency') RETURNING id`,
+          [organizationId, ownerUserId],
+        )
+      ).rows[0]!.id;
+      // Removed: inactive, with the Agency manager team role and the WorkOS membership removal deleted.
+      await admin.query(
+        `INSERT INTO identity.organization_memberships
+           (organization_id, user_id, status, role_key, property_access_mode, access_origin,
+            workos_membership_id, role_definition_id, invited_at)
+         VALUES ($1, $2, 'inactive', 'hotel_manager', 'all', 'agency', 'om_vay_2621_removed', $3, now())`,
+        [organizationId, invitedUserId, agencyManager],
+      );
+      const invitationId = (
+        await admin.query<{ id: string }>(
+          `INSERT INTO identity.staff_invitations
+             (organization_id, email, inviter_membership_id, inviter_user_id,
+              inviter_name_snapshot, role_key, permission_overrides, property_access_mode,
+              configuration_revision, command_id, idempotency_key_hash,
+              request_fingerprint_hash, provider_invitation_id, expires_at, request_id,
+              request_source, reason, requested_at, delivery_state, delivery_attempted_at)
+           VALUES ($1, $2, $3, $4, 'Owner', 'front_desk', '{"grant":[],"deny":[]}'::jsonb, 'assigned',
+                   1, $5, $6, $7, $8, now() + interval '1 day', $9,
+                   'web', 'VAY-2621 re-invite', now(), 'delivered', now())
+           RETURNING id`,
+          [
+            organizationId,
+            invitedEmail,
+            ownerMembershipId,
+            ownerUserId,
+            `command-${randomUUID()}`,
+            Buffer.alloc(32, 3),
+            Buffer.alloc(32, 4),
+            providerInvitationId,
+            `request-${randomUUID()}`,
+          ],
+        )
+      ).rows[0]!.id;
+      await admin.query(
+        `INSERT INTO identity.staff_invitation_property_assignments (invitation_id, property_id)
+         VALUES ($1, $2)`,
+        [invitationId, propertyId],
+      );
+      const message = () =>
+        store.upsertWorkosMembership({
+          workosMembershipId: newMembership,
+          workosUserId: invitedWorkosUserId,
+          workosOrgId,
+          roleKey: "hotel_member",
+          workosRoleSlugs: ["hotel_member"],
+          status: "active",
+        });
+      const join = (providerMembershipId?: string) =>
+        acceptance.reconcile({
+          providerEventId: `vayada-invite-accept:${providerInvitationId}`,
+          providerInvitationId,
+          providerUserId: invitedWorkosUserId,
+          providerOrganizationId: workosOrgId,
+          invitationEmail: invitedEmail,
+          ...(providerMembershipId ? { providerMembershipId } : {}),
+        });
+
+      if (order === "webhooks_first") {
+        // The membership message is skipped, invitation.accepted joins without the membership, and the
+        // PMS sign-in's replay brings it.
+        await message();
+        expect(await join()).toMatchObject({ outcome: "accepted" });
+        expect(await membership()).toMatchObject({ status: "active", workosMembershipId: null });
+        expect(await join(newMembership)).toMatchObject({ outcome: "idempotent_replay" });
+        expect(await membership()).toMatchObject({ workosMembershipId: newMembership });
+      } else if (order === "message_first") {
+        await message();
+        // Still removed: the message alone never lets anyone back in.
+        expect(await membership()).toMatchObject({
+          status: "inactive",
+          workosMembershipId: "om_vay_2621_removed",
+        });
+        expect(await join(newMembership)).toMatchObject({ outcome: "accepted" });
+      } else {
+        // The sign-in couldn't read the new membership: the old one is dropped, the message brings the new.
+        expect(await join()).toMatchObject({ outcome: "accepted" });
+        expect(await membership()).toMatchObject({ status: "active", workosMembershipId: null });
+      }
+      await message();
+      expect(await membership()).toEqual({
+        status: "active",
+        roleKey: "front_desk",
+        roleDefinitionId: null,
+        workosMembershipId: newMembership,
+      });
+    } finally {
+      await acceptance.close();
+      // The join wrote append-only audit rows that reference the account, as pmsDashboardRoleAccess does.
+      await admin.query(`
+        BEGIN;
+        SET LOCAL session_replication_role = replica;
+        DELETE FROM platform.product_audit_events WHERE organization_id = '${organizationId}';
+        DELETE FROM platform.jobs WHERE organization_id = '${organizationId}';
+        DELETE FROM identity.staff_invitation_property_assignments WHERE invitation_id IN
+          (SELECT id FROM identity.staff_invitations WHERE organization_id = '${organizationId}');
+        DELETE FROM identity.staff_invitations WHERE organization_id = '${organizationId}';
+        DELETE FROM identity.membership_property_assignments WHERE membership_id IN
+          (SELECT id FROM identity.organization_memberships WHERE organization_id = '${organizationId}');
+        DELETE FROM identity.organization_memberships WHERE organization_id = '${organizationId}';
+        DELETE FROM identity.organization_roles WHERE organization_id = '${organizationId}';
+        DELETE FROM identity.organization_resource_links WHERE organization_id = '${organizationId}';
+        DELETE FROM identity.organizations WHERE id = '${organizationId}';
+        DELETE FROM hotel_catalog.properties WHERE id = '${propertyId}';
+        DELETE FROM identity.external_identities WHERE user_id IN ('${ownerUserId}', '${invitedUserId}');
+        DELETE FROM identity.users WHERE id IN ('${ownerUserId}', '${invitedUserId}');
+        COMMIT;
+      `);
+    }
   });
 
   it("keeps invitation activation monotonic across out-of-order WorkOS events", async () => {

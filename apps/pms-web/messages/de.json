@@ -4179,6 +4179,7 @@
   "settings.team.propertyAssigned": "Zugewiesen",
   "settings.team.propertyUnassigned": "Nicht zugewiesen",
   "settings.team.invitationAlreadyPending": "Für diese Adresse steht bereits eine Einladung aus. Schließe diesen Dialog und sende sie über die Teamliste erneut.",
+  "settings.team.alreadyMember": "Diese Person ist bereits in deinem Team. Ändere stattdessen ihren Zugriff.",
   "settings.team.accountAdmin": "Kontoadministrator",
   "settings.team.accountAdminDescription": "Ein Konto hat die volle Kontrolle über Abrechnung, Unterkünfte und alle Benutzer. Übertrage es, wenn der Eigentümer wechselt.",
   "settings.team.transferAdmin": "Administrator übertragen",

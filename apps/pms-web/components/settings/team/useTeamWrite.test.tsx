@@ -57,3 +57,19 @@ it("prevents concurrent submission and shows conflicts without hiding them as su
   expect(state.busy).toBe(false);
   view.unmount();
 });
+it("says an invited person is already on the team (VAY-2621)", async () => {
+  let state!: ReturnType<typeof useTeamWrite>;
+  function Probe() {
+    state = useTeamWrite();
+    return null;
+  }
+  const view = create(<Probe />);
+  const write = vi
+    .fn()
+    .mockRejectedValue(new ApiErrorResponse(409, { code: "staff_already_member" }));
+  await act(async () => {
+    expect(await state.run({ email: "staff@example.com" }, write)).toBe(false);
+  });
+  expect(state.error).toBe("This person is already on your team. Change their access instead.");
+  view.unmount();
+});
