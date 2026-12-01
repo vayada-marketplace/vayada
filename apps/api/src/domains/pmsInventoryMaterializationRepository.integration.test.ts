@@ -4367,8 +4367,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       "ariSyncMutating" | "connectionOnly" | "claimedOwnedPropertyIds"
     >;
 
-    async function heldHotelFixture() {
-      const f = await createFixture(admin, repositories, [2]);
+    // VAY-2623: [2, 2] adds a second calendar revision with the same counts (a room unit renamed).
+    async function heldHotelFixture(startingLimits: readonly number[] = [2]) {
+      const f = await createFixture(admin, repositories, startingLimits);
       // The hotel's today from the database clock, as the availability coordinator reads it.
       const days = (
         await admin.query<{ day: string }>(
@@ -5012,8 +5013,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     // A send that can never be checked against current inventory must not stall the room or the
     // hotel: these used to dead-letter every later sync with "Saved Channex availability still
     // requires reconciliation" and leave Channex selling the old count.
-    async function ownedHotel() {
-      const f = await heldHotelFixture();
+    async function ownedHotel(startingLimits?: readonly number[]) {
+      const f = await heldHotelFixture(startingLimits);
       const channex = fakeChannex(f);
       const worker = managementWorker(f, channex, {
         ariSyncMutating: true,
@@ -5089,6 +5090,216 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         throw error;
       }
     }
+
+    // VAY-2623: a night is current when its latest send was confirmed with the count the PMS has
+    // now, for the same mapping, Channex room and binding. On 30 Nov two room units renamed at Tiga
+    // made a new calendar revision, and every night of the year was sent again (631 sends in two
+    // hours) while a real change waited behind them.
+    describe("changed nights only (VAY-2623)", () => {
+      const syncScope = (f: HeldHotel): WorkerScope => ({
+        ariSyncMutating: true,
+        claimedOwnedPropertyIds: [f.propertyId],
+      });
+
+      /** The production worker role with exactly its granted privileges, for this hotel. */
+      async function restrictedChannexLogin(propertyId: string) {
+        const role = CHANNEX_MANAGEMENT_WORKER_ROLE;
+        await admin.query(
+          `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+        );
+        const login = new URL(TEST_DATABASE_URL!);
+        login.username = role;
+        login.password = "fixture";
+        const pool = new pg.Pool({ connectionString: login.toString() });
+        const close = async () => {
+          await pool.end();
+          await admin.query(
+            "DELETE FROM platform.channex_management_worker_properties WHERE property_id=$1",
+            [propertyId],
+          );
+          await admin.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+        };
+        try {
+          await admin.query(
+            `GRANT USAGE ON SCHEMA platform,pms,identity,hotel_catalog,booking,finance TO ${role}`,
+          );
+          for (const [table, grants] of Object.entries(channexManagementWorkerPrivileges))
+            for (const [kind, columns] of Object.entries(grants))
+              await admin.query(
+                `GRANT ${kind}${columns === true ? "" : `(${columns.join(",")})`} ON ${table} TO ${role}`,
+              );
+          await admin.query(
+            "INSERT INTO platform.channex_management_worker_properties VALUES($1)",
+            [propertyId],
+          );
+        } catch (error) {
+          await close();
+          throw error;
+        }
+        return { pool, close };
+      }
+
+      const release = (f: HeldHotel, reservation: Awaited<ReturnType<typeof hold>>) =>
+        onApiLogin(channelPool, (transaction) =>
+          reservations.release({
+            transaction,
+            propertyId: f.propertyId,
+            reservation,
+            occurredAt: new Date(),
+          }),
+        );
+
+      it.each(["test", "restricted Channex"] as const)(
+        "sends nothing for a new calendar revision with the same counts, then only a changed night, on the %s login",
+        async (loginKind) => {
+          const hotel = await ownedHotel([2, 2]);
+          const { f, channex, schedule } = hotel;
+          const [d0, d1, d2, d3] = f.days;
+          const restricted =
+            loginKind === "restricted Channex" ? await restrictedChannexLogin(f.propertyId) : null;
+          // On the restricted login, the scope read, the next-night scan and each send's receipt run
+          // as the production worker (claims and checks use the fixture's inventory connection).
+          const worker = restricted
+            ? managementWorker(f, channex, syncScope(f), undefined, restricted.pool)
+            : hotel.worker;
+          try {
+            await switchOn({ ...hotel, worker });
+            // Two room units renamed: a new calendar revision, and every count stays 2.
+            await activateCalendarRevision(admin, f, 2);
+            expect(
+              await f.repository.materializeInventory(
+                materializationCommand(f, "vay-2623-rename", 2, d0, d3),
+              ),
+            ).toMatchObject({ ok: true, outcome: "rematerialized" });
+            expect(
+              (
+                await admin.query(
+                  `SELECT calendar_revision AS revision,available_count AS count
+                   FROM pms.inventory_days WHERE property_id=$1 AND room_type_id=$2
+                   ORDER BY stay_date`,
+                  [f.propertyId, f.roomTypeId],
+                )
+              ).rows,
+            ).toEqual([d0, d1, d2, d3].map(() => ({ revision: 2, count: 2 })));
+            expect(await schedule.enqueue()).toBe(1);
+            expect(new Set(await worker.drain())).toEqual(new Set(["succeeded"]));
+            expect(channex.sent()).toEqual([]);
+            // A real change still goes out, and only for its own night.
+            await hold(channelPool, f, d1, d2);
+            expect(await schedule.enqueue()).toBe(1);
+            await worker.drain();
+            expect(channex.sent()).toEqual([{ date: d1, availability: 1 }]);
+            expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 2, [d3]: 2 });
+            expect(await unresolvedSends(f.propertyId)).toBe(0);
+          } finally {
+            await hotel.close();
+            await restricted?.close();
+          }
+        },
+        30_000,
+      );
+
+      it("resends a night whose last confirmed count differs, though an older send had today's count", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex, worker, schedule } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        try {
+          await switchOn(hotel);
+          const reservation = await hold(channelPool, f, d1, d2);
+          expect(await schedule.enqueue()).toBe(1);
+          await worker.drain();
+          expect(channex.sent()).toEqual([{ date: d1, availability: 1 }]);
+          // The hold ends and the night is back to 2: its first send (2) matches, its last (1) not.
+          await release(f, reservation);
+          expect(await schedule.enqueue()).toBe(1);
+          await worker.drain();
+          expect(channex.sent()).toEqual([{ date: d1, availability: 2 }]);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 2, [d2]: 2, [d3]: 2 });
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("resends a night whose last send was lost, though an older confirmed send had today's count", async () => {
+        const hotel = await ownedHotel();
+        const { f, channex, worker, schedule } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        try {
+          await switchOn(hotel);
+          const reservation = await hold(channelPool, f, d1, d2);
+          channex.loseNextResponse();
+          expect(await worker.step()).toMatchObject({ outcome: "continued" });
+          // Channex took the 1 but its answer never came, and the hold ended before anyone knew:
+          // the PMS is back at the count of the older confirmed send, Channex still shows 1.
+          await release(f, reservation);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 2, [d3]: 2 });
+          // Past the settle window. Only the receipt's clock moves: the send must stay the newest
+          // of its night, as the insert trigger's clock keeps it in production.
+          await admin.query("BEGIN; SET LOCAL session_replication_role=replica");
+          await admin.query(
+            `UPDATE pms.channex_room_availability_receipts SET captured_at=captured_at-interval '1 hour'
+             WHERE attempt_id IN (SELECT id FROM pms.channex_room_availability_attempts
+               WHERE property_id=$1 AND state='unresolved')`,
+            [f.propertyId],
+          );
+          await admin.query("COMMIT");
+          expect(await schedule.enqueue()).toBe(1);
+          await worker.drain();
+          expect(channex.sent()).toEqual([
+            { date: d1, availability: 1 },
+            { date: d1, availability: 2 },
+          ]);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 2, [d2]: 2, [d3]: 2 });
+          expect(await supersededSends(f.propertyId)).toEqual([
+            {
+              date: d1,
+              availableCount: 1,
+              reason: "receipt_ambiguous",
+              receiptOutcome: "transport_error",
+            },
+          ]);
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it.each(["a rebind", "a new Channex room"] as const)(
+        "resends every night after %s, with the same counts",
+        async (change) => {
+          const hotel = await ownedHotel();
+          const { f, channex, worker, schedule } = hotel;
+          const [d0, d1, d2, d3] = f.days;
+          try {
+            await switchOn(hotel);
+            if (change === "a rebind")
+              await admin.query(
+                `UPDATE pms.channel_connections SET binding_generation=gen_random_uuid()
+                 WHERE property_id=$1 AND provider='channex'`,
+                [f.propertyId],
+              );
+            else {
+              // The fake Channex reads the room id from the fixture, so it follows the remap.
+              f.externalRoomTypeId = randomUUID();
+              await admin.query(
+                `UPDATE pms.channel_room_type_mappings SET external_room_type_id=$2
+                 WHERE property_id=$1 AND room_type_id=$3`,
+                [f.propertyId, f.externalRoomTypeId, f.roomTypeId],
+              );
+            }
+            expect(await schedule.enqueue()).toBe(1);
+            await worker.drain();
+            expect(channex.sent()).toEqual(
+              [d0, d1, d2, d3].map((date) => ({ date, availability: 2 })),
+            );
+            expect(channex.foreign).toEqual([]);
+            expect(await unresolvedSends(f.propertyId)).toBe(0);
+          } finally {
+            await hotel.close();
+          }
+        },
+      );
+    });
 
     it("resends a night once when a hold lands between its send and its check", async () => {
       const hotel = await ownedHotel();
