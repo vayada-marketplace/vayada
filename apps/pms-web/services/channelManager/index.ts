@@ -31,3 +31,15 @@ export function markChannelProblemSeen(propertyId: string, problemId: string) {
     pmsOperationsRequestOptions,
   );
 }
+
+/**
+ * VAY-2622: imports a refused OTA booking again (account admins and Rooms & Rates staff). `round` is the
+ * problem's rounds already used; the PMS allows 3. Answers 202 when queued, 409 with a code otherwise.
+ */
+export function retryChannelProblemImport(propertyId: string, problemId: string, round: number) {
+  return pmsOperationsClient.post<{ ok: boolean; code?: string }>(
+    `${base(propertyId)}/channex/alerts/${encodeURIComponent(problemId)}/recover`,
+    { round },
+    pmsOperationsRequestOptions,
+  );
+}

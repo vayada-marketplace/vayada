@@ -19,6 +19,8 @@ export type ProblemCard = Readonly<{
   retrying: boolean;
   openCalendar: boolean;
   seen: boolean;
+  /** VAY-2622: a refused OTA booking the hotel can import again (3 rounds), or null. */
+  importRetry?: Readonly<{ round: number; running: boolean; usedUp: boolean }> | null;
 }>;
 
 /** "BookingCom", "AirBNB", "booking_com" → "Booking.com", "Airbnb"; null when unknown. */
@@ -185,7 +187,7 @@ function alertCard(
   const card = (
     key: string,
     body: string,
-    extra: Partial<Pick<ProblemCard, "retrying" | "openCalendar">> = {},
+    extra: Partial<Pick<ProblemCard, "retrying" | "openCalendar" | "importRetry">> = {},
   ): ProblemCard => ({
     key: problem.id,
     alertId: problem.id,
@@ -204,30 +206,44 @@ function alertCard(
     retrying: extra.retrying ?? false,
     openCalendar: extra.openCalendar ?? false,
     seen: problem.acknowledgedAt !== null,
+    importRetry: extra.importRetry ?? null,
   });
 
   switch (problem.eventType) {
     case "booking_not_imported": {
       const findIt = t("channelManager.problems.findInExtranet", { channel, reference });
+      // VAY-2622: the hotel (or Rooms & Rates staff) can import it again, at most 3 times.
+      const round = problem.recoveryRound ?? 0;
+      const importRetry = {
+        round,
+        running: problem.recoveryRunning ?? false,
+        usedUp: round >= 3,
+      };
       if (problem.errorType === "operational_inventory_unavailable")
         return card(
           "notAdded",
           room && dates
             ? t("channelManager.problems.soldTwice", { room, dates, channel })
             : t("channelManager.problems.soldTwiceNoRoom", { channel }),
-          { openCalendar: true },
+          { openCalendar: true, importRetry },
         );
       if (problem.errorType === "inventory_not_open")
         return card("notAdded", `${t("channelManager.problems.nightsClosed")} ${findIt}`, {
           openCalendar: true,
+          importRetry,
         });
       if (problem.errorType === "operational_assignment_conflict")
-        return card("notAdded", t("channelManager.problems.roomInTheWay"));
+        return card("notAdded", t("channelManager.problems.roomInTheWay"), { importRetry });
       if (problem.errorType === "operational_booking_terminal")
+        // The stay is already checked in or out here: importing again can't help.
         return card("notAdded", t("channelManager.problems.stayFinished"));
       if (problem.errorType === "operational_mapping_unavailable")
-        return card("notAdded", `${t("channelManager.problems.roomNotLinked")} ${findIt}`);
-      return card("notAdded", `${t("channelManager.problems.notInPms", { channel })} ${findIt}`);
+        return card("notAdded", `${t("channelManager.problems.roomNotLinked")} ${findIt}`, {
+          importRetry,
+        });
+      return card("notAdded", `${t("channelManager.problems.notInPms", { channel })} ${findIt}`, {
+        importRetry,
+      });
     }
     case "booking_on_closed_night":
       return card(

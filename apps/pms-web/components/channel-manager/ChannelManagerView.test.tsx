@@ -219,6 +219,81 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     ).toHaveLength(1);
   });
 
+  // VAY-2622: a refused OTA booking can be imported again, at most 3 times.
+  describe("Retry import", () => {
+    const refused = (recoveryRound: number, recoveryRunning: boolean): View => ({
+      ...connected,
+      problems: [{ ...withProblems.problems[0]!, recoveryRound, recoveryRunning }],
+    });
+    const renderRetry = (
+      view: View,
+      options: { canRetryImport?: boolean; canMarkSeen?: boolean; error?: string } = {},
+    ) => {
+      const onRetryImport = vi.fn();
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChannelManagerView
+            view={view}
+            canMarkSeen={options.canMarkSeen ?? false}
+            markingSeen={null}
+            markSeenFailed={false}
+            onMarkSeen={vi.fn()}
+            canRetryImport={options.canRetryImport ?? true}
+            retryingImport={null}
+            retryImportError={options.error ?? null}
+            onRetryImport={onRetryImport}
+            now={now}
+          />,
+        );
+      });
+      return { root: renderer.root, onRetryImport };
+    };
+
+    it("offers Retry import to Rooms & Rates staff and sends the problem's round", () => {
+      const { root, onRetryImport } = renderRetry(refused(1, false));
+      expect(buttons(root)).toEqual(["Retry import"]);
+      act(() => root.findByType("button").props.onClick());
+      expect(onRetryImport).toHaveBeenCalledWith("alert-1", 1);
+    });
+
+    it("shows a running import instead of the button, and stops after 3 rounds", () => {
+      const running = renderRetry(refused(1, true)).root;
+      expect(buttons(running)).toEqual([]);
+      expect(text(section(running, "Problems"))).toContain("Importing again…");
+      const usedUp = renderRetry(refused(3, false)).root;
+      expect(buttons(usedUp)).toEqual([]);
+      expect(text(section(usedUp, "Problems"))).toContain(
+        "Tried 3 times · contact the vayada team",
+      );
+    });
+
+    it("offers nothing for a stay already checked in or out here", () => {
+      const finished: View = {
+        ...connected,
+        problems: [
+          {
+            ...withProblems.problems[0]!,
+            errorType: "operational_booking_terminal",
+            recoveryRound: 0,
+            recoveryRunning: false,
+          },
+        ],
+      };
+      expect(buttons(renderRetry(finished).root)).toEqual([]);
+    });
+
+    it("hides it from staff without the right, and says when a retry couldn't start", () => {
+      expect(buttons(renderRetry(refused(0, false), { canRetryImport: false }).root)).toEqual([]);
+      const failed = renderRetry(refused(0, false), {
+        error: "channelManager.problems.retryImportError",
+      }).root;
+      expect(text(section(failed, "Problems"))).toContain(
+        "The import couldn't be started. Try again.",
+      );
+    });
+  });
+
   it("keeps a seen problem listed, without the badge asking for attention", () => {
     const seen: View = {
       ...connected,
