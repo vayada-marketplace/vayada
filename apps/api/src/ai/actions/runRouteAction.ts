@@ -6,6 +6,11 @@
 // which action, the ids, dates and enum values of its input (never free text, never its output)
 // and the keys that join it to the route's own audit rows.
 //
+// Before any of that, the call passes the AI call limits (VAY-2510): staff's switches, calls a
+// minute and a day, and a slot among the few AI reads that may run at once. A call refused by a
+// switch or a limit writes no row (they are summed in the app log instead); one that waited for a
+// slot in vain is logged as busy.
+//
 // Whatever the AI sends comes back as a result. It throws only for the caller's own mistakes,
 // before anything runs: a context that is not delegated, or an entry the log would refuse.
 import { randomUUID } from "node:crypto";
@@ -25,6 +30,7 @@ import {
 } from "../actionLog/actionLog.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { DEFAULT_PROPERTY_PARAMS, runDelegatedRead } from "../delegatedRead.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { surfaceOf } from "./registry.js";
 
@@ -35,15 +41,35 @@ export type ActionErrorCode =
   | "busy"
   | "unavailable"
   | "unexpected_response"
-  | "failed";
+  | "failed"
+  // VAY-2510: staff switched AI off here; too many calls (retryAfterSeconds says when to try
+  // again); the answer is larger than the AI may get in one go.
+  | "switched_off"
+  | "rate_limited"
+  | "too_large";
 
-export type ActionResult =
-  | { ok: true; data: unknown }
-  | { ok: false; error: { code: ActionErrorCode; message: string } };
+/** Every code, for a surface that maps them (MCP tool errors, VAY-2515). */
+export const ACTION_ERROR_CODES: readonly ActionErrorCode[] = [
+  "invalid_input",
+  "not_allowed",
+  "not_found",
+  "busy",
+  "unavailable",
+  "unexpected_response",
+  "failed",
+  "switched_off",
+  "rate_limited",
+  "too_large",
+];
+
+export type ActionError = { code: ActionErrorCode; message: string; retryAfterSeconds?: number };
+export type ActionResult = { ok: true; data: unknown } | { ok: false; error: ActionError };
 
 export type RunRouteActionOptions = {
   /** Where the call's one row goes. Required: no AI action runs without its row. */
   log: AiActionLog;
+  /** The task's AI call limits (VAY-2510). Required: no AI action runs uncounted. */
+  limits: AiCallLimits;
   /** The outside AI app's client id (MCP) or our own feature, e.g. "in_app_assistant". */
   client: string;
   /** The provider's tool-call id or the MCP JSON-RPC id: logged, never the identity. */
@@ -65,6 +91,17 @@ const OUTCOME: Record<ActionErrorCode, AiActionOutcome> = {
   // The route answered, but outside the allow-list: we refused to pass it on.
   unexpected_response: "refused",
   failed: "failed",
+  // Refused before the row opens, so never logged; listed for completeness.
+  switched_off: "denied",
+  rate_limited: "refused",
+  // The route answered, but more than the AI may get: we refused to pass it on.
+  too_large: "refused",
+};
+
+const REFUSED_MESSAGE: Record<"switched_off" | "rate_limited" | "unavailable", string> = {
+  switched_off: "AI is switched off here right now.",
+  rate_limited: "Too many requests. Try again later.",
+  unavailable: "This is unavailable right now.",
 };
 
 const failure = (code: ActionErrorCode, message: string): ActionResult => ({
@@ -86,6 +123,19 @@ export async function runRouteAction(
   if (!surface) {
     // Not an AI call: there is nobody to attribute a row to, so nothing runs.
     throw new TypeError("runRouteAction needs a delegated context");
+  }
+  const admission = await options.limits.admit({
+    surface,
+    organizationId: context.selectedOrganization.organizationId,
+    userId: context.actor.internalUserId,
+    connectionId: context.delegation?.connectionId ?? null,
+  });
+  if (!admission.ok) {
+    const error: ActionError = { code: admission.code, message: REFUSED_MESSAGE[admission.code] };
+    if (admission.retryAfterSeconds !== undefined) {
+      error.retryAfterSeconds = admission.retryAfterSeconds;
+    }
+    return { ok: false, error };
   }
   const parsed = action.input.safeParse(rawInput ?? {});
   const propertyId = parsed.success ? propertyInScope(context, parsed.data) : null;
@@ -120,7 +170,15 @@ export async function runRouteAction(
         ran = true;
         let result: ActionResult;
         try {
-          result = await runChecked(app, context, action, surface, parsed, requestId);
+          result = await runChecked(
+            app,
+            context,
+            action,
+            surface,
+            parsed,
+            requestId,
+            options.limits,
+          );
         } catch {
           result = failure("failed", "The request did not succeed.");
         }
@@ -168,6 +226,7 @@ async function runChecked(
   surface: AiSurface,
   parsed: ParsedInput,
   requestId: string,
+  limits: AiCallLimits,
 ): Promise<ActionResult> {
   if (!action.surfaces.includes(surface)) {
     return failure("not_allowed", "This action is not available here.");
@@ -191,6 +250,11 @@ async function runChecked(
     else query[name] = value as string | number | boolean;
   }
 
+  // Only now, with everything checked, does the call take one of the few slots.
+  const release = await limits.slot(action.lane ?? "general");
+  if (!release) {
+    return failure("busy", "Too many AI requests are running right now. Try again in a moment.");
+  }
   let response: { statusCode: number; body: unknown };
   try {
     response = await runDelegatedRead(app, {
@@ -206,6 +270,8 @@ async function runChecked(
     }
     // Never pass an error's own text on: it can carry bytes of a route's body.
     return failure("failed", "The request did not succeed.");
+  } finally {
+    release();
   }
 
   const { statusCode, body } = response;
@@ -231,6 +297,9 @@ async function runChecked(
   const output = action.output.safeParse(body);
   if (!output.success) {
     return failure("unexpected_response", "The answer changed shape; the action needs review.");
+  }
+  if (Buffer.byteLength(JSON.stringify(output.data)) > limits.settings.maxAnswerBytes) {
+    return failure("too_large", "The answer is too long. Ask for a shorter range or fewer rows.");
   }
   return { ok: true, data: output.data };
 }

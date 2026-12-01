@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
 import type { AssistantChangeProposer } from "./changeTools.js";
 import { memoryConversationStore } from "./memoryConversationStore.fixtures.js";
@@ -21,6 +22,7 @@ describe("the assistant's proposer in buildApp", () => {
     buildApp({
       logger: false,
       auth: worldAuthorization([]).auth,
+      aiLimits: testLimits(),
       assistant: {
         store: memoryConversationStore().store,
         provider: { routeFor: () => undefined, step: vi.fn() },

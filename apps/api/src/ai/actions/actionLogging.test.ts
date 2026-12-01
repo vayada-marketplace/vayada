@@ -9,6 +9,7 @@ import { z } from "zod";
 import { buildApp } from "../../app.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { memoryAiActionLog, type LoggedRow } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { ACTION_FIXTURES, type ActionFixture } from "./actionFixtures.fixtures.js";
 import { FORBIDDEN, WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
 import { defineRouteAction, type RouteAction } from "./defineRouteAction.js";
@@ -32,7 +33,11 @@ async function logged(
   input: unknown,
 ): Promise<{ result: Awaited<ReturnType<typeof runRouteAction>>; row: LoggedRow }> {
   const log = memoryAiActionLog();
-  const result = await runRouteAction(app, context, action, input, { log, client: "test_app" });
+  const result = await runRouteAction(app, context, action, input, {
+    log,
+    limits: testLimits(),
+    client: "test_app",
+  });
   expect(log.rows).toHaveLength(1);
   const stored = JSON.stringify(log.rows[0]);
   expect(stored).not.toContain(FORBIDDEN);
@@ -181,6 +186,7 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
       const onLogFailure = vi.fn();
       const result = await runRouteAction(app, context, action, input, {
         client: "test_app",
+        limits: testLimits(),
         log: { record: () => Promise.reject(new Error("insert refused: secret detail")) },
         onLogFailure,
       });
@@ -273,6 +279,7 @@ describe("calls that are refused before the route (VAY-2508)", () => {
         {
           log,
           client: "test_app",
+          limits: testLimits(),
         },
       ),
     ).rejects.toThrow(TypeError);
@@ -296,6 +303,7 @@ describe("calls that are refused before the route (VAY-2508)", () => {
         {
           log,
           client: "test_app",
+          limits: testLimits(),
         },
       ),
     ).rejects.toThrow(TypeError);

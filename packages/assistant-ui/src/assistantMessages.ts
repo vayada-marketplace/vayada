@@ -44,6 +44,8 @@ export type AssistantMessages = {
   busyBody: string;
   restartingTitle: string;
   restartingBody: string;
+  dailyLimitTitle: string;
+  dailyLimitBody: string;
   tryAgain: string;
   offTitle: string;
   offBody: string;
@@ -155,6 +157,8 @@ export const assistantEnglish: AssistantMessages = {
   busyBody: "Too many answers are running right now. Try again in a moment.",
   restartingTitle: "vayada is restarting",
   restartingBody: "Ask again in a moment.",
+  dailyLimitTitle: "You've asked 50 questions today",
+  dailyLimitBody: "That's the most for one day. Ask again tomorrow.",
   tryAgain: "Try again",
   offTitle: "AI is switched off for this account",
   offBody: "You can still read your old chats until they are deleted.",
@@ -269,6 +273,8 @@ export const assistantGerman: AssistantMessages = {
   busyBody: "Gerade laufen zu viele Antworten. Versuchen Sie es gleich nochmal.",
   restartingTitle: "vayada startet neu",
   restartingBody: "Fragen Sie gleich nochmal.",
+  dailyLimitTitle: "Sie haben heute 50 Fragen gestellt",
+  dailyLimitBody: "Mehr geht an einem Tag nicht. Fragen Sie morgen wieder.",
   tryAgain: "Nochmal versuchen",
   offTitle: "KI ist für dieses Konto ausgeschaltet",
   offBody: "Ihre bisherigen Chats können Sie weiter lesen, bis sie gelöscht werden.",

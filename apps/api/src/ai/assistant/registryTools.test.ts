@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { ACTION_FIXTURES } from "../actions/actionFixtures.fixtures.js";
 import {
   WORLD,
@@ -38,6 +39,7 @@ describe("assistant tools from the action registry (VAY-2518)", () => {
       context,
       contextFor: () => worldContext(WORLD.OWNER, WORLD.ORG_A, ROOMS_ONLY),
       log: memoryAiActionLog(),
+      limits: testLimits(),
       model: MODEL,
     });
     expect(tools.map((tool) => tool.definition.name)).toEqual(["rooms_list"]);
@@ -48,7 +50,13 @@ describe("assistant tools from the action registry (VAY-2518)", () => {
     const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, ROOMS_ONLY);
     const contextFor = vi.fn(() => worldContext(WORLD.OWNER, WORLD.ORG_A, ROOMS_ONLY));
     const log = memoryAiActionLog();
-    const [tool] = registryTools(app, { context, contextFor, log, model: MODEL });
+    const [tool] = registryTools(app, {
+      context,
+      contextFor,
+      log,
+      limits: testLimits(),
+      model: MODEL,
+    });
 
     const outcome = await tool!.run(rooms.input(WORLD.P1), {
       toolCallId: "toolu_01ABC",
@@ -89,6 +97,7 @@ describe("who may use the assistant for a property (VAY-2518, the production che
       identityRepository: worldIdentity,
       authorizationResolver: worldAuthorization(ROOMS_ONLY).resolver,
       log,
+      limits: testLimits(),
       model: () => MODEL,
     });
   const names = (tools: Awaited<ReturnType<ReturnType<typeof toolsFor>>>) =>
@@ -145,6 +154,7 @@ describe("who may use the assistant for a property (VAY-2518, the production che
       identityRepository: worldIdentity,
       authorizationResolver: worldAuthorization(ROOMS_ONLY).resolver,
       log: memoryAiActionLog(),
+      limits: testLimits(),
       model: () => MODEL,
     })({
       session: session(WORLD.OWNER, WORLD.ORG_A),
@@ -170,6 +180,7 @@ describe("who may use the assistant for a property (VAY-2518, the production che
         return context;
       },
       log,
+      limits: testLimits(),
       model: MODEL,
     });
     const outcome = await tool!.run(rooms.input(WORLD.P1), {
@@ -192,6 +203,7 @@ describe("who may use the assistant for a property (VAY-2518, the production che
         return new Promise<RequestContext>(() => {});
       },
       log: memoryAiActionLog(),
+      limits: testLimits(),
       model: MODEL,
     });
     const outcome = await tool!.run(rooms.input(WORLD.P1), {
@@ -228,6 +240,7 @@ describe("change tools in the production check (VAY-2518 with VAY-2524)", () => 
       identityRepository: worldIdentity,
       authorizationResolver: worldAuthorization(rights).resolver,
       log: memoryAiActionLog(),
+      limits: testLimits(),
       model: () => MODEL,
       propose,
       changeActions: [blockInApp],

@@ -45,6 +45,11 @@ export type RouteActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * or money, each with the reason (e.g. a property's own public name).
    */
   mcpReviewedFields?: Readonly<Record<string, string>>;
+  /**
+   * "pricing": the route takes the property's inventory lock or the account row while it reads
+   * (the price reads), so its calls run one at a time in their own lane (VAY-2510).
+   */
+  lane?: "pricing";
 };
 
 export type RouteAction<Output extends z.ZodType = z.ZodType> = Readonly<
@@ -59,6 +64,10 @@ export type RouteAction<Output extends z.ZodType = z.ZodType> = Readonly<
 >;
 
 const NAME = /^[a-z][a-z0-9_]{2,63}$/;
+/** The most rows one AI call may ask a list for (VAY-2510, decision 206). */
+export const MAX_LIST_ROWS = 50;
+/** Query parameters that size a list page. */
+const PAGE_SIZE_PARAMS = new Set(["limit", "pageSize", "perPage"]);
 const PROPERTY_PARAMS = new Set(["propertyId", "hotelId"]);
 const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -82,6 +91,13 @@ export function defineRouteAction<Output extends z.ZodType>(
   const { pathParamNames, shape } = pathParamsShape(routeUrl, definition.pathParams, fail);
   for (const [name, schema] of Object.entries(definition.query ?? {})) {
     if (name in shape) fail(`query ${name} clashes with a path parameter`);
+    const tooMany = MAX_LIST_ROWS + 1;
+    if (
+      PAGE_SIZE_PARAMS.has(name) &&
+      (schema.safeParse(tooMany).success || schema.safeParse(String(tooMany)).success)
+    ) {
+      fail(`query ${name} must stop at ${MAX_LIST_ROWS} rows`);
+    }
     shape[name] = schema;
   }
 

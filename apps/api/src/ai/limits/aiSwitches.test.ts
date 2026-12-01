@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  createCachedAiSwitches,
+  switchedOn,
+  validSwitchState,
+  type AiSwitchRow,
+} from "./aiSwitches.js";
+
+const HOTEL = "11111111-1111-4111-8111-111111111111";
+const OTHER = "22222222-2222-4222-8222-222222222222";
+const every = (surface: AiSwitchRow["surface"], state: AiSwitchRow["state"]): AiSwitchRow => ({
+  surface,
+  organizationId: null,
+  state,
+});
+const account = (
+  surface: AiSwitchRow["surface"],
+  state: AiSwitchRow["state"],
+  organizationId = HOTEL,
+): AiSwitchRow => ({ surface, organizationId, state });
+/** As migration 0559 leaves them. */
+const STARTING = [every("all", "on"), every("in_app", "on"), every("mcp", "off")];
+
+describe("staff's AI switches (VAY-2510)", () => {
+  it("start with the in-app assistant on and AI apps off", () => {
+    expect(switchedOn(STARTING, "in_app", HOTEL)).toBe(true);
+    expect(switchedOn(STARTING, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("turn everything off with the switch for all AI", () => {
+    const rows = [every("all", "off"), every("in_app", "on"), every("mcp", "on")];
+    expect(switchedOn(rows, "in_app", HOTEL)).toBe(false);
+    expect(switchedOn(rows, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("count a missing switch as off", () => {
+    expect(switchedOn([every("all", "on")], "in_app", HOTEL)).toBe(false);
+    expect(switchedOn([every("in_app", "on")], "in_app", HOTEL)).toBe(false);
+    expect(switchedOn([], "mcp", HOTEL)).toBe(false);
+  });
+
+  it("let only listed accounts in while a surface is 'listed' (the test-accounts gate)", () => {
+    const rows = [every("all", "on"), every("mcp", "listed"), account("mcp", "listed")];
+    expect(switchedOn(rows, "mcp", HOTEL)).toBe(true);
+    expect(switchedOn(rows, "mcp", OTHER)).toBe(false);
+    // A listing for another surface doesn't count here.
+    const elsewhere = [every("all", "on"), every("mcp", "listed"), account("in_app", "listed")];
+    expect(switchedOn(elsewhere, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("turn one account off, for all AI or one surface, whatever the switch for everyone says", () => {
+    const open = [every("all", "on"), every("in_app", "on"), every("mcp", "on")];
+    expect(switchedOn([...open, account("all", "off")], "mcp", HOTEL)).toBe(false);
+    expect(switchedOn([...open, account("all", "off")], "in_app", OTHER)).toBe(true);
+    expect(switchedOn([...open, account("mcp", "off")], "mcp", HOTEL)).toBe(false);
+    expect(switchedOn([...open, account("mcp", "off")], "in_app", HOTEL)).toBe(true);
+    // Off beats listed.
+    const gated = [
+      every("all", "on"),
+      every("mcp", "listed"),
+      account("all", "off"),
+      account("mcp", "listed"),
+    ];
+    expect(switchedOn(gated, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("take only the states each kind of switch has", () => {
+    expect(validSwitchState(null, "listed")).toBe(true);
+    expect(validSwitchState(null, null)).toBe(false);
+    expect(validSwitchState(HOTEL, "on")).toBe(false);
+    expect(validSwitchState(HOTEL, null)).toBe(true);
+  });
+});
+
+describe("reading the switches (VAY-2510)", () => {
+  it("reads the table once per 10 s, shared by the calls waiting for it", async () => {
+    let now = 0;
+    const load = vi.fn(async () => STARTING);
+    const switches = createCachedAiSwitches({ load, now: () => now });
+    await Promise.all([switches.isOn("in_app", HOTEL), switches.isOn("mcp", HOTEL)]);
+    expect(load).toHaveBeenCalledOnce();
+    now = 9_999;
+    await switches.isOn("in_app", HOTEL);
+    expect(load).toHaveBeenCalledOnce();
+    now = 10_000;
+    await switches.isOn("in_app", HOTEL);
+    expect(load).toHaveBeenCalledTimes(2);
+    // A staff change in this task is read at the next call.
+    switches.invalidate();
+    await switches.isOn("in_app", HOTEL);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it("counts everything as off while the table can't be read, and tries again after 2 s", async () => {
+    let now = 0;
+    const onError = vi.fn();
+    const load = vi
+      .fn<() => Promise<readonly AiSwitchRow[]>>()
+      .mockRejectedValueOnce(new Error("database down"))
+      .mockResolvedValue(STARTING);
+    const switches = createCachedAiSwitches({ load, now: () => now, onError });
+    expect(await switches.isOn("in_app", HOTEL)).toBe(false);
+    expect(onError).toHaveBeenCalledOnce();
+    now = 1_999;
+    expect(await switches.isOn("in_app", HOTEL)).toBe(false);
+    expect(load).toHaveBeenCalledOnce();
+    now = 2_000;
+    expect(await switches.isOn("in_app", HOTEL)).toBe(true);
+  });
+});

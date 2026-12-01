@@ -14,6 +14,7 @@ import type { FastifyInstance } from "fastify";
 import type { AiActionLog } from "../actionLog/actionLog.js";
 import { listActionsFor, toolDefinition } from "../actions/registry.js";
 import { runRouteAction } from "../actions/runRouteAction.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AssistantToolsFor } from "./assistantRuntime.js";
 import { STOPPED, unlessStopped, type AssistantTool } from "./assistantTurn.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
@@ -32,6 +33,8 @@ export function registryTools(
     /** A fresh delegated context for each tool call (the auth hook refuses a reused one). */
     contextFor: (toolCallId: string) => Promise<RequestContext>;
     log: AiActionLog;
+    /** The task's AI call limits (VAY-2510), shared with every other AI surface. */
+    limits: AiCallLimits;
     /** The model route vayada pays for, as logged with each call. */
     model: string | null;
   },
@@ -47,6 +50,7 @@ export function registryTools(
         if (call.signal.aborted) return STOPPED;
         return runRouteAction(app, context, action, input, {
           log: options.log,
+          limits: options.limits,
           client: "in_app_assistant",
           externalCallId: call.toolCallId,
           model: options.model,
@@ -67,6 +71,7 @@ export function delegatedAssistantTools(
     identityRepository: IdentityRepository;
     authorizationResolver: AuthorizationResolver;
     log: AiActionLog;
+    limits: AiCallLimits;
     /** The model route in use, for the log; null while AI is off. */
     model: () => string | null;
     /**
@@ -99,7 +104,13 @@ export function delegatedAssistantTools(
     }
     if (!delegatedPropertyIds(context).includes(propertyId)) return undefined;
     const model = options.model();
-    const reads = registryTools(app, { context, contextFor: delegate, log: options.log, model });
+    const reads = registryTools(app, {
+      context,
+      contextFor: delegate,
+      log: options.log,
+      limits: options.limits,
+      model,
+    });
     // Staff signed in as the person (WorkOS impersonation) only read: a change they asked for
     // would wait in the person's chat as if the person had asked.
     if (!options.propose || session.actor.providerIdentity.impersonated) return reads;

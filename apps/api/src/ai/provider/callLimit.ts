@@ -4,8 +4,11 @@
  * so this is the global limit; for the few seconds two tasks overlap in a deploy it doubles.
  */
 export type CallLimit = {
-  /** Resolves to a release function, or null when no place came free in time. */
-  acquire(): Promise<(() => void) | null>;
+  /**
+   * Resolves to a release function, or null when no place came free in time: within `waitMs`
+   * when given (a caller that already waited elsewhere), else the limit's own wait.
+   */
+  acquire(waitMs?: number): Promise<(() => void) | null>;
 };
 
 export function createCallLimit(max: number, waitMs: number): CallLimit {
@@ -24,8 +27,9 @@ export function createCallLimit(max: number, waitMs: number): CallLimit {
   }
 
   return {
-    acquire() {
+    acquire(wait = waitMs) {
       if (running < max) return Promise.resolve(grant());
+      if (wait <= 0) return Promise.resolve(null);
       return new Promise((resolve) => {
         const next = () => {
           clearTimeout(timer);
@@ -34,7 +38,7 @@ export function createCallLimit(max: number, waitMs: number): CallLimit {
         const timer = setTimeout(() => {
           waiting.splice(waiting.indexOf(next), 1);
           resolve(null);
-        }, waitMs);
+        }, wait);
         waiting.push(next);
       });
     },

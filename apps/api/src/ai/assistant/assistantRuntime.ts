@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { RequestContext } from "@vayada/backend-auth";
 
+import type { AdmitTurn } from "../limits/turnLimit.js";
 import type { AiProvider } from "../provider/aiProvider.js";
 import {
   ASSISTANT_TASK,
@@ -102,6 +103,11 @@ export function createAssistantRuntime(config: {
   /** The property's IANA time zone, for "today"; UTC when unknown. */
   timeZoneOf?: (propertyId: string) => Promise<string | null | undefined>;
   instructions?: string;
+  /**
+   * VAY-2510: staff's in-app switch and the person's questions a day, checked as a question
+   * starts; nothing is stored for a refused one.
+   */
+  admitTurn?: AdmitTurn;
   log?: { warn(fields: object, message: string): void };
   now?: () => Date;
   drainGraceMs?: number;
@@ -163,6 +169,12 @@ export function createAssistantRuntime(config: {
       return async (emit) => {
         if (draining) {
           const refused: RefusedEvent = { type: "refused", reason: "restarting" };
+          emit(refused);
+          return refused;
+        }
+        const admitted = config.admitTurn ? await config.admitTurn(granted.owner) : "ok";
+        if (admitted !== "ok") {
+          const refused: RefusedEvent = { type: "refused", reason: admitted };
           emit(refused);
           return refused;
         }
