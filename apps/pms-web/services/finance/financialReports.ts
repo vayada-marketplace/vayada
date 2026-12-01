@@ -11,11 +11,18 @@ import {
 
 type RoomTypeListResponse = { items: Array<{ roomTypeId: string; name: string }> };
 
-export function verifyFinancialsAccess(propertyId: string, signal?: AbortSignal): Promise<void> {
-  return pmsOperationsClient.get<void>(
-    `/api/finance/properties/${encodeURIComponent(propertyId)}/financials/access`,
+/** Resolves when Financials is open to the signed-in person for this property, rejects when it isn't.
+ * With `answer=1` next-api answers `{ available }` instead of refusing (VAY-2614); an empty 204 is the
+ * earlier "yes", while a next-api without the answer is still live. */
+export async function verifyFinancialsAccess(
+  propertyId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const access = await pmsOperationsClient.get<{ available?: boolean } | undefined>(
+    `/api/finance/properties/${encodeURIComponent(propertyId)}/financials/access?answer=1`,
     { ...pmsOperationsRequestOptions, signal },
   );
+  if (access?.available === false) throw new Error("Financials is not available");
 }
 
 export function getFinanceDashboard(

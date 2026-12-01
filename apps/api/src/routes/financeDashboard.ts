@@ -44,10 +44,25 @@ export async function registerFinanceDashboardRoutes(
   options: FinanceDashboardRoutesOptions,
 ): Promise<void> {
   const scopes = new WeakMap<FastifyRequest, string>();
+  // VAY-2614: PMS asks this on every page for anyone who may read finance; "no" (Financials off at this
+  // hotel, or not open to this person) is an answer, not a refusal. Only callers that ask for the answer
+  // (`?answer=1`) get it: an older PMS page still open in a browser reads any 2xx as "yes".
+  const answers = (request: FastifyRequest) =>
+    (request.query as { answer?: unknown } | undefined)?.answer === "1";
   app.get(
     ACCESS_PATH,
-    { onRequest: authorize(scopes, options.propertyAccessRepository) },
-    (_request, reply) => reply.status(204).send(),
+    {
+      onRequest: authorize(scopes, options.propertyAccessRepository, (reply, request) =>
+        answers(request)
+          ? reply
+              .header("Cache-Control", "private, no-store")
+              .header("Vary", "Authorization")
+              .send({ available: false })
+          : reply.status(403).send({ code: "forbidden" }),
+      ),
+    },
+    (request, reply) =>
+      answers(request) ? reply.send({ available: true }) : reply.status(204).send(),
   );
   app.get(
     PATH,
@@ -65,11 +80,11 @@ export async function registerFinanceDashboardRoutes(
 }
 
 // prettier-ignore
-function authorize(scopes: WeakMap<FastifyRequest, string>, propertyAccessRepository?: PropertyAccessRepository) {
+function authorize(scopes: WeakMap<FastifyRequest, string>, propertyAccessRepository?: PropertyAccessRepository, refuse = (reply: FastifyReply, _request: FastifyRequest) => reply.status(403).send({ code: "forbidden" })) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       let context = enforceRoutePolicy(request, { permission: "pms.finance.read" });
-      if (context.selectedOrganization.kind !== "hotel_group") return void reply.status(403).send({ code: "forbidden" });
+      if (context.selectedOrganization.kind !== "hotel_group") return void refuse(reply, request);
       const raw = (request.params as { propertyId?: unknown }).propertyId, propertyId = typeof raw === "string" && UUID.test(raw.toLowerCase()) ? raw.toLowerCase() : null; if (!propertyId) return void bad(reply);
       const resource = { product: "pms" as const, resourceType: "pms_property" as const, resourceId: propertyId };
       for (const key of ["property-management", "module:financials"]) context = enforceRoutePolicy(request, { permission: "pms.finance.read", entitlement: { product: "pms", key, resource }, resource: { ...resource, allowedRelationships: ["owner", "finance_manager"] } });
@@ -78,7 +93,7 @@ function authorize(scopes: WeakMap<FastifyRequest, string>, propertyAccessReposi
       reply.header("Cache-Control", "private, no-store").header("Vary", "Authorization"); scopes.set(request, propertyId);
     } catch (cause) {
       if (cause instanceof UnauthorizedError) return void reply.status(401).send({ code: "unauthenticated" });
-      if (cause instanceof AuthorizationError) return void reply.status(403).send({ code: "forbidden" });
+      if (cause instanceof AuthorizationError) return void refuse(reply, request);
       throw cause;
     }
   };

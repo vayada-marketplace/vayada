@@ -46,7 +46,7 @@ import {
   type BookingPropertySettingsReadModel,
   type UpdateBookingPropertySettingsBody,
 } from "./bookingSettings.js";
-import { enforceRoutePolicy } from "./policy.js";
+import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 import { livePublicPageRefresh, refreshPublicPageAfterSaves } from "./publicPageRefresh.js";
 
 export type SharedHotelSetupEntryProduct = ProductEntryDecision["requestedProduct"];
@@ -308,7 +308,14 @@ export async function registerSharedHotelSetupStatusRoutes(
     const propertyId = parsePropertyId(params.propertyId, reply);
     if (propertyId === false || propertyId === null) return reply;
 
-    const access = resolveSharedSetupAccess(request, reply, propertyId);
+    // VAY-2614: PMS pages show the hotel's name, country and address to staff who may read PMS settings
+    // (Hotel Admins); saving the profile stays on the setup keys.
+    const access = resolveSharedSetupAccess(
+      request,
+      reply,
+      propertyId,
+      firstHeldPermission(request, ["hotel_catalog.setup.read", "pms.settings.read"]),
+    );
     if (!access) return reply;
 
     const profile = await repository.getPropertyProfile({

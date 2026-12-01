@@ -2312,6 +2312,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           key={booking.id}
           bookingId={booking.id}
           canRecordLocal={booking.status === "confirmed"}
+          canReport={holdsOwnerKey}
           onChanged={() => {
             void loadAll();
           }}

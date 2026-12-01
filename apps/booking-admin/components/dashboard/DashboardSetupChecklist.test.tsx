@@ -62,7 +62,12 @@ describe("the go-live cards on the Booking Admin dashboard (VAY-2451)", () => {
     {
       resolvePropertyId = async (): Promise<string | null> => PROPERTY,
       hotelName = "Lumansa Hiriketiya",
-    }: { resolvePropertyId?: () => Promise<string | null>; hotelName?: string } = {},
+      canSetUp = async () => true,
+    }: {
+      resolvePropertyId?: () => Promise<string | null>;
+      hotelName?: string;
+      canSetUp?: () => Promise<boolean>;
+    } = {},
   ) {
     const load = typeof answer === "function" ? answer : async () => answer;
     const client = {
@@ -75,7 +80,7 @@ describe("the go-live cards on the Booking Admin dashboard (VAY-2451)", () => {
     };
     let kind = "";
     function Dashboard() {
-      const setup = useDashboardSetupChecklist({ client, resolvePropertyId });
+      const setup = useDashboardSetupChecklist({ client, resolvePropertyId, canSetUp });
       kind = setup.state.kind;
       return (
         <div>
@@ -102,6 +107,29 @@ describe("the go-live cards on the Booking Admin dashboard (VAY-2451)", () => {
     expect(failing.state()).toBe("unavailable");
     expect(textOf(failing.renderer.root)).toBe("");
     failing.renderer.unmount();
+  });
+
+  it("doesn't ask for the list for someone who may not set up the hotel (VAY-2614)", async () => {
+    const dashboard = await mountGoLive(goLive(true), vi.fn(), { canSetUp: async () => false });
+    expect(dashboard.state()).toBe("unavailable");
+    expect(dashboard.client.loadGoLive).not.toHaveBeenCalled();
+    expect(textOf(dashboard.renderer.root)).toBe("");
+    await act(async () => {
+      window.dispatchEvent(new Event(SELECTED_HOTEL_CHANGED_EVENT));
+    });
+    expect(dashboard.client.loadGoLive).not.toHaveBeenCalled();
+    dashboard.renderer.unmount();
+  });
+
+  it("still asks for the list when the permission read fails (VAY-2614)", async () => {
+    const dashboard = await mountGoLive(goLive(true), vi.fn(), {
+      canSetUp: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(dashboard.client.loadGoLive).toHaveBeenCalledWith(PROPERTY);
+    expect(dashboard.state()).toBe("go_live");
+    dashboard.renderer.unmount();
   });
 
   it("waits for the header to pick a hotel, then loads once", async () => {

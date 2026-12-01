@@ -23,6 +23,23 @@ describe("financial report reads", () => {
     );
   });
 
+  it("treats the access check's 'no' as unavailable, and 'yes' or an empty answer as available (VAY-2614)", async () => {
+    const { verifyFinancialsAccess } = await import("./financialReports");
+    const url = "/api/finance/properties/property%2Fid/financials/access?answer=1";
+
+    get.mockResolvedValueOnce({ available: true });
+    await expect(verifyFinancialsAccess("property/id")).resolves.toBeUndefined();
+    expect(get).toHaveBeenCalledWith(url, { cache: "no-store", signal: undefined });
+
+    get.mockResolvedValueOnce(undefined);
+    await expect(verifyFinancialsAccess("property/id")).resolves.toBeUndefined();
+
+    get.mockResolvedValueOnce({ available: false });
+    await expect(verifyFinancialsAccess("property/id")).rejects.toThrow(
+      "Financials is not available",
+    );
+  });
+
   it("uses the canonical Revenue route with its required range", async () => {
     get.mockResolvedValue({});
     const { getFinanceRevenue } = await import("./financialReports");

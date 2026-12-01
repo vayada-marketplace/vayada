@@ -1933,6 +1933,53 @@ describe("shared hotel setup status route", () => {
     expect(getPublicPropertyProfile).toHaveBeenCalledTimes(1);
   });
 
+  // VAY-2614: PMS pages show the hotel's name, country and address from the hotel profile.
+  it("lets a Hotel Admin who may read PMS settings read the hotel profile, but not save it", async () => {
+    const current = profileResponse(propertyId, minimalHotelInput(), 2);
+    const getPropertyProfile = vi.fn(async () => current);
+    const updatePropertyProfile = vi.fn(async () => {
+      throw new Error("a PMS settings read must not update the hotel profile");
+    });
+    app = buildSharedSetupApp({
+      roleKey: "hotel_manager",
+      permissions: ["pms.settings.read", "pms.settings.manage", "pms.reservation.read"],
+      repository: {
+        ...unusedStatusMethods(),
+        ...unusedPropertyProfileMethods(),
+        getPropertyProfile,
+        updatePropertyProfile,
+      },
+    });
+    const headers = { authorization: "Bearer valid-token" };
+
+    const read = await injectJson<SharedPropertyProfile>(app, {
+      method: "GET",
+      url: `/api/hotel-setup/properties/${propertyId}/profile`,
+      headers,
+    });
+    expect(read.statusCode).toBe(200);
+    expect(read.body).toEqual(current);
+    expect(getPropertyProfile).toHaveBeenCalledWith({ organizationId, propertyId });
+
+    const otherProperty = await injectJson<{ code: string }>(app, {
+      method: "GET",
+      url: `/api/hotel-setup/properties/${secondPropertyId}/profile`,
+      headers,
+    });
+    expect(otherProperty.statusCode).toBe(403);
+    expect(otherProperty.body.code).toBe("missing_property_resource_link");
+
+    const save = await app.inject({
+      method: "PUT",
+      url: `/api/hotel-setup/properties/${propertyId}/profile`,
+      headers,
+      payload: { expectedProfileRevision: 2, patch: { displayName: "Not allowed" } },
+    });
+    expect(save.statusCode).toBe(403);
+    expect(updatePropertyProfile).not.toHaveBeenCalled();
+    expect(getPropertyProfile).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the Design read of the public profile within the member's properties and Booking access", async () => {
     const getPublicPropertyProfile = vi.fn(async () => publicProfileResponse(1));
     const repository = {

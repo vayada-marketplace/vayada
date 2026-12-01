@@ -47,10 +47,10 @@ export function enforceRoutePolicy(
 
 /** For a route that accepts any of several permissions: the first one the caller holds, else
  * the first one, which enforceRoutePolicy then refuses as usual. */
-export function firstHeldPermission(
+export function firstHeldPermission<Permission extends PermissionKey>(
   request: FastifyRequest,
-  permissions: readonly [PermissionKey, ...PermissionKey[]],
-): PermissionKey {
+  permissions: readonly [Permission, ...Permission[]],
+): Permission {
   const held = request.authContext?.membership.permissions ?? [];
   return permissions.find((permission) => held.includes(permission)) ?? permissions[0];
 }

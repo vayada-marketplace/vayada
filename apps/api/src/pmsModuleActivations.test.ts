@@ -251,6 +251,45 @@ describe("PMS module activation routes", () => {
     expect(write.statusCode).toBe(403);
   });
 
+  it("lets a Hotel Admin who may read finance see whether Financials is on, read-only (VAY-2614)", async () => {
+    app = buildAuthenticatedApp({
+      linkedRelationship: "owner",
+      permissions: [
+        "pms.dashboard.read",
+        "pms.finance.read",
+        "pms.reservation.read",
+        "pms.settings.read",
+      ],
+    });
+    const headers = { authorization: "Bearer valid-token" };
+    const url = `/api/pms/properties/${propertyId}/module-activations`;
+    const list = await injectJson<PmsModuleActivationsResponse>(app, {
+      method: "GET",
+      url,
+      headers,
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.body).toMatchObject({
+      canManage: false,
+      supportedModules: ["financials"],
+    });
+    const write = await app.inject({
+      method: "PATCH",
+      url: `${url}/financials`,
+      headers,
+      payload: { moduleId: "financials", isActive: false },
+    });
+    expect(write.statusCode).toBe(403);
+    await app.close();
+
+    // Without finance or operations read, the list stays closed.
+    app = buildAuthenticatedApp({
+      linkedRelationship: "owner",
+      permissions: ["pms.dashboard.read", "pms.reservation.read"],
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
+  });
+
   it("does not advertise manage capability outside an eligible finance owner scope", async () => {
     app = buildAuthenticatedApp({
       permissions: ["pms.operations.read", "pms.operations.manage"],

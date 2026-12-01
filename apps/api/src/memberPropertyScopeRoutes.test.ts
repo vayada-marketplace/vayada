@@ -173,6 +173,14 @@ const storage = {
       async getChannelManagerView(propertyId: string) {
         return record(propertyId, {});
       },
+      async getSnapshot(propertyId: string) {
+        return record(propertyId, { channels: [] });
+      },
+    },
+    noShowReports: {
+      async get(propertyId: string) {
+        return record(propertyId, { eligible: false, retryable: false });
+      },
     },
     capabilityModes: {},
   },
@@ -278,6 +286,27 @@ describe("member property scope on group-checked routes (VAY-2574)", () => {
     expect((await get("owner", reviews(P1))).statusCode).toBe(403);
     expect(reads).toEqual([]);
   });
+
+  // VAY-2614: a Hotel Admin reads these through staff keys, within their own properties.
+  it.each([
+    ["Channex connection", (id: string) => `/api/pms/properties/${id}/channex`],
+    [
+      "no-show status",
+      (id: string) => `/api/pms/properties/${id}/reservations/booking-1/no-show-report`,
+    ],
+  ] as const)(
+    "%s: a manager without the owner key reads P1 through staff keys, never P2",
+    async (_area, url) => {
+      roleKeys = [...keys.filter((key) => key !== "pms.operations.read"), "pms.reservation.read"];
+      const other = await get("manager", url(P2));
+      expect(other.statusCode).toBe(403);
+      expect(reads).not.toContain(P2);
+
+      const own = await get("manager", url(P1));
+      expect(own.statusCode).toBe(200);
+      expect(reads).toEqual([P1]);
+    },
+  );
 
   it.each(areas)("%s: the owner with every property keeps both", async (_area, url) => {
     for (const id of [P1, P2]) {

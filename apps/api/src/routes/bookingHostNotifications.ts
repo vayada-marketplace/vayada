@@ -13,7 +13,12 @@ import {
   type HostNotificationViewer,
   type HostSyncDomain,
 } from "../domains/bookingHostNotifications.js";
-import { canUsePms, enforcePropertyRoutePolicy, enforceRoutePolicy } from "./policy.js";
+import {
+  canUsePms,
+  enforcePropertyRoutePolicy,
+  enforceRoutePolicy,
+  firstHeldPermission,
+} from "./policy.js";
 
 export type BookingHostNotificationRoutesOptions = {
   repository: BookingHostNotificationsRepository;
@@ -161,7 +166,10 @@ async function authorize(
   syncRetryDomains: readonly HostSyncDomain[],
 ): Promise<Scope | null> {
   try {
-    const base = enforceRoutePolicy(request, { permission: PERMISSION });
+    // VAY-2614: staff who may read this property's bookings in PMS (Hotel Admins, Hotel Members) see the
+    // bell too, as on the Booking Admin dashboard; the owner-only booking key isn't a team-role permission.
+    const permission = firstHeldPermission(request, [PERMISSION, "pms.reservation.read"]);
+    const base = enforceRoutePolicy(request, { permission });
     if (base.selectedOrganization.kind !== "hotel_group") {
       reply.status(403).send({ code: "forbidden" });
       return null;
@@ -180,7 +188,7 @@ async function authorize(
     const context = await enforcePropertyRoutePolicy(
       request,
       {
-        permission: PERMISSION,
+        permission,
         property: {
           propertyId,
           targetResource: { product: "booking", resourceType: "booking_hotel" },
@@ -190,6 +198,8 @@ async function authorize(
       },
       propertyAccessRepository,
     );
+    if (permission !== PERMISSION && !canUsePms(request, propertyId, "pms.reservation.read"))
+      throw new AuthorizationError();
     return {
       propertyId,
       viewer: {
