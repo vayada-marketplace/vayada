@@ -539,6 +539,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/pms/setup/properties/:propertyId/room-types",
   "POST /api/support",
   "POST /auth/admin-transfer/complete",
+  "POST /auth/admin-transfer/password",
   "POST /auth/admin-transfer/start",
   "POST /auth/compat/booking-admin-token",
   "POST /auth/compat/pms-web-token",
