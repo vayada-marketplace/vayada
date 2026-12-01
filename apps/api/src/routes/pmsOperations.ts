@@ -3076,6 +3076,8 @@ export async function registerPmsOperationsRoutes(
       const canReadGuestContact = hasPermission(context, "pms.guest_contact.read");
 
       const filters = toReservationFilters(request.query, canReadGuestContact);
+      // VAY-2509: an AI searches by reference or name only, never by a guest's email or phone.
+      if (context.delegation && "value" in filters) filters.value.searchGuestContact = false;
       if ("error" in filters) return sendPmsOperationsError(reply, filters.error);
       const stayRange = toReservationStayRange(request.query);
       if ("error" in stayRange) return sendPmsOperationsError(reply, stayRange.error);

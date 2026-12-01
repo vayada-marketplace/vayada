@@ -604,3 +604,40 @@ describe("target PMS room block calendar projection", () => {
     expect(result.items[0]?.occupiedCount).toBe(0);
   });
 });
+
+describe("an AI's booking search (VAY-2509)", () => {
+  it("never matches guest emails or phone numbers, even for a user who may read them", async () => {
+    const queries: string[] = [];
+    const pool: PmsOperationsReadPool = {
+      async query<T extends QueryResultRow = QueryResultRow>(
+        text: string,
+      ): Promise<QueryResult<T>> {
+        queries.push(text);
+        const rows = text.includes("SELECT COUNT(*)::text AS total") ? [{ total: "0" }] : [];
+        return { command: "SELECT", rowCount: rows.length, oid: 0, fields: [], rows: rows as T[] };
+      },
+    };
+    const repository = createTargetPmsOperationsReadRepository({
+      connectionString: "postgresql://pms-operations-read",
+      pool,
+    });
+    const search = { search: "ada", canReadGuestContact: true, limit: 20, offset: 0 };
+
+    await repository.listReservationsByPropertyId("property-1", search);
+    const person = queries.join("\n");
+    queries.length = 0;
+    await repository.listReservationsByPropertyId("property-1", {
+      ...search,
+      searchGuestContact: false,
+    });
+    const ai = queries.join("\n");
+
+    expect(person).toContain("primary_guest.email ILIKE");
+    expect(person).toContain("primary_guest.phone ILIKE");
+    expect(ai).not.toContain("primary_guest.email ILIKE");
+    expect(ai).not.toContain("primary_guest.phone ILIKE");
+    // A reference or a name still matches.
+    expect(ai).toContain("booking.public_reference ILIKE");
+    expect(ai).toContain("primary_guest.last_name ILIKE");
+  });
+});

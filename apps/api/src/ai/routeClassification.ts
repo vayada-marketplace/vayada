@@ -363,7 +363,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/pms/properties/:propertyId/calendar-settings": later(),
   "PATCH /api/pms/properties/:propertyId/calendar-settings": later(),
   "GET /api/pms/properties/:propertyId/calendar-shuffles": later(),
-  "GET /api/pms/properties/:propertyId/channel-manager": later(),
   "GET /api/pms/properties/:propertyId/channex": later(),
   "GET /api/pms/properties/:propertyId/channex/alerts": later(),
   "POST /api/pms/properties/:propertyId/channex/alerts/:alertId/:action": later(),
@@ -521,10 +520,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     notForAi("broken", "always answers 403; the draft terms route owns it"),
   "GET /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
   "PATCH /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
-  "GET /api/pms/properties/:propertyId/reservations": later(),
   "GET /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "POST /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
-  "GET /api/pms/properties/:propertyId/reservations/:guestBookingId": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/accept": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests": notForAi(
     "data_deny_list",

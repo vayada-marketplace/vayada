@@ -250,6 +250,12 @@ export type PmsReservationListFilters = {
   arrivalTo?: PmsDate;
   search?: string;
   canReadGuestContact: boolean;
+  /**
+   * Whether `search` also matches guest emails and phone numbers; defaults to
+   * `canReadGuestContact`. Never for an AI (VAY-2509): a search must not tell an AI app whether a
+   * given contact is staying at the hotel.
+   */
+  searchGuestContact?: boolean;
   limit: number;
   offset: number;
 };
@@ -1879,7 +1885,7 @@ function toReservationWhere(
         OR primary_guest.last_name ILIKE $${params.length}
         OR CONCAT(primary_guest.first_name, ' ', primary_guest.last_name) ILIKE $${params.length}
         ${
-          filters.canReadGuestContact
+          (filters.searchGuestContact ?? filters.canReadGuestContact)
             ? `OR (
           (${propertyPlan.limits.guestContactAccess === "always"}
             OR ${BOOKING_HAS_EVER_BEEN_ACCEPTED_SQL})
