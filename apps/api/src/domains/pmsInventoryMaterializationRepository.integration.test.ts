@@ -28,6 +28,7 @@ import { createPgChannexAriSchedule } from "../jobs/pmsChannexAriSchedule.js";
 import { runPmsChannexManagementWorkerOnce } from "../jobs/pmsChannexManagementWorker.js";
 import { createPmsChannexManagementTargetState } from "../jobs/pmsChannexManagementTargetState.js";
 import { createChannexManagementProvider } from "../integrations/channexManagement.js";
+import { ChannexAriTaskPendingError } from "../integrations/channexAriTaskReadback.js";
 import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import { createTargetPmsInventoryReservationPort } from "./pmsInventoryReservation.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -2700,6 +2701,28 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     expect(await f.state()).toEqual({ state: "unresolved", reconciliation_evidence: {} });
     expect(get).toHaveBeenCalledOnce();
   });
+  it("keeps a send unresolved while Channex has not finished its task, then reconciles it (VAY-2352, VAY-2622)", async () => {
+    const f = await availabilityReconciliationFixture(),
+      running = structuredClone(f.task);
+    Object.assign(running.data.attributes, { success: null, executed_at: null, finished_at: null });
+    const get = vi.fn(async (path: string) =>
+      path.includes("/tasks/") ? structuredClone(running) : structuredClone(f.availability),
+    );
+    // The job's catch-all reads this as "in progress" and retries in a minute (channexManagement.ts).
+    const pending = reconcilePendingChannexRoomAvailability(
+      channelPool,
+      f.repository,
+      f.lease,
+      get,
+    );
+    await expect(pending).rejects.toBeInstanceOf(ChannexAriTaskPendingError);
+    await expect(pending).rejects.toMatchObject({ receivedAt: "2026-09-16T00:00:00.000001" });
+    expect(await f.state()).toEqual({ state: "unresolved", reconciliation_evidence: {} });
+    await expect(
+      reconcilePendingChannexRoomAvailability(channelPool, f.repository, f.lease, f.get),
+    ).resolves.toEqual({ kind: "pending_availability_reconciled", count: 1 });
+    expect(await f.state()).toMatchObject({ state: "reconciled" });
+  });
   it("supersedes a discovered non-clean availability receipt once it settles, without provider IO", async () => {
     const f = await channelInventoryFixture(),
       claimed = await f.claim(),
@@ -3026,6 +3049,40 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     ).rejects.toThrow("Current retained Channex upload required");
     expect(f.targetState.succeed).not.toHaveBeenCalled();
     expect(f.targetState.fail).not.toHaveBeenCalled();
+  });
+  it("gives the try back only for a Channex task still running (VAY-2352, VAY-2622)", async () => {
+    const failure = {
+      ok: false as const,
+      code: "provider_unavailable" as const,
+      message:
+        "Channex availability reconciliation or upload unavailable (channex_task_not_finished).",
+      retryAfterMs: 60_000,
+      inProgress: true,
+    };
+    const row = async (jobId: string) =>
+      (
+        await admin.query(
+          "SELECT status,attempts_count,max_attempts FROM platform.jobs WHERE id=$1",
+          [jobId],
+        )
+      ).rows[0];
+    for (const creditAttempt of [true, false]) {
+      const f = await availabilityContinuationFixture();
+      await expect(
+        f.store.fail(f.job, failure, {
+          workerId: f.lease.workerId,
+          now: new Date(),
+          retryable: true,
+          retryAt: new Date(Date.now() + 60_000),
+          creditAttempt,
+        }),
+      ).resolves.toBe("retry_scheduled");
+      expect(await row(f.job.jobId)).toEqual({
+        status: "pending",
+        attempts_count: 1,
+        max_attempts: creditAttempt ? 2 : 1,
+      });
+    }
   });
   it("does not credit an availability receipt through the pricing progress lane", async () => {
     const f = await availabilityContinuationFixture();

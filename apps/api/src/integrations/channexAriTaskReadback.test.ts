@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ChannexAriTaskPendingError,
   verifyChannexAriTaskFinish as verify,
   verifyChannexAvailabilityTaskFinish,
 } from "./channexAriTaskReadback.js";
@@ -112,6 +113,34 @@ describe("original ARI task finish observation", () => {
         Object.keys(change).length ? { ...response(), ...change } : {},
       ),
     ).rejects.toThrow("ari_task_observation_unavailable");
+  });
+  it.each([
+    { success: null, errors: [] },
+    { success: false, errors: null },
+  ])(
+    "marks our own task that Channex has not finished yet as pending, with its receipt time (VAY-2622)",
+    async (state) => {
+      const body = response();
+      Object.assign(body.data.attributes, { ...state, executed_at: null, finished_at: null });
+      const pending = verify(expected(), async () => body);
+      await expect(pending).rejects.toBeInstanceOf(ChannexAriTaskPendingError);
+      await expect(pending).rejects.toThrow("ari_task_observation_unavailable");
+      await expect(pending).rejects.toMatchObject({ receivedAt: "2026-09-13T04:25:17.522333" });
+    },
+  );
+  it.each([
+    { finished_at: null, payload: { values: [] } },
+    { finished_at: null, task: "Property.UpdateAvailability" },
+    { finished_at: null, errors: ["refused"] },
+    { finished_at: null, errors: { base: ["refused"] } },
+    { finished_at: null, success: true },
+    { finished_at: "pending" },
+  ])("never calls a foreign, failed or malformed task pending", async (change) => {
+    const body = response();
+    Object.assign(body.data.attributes, change);
+    const result = verify(expected(), async () => body);
+    await expect(result).rejects.toThrow("ari_task_observation_unavailable");
+    await expect(result).rejects.not.toBeInstanceOf(ChannexAriTaskPendingError);
   });
   it.each([{ id: externalPropertyId }, { type: "other" }])(
     "requires matching outer identity",

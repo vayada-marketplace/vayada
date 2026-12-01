@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
-import { verifyChannexAriTaskFinish } from "../integrations/channexAriTaskReadback.js";
+import {
+  ChannexAriTaskPendingError,
+  verifyChannexAriTaskFinish,
+} from "../integrations/channexAriTaskReadback.js";
 import { DEFAULT_FULL_ARI_DAYS_AHEAD } from "../jobs/pmsChannexAriHorizon.js";
 import {
   lockChannexPricingJobLease,
@@ -124,7 +127,11 @@ export async function reconcilePendingChannexOfferAriDeliveries(
        JOIN pms.channex_offer_targets t ON t.id=d.target_id
        WHERE t.property_id=$1 AND t.connection_id=$2 AND d.state='unresolved'
        ORDER BY d.created_at,d.id LIMIT $3`,
-      [current.authority.lease.propertyId, current.authority.connectionId, RECONCILIATION_BATCH + 1],
+      [
+        current.authority.lease.propertyId,
+        current.authority.connectionId,
+        RECONCILIATION_BATCH + 1,
+      ],
     )
   ).rows;
   for (const candidate of candidates.slice(0, RECONCILIATION_BATCH)) {
@@ -221,17 +228,18 @@ async function reconcileDelivery(
       }
       return result;
     });
-  } catch {
-    return unavailable("delivery_task_observation_unavailable");
+  } catch (error) {
+    // VAY-2622: a task Channex has not finished yet is in progress, not lost.
+    return error instanceof ChannexAriTaskPendingError
+      ? { ...unavailable("delivery_task_pending"), receivedAt: error.receivedAt }
+      : unavailable("delivery_task_observation_unavailable");
   }
   const settled = await settleDelivery(pool, lease, delivery.id, "reconciled", {
     schemaVersion: 1,
     completionBasis: "finished_task_fifo",
     originalReceiptId: receipt.id,
     taskCount: observations.length,
-    observationsSha256: createHash("sha256")
-      .update(JSON.stringify(observations))
-      .digest("hex"),
+    observationsSha256: createHash("sha256").update(JSON.stringify(observations)).digest("hex"),
     requestSha256: sha256(delivery.request),
   });
   // Settled concurrently (delivery_unavailable) counts: the row is no longer unresolved.
@@ -441,7 +449,11 @@ type DeliveryPlan = Readonly<{
 }>;
 
 /** D2b's classification decides per target: current values, a skip, or closing a vanished offer. */
-async function resolvePlan(client: PoolClient, lease: ChannexPricingJobLeaseInput, targetId: string) {
+async function resolvePlan(
+  client: PoolClient,
+  lease: ChannexPricingJobLeaseInput,
+  targetId: string,
+) {
   const desired = await readChannexOfferDesiredAri(client, { ...lease, targetId });
   if (desired.kind === "desired") return { kind: "plan" as const, plan: desired as DeliveryPlan };
   if (
@@ -451,7 +463,9 @@ async function resolvePlan(client: PoolClient, lease: ChannexPricingJobLeaseInpu
     return { kind: "skipped" as const, reason: desired.reason };
   if (desired.reason !== "selection_unavailable") return desired;
   const closed = await closedPlan(client, lease, targetId);
-  return closed.kind === "closed" ? { kind: "plan" as const, plan: closed as DeliveryPlan } : closed;
+  return closed.kind === "closed"
+    ? { kind: "plan" as const, plan: closed as DeliveryPlan }
+    : closed;
 }
 
 type ClosedPlan = Readonly<{
@@ -470,7 +484,11 @@ type ClosedPlan = Readonly<{
 }>;
 
 /** Every night closed for a target whose offer left the publication, over the same horizon. */
-async function closedPlan(client: PoolClient, lease: ChannexPricingJobLeaseInput, targetId: string) {
+async function closedPlan(
+  client: PoolClient,
+  lease: ChannexPricingJobLeaseInput,
+  targetId: string,
+) {
   const authority = await lockChannexPricingPropertyAuthority(client, lease);
   if (authority.kind !== "authorized") return authority;
   const row = (
@@ -556,10 +574,7 @@ async function readLastSent(
   const last = new Map<string, string>();
   for (const row of rows) {
     if (last.has(row.date)) continue;
-    last.set(
-      row.date,
-      row.sha ?? channexOfferAriValueSha256(row.value as ChannexOfferAriValue),
-    );
+    last.set(row.date, row.sha ?? channexOfferAriValueSha256(row.value as ChannexOfferAriValue));
   }
   return last;
 }
