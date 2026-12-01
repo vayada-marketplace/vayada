@@ -347,6 +347,15 @@ const REFERENCES = [
   // 0553 (VAY-2524): an AI change, with the text it carries, goes with the account and the user.
   "identity.organizations <- platform.ai_operations(organization_id) c",
   "identity.users <- platform.ai_operations(user_id) c",
+  // 0557 (VAY-2513): AI connections, connect approvals and the owner's switch go with the account;
+  // a person's connections and approvals go with the user; who revoked or switched clears.
+  "identity.organizations <- platform.ai_account_settings(organization_id) c",
+  "identity.organizations <- platform.ai_connect_approvals(organization_id) c",
+  "identity.organizations <- platform.ai_connections(organization_id) c",
+  "identity.users <- platform.ai_account_settings(updated_by_user_id) n",
+  "identity.users <- platform.ai_connect_approvals(user_id) c",
+  "identity.users <- platform.ai_connections(revoked_by_user_id) n",
+  "identity.users <- platform.ai_connections(user_id) c",
   // 0559 (VAY-2510): staff's AI switch for an account goes with it; who set one clears.
   "identity.organizations <- platform.ai_switches(organization_id) c",
   "identity.users <- platform.ai_switches(updated_by_user_id) n",
