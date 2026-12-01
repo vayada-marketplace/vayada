@@ -119,7 +119,10 @@ async function channexCutOffOpenFrom(
   }
 }
 
-/** Rechecks complete room availability evidence inside a caller-owned activation transaction. */
+/**
+ * Rechecks, inside a caller-owned activation transaction, that every night of the room has its
+ * latest send confirmed with the current count (VAY-2623).
+ */
 export async function lockCurrentChannexRoomAvailability(
   client: Pick<PoolClient, "query">,
   input: Readonly<{
@@ -133,8 +136,9 @@ export async function lockCurrentChannexRoomAvailability(
   }>,
 ) {
   await lockPmsInventoryMutationScope(client, input.propertyId);
-  const mappings = await client.query<{ bindingGeneration: string }>(
-    `SELECT c.binding_generation::text AS "bindingGeneration"
+  const mappings = await client.query<{ bindingGeneration: string; externalRoomTypeId: string }>(
+    `SELECT c.binding_generation::text AS "bindingGeneration",
+       m.external_room_type_id AS "externalRoomTypeId"
      FROM pms.channel_room_type_mappings m
      JOIN pms.channel_connections c
        ON c.id=m.connection_id AND c.property_id=m.property_id
@@ -200,6 +204,7 @@ export async function lockCurrentChannexRoomAvailability(
         horizon.through,
         coverage.materializedRevision,
         input.roomTypeId,
+        mappings.rows.map((row) => row.externalRoomTypeId),
       ]),
     )
   ).rows[0];
@@ -424,6 +429,8 @@ async function readScope(
           scope.through,
           coverage.materializedRevision,
           provisionRoomTypeId,
+          // VAY-2623: the room's Channex ids, so a one-room scan reads only that room's sends.
+          provisionRoomTypeId ? scope.externalRoomTypeIds : null,
         ]),
       )
     ).rows[0];
@@ -541,7 +548,7 @@ async function lockSelectedRoomMaterializationCurrent(
 }
 
 /**
- * VAY-2108: the next-night scan reads every reconciled write of the pass, and on the worker login
+ * VAY-2108: the next-night scan reads every send of the window, and on the worker login
  * each row it reads runs the row-access functions. In production that passed the 5 s statement
  * limit again at about 1,040 writes of Tiga's 1,464. Only this statement gets 30 s; the
  * transaction's own limit is restored right after it. A failed scan aborts the transaction, which
@@ -568,17 +575,12 @@ async function withSelectionTimeout<T>(
 const selectionSql = `
 WITH mapped AS (
   SELECT m.id,m.room_type_id AS mapped_room_type_id,m.external_room_type_id,
-    binding.source_room_facts_revision,binding.source_room_units_revision,
-    binding.physical_capacity_count,calendar.property_profile_revision,
-    calendar.property_time_zone
+    binding.physical_capacity_count
   FROM pms.channel_room_type_mappings m
   JOIN pms.room_types room ON room.id=m.room_type_id AND room.property_id=m.property_id
   LEFT JOIN pms.operating_calendar_room_bindings binding
     ON binding.property_id=m.property_id AND binding.room_type_id=m.room_type_id
    AND binding.calendar_revision=$7
-  LEFT JOIN pms.operating_calendar_revisions calendar
-    ON calendar.property_id=binding.property_id
-   AND calendar.calendar_revision=binding.calendar_revision
   WHERE m.property_id=$1 AND m.connection_id=$2 AND m.status='active' AND room.active
     AND ($8::uuid IS NULL OR m.room_type_id=$8::uuid)
     AND m.external_room_type_id<>'' AND m.external_room_type_id=btrim(m.external_room_type_id)
@@ -615,53 +617,44 @@ WITH mapped AS (
    AND inventory.stay_date=days.day::date
 ), evidence AS (
   SELECT candidates.*,
-    jsonb_build_object(
-      'kind','available','day',jsonb_build_object(
-        'propertyId',$1::uuid::text,'roomTypeId',mapped_room_type_id::text,
-        'stayDate',service_date::text,'calendarRevision',calendar_revision,
-        'inventoryRevision',inventory_revision,'sourceRevisions',jsonb_build_object(
-          'generated',generated_source_revision,'channel',channel_source_revision,
-          'manual',manual_source_revision,'block',block_source_revision,
-          'booking',booking_source_revision),
-        'operatingStatus',status,'physicalCapacityCount',total_count,
-        'generatedSellableLimitCount',generated_sellable_limit_count,
-        'channelSellableLimitCount',channel_sellable_limit_count,
-        'manualSellableLimitCount',manual_sellable_limit_count,
-        'effectiveSellableLimitCount',effective_sellable_limit_count,
-        'assignedCount',assigned_count,'blockedCount',blocked_count,
-        'linkedStopSell',linked_stop_sell,'linkedSourceRevision',linked_source_revision,
-        'availableCount',available_count),
-      'configurationSource',jsonb_build_object('ownerDomain','pms',
-        'entityType','pms_operating_calendar.v1','entityId',$1::uuid::text,
-        'revision','calendar:'||$7::text),
-      'propertyProfileSource',jsonb_build_object('ownerDomain','hotel_catalog',
-        'entityType','property_profile','entityId',$1::uuid::text,
-        'revision','profile:'||property_profile_revision::text),
-      'propertyTimeZone',property_time_zone,'materializedRevision',$7,
-      'sourceRoomFactsRevision',source_room_facts_revision,
-      'sourceRoomUnitsRevision',source_room_units_revision) AS current_evidence,
     jsonb_build_object('values',jsonb_build_array(jsonb_build_object(
       'property_id',$3::text,'room_type_id',external_room_type_id,
       'date_from',service_date::text,'date_to',service_date::text,
       'availability',available_count))) AS current_request
   FROM candidates
-), covered AS MATERIALIZED (
-  -- VAY-2108: every reconciled write of the window, read once. As a NOT EXISTS correlated per
-  -- night, the worker login's row security ran for each candidate night against every stored
-  -- write, and the scan passed the 5 s statement timeout at about a thousand reconciled nights of
-  -- one hotel. The night-independent checks live here, the per-night ones in uncovered.
-  SELECT attempt.mapping_id,attempt.room_type_id,attempt.external_room_type_id,
-    attempt.service_date,attempt.available_count,attempt.inventory_evidence,attempt.request_body,
-    attempt.reconciliation_evidence->'availability' AS availability
+), latest AS MATERIALIZED (
+  -- VAY-2623: the last send of each Channex room and night that may have reached Channex, read
+  -- once (VAY-2108: as a per-night correlated lookup, the worker login's row security ran for
+  -- every candidate night against every stored send). A night is current only when this send was
+  -- confirmed with the count the PMS has now. Any older send says nothing about what Channex
+  -- holds: a later one may have changed it, or been lost on the way. created_at orders them: the
+  -- insert trigger sets it, it never changes, and a room's next send can only be claimed once its
+  -- previous one is resolved (one unresolved send per Channex room).
+  SELECT DISTINCT ON (attempt.external_room_type_id,attempt.service_date)
+    attempt.id,attempt.state,attempt.mapping_id,attempt.room_type_id,
+    attempt.external_room_type_id,attempt.service_date,attempt.available_count,
+    attempt.request_body,attempt.inventory_evidence_sha256,attempt.reconciliation_evidence
   FROM pms.channex_room_availability_attempts attempt
-  JOIN pms.channex_room_availability_receipts receipt ON receipt.attempt_id=attempt.id
-  JOIN pms.channex_room_availability_reconciliation_attestations attestation
-    ON attestation.attempt_id=attempt.id AND attestation.receipt_id=receipt.id
-  WHERE attempt.state='reconciled' AND attempt.property_id=$1
+  WHERE attempt.state<>'not_sent' AND attempt.property_id=$1
     AND attempt.connection_id=$2 AND attempt.binding_generation=$4
     AND attempt.external_property_id=$3
     AND attempt.service_date BETWEEN $5::date AND $6::date
-    AND ($8::uuid IS NULL OR attempt.room_type_id=$8::uuid)
+    AND ($9::text[] IS NULL OR attempt.external_room_type_id=ANY($9::text[]))
+  ORDER BY attempt.external_room_type_id,attempt.service_date,attempt.created_at DESC,
+    attempt.id DESC
+), covered AS MATERIALIZED (
+  -- The night-independent checks of a confirmed send live here, the per-night ones in uncovered.
+  -- VAY-2623: the send's saved inventory evidence is not compared with today's. A new calendar
+  -- revision (a room unit renamed, the calendar saved again) leaves the count, and so Channex,
+  -- as it was; only the count, the mapping, the Channex room and the binding decide.
+  SELECT attempt.mapping_id,attempt.room_type_id,attempt.external_room_type_id,
+    attempt.service_date,attempt.available_count,attempt.request_body,
+    attempt.reconciliation_evidence->'availability' AS availability
+  FROM latest attempt
+  JOIN pms.channex_room_availability_receipts receipt ON receipt.attempt_id=attempt.id
+  JOIN pms.channex_room_availability_reconciliation_attestations attestation
+    ON attestation.attempt_id=attempt.id AND attestation.receipt_id=receipt.id
+  WHERE attempt.state='reconciled'
     AND attempt.reconciliation_evidence->>'schemaVersion'='1'
     AND attempt.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
     AND attempt.reconciliation_evidence->>'observationsSha256' ~ '^[a-f0-9]{64}$'
@@ -689,7 +682,6 @@ WITH mapped AS (
    AND covered.external_room_type_id=evidence.external_room_type_id
    AND covered.service_date=evidence.service_date
    AND covered.available_count=evidence.available_count
-   AND covered.inventory_evidence=evidence.current_evidence
    AND covered.request_body=evidence.current_request
    AND covered.availability=jsonb_build_object(
      'kind','availability_observed','externalPropertyId',$3::text,
