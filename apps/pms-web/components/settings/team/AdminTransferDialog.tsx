@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "@/components/Modal";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -22,6 +22,9 @@ import {
  * "Confirm it's you" (VAY-2511 board, VAY-2512), with the password of your own login or Google.
  * WorkOS's hosted page is no longer used, so the Login URI for AI apps can be set.
  */
+/** The footer's "Confirm and transfer" submits this form, so Enter in the password field does too. */
+const CONFIRM_FORM = "admin-transfer-confirm";
+
 export default function AdminTransferDialog({
   actorMembershipId,
   members,
@@ -52,6 +55,11 @@ export default function AdminTransferDialog({
   const [error, setError] = useState("");
   const [transfer, setTransfer] = useState<AdminTransferRequest | null>(null);
   const [password, setPassword] = useState("");
+  const passwordInput = useRef<HTMLInputElement>(null);
+  // After a refused password the field is empty again: put the cursor back in it.
+  useEffect(() => {
+    if (error) passwordInput.current?.focus();
+  }, [error]);
   const selectedRole = formerRoles.find((role) => role.id === formerRoleId);
   const target = candidates.find((candidate) => candidate.id === targetMembershipId);
   const email = getAuthSessionUser()?.email ?? "";
@@ -96,9 +104,15 @@ export default function AdminTransferDialog({
     if (!(failure instanceof AdminTransferHttpError)) return t("settings.team.confirmUnavailable");
     switch (failure.message) {
       case "invalid_credentials":
-        return failure.triesLeft === undefined
-          ? t("settings.team.confirmWrongPasswordPlain")
-          : t("settings.team.confirmWrongPassword", { count: String(failure.triesLeft) });
+        if (failure.triesLeft === undefined) return t("settings.team.confirmWrongPasswordPlain");
+        // The last wrong password starts the pause already.
+        if (failure.triesLeft <= 0) return t("settings.team.confirmTooManyTries");
+        return t(
+          failure.triesLeft === 1
+            ? "settings.team.confirmWrongPasswordOneLeft"
+            : "settings.team.confirmWrongPassword",
+          { count: String(failure.triesLeft) },
+        );
       case "too_many_attempts":
         return t("settings.team.confirmTooManyTries");
       case "method_unavailable":
@@ -124,6 +138,9 @@ export default function AdminTransferDialog({
     } catch (failure) {
       setError(confirmFailure(failure));
       setPassword("");
+      // The team changed meanwhile: back to the first step to pick again.
+      if (failure instanceof AdminTransferHttpError && failure.message === "stale_transfer")
+        setTransfer(null);
       setBusy(false);
     }
   }
@@ -167,9 +184,9 @@ export default function AdminTransferDialog({
           <div className="flex justify-end gap-3">
             {cancel}
             <button
-              type="button"
+              type="submit"
+              form={CONFIRM_FORM}
               disabled={busy || !password}
-              onClick={() => void confirmWithPassword()}
               className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
             >
               {t("settings.team.confirmAndTransfer")}
@@ -188,6 +205,7 @@ export default function AdminTransferDialog({
         </p>
         {errorBox}
         <form
+          id={CONFIRM_FORM}
           className="mt-5 space-y-4"
           onSubmit={(event) => {
             event.preventDefault();
@@ -210,6 +228,7 @@ export default function AdminTransferDialog({
               type="password"
               value={password}
               disabled={busy}
+              ref={passwordInput}
               autoFocus
               autoComplete="current-password"
               onChange={(event) => setPassword(event.target.value)}

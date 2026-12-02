@@ -410,13 +410,32 @@ describe("AuthKit session routes", () => {
     const down = await tryPassword();
     expect(down.statusCode).toBe(503);
     expect(down.headers["retry-after"]).toBe("5");
-    // Five wrong passwords per signed-in session (one above), then a pause before WorkOS is asked.
-    vi.mocked(adminTransfer.reauthenticateWithPassword).mockResolvedValue({
-      outcome: "rejected",
-      reason: "invalid_credentials",
+    // Five wrong passwords per signed-in session (one above; WorkOS down gave its try back), then a
+    // pause before WorkOS is asked. A try counts before WorkOS answers: guesses sent side by side
+    // can't get past the cap.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
     });
-    for (let attempt = 0; attempt < 4; attempt += 1)
-      expect((await tryPassword()).statusCode).toBe(401);
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockImplementation(async () => {
+      await answered;
+      return { outcome: "rejected", reason: "invalid_credentials" };
+    });
+    const sideBySide = Array.from({ length: 6 }, () => tryPassword());
+    await vi.waitFor(() =>
+      expect(adminTransfer.reauthenticateWithPassword).toHaveBeenCalledTimes(4),
+    );
+    answer();
+    const answers = await Promise.all(sideBySide);
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([
+      401, 401, 401, 401, 429, 429,
+    ]);
+    expect(adminTransfer.reauthenticateWithPassword).toHaveBeenCalledTimes(4);
+    expect(answers.find((answer) => answer.statusCode === 401)!.json()).toEqual({
+      error: "invalid_credentials",
+      triesLeft: 0,
+    });
     vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
     const paused = await tryPassword();
     expect(paused.statusCode).toBe(429);

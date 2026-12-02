@@ -4732,6 +4732,7 @@
   "settings.team.confirmWithGoogle": "Confirm with Google",
   "settings.team.confirmFootnote": "Google opens its account chooser; pick {email}. After 5 wrong passwords, wait 15 minutes or use Google.",
   "settings.team.confirmWrongPassword": "That password isn't right. Try again, or confirm with Google. {count} tries left before a 15-minute pause.",
+  "settings.team.confirmWrongPasswordOneLeft": "That password isn't right. Try again, or confirm with Google. 1 try left before a 15-minute pause.",
   "settings.team.confirmWrongPasswordPlain": "That password isn't right. Try again, or confirm with Google.",
   "settings.team.confirmTooManyTries": "Too many tries. Wait 15 minutes, or confirm with Google now.",
   "settings.team.confirmUseGoogle": "Your login has an extra sign-in step this page can't do. Confirm with Google, or ask vayada support.",
