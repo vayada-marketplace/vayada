@@ -68,17 +68,40 @@ export type RevokeTarget =
   | { userId: string }
   | { wholeAccount: true };
 
+export type ConnectPreview = {
+  accountName: string;
+  /** The custom role's name, or null for a built-in role (the page names it from roleKey). */
+  roleName: string | null;
+  roleKey: string;
+  /** Active member with PMS access in an active hotel account. */
+  mayConnect: boolean;
+};
+
+/** Who may say Yes on the connect page: the same rule the per-call check applies later. */
+const MAY_CONNECT = (org: string, user: string) => `
+  EXISTS (
+    SELECT 1 FROM identity.organizations o
+      JOIN identity.users u ON u.id = ${user}
+      JOIN identity.organization_memberships m
+        ON m.organization_id = o.id AND m.user_id = u.id
+     WHERE o.id = ${org} AND o.kind = 'hotel_group' AND o.status = 'active'
+       AND u.status = 'active' AND m.status = 'active' AND m.pms_access_enabled)`;
+
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
   /**
-   * The person's Yes on the connect page, for the account they picked there. One open Yes per
-   * person: a new one closes the older ones, since the AI app's token names no account.
+   * The person's Yes on the connect page, for the account they picked there. Recorded only for
+   * an active member with PMS access in an active hotel account, whose WorkOS user it is; null
+   * otherwise. One open Yes per person: a new one closes the older ones, since the AI app's token
+   * names no account.
    */
   approve(input: {
     organizationId: string;
     userId: string;
     workosUserId: string;
-  }): Promise<{ id: string }>;
+  }): Promise<{ id: string } | null>;
+  /** What the connect page shows: the account, the person's role there, and whether they may. */
+  preview(input: { organizationId: string; userId: string }): Promise<ConnectPreview | null>;
   /** Live connections of the account, or only this person's. */
   list(query: { organizationId: string; userId?: string }): Promise<AiConnectionItem[]>;
   /**
@@ -262,11 +285,43 @@ export function createPgAiConnectionStore(config: {
          )
          INSERT INTO platform.ai_connect_approvals
            (organization_id, user_id, workos_user_id, expires_at)
-         VALUES ($1::uuid, $2::uuid, $3, now() + interval '${CONNECT_APPROVAL_LIFETIME}')
+         SELECT $1::uuid, $2::uuid, $3, now() + interval '${CONNECT_APPROVAL_LIFETIME}'
+          WHERE ${MAY_CONNECT("$1::uuid", "$2::uuid")}
+            AND EXISTS (
+              SELECT 1 FROM identity.external_identities e
+               WHERE e.user_id = $2::uuid AND e.provider = 'workos'
+                 AND e.provider_user_id = $3)
          RETURNING id::text`,
         [input.organizationId, input.userId, input.workosUserId],
       );
-      return { id: result.rows[0]!.id };
+      return result.rows[0] ? { id: result.rows[0].id } : null;
+    },
+
+    async preview(input) {
+      const result = await db.query<{
+        account_name: string;
+        role_name: string | null;
+        role_key: string | null;
+        may_connect: boolean;
+      }>(
+        `SELECT o.name AS account_name, r.name AS role_name, m.role_key,
+                ${MAY_CONNECT("$1::uuid", "$2::uuid")} AS may_connect
+           FROM identity.organizations o
+           LEFT JOIN identity.organization_memberships m
+             ON m.organization_id = o.id AND m.user_id = $2::uuid
+           LEFT JOIN identity.organization_roles r ON r.id = m.role_definition_id
+          WHERE o.id = $1::uuid`,
+        [input.organizationId, input.userId],
+      );
+      const row = result.rows[0];
+      return row
+        ? {
+            accountName: row.account_name,
+            roleName: row.role_name,
+            roleKey: row.role_key ?? "",
+            mayConnect: row.may_connect,
+          }
+        : null;
     },
 
     async list(query) {

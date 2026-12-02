@@ -1475,7 +1475,18 @@ describe("api config", () => {
       resource: "https://mcp.vayada.com/mcp",
       authorizationServer: "https://example.authkit.app",
       perIpLimitPerMinute: 300,
+      openAccountIds: [],
     });
+    const account = "25120000-0000-4000-8000-0000000000aa";
+    const withOpen = (value: string) =>
+      loadConfig({
+        MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp",
+        MCP_AUTHORIZATION_SERVER: "https://example.authkit.app",
+        MCP_OPEN_ACCOUNT_IDS: value,
+      }).mcp?.openAccountIds;
+    expect(withOpen(` ${account.toUpperCase()} , ${account}`)).toEqual([account]);
+    expect(withOpen("ALL")).toBe("all");
+    expect(() => withOpen("hotel-alpenrose")).toThrow("MCP_OPEN_ACCOUNT_IDS");
     expect(
       loadConfig({
         MCP_RESOURCE_URL: "http://localhost:8787/mcp",

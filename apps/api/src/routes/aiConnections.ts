@@ -10,6 +10,9 @@ import type { AiConnectionStore } from "../ai/mcp/connections.js";
  * - `POST /api/ai/connections/:connectionId/revoke`: yours, or any as the owner.
  * - `POST /api/ai/connections/revoke-all`: all of yours; the owner may pass `scope: "account"`.
  * - `GET|PUT /api/ai/settings`: the owner's switch "AI connections: on (default) / off".
+ * - `GET /api/ai/connect/preview` and `POST /api/ai/connect`: the connect page, WorkOS's Login URI
+ *   page (VAY-2512). The Yes records an approval for this account, then WorkOS completes the
+ *   AI app's sign-in and answers where the browser goes next. Asked on every new connection.
  * Only the vayada apps' own signed-in sessions (the same gate as the Yes/No to AI changes); no AI
  * ever reaches these (never-list: AI connections). Staff signed in as the person may look, never
  * change. The owner is the `hotel_owner` membership, as for the AI activity.
@@ -19,7 +22,23 @@ export type AiConnectionRoutesOptions = {
   store: AiConnectionStore;
   /** The vayada apps' origins (AUTH_ALLOWED_ORIGINS). */
   allowedOrigins: readonly string[];
+  /** The connect page's WorkOS side; without it the connect page says AI apps are not open. */
+  connect?: {
+    /** Whether AI apps may connect to this account now (MCP on for it, the test-week gate). */
+    available(organizationId: string): Promise<boolean>;
+    /** WorkOS Standalone Connect: hand the signed-in person to the AI app's pending sign-in. */
+    complete(input: {
+      externalAuthId: string;
+      user: { id: string; email: string };
+    }): Promise<{ redirectUri: string }>;
+  };
 };
+
+/** WorkOS's external_auth_id: opaque, short, URL-safe. */
+const EXTERNAL_AUTH_ID = /^[A-Za-z0-9_-]{1,200}$/;
+
+/** Why the connect page can't connect: the page shows the matching outcome (VAY-2511 board). */
+type ConnectBlock = "not_open" | "switched_off" | "no_access";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -43,7 +62,7 @@ export async function registerAiConnectionRoutes(
   app: FastifyInstance,
   options: FastifyPluginOptions & AiConnectionRoutesOptions,
 ): Promise<void> {
-  const { store, allowedOrigins } = options;
+  const { store, allowedOrigins, connect } = options;
 
   /** The signed-in person in a hotel account, or null once the refusal is sent. */
   function personOf(request: FastifyRequest, reply: FastifyReply, changing: boolean) {
@@ -66,9 +85,81 @@ export async function registerAiConnectionRoutes(
     return {
       organizationId: context.selectedOrganization.organizationId,
       userId: context.actor.internalUserId,
+      workosUserId: context.actor.providerIdentity.providerUserId,
+      email: context.actor.email,
       owner: context.membership.roleKey === "hotel_owner",
     };
   }
+
+  /** The first reason this person can't connect an AI app to this account, if any. */
+  async function connectBlock(
+    person: { organizationId: string; userId: string },
+    mayConnect: boolean,
+  ): Promise<ConnectBlock | null> {
+    if (!connect || !(await connect.available(person.organizationId))) return "not_open";
+    if (!(await store.connectionsEnabled(person.organizationId))) return "switched_off";
+    if (!mayConnect) return "no_access";
+    return null;
+  }
+
+  app.get("/connect/preview", async (request, reply) => {
+    const person = personOf(request, reply, true);
+    if (!person) return reply;
+    const preview = await store.preview(person);
+    if (!preview) return sendError(reply, 403, "no_access", "This account can't connect AI apps.");
+    return reply.header("cache-control", "private, no-store").send({
+      accountName: preview.accountName,
+      roleName: preview.roleName,
+      roleKey: preview.roleKey,
+      email: person.email,
+      blocked: await connectBlock(person, preview.mayConnect),
+    });
+  });
+
+  app.post<{ Body: { externalAuthId?: unknown } | undefined }>(
+    "/connect",
+    async (request, reply) => {
+      const person = personOf(request, reply, true);
+      if (!person) return reply;
+      const externalAuthId = request.body?.externalAuthId;
+      if (typeof externalAuthId !== "string" || !EXTERNAL_AUTH_ID.test(externalAuthId))
+        return sendError(reply, 422, "link_expired", "This connect link is not valid.");
+      const preview = await store.preview(person);
+      const blocked = await connectBlock(person, preview?.mayConnect ?? false);
+      if (blocked || !connect)
+        return sendError(
+          reply,
+          403,
+          blocked ?? "not_open",
+          "This account can't connect AI apps now.",
+        );
+      // The Yes first, so it is there when the AI app's first call arrives.
+      const approval = await store.approve(person);
+      if (!approval) return sendError(reply, 403, "no_access", "This login can't connect AI apps.");
+      try {
+        const { redirectUri } = await connect.complete({
+          externalAuthId,
+          user: { id: person.userId, email: person.email },
+        });
+        return reply.header("cache-control", "private, no-store").send({ redirectUri });
+      } catch (error) {
+        const status = (error as { status?: unknown } | null)?.status;
+        request.log.warn(
+          { status: typeof status === "number" ? status : undefined },
+          "AI connect: WorkOS did not complete the sign-in",
+        );
+        // WorkOS refusing the link (expired, already used) vs. WorkOS not answering.
+        return typeof status === "number" && status >= 400 && status < 500
+          ? sendError(reply, 422, "link_expired", "This connect link has expired.")
+          : reply.status(503).header("retry-after", "5").send({
+              statusCode: 503,
+              code: "unavailable",
+              category: "dependency",
+              message: "Couldn't finish connecting. Try again in a minute.",
+            });
+      }
+    },
+  );
 
   app.get("/connections", async (request, reply) => {
     const person = personOf(request, reply, false);

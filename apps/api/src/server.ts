@@ -424,6 +424,7 @@ import {
 } from "./ai/assistant/conversationStore.js";
 import { createAiProvider, enabledAiProvidersFromEnv } from "./ai/provider/aiProvider.js";
 import { createAiSpendAlert } from "./ai/usage/spendAlert.js";
+import { WorkOS } from "@workos-inc/node";
 import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
 import { createPgAiConnectionStore } from "./ai/mcp/connections.js";
 import { createAiConnectionUpkeep } from "./ai/mcp/connectionUpkeep.js";
@@ -2784,6 +2785,28 @@ const app = buildApp({
   aiConnections: {
     store: aiConnectionStore,
     allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
+    // VAY-2512: the connect page, only with MCP set up; open only for the listed accounts.
+    ...(config.mcp && config.authSession
+      ? {
+          connect: (() => {
+            const open = config.mcp.openAccountIds;
+            const workos = new WorkOS(config.authSession.workosApiKey, {
+              clientId: config.authSession.workosClientId,
+              maxRetries: 0,
+              timeout: 10_000,
+            });
+            return {
+              available: async (organizationId: string) =>
+                open === "all" || open.includes(organizationId.toLowerCase()),
+              complete: (input: { externalAuthId: string; user: { id: string; email: string } }) =>
+                workos.connect.completeOAuth2({
+                  externalAuthId: input.externalAuthId,
+                  user: input.user,
+                }),
+            };
+          })(),
+        }
+      : {}),
   },
   aiPendingActions: aiChanges?.routes,
   aiLimits,

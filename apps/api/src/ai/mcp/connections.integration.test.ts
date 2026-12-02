@@ -138,6 +138,51 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     });
   });
 
+  it("records a Yes only for an active member with PMS access, whose WorkOS user it is", async () => {
+    expect(await store.preview({ organizationId: hotelA, userId: person })).toEqual({
+      accountName: `${prefix}-a`,
+      roleName: null,
+      roleKey: "hotel_owner",
+      mayConnect: true,
+    });
+    // Another person's WorkOS user, or a stranger to the account: no Yes.
+    expect(
+      await store.approve({
+        organizationId: hotelA,
+        userId: person,
+        workosUserId: colleagueWorkos,
+      }),
+    ).toBeNull();
+    const stranger = randomUUID();
+    expect(
+      await store.approve({
+        organizationId: hotelB,
+        userId: colleague,
+        workosUserId: colleagueWorkos,
+      }),
+    ).toBeNull();
+    expect(await store.preview({ organizationId: hotelB, userId: colleague })).toMatchObject({
+      mayConnect: false,
+    });
+    expect(await store.preview({ organizationId: stranger, userId: person })).toBeNull();
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = false
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelB, person],
+    );
+    expect(
+      await store.approve({ organizationId: hotelB, userId: person, workosUserId: personWorkos }),
+    ).toBeNull();
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = true
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelB, person],
+    );
+    expect(
+      await store.approve({ organizationId: hotelB, userId: person, workosUserId: personWorkos }),
+    ).toEqual({ id: expect.any(String) });
+  });
+
   it("turns the connect page's Yes into one connection on the first call, used once", async () => {
     const connection = await connect(hotelA);
     expect(connection).toMatchObject({
