@@ -9,6 +9,7 @@ import type {
   PmsReservationListFilters,
 } from "../../domains/pmsOperationsReadModel.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
 import { bookingsSearch } from "./bookings.js";
 import type { RouteAction } from "./defineRouteAction.js";
@@ -56,6 +57,7 @@ async function delegatedReadFor(
   const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, permissions, "mcp");
   return runRouteAction(target, context, action, input, {
     log: memoryAiActionLog(),
+    limits: testLimits(),
     client: "test_app",
   });
 }
