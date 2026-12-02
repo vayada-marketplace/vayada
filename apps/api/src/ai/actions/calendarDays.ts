@@ -6,6 +6,12 @@ import { defineRouteAction } from "./defineRouteAction.js";
 
 /** At most about two months per call (VAY-2567 rank 8: the route allows 370 days). */
 export const CALENDAR_MAX_DAYS = 62;
+/**
+ * 62 nights of every room type with its blocks: about 155 KB for six room types with a block on
+ * every night, 120 KB for ten without; more than the 64 KB other answers get (VAY-2510). A bigger
+ * answer comes back as too_large and the AI asks for fewer nights.
+ */
+export const CALENDAR_MAX_ANSWER_BYTES = 256 * 1024;
 
 const isoDate = z.iso.date();
 
@@ -50,6 +56,7 @@ export const calendarDays = defineRouteAction({
       }),
     ),
   }),
+  maxAnswerBytes: CALENDAR_MAX_ANSWER_BYTES,
   permission: "pms.calendar.read",
   tier: "R1",
   surfaces: ["mcp", "in_app"],

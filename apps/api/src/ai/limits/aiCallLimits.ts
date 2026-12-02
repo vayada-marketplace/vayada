@@ -20,7 +20,7 @@
 import { isLoggableUuid } from "../actionLog/actionLog.js";
 import type { AiSurface } from "../actions/defineRouteAction.js";
 import { createCallLimit } from "../provider/callLimit.js";
-import type { AiSwitches } from "./aiSwitches.js";
+import { SWITCH_LOAD_TIMEOUT_MS, withTimeout, type AiSwitches } from "./aiSwitches.js";
 
 export type AiLimitSettings = {
   perConnectionPerMinute: number;
@@ -159,7 +159,11 @@ export function createAiCallLimits(config: {
     let day = days.get(key);
     if (!day || day.start !== start) {
       const fresh: Day = { start, count: 0 };
-      fresh.seeded = config.dailyCount(caller, new Date(start)).then(
+      fresh.seeded = withTimeout(
+        config.dailyCount(caller, new Date(start)),
+        SWITCH_LOAD_TIMEOUT_MS,
+        "Counting the day's AI calls",
+      ).then(
         (count) => {
           fresh.count += count;
           delete fresh.seeded;
@@ -181,9 +185,10 @@ export function createAiCallLimits(config: {
     settings,
 
     async admit(caller) {
-      if (!(await config.switches.isOn(caller.surface, caller.organizationId))) {
-        return refuse(caller, "switched_off");
-      }
+      const switched = await config.switches.state(caller.surface, caller.organizationId);
+      // Not readable just now: off, but "try again" rather than "switched off".
+      if (switched === "unknown") return refuse(caller, "unavailable");
+      if (switched === "off") return refuse(caller, "switched_off");
       let day: Day;
       try {
         day = await dayOf(caller, now());

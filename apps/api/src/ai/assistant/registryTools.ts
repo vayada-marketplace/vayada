@@ -120,6 +120,7 @@ export function delegatedAssistantTools(
         context,
         contextFor: delegate,
         propose: options.propose,
+        limits: options.limits,
         model,
         ...(options.changeActions ? { actions: options.changeActions } : {}),
       }),

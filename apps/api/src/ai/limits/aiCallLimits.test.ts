@@ -117,7 +117,7 @@ describe("AI call limits (VAY-2510)", () => {
   });
 
   it("hold a connection to 1,000 calls a day, counting what the action log already has", async () => {
-    const dailyCount = vi.fn(async () => 998);
+    const dailyCount = vi.fn(async (_caller: AiCaller, _since: Date) => 998);
     const { limits, advance } = limitsAt({ dailyCount });
     expect(await limits.admit(connection(1))).toEqual({ ok: true });
     expect(await limits.admit(connection(1))).toEqual({ ok: true });
@@ -143,6 +143,31 @@ describe("AI call limits (VAY-2510)", () => {
     const results = await Promise.all(calls);
     expect(dailyCount).toHaveBeenCalledOnce();
     expect(results.filter((r) => r.ok)).toHaveLength(2);
+  });
+
+  it("refuse as unavailable while the switches can't be read, not as switched off", async () => {
+    const limits = createAiCallLimits({
+      switches: createCachedAiSwitches({
+        load: () => Promise.reject(new Error("pool timeout")),
+        ttlMs: 0,
+        retryMs: 0,
+      }),
+      dailyCount: async () => 0,
+      summaryEveryMs: 0,
+    });
+    expect(await limits.admit(connection(1))).toEqual({ ok: false, code: "unavailable" });
+  });
+
+  it("refuse as unavailable when the day's count takes longer than 2 s", async () => {
+    vi.useFakeTimers();
+    try {
+      const { limits } = limitsAt({ dailyCount: () => new Promise<number>(() => {}) });
+      const refused = limits.admit(connection(1));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await refused).toEqual({ ok: false, code: "unavailable" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuse as unavailable when the day's count can't be read, and read it again next time", async () => {

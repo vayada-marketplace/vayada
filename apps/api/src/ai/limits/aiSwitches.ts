@@ -53,7 +53,12 @@ export function switchedOn(
   return true;
 }
 
+/** "unknown": the switches could not be read just now; counts as off, but says "try again". */
+export type AiSwitchReading = "on" | "off" | "unknown";
+
 export type AiSwitches = {
+  /** Whether AI may run for this account here, or "unknown" while the switches can't be read. */
+  state(surface: AiSurface, organizationId: string): Promise<AiSwitchReading>;
   /** Whether AI may run for this account here; false whenever the switches can't be read. */
   isOn(surface: AiSurface, organizationId: string): Promise<boolean>;
   /** Reads the table again at the next call (after a staff change in this task). */
@@ -64,6 +69,18 @@ export type AiSwitches = {
 export const SWITCH_CACHE_MS = 10_000;
 /** After a failed read, how long calls count as off before the next read is tried. */
 export const SWITCH_RETRY_MS = 2_000;
+/** A read that takes longer counts as failed, so no AI call ever waits on a stuck one. */
+export const SWITCH_LOAD_TIMEOUT_MS = 2_000;
+
+/** Rejects when `promise` takes longer than `ms` (it keeps running; its answer is ignored). */
+export function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 /**
  * The switches as every AI call checks them: one small read per task at most every 10 s, shared
@@ -74,43 +91,59 @@ export function createCachedAiSwitches(config: {
   now?: () => number;
   ttlMs?: number;
   retryMs?: number;
+  loadTimeoutMs?: number;
   onError?: (error: unknown) => void;
 }): AiSwitches {
   const now = config.now ?? Date.now;
   const ttlMs = config.ttlMs ?? SWITCH_CACHE_MS;
   const retryMs = config.retryMs ?? SWITCH_RETRY_MS;
+  const loadTimeoutMs = config.loadTimeoutMs ?? SWITCH_LOAD_TIMEOUT_MS;
   // null rows: the last read failed, so everything is off until `until`.
   let cached: { rows: readonly AiSwitchRow[] | null; until: number } | undefined;
   let loading: Promise<readonly AiSwitchRow[] | null> | undefined;
+  // A read started before a staff change must not store the switches from before it.
+  let generation = 0;
 
   function current(): Promise<readonly AiSwitchRow[] | null> {
     if (cached && now() < cached.until) return Promise.resolve(cached.rows);
-    loading ??= config
-      .load()
+    if (loading) return loading;
+    const started = generation;
+    const read: Promise<readonly AiSwitchRow[] | null> = withTimeout(
+      config.load(),
+      loadTimeoutMs,
+      "Reading the AI switches",
+    )
       .then(
         (rows) => {
-          cached = { rows, until: now() + ttlMs };
+          if (started === generation) cached = { rows, until: now() + ttlMs };
           return rows;
         },
         (error: unknown) => {
           config.onError?.(error);
-          cached = { rows: null, until: now() + retryMs };
+          if (started === generation) cached = { rows: null, until: now() + retryMs };
           return null;
         },
       )
       .finally(() => {
-        loading = undefined;
+        if (loading === read) loading = undefined;
       });
-    return loading;
+    loading = read;
+    return read;
+  }
+
+  async function state(surface: AiSurface, organizationId: string): Promise<AiSwitchReading> {
+    const rows = await current();
+    if (rows === null) return "unknown";
+    return switchedOn(rows, surface, organizationId) ? "on" : "off";
   }
 
   return {
-    async isOn(surface, organizationId) {
-      const rows = await current();
-      return rows !== null && switchedOn(rows, surface, organizationId);
-    },
+    state,
+    isOn: async (surface, organizationId) => (await state(surface, organizationId)) === "on",
     invalidate() {
+      generation += 1;
       cached = undefined;
+      loading = undefined;
     },
   };
 }

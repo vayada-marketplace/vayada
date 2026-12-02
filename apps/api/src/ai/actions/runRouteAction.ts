@@ -30,7 +30,7 @@ import {
 } from "../actionLog/actionLog.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { DEFAULT_PROPERTY_PARAMS, runDelegatedRead } from "../delegatedRead.js";
-import type { AiCallLimits } from "../limits/aiCallLimits.js";
+import type { Admission, AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { surfaceOf } from "./registry.js";
 
@@ -109,6 +109,15 @@ const failure = (code: ActionErrorCode, message: string): ActionResult => ({
   error: { code, message },
 });
 
+/** What the AI is told when the limits refuse a call (also a change proposal's refusal). */
+export function admissionError(admission: Extract<Admission, { ok: false }>): ActionError {
+  const error: ActionError = { code: admission.code, message: REFUSED_MESSAGE[admission.code] };
+  if (admission.retryAfterSeconds !== undefined) {
+    error.retryAfterSeconds = admission.retryAfterSeconds;
+  }
+  return error;
+}
+
 type ParsedInput = ReturnType<RouteAction["input"]["safeParse"]>;
 
 export async function runRouteAction(
@@ -124,19 +133,20 @@ export async function runRouteAction(
     // Not an AI call: there is nobody to attribute a row to, so nothing runs.
     throw new TypeError("runRouteAction needs a delegated context");
   }
+  // The caller's own mistakes still throw before anything runs, even when a limit would refuse.
+  if (
+    !isLoggableUuid(context.selectedOrganization.organizationId) ||
+    !isLoggableUuid(context.actor.internalUserId)
+  ) {
+    throw new TypeError("runRouteAction needs a context with an account and a user id");
+  }
   const admission = await options.limits.admit({
     surface,
     organizationId: context.selectedOrganization.organizationId,
     userId: context.actor.internalUserId,
     connectionId: context.delegation?.connectionId ?? null,
   });
-  if (!admission.ok) {
-    const error: ActionError = { code: admission.code, message: REFUSED_MESSAGE[admission.code] };
-    if (admission.retryAfterSeconds !== undefined) {
-      error.retryAfterSeconds = admission.retryAfterSeconds;
-    }
-    return { ok: false, error };
-  }
+  if (!admission.ok) return { ok: false, error: admissionError(admission) };
   const parsed = action.input.safeParse(rawInput ?? {});
   const propertyId = parsed.success ? propertyInScope(context, parsed.data) : null;
   // The id the route sees as its request id, so the row joins the route's own audit rows.
@@ -298,7 +308,8 @@ async function runChecked(
   if (!output.success) {
     return failure("unexpected_response", "The answer changed shape; the action needs review.");
   }
-  if (Buffer.byteLength(JSON.stringify(output.data)) > limits.settings.maxAnswerBytes) {
+  const maxBytes = action.maxAnswerBytes ?? limits.settings.maxAnswerBytes;
+  if (Buffer.byteLength(JSON.stringify(output.data)) > maxBytes) {
     return failure("too_large", "The answer is too long. Ask for a shorter range or fewer rows.");
   }
   return { ok: true, data: output.data };

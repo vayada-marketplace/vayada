@@ -20,7 +20,7 @@ export type TurnsSince = (userId: string, since: Date) => Promise<number>;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function createTurnAdmission(config: {
-  switches: Pick<AiSwitches, "isOn">;
+  switches: Pick<AiSwitches, "state">;
   turnsSince: TurnsSince;
   perDay?: number;
   now?: () => number;
@@ -28,7 +28,10 @@ export function createTurnAdmission(config: {
   const perDay = config.perDay ?? IN_APP_TURNS_PER_DAY;
   const now = config.now ?? Date.now;
   return async (owner) => {
-    if (!(await config.switches.isOn("in_app", owner.organizationId))) return "unavailable";
+    const switched = await config.switches.state("in_app", owner.organizationId);
+    // The panel shows "AI is off" for unavailable; a switch read that failed is only a moment.
+    if (switched === "unknown") return "busy";
+    if (switched === "off") return "unavailable";
     const at = now();
     let turns: number;
     try {

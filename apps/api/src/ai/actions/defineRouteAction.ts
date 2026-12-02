@@ -50,6 +50,11 @@ export type RouteActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * (the price reads), so its calls run one at a time in their own lane (VAY-2510).
    */
   lane?: "pricing";
+  /**
+   * The largest answer this action hands the AI, in JSON bytes, when its documented range can
+   * pass the 64 KB every other action gets (VAY-2510): e.g. a 62-night calendar.
+   */
+  maxAnswerBytes?: number;
 };
 
 export type RouteAction<Output extends z.ZodType = z.ZodType> = Readonly<

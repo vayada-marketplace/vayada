@@ -34,6 +34,18 @@ describe("the in-app assistant's own limit (VAY-2510)", () => {
     expect(turnsSince).not.toHaveBeenCalled();
   });
 
+  it("asks to try again, never says AI is off, while the switches can't be read", async () => {
+    const admit = createTurnAdmission({
+      switches: createCachedAiSwitches({
+        load: () => Promise.reject(new Error("pool timeout")),
+        ttlMs: 0,
+        retryMs: 0,
+      }),
+      turnsSince: async () => 0,
+    });
+    expect(await admit(OWNER)).toBe("busy");
+  });
+
   it("asks to wait, never runs uncounted, when the questions can't be counted", async () => {
     const admit = createTurnAdmission({
       switches: switches(),

@@ -10,6 +10,7 @@ import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
+import { CALENDAR_MAX_ANSWER_BYTES, CALENDAR_MAX_DAYS, calendarDays } from "./calendarDays.js";
 import { defineRouteAction, MAX_LIST_ROWS } from "./defineRouteAction.js";
 import { AI_ACTIONS } from "./registry.js";
 import { runRouteAction } from "./runRouteAction.js";
@@ -105,6 +106,46 @@ describe("AI call limits in the runner (VAY-2510)", () => {
     const { result, rows } = await call(testLimits({ settings: { maxAnswerBytes: 10 } }));
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
     expect(rows[0]).toMatchObject({ outcome: "refused", errorCode: "too_large" });
+  });
+
+  it("lets an action with a larger documented range pass its own size cap", async () => {
+    const log = memoryAiActionLog();
+    const result = await runRouteAction(
+      app,
+      await worldContext(WORLD.OWNER, WORLD.ORG_A, granted),
+      { ...action, maxAnswerBytes: 1_000_000 },
+      fixture.input(WORLD.P1),
+      { log, limits: testLimits({ settings: { maxAnswerBytes: 10 } }), client: "test_app" },
+    );
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("fits a 62-night calendar of six room types, blocked every night, into its cap", () => {
+    const block = {
+      blockId: "6f1c2a4e-0000-4000-8000-000000000001",
+      roomTypeId: "6f1c2a4e-0000-4000-8000-000000000002",
+      roomId: "6f1c2a4e-0000-4000-8000-000000000003",
+      startsOn: "2026-12-01",
+      endsOn: "2026-12-31",
+      blockedCount: 1,
+      status: "active",
+    };
+    const days = Array.from({ length: CALENDAR_MAX_DAYS * 6 }, (_, i) => ({
+      stayDate: "2026-12-01",
+      roomTypeId: `6f1c2a4e-0000-4000-8000-${String(i % 6).padStart(12, "0")}`,
+      totalCount: 12,
+      assignedCount: 4,
+      occupiedCount: 3,
+      blockedCount: 1,
+      availableCount: 4,
+      status: "limited",
+      blocks: [block],
+    }));
+    const bytes = Buffer.byteLength(
+      JSON.stringify(calendarDays.output.parse({ propertyId: WORLD.P1, days })),
+    );
+    expect(bytes).toBeGreaterThan(64 * 1024);
+    expect(bytes).toBeLessThan(CALENDAR_MAX_ANSWER_BYTES);
   });
 });
 

@@ -92,6 +92,36 @@ describe("reading the switches (VAY-2510)", () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  it("never stores a read that started before a staff change", async () => {
+    let release!: (rows: readonly AiSwitchRow[]) => void;
+    const load = vi
+      .fn<() => Promise<readonly AiSwitchRow[]>>()
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockResolvedValue([every("all", "on"), every("in_app", "off"), every("mcp", "off")]);
+    const switches = createCachedAiSwitches({ load });
+    const before = switches.state("in_app", HOTEL);
+    // Staff switch the in-app assistant off while the first read is still running.
+    switches.invalidate();
+    expect(await switches.state("in_app", HOTEL)).toBe("off");
+    release(STARTING);
+    expect(await before).toBe("on");
+    // The old answer did not replace the newer one.
+    expect(await switches.state("in_app", HOTEL)).toBe("off");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts a read that hangs as failed after 2 s", async () => {
+    vi.useFakeTimers();
+    try {
+      const switches = createCachedAiSwitches({ load: () => new Promise(() => {}) });
+      const reading = switches.state("in_app", HOTEL);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await reading).toBe("unknown");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("counts everything as off while the table can't be read, and tries again after 2 s", async () => {
     let now = 0;
     const onError = vi.fn();
@@ -101,6 +131,7 @@ describe("reading the switches (VAY-2510)", () => {
       .mockResolvedValue(STARTING);
     const switches = createCachedAiSwitches({ load, now: () => now, onError });
     expect(await switches.isOn("in_app", HOTEL)).toBe(false);
+    expect(await switches.state("in_app", HOTEL)).toBe("unknown");
     expect(onError).toHaveBeenCalledOnce();
     now = 1_999;
     expect(await switches.isOn("in_app", HOTEL)).toBe(false);

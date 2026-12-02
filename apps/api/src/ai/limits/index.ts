@@ -12,6 +12,7 @@ export type { AiSurface } from "../actions/defineRouteAction.js";
 export { MAX_LIST_ROWS } from "../actions/defineRouteAction.js";
 export {
   ACTION_ERROR_CODES,
+  admissionError,
   type ActionError,
   type ActionErrorCode,
   type ActionResult,
@@ -35,6 +36,7 @@ export {
   switchedOn,
   type AiSwitchAdmin,
   type AiSwitchChange,
+  type AiSwitchReading,
   type AiSwitchRow,
   type AiSwitches,
   type AiSwitchState,
