@@ -26,8 +26,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AiActionLog } from "../actionLog/actionLog.js";
 import type { AiAction } from "../actions/defineComposedAction.js";
-import { toolDefinition } from "../actions/registry.js";
-import { runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
+import { AI_ACTIONS, toolDefinition } from "../actions/registry.js";
+import { admissionError, runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import { offeredActions } from "../limits/index.js";
 import type { AiConnectionStore, CheckedConnection, ConnectionRefusal } from "./connections.js";
@@ -233,6 +233,53 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
     }
   }
 
+  /** A tools/call of an MCP tool that the AI limits refuse now, from memory alone. */
+  async function refusedFromMemory(
+    body: unknown,
+    connection: CheckedConnection,
+  ): Promise<McpSession | null> {
+    const message = body as { method?: unknown; params?: { name?: unknown } } | null;
+    if (message?.method !== "tools/call") return null;
+    const action = AI_ACTIONS.find(
+      (candidate) => candidate.name === message.params?.name && candidate.surfaces.includes("mcp"),
+    );
+    if (!action) return null;
+    const admission = await options.limits.precheck({
+      surface: "mcp",
+      organizationId: connection.organizationId,
+      userId: connection.userId,
+      connectionId: connection.id,
+    });
+    if (admission.ok || admission.code !== "rate_limited") return null;
+    return {
+      actions: [action],
+      call: async () => ({ ok: false, error: admissionError(admission) }),
+    };
+  }
+
+  async function answer(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: unknown,
+    token: McpTokenClaims,
+    connection: CheckedConnection,
+    session: McpSession,
+  ) {
+    // Built here, never from the request: the SDK reads the session from `extra`.
+    const authInfo: AuthInfo = {
+      token: "",
+      clientId: connection.clientId,
+      scopes: [],
+      expiresAt: token.expiresAt,
+      extra: { vayada: session },
+    };
+    const webRequest = toWebRequest(request, reply, options.resource);
+    const response = (await isLegacyRequest(webRequest, body))
+      ? await serveLegacy(webRequest, authInfo, body)
+      : await modern.fetch(webRequest, { authInfo, parsedBody: body });
+    return reply.send(response);
+  }
+
   const refuse = (reply: FastifyReply, body: unknown, status: 403, reason: keyof typeof REFUSED) =>
     reply.code(status).send({
       jsonrpc: "2.0",
@@ -280,6 +327,11 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       // accounts have it on. A switch that can't be read counts as off.
       if (!(await options.limits.isOn("mcp", connection.organizationId)))
         return refuse(reply, body, 403, "not_open");
+      // VAY-2510: a tool call over the AI limits ends here, decided from memory before the
+      // person's rights are resolved (about 7 queries, twice). The AI app gets the same answer
+      // the call itself would give; runRouteAction admits a call that passes.
+      const refusal = await refusedFromMemory(body, connection);
+      if (refusal) return answer(request, reply, body, token, connection, refusal);
       let context: RequestContext;
       try {
         context = await delegate(connection, `mcp-${randomUUID()}`);
@@ -311,19 +363,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           });
         },
       };
-      // Built here, never from the request: the SDK reads the session from `extra`.
-      const authInfo: AuthInfo = {
-        token: "",
-        clientId: connection.clientId,
-        scopes: [],
-        expiresAt: token.expiresAt,
-        extra: { vayada: session },
-      };
-      const webRequest = toWebRequest(request, reply, options.resource);
-      const response = (await isLegacyRequest(webRequest, body))
-        ? await serveLegacy(webRequest, authInfo, body)
-        : await modern.fetch(webRequest, { authInfo, parsedBody: body });
-      return reply.send(response);
+      return answer(request, reply, body, token, connection, session);
     },
   };
 }

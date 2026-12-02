@@ -54,10 +54,13 @@ function mcpApp(
 ) {
   const log = memoryAiActionLog();
   const check = vi.fn(async () => options.check ?? connected);
+  const auth = worldAuthorization((options.permissions ?? granted) as typeof granted).auth;
+  // Resolving the person's rights reads their role's permissions.
+  const rights = vi.spyOn(auth.rolePermissionRepository, "findPermissionsForRole");
   const app = buildApp({
     logger: false,
     ...fixture.appOptions(),
-    auth: worldAuthorization((options.permissions ?? granted) as typeof granted).auth,
+    auth,
     aiLimits: options.limits ?? testLimits(),
     mcp: {
       resource: RESOURCE,
@@ -83,7 +86,7 @@ function mcpApp(
       },
       payload: body,
     });
-  return { post, log, check };
+  return { post, log, check, rights };
 }
 
 /** A 2026-07-28 request: the envelope in `_meta` and the method in the headers. */
@@ -243,6 +246,47 @@ describe("MCP tools (VAY-2515)", () => {
     const refused = (await call(2)).json().result;
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toMatch(/^Too many requests\. Try again in \d+ seconds\.$/);
+  });
+
+  it("refuses a call over the limits from memory, before the person's rights are read (VAY-2510)", async () => {
+    const { post, log, rights } = mcpApp({
+      limits: testLimits({ settings: { perConnectionPerMinute: 1 } }),
+    });
+    const params = { name: action.name, arguments: fixture.input(WORLD.P1) };
+    const first = await post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(first.json().result.isError).toBeFalsy();
+    expect(log.rows).toHaveLength(1);
+    rights.mockClear();
+    const legacy = await post(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params },
+      { "mcp-protocol-version": LEGACY },
+    );
+    const current = modern(3, "tools/call", params);
+    const answers = [legacy.json(), (await post(current.body, current.headers)).json()];
+    for (const answer of answers) {
+      expect(answer.result.isError).toBe(true);
+      expect(answer.result.content[0].text).toMatch(
+        /^Too many requests\. Try again in \d+ seconds\.$/,
+      );
+    }
+    expect(answers.map((answer) => answer.id)).toEqual([2, 3]);
+    expect(rights).not.toHaveBeenCalled();
+    expect(log.rows).toHaveLength(1);
+    // A name /mcp has no tool for isn't decided from memory: the normal path answers it.
+    const unknown = await post(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "no_such_tool", arguments: {} },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(JSON.stringify(unknown.json())).not.toContain("Too many requests");
+    expect(rights).toHaveBeenCalled();
   });
 
   it("takes one message per request: a batch or a subscription is refused before anything is read", async () => {

@@ -70,9 +70,11 @@ export type AiCallLimits = {
   /** Steps 1 to 3. An admitted call is counted; a refused one only summed for the app log. */
   admit(caller: AiCaller): Promise<Admission>;
   /**
-   * Whether admit would refuse this caller now, from memory alone: no query, nothing counted.
-   * The MCP endpoint asks before it resolves a call's delegated context (VAY-2510 load test), so
-   * an AI app over its limits costs no database work; runRouteAction then admits for real.
+   * Whether admit would refuse this caller now, from memory alone: no query, nothing counted
+   * (the switches are re-read only when their 10 s cache ran out). /mcp asks it for each tool
+   * call right after the connection check, before the person's rights are resolved, so an AI app
+   * over its limits costs one connection read a call; runRouteAction then admits for real. Many
+   * first calls at once all pass it: it doesn't hold a burst back.
    */
   precheck(caller: AiCaller): Promise<Admission>;
   /** Step 4: a release function, or null when no slot came free in time. */
