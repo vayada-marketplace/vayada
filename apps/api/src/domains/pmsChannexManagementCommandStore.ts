@@ -365,7 +365,8 @@ async function recoverAlert(
       !alert ||
       alert.resolvedAt ||
       alert.eventType === "booking_on_closed_night" ||
-      alert.eventType === "booking_cancel_unlinked"
+      alert.eventType === "booking_cancel_unlinked" ||
+      alert.eventType === "availability_drift"
     ) {
       await client.query("ROLLBACK");
       return { ok: false, code: "alert_not_actionable" };

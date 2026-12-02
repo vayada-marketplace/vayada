@@ -439,6 +439,39 @@ describe.skipIf(!URL)("Channex scheduled booking-feed pull (PostgreSQL)", () => 
     expect(await jobRow(stale)).toMatchObject({ status: "failed", attempts: 1, finished: true });
   });
 
+  // VAY-2623: with claimed ARI on, each owned hotel's availability is checked right after its pull,
+  // once per 15-minute bucket; off, nothing is queued.
+  it("checks a pulled hotel's availability once per 15 minutes, only when asked (VAY-2623)", async () => {
+    ownedFeed = [];
+    const at = (minutes: number) => () => new Date(NOW.getTime() + minutes * 60_000);
+    const owned = { ...options, ownedPropertyIds: [OWNED] };
+    expect(await runChannexFeedPulls(URL!, { ...owned, now: at(60) })).toMatchObject({
+      pulled: 1,
+      driftChecked: 0,
+    });
+    expect(await driftJobs()).toEqual([]);
+    expect(
+      await runChannexFeedPulls(URL!, { ...owned, availabilityDrift: true, now: at(65) }),
+    ).toMatchObject({ pulled: 1, driftChecked: 1, driftFailed: 0, drift: [] });
+    // This test hotel has no calendar and no sends: nothing to compare, and no Channex read.
+    expect(await driftJobs()).toEqual([{ status: "succeeded", compared: 0 }]);
+    expect(calls.filter((call) => call.includes("/api/v1/availability"))).toEqual([]);
+    // The next pull in the same 15 minutes checks nothing again.
+    expect(
+      await runChannexFeedPulls(URL!, { ...owned, availabilityDrift: true, now: at(70) }),
+    ).toMatchObject({ pulled: 1, driftChecked: 0 });
+    expect(await driftJobs()).toHaveLength(1);
+  });
+
+  async function driftJobs() {
+    const rows = await db.query<{ status: string; compared: number }>(
+      `SELECT status,(job_metadata->>'compared')::int AS compared FROM platform.jobs
+       WHERE job_type='channex.check-availability-drift' AND property_id=$1 ORDER BY created_at`,
+      [OWNED],
+    );
+    return rows.rows;
+  }
+
   async function pullJobs() {
     const rows = await db.query<{ property: string; status: string }>(
       `SELECT property_id::text AS property, status FROM platform.jobs

@@ -263,6 +263,17 @@ function alertCard(
         t("channelManager.problems.cancelledUnlinkedBody", { channel, reference }),
         { openCalendar: true },
       );
+    // VAY-2623: Channex kept showing another number of free rooms than it confirmed for these
+    // nights. "More" stays after we tried to send them again; "fewer" has no booking on its way
+    // here. The check closes the alert once Channex matches.
+    case "availability_drift":
+      return problem.errorType === "channex_shows_more"
+        ? card("availabilityMore", t("channelManager.problems.availabilityMoreBody"), {
+            openCalendar: true,
+          })
+        : card("availabilityFewer", t("channelManager.problems.availabilityFewerBody"), {
+            openCalendar: true,
+          });
     case "booking_unmapped_room":
     case "booking_unmapped_rate":
       return card(
