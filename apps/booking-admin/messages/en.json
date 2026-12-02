@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "The connection couldn't be completed. Try again.",
   "settings.cards.connectedApps.title": "Connected apps",
   "settings.cards.connectedApps.description": "Apps you've allowed to make promo codes for this hotel and see the bookings that use them.",
+  "settings.cards.aiApps.title": "Connected AI apps",
+  "settings.cards.aiApps.description": "Claude, ChatGPT and other AI apps connected to vayada. Opens in the PMS.",
   "settings.connectedApps.subtitle": "Apps this hotel has allowed. Disconnecting one stops its access at once.",
   "settings.connectedApps.empty": "No apps are connected to this hotel.",
   "settings.connectedApps.connectedBy": "Connected on {date} by {name}",

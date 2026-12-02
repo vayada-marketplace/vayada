@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "De koppeling kon niet worden voltooid. Probeer het opnieuw.",
   "settings.cards.connectedApps.title": "Gekoppelde apps",
   "settings.cards.connectedApps.description": "Apps die je hebt toegestaan kortingscodes voor dit hotel te maken en de boekingen te zien die ze gebruiken.",
+  "settings.cards.aiApps.title": "Gekoppelde AI-apps",
+  "settings.cards.aiApps.description": "Claude, ChatGPT en andere AI-apps die met vayada zijn gekoppeld. Opent in het PMS.",
   "settings.connectedApps.subtitle": "Apps die dit hotel heeft toegestaan. Als je er een ontkoppelt, verliest die meteen de toegang.",
   "settings.connectedApps.empty": "Er zijn geen apps aan dit hotel gekoppeld.",
   "settings.connectedApps.connectedBy": "Gekoppeld op {date} door {name}",

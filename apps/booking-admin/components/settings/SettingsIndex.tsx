@@ -17,6 +17,7 @@ import {
   LinkIcon,
   ReceiptPercentIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   UserCircleIcon,
 } from "@heroicons/react/24/outline";
 import { SettingsCardGrid, type SettingsCardLink } from "@vayada/settings-ui";
@@ -24,6 +25,18 @@ import { useTranslation } from "@/lib/i18n";
 import { PageHeader, PageLayout } from "@/components/layout/PageLayout";
 import { legacySettingsPageUrl } from "@/lib/utils/settingsSectionUrl";
 import { accountBookingPageClient } from "@/services/api/accountBookingPageClient";
+import { aiAppsAvailable } from "@/services/api/aiAppsAvailabilityClient";
+
+const PMS_FRONTEND_URL = process.env.NEXT_PUBLIC_PMS_FRONTEND_URL || "https://pms.vayada.com";
+
+// Connected AI apps live in the PMS (VAY-2514, decision 216): Booking Admin links there, and only
+// while AI apps are open for the account. Last in the grid, so no card moves when it appears.
+const AI_APPS = {
+  title: "settings.cards.aiApps.title",
+  description: "settings.cards.aiApps.description",
+  icon: SparklesIcon,
+  href: `${PMS_FRONTEND_URL}/settings/ai-apps`,
+} satisfies SettingsCardLink;
 
 // Titles and descriptions are translation keys. Cards without a page have no backend yet
 // (VAY-2095, VAY-2096).
@@ -129,13 +142,24 @@ const CARDS: SettingsCardLink[] = [
 
 export function SettingsIndex({
   client = accountBookingPageClient,
+  aiApps = aiAppsAvailable,
 }: {
   client?: Pick<typeof accountBookingPageClient, "load">;
+  aiApps?: (signal?: AbortSignal) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
   const [legacyChecked, setLegacyChecked] = useState(false);
   const [multiProperty, setMultiProperty] = useState(false);
+  const [aiAppsCard, setAiAppsCard] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void aiApps(controller.signal).then((available) => {
+      if (!controller.signal.aborted) setAiAppsCard(available);
+    });
+    return () => controller.abort();
+  }, [aiApps]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -166,12 +190,14 @@ export function SettingsIndex({
       <PageHeader title={t("settings.index.title")} />
       <SettingsCardGrid
         featured={translate(FEATURE_HUB)}
-        cards={(multiProperty
-          ? CARDS.flatMap((card) =>
-              card.href === "/settings/guest-form" ? [card, MULTI_PROPERTY] : [card],
-            )
-          : CARDS
-        ).map(translate)}
+        cards={[
+          ...(multiProperty
+            ? CARDS.flatMap((card) =>
+                card.href === "/settings/guest-form" ? [card, MULTI_PROPERTY] : [card],
+              )
+            : CARDS),
+          ...(aiAppsCard ? [AI_APPS] : []),
+        ].map(translate)}
         openLabel={t("settings.index.open")}
         comingSoonLabel={t("settings.index.comingSoon")}
       />

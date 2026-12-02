@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "Die Verbindung konnte nicht abgeschlossen werden. Versuchen Sie es erneut.",
   "settings.cards.connectedApps.title": "Verbundene Apps",
   "settings.cards.connectedApps.description": "Apps, denen Sie erlaubt haben, Rabattcodes für dieses Hotel zu erstellen und die Buchungen damit zu sehen.",
+  "settings.cards.aiApps.title": "Verbundene KI-Apps",
+  "settings.cards.aiApps.description": "Claude, ChatGPT und andere mit vayada verbundene KI-Apps. Öffnet im PMS.",
   "settings.connectedApps.subtitle": "Apps, die dieses Hotel erlaubt hat. Wenn Sie eine trennen, verliert sie sofort den Zugriff.",
   "settings.connectedApps.empty": "Mit diesem Hotel sind keine Apps verbunden.",
   "settings.connectedApps.connectedBy": "Verbunden am {date} von {name}",

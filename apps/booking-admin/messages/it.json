@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "Impossibile completare il collegamento. Riprova.",
   "settings.cards.connectedApps.title": "App collegate",
   "settings.cards.connectedApps.description": "App a cui hai consentito di creare codici sconto per questo hotel e vedere le prenotazioni che li usano.",
+  "settings.cards.aiApps.title": "App di IA collegate",
+  "settings.cards.aiApps.description": "Claude, ChatGPT e altre app di IA collegate a vayada. Si apre nel PMS.",
   "settings.connectedApps.subtitle": "App consentite da questo hotel. Scollegarne una ne interrompe subito l'accesso.",
   "settings.connectedApps.empty": "Nessuna app è collegata a questo hotel.",
   "settings.connectedApps.connectedBy": "Collegata il {date} da {name}",

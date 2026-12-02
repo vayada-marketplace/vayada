@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "連携を完了できませんでした。もう一度お試しください。",
   "settings.cards.connectedApps.title": "連携アプリ",
   "settings.cards.connectedApps.description": "このホテルの割引コードの作成と、そのコードを使った予約の閲覧を許可したアプリです。",
+  "settings.cards.aiApps.title": "接続済みのAIアプリ",
+  "settings.cards.aiApps.description": "vayadaに接続されたClaude、ChatGPTなどのAIアプリ。PMSで開きます。",
   "settings.connectedApps.subtitle": "このホテルが許可したアプリです。連携を解除するとすぐにアクセスできなくなります。",
   "settings.connectedApps.empty": "このホテルに連携しているアプリはありません。",
   "settings.connectedApps.connectedBy": "{date} に {name} が連携",

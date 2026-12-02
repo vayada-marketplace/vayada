@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "Koneksi tidak dapat diselesaikan. Coba lagi.",
   "settings.cards.connectedApps.title": "Aplikasi terhubung",
   "settings.cards.connectedApps.description": "Aplikasi yang Anda izinkan membuat kode promo untuk hotel ini dan melihat pemesanan yang menggunakannya.",
+  "settings.cards.aiApps.title": "Aplikasi AI yang terhubung",
+  "settings.cards.aiApps.description": "Claude, ChatGPT, dan aplikasi AI lain yang terhubung ke vayada. Dibuka di PMS.",
   "settings.connectedApps.subtitle": "Aplikasi yang diizinkan hotel ini. Memutuskan salah satunya langsung menghentikan aksesnya.",
   "settings.connectedApps.empty": "Tidak ada aplikasi yang terhubung ke hotel ini.",
   "settings.connectedApps.connectedBy": "Terhubung pada {date} oleh {name}",
