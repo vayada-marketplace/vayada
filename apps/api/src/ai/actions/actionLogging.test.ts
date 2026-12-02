@@ -13,7 +13,8 @@ import { testLimits } from "../limits/limits.fixtures.js";
 import { ACTION_FIXTURES, type ActionFixture } from "./actionFixtures.fixtures.js";
 import { BOOKING_STATUSES } from "./bookings.js";
 import { FORBIDDEN, WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
-import { defineRouteAction, type RouteAction } from "./defineRouteAction.js";
+import { defineRouteAction } from "./defineRouteAction.js";
+import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import { AI_ACTIONS } from "./registry.js";
 import { runRouteAction } from "./runRouteAction.js";
 
@@ -30,7 +31,7 @@ const GUEST_PIECES = ["Maria", "Schmidt", "1234567", "ignore"];
 async function logged(
   app: Parameters<typeof runRouteAction>[0],
   context: RequestContext,
-  action: RouteAction,
+  action: AiAction,
   input: unknown,
 ): Promise<{ result: Awaited<ReturnType<typeof runRouteAction>>; row: LoggedRow }> {
   const log = memoryAiActionLog();
@@ -47,14 +48,19 @@ async function logged(
 }
 
 /** The arguments a row keeps for an input: declared keys only, the rest counted. */
-function keptArguments(action: RouteAction, input: Record<string, unknown>) {
+function keptArguments(action: AiAction, input: Record<string, unknown>) {
   const kinds = argumentKindsOf(action.input);
   const kept = Object.fromEntries(Object.entries(input).filter(([key]) => key in kinds));
   const omitted = Object.keys(input).length - Object.keys(kept).length;
   return omitted ? { ...kept, _omitted: omitted } : kept;
 }
 
-describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as const))(
+// Every action an AI can be offered; internal reads write no row of their own (VAY-2509).
+const OFFERED_FIXTURES = ACTION_FIXTURES.filter((fixture) =>
+  AI_ACTIONS.some((action) => action.key === fixture.action),
+);
+
+describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as const))(
   "AI action %s: one log row per call",
   (key, fixture: ActionFixture) => {
     const action = AI_ACTIONS.find((candidate) => candidate.key === key)!;
@@ -75,7 +81,9 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
       return app;
     };
     const app = appWith(granted);
-    const hasProperty = action.pathParamNames.some((n) => n === "propertyId" || n === "hotelId");
+    const hasProperty =
+      isComposedAction(action) ||
+      action.pathParamNames.some((n) => n === "propertyId" || n === "hotelId");
     const input = fixture.input(WORLD.P1);
 
     it("a call that succeeds: who, where, which action, its ids and dates, the join keys", async () => {
@@ -84,7 +92,9 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
       const { result, row } = await logged(app, context, action, input);
       expect(result).toMatchObject({ ok: true });
       // The route's own audit rows carry the same two ids: the request id it saw, the tool call.
-      expect(seenRequestIds).toEqual([row.requestId]);
+      // A combined action's reads all carry its one request id (VAY-2509).
+      expect(seenRequestIds.length).toBeGreaterThan(0);
+      expect(new Set(seenRequestIds)).toEqual(new Set([row.requestId]));
       expect(row).toMatchObject({
         organizationId: WORLD.ORG_A,
         userId: WORLD.OWNER,
@@ -217,6 +227,10 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
       },
       "bookings_get@1": { propertyId: "id", guestBookingId: "id" },
       "channel_alerts_list@1": { propertyId: "id" },
+      "pricing_get@1": { propertyId: "id", roomTypeId: "id", from: "date", to: "date" },
+      "briefing_today@1": { propertyId: "id", date: "date" },
+      "why_not_bookable@1": { propertyId: "id", roomTypeId: "id", from: "date", to: "date" },
+      "performance_compare@1": { propertyId: "id", from: "date", to: "date" },
     });
   });
 

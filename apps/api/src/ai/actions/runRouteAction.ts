@@ -31,6 +31,12 @@ import {
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { DEFAULT_PROPERTY_PARAMS, runDelegatedRead } from "../delegatedRead.js";
 import type { Admission, AiCallLimits } from "../limits/aiCallLimits.js";
+import {
+  isComposedAction,
+  type AiAction,
+  type BaseReadResult,
+  type ComposedAction,
+} from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { surfaceOf } from "./registry.js";
 
@@ -120,10 +126,14 @@ export function admissionError(admission: Extract<Admission, { ok: false }>): Ac
 
 type ParsedInput = ReturnType<RouteAction["input"]["safeParse"]>;
 
+/**
+ * Runs one AI action as the person: a route action's route, or a combined action's base reads
+ * (VAY-2509). Either way one admission, one log row and one slot.
+ */
 export async function runRouteAction(
   app: FastifyInstance,
   context: RequestContext,
-  action: RouteAction,
+  action: AiAction,
   rawInput: unknown,
   options: RunRouteActionOptions,
 ): Promise<ActionResult> {
@@ -232,7 +242,7 @@ const loggable = (id: string | undefined): string | null => (isLoggableUuid(id) 
 async function runChecked(
   app: FastifyInstance,
   context: RequestContext,
-  action: RouteAction,
+  action: AiAction,
   surface: AiSurface,
   parsed: ParsedInput,
   requestId: string,
@@ -252,19 +262,90 @@ async function runChecked(
     return failure("not_allowed", "You do not have access to this.");
   }
 
-  const params: Record<string, string> = {};
-  const query: Record<string, string | number | boolean> = {};
-  for (const [name, value] of Object.entries(parsed.data)) {
-    if (value === undefined) continue;
-    if (action.pathParamNames.includes(name)) params[name] = String(value);
-    else query[name] = value as string | number | boolean;
-  }
-
   // Only now, with everything checked, does the call take one of the few slots.
   const release = await limits.slot(action.lane ?? "general");
   if (!release) {
     return failure("busy", "Too many AI requests are running right now. Try again in a moment.");
   }
+  let result: ActionResult;
+  try {
+    result = isComposedAction(action)
+      ? await runComposed(app, context, action, parsed.data, requestId)
+      : await callRoute(app, context, action, parsed.data, requestId);
+  } finally {
+    release();
+  }
+  if (!result.ok) return result;
+  const maxBytes = action.maxAnswerBytes ?? limits.settings.maxAnswerBytes;
+  if (Buffer.byteLength(JSON.stringify(result.data)) > maxBytes) {
+    return failure("too_large", "The answer is too long. Ask for a shorter range or fewer rows.");
+  }
+  return result;
+}
+
+/**
+ * One base read inside a combined action, as the person (VAY-2509): its input and permission are
+ * checked, then its route runs through its own allow-list. No admission, row or slot of its own:
+ * the combined action holds them.
+ */
+export async function runBaseRead(
+  app: FastifyInstance,
+  context: RequestContext,
+  base: RouteAction,
+  input: Record<string, unknown>,
+  requestId?: string,
+): Promise<ActionResult> {
+  const parsed = base.input.safeParse(input);
+  // The combined action built a wrong input: its own mistake, never passed to the route.
+  if (!parsed.success) return failure("failed", "The request did not succeed.");
+  if (!context.membership.permissions.includes(base.permission)) {
+    return failure("not_allowed", "You do not have access to this.");
+  }
+  return callRoute(app, context, base, parsed.data, requestId ?? randomUUID());
+}
+
+async function runComposed(
+  app: FastifyInstance,
+  context: RequestContext,
+  action: ComposedAction,
+  input: Record<string, unknown>,
+  requestId: string,
+): Promise<ActionResult> {
+  const outcome = await action.run(input, (base, baseInput) =>
+    action.uses.includes(base)
+      ? runBaseRead(app, context, base, baseInput, requestId)
+      : // A read it did not declare: the action's own mistake, refused before any route runs.
+        Promise.resolve(failure("failed", "The request did not succeed.")),
+  );
+  if (!outcome.ok) return failure(knownCode(outcome), outcome.error.message);
+  const output = action.output.safeParse(outcome.data);
+  if (!output.success) {
+    return failure("unexpected_response", "The answer changed shape; the action needs review.");
+  }
+  return { ok: true, data: output.data };
+}
+
+function knownCode(outcome: Extract<BaseReadResult, { ok: false }>): ActionErrorCode {
+  const code = outcome.error.code as ActionErrorCode;
+  return ACTION_ERROR_CODES.includes(code) ? code : "failed";
+}
+
+/** A route action's route as the person, with the answer mapped and through its allow-list. */
+async function callRoute(
+  app: FastifyInstance,
+  context: RequestContext,
+  action: RouteAction,
+  data: Record<string, unknown>,
+  requestId: string,
+): Promise<ActionResult> {
+  const params: Record<string, string> = {};
+  const query: Record<string, string | number | boolean> = {};
+  for (const [name, value] of Object.entries(data)) {
+    if (value === undefined) continue;
+    if (action.pathParamNames.includes(name)) params[name] = String(value);
+    else query[name] = value as string | number | boolean;
+  }
+
   let response: { statusCode: number; body: unknown };
   try {
     response = await runDelegatedRead(app, {
@@ -280,8 +361,6 @@ async function runChecked(
     }
     // Never pass an error's own text on: it can carry bytes of a route's body.
     return failure("failed", "The request did not succeed.");
-  } finally {
-    release();
   }
 
   const { statusCode, body } = response;
@@ -307,10 +386,6 @@ async function runChecked(
   const output = action.output.safeParse(body);
   if (!output.success) {
     return failure("unexpected_response", "The answer changed shape; the action needs review.");
-  }
-  const maxBytes = action.maxAnswerBytes ?? limits.settings.maxAnswerBytes;
-  if (Buffer.byteLength(JSON.stringify(output.data)) > maxBytes) {
-    return failure("too_large", "The answer is too long. Ask for a shorter range or fewer rows.");
   }
   return { ok: true, data: output.data };
 }

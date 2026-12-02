@@ -6,6 +6,7 @@ import type { PermissionKey } from "@vayada/backend-auth";
 import type { buildApp } from "../../app.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { FORBIDDEN, WORLD } from "./actionTestWorld.fixtures.js";
+import { combinedAppOptions } from "./combinedFixtures.fixtures.js";
 
 type AppOptions = NonNullable<Parameters<typeof buildApp>[0]>;
 
@@ -197,6 +198,11 @@ const shared_identity = {
   freshness: "fresh",
 };
 
+/** Every route the combined actions and their internal reads use (VAY-2509). */
+function combined(): Partial<AppOptions> {
+  return combinedAppOptions(pmsOperationsRepository, channelManagerView);
+}
+
 export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "properties_list@1",
@@ -272,6 +278,54 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
       } as unknown as AppOptions["pmsChannexManagement"],
     }),
     input: (propertyId) => ({ propertyId }),
+  },
+  // VAY-2509: the internal reads (never offered; run inside combined actions) ...
+  { action: "pricing_rules_read@1", appOptions: combined, input: (propertyId) => ({ propertyId }) },
+  {
+    action: "rates_not_selling_read@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId }),
+  },
+  { action: "inbox_unread_read@1", appOptions: combined, input: (propertyId) => ({ propertyId }) },
+  {
+    action: "booking_stats_read@1",
+    appOptions: combined,
+    input: (propertyId) => ({
+      propertyId,
+      periodStart: "2026-12-01",
+      periodEnd: "2026-12-31",
+      previousPeriodStart: "2025-12-01",
+      previousPeriodEnd: "2025-12-31",
+    }),
+  },
+  {
+    action: "booking_sources_read@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId, periodStart: "2026-12-01", periodEnd: "2026-12-31" }),
+  },
+  // ... and the combined actions, with every right their parts need.
+  {
+    action: "pricing_get@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-31" }),
+  },
+  {
+    action: "briefing_today@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId, date: "2026-12-14" }),
+    alsoNeeds: ["pms.inbox.read", "pms.channel_manager.read"],
+  },
+  {
+    action: "why_not_bookable@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-07" }),
+    alsoNeeds: ["pms.rooms_rates.read"],
+  },
+  {
+    action: "performance_compare@1",
+    appOptions: combined,
+    input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-31" }),
+    alsoNeeds: ["pms.calendar.read"],
   },
 ];
 

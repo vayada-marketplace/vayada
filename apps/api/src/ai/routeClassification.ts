@@ -73,6 +73,8 @@ const notForAi = (reason: NotForAiReason, note?: string): RouteClass => ({
 const later = (note?: string): RouteClass => ({ class: "later", note });
 
 /** pricing-v2 reads take the inventory lock and the account row FOR UPDATE (VAY-2510 decides). */
+// The two price reads AI actions use (VAY-2509) run one at a time in the price lane; VAY-2510's
+// load test decides whether they stay so or move to a lock-free read (decision 206 point 1).
 const PRICING_LOCK = "write-grade locks on read; VAY-2510's load test decides";
 
 /**
@@ -193,7 +195,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "no_caller",
     "legacy guest policy; guest rules and terms replace it",
   ),
-  "GET /api/booking/properties/:propertyId/dashboard/bookings-by-source": later(),
   "GET /api/booking/properties/:propertyId/dashboard/channels": later(),
   "GET /api/booking/properties/:propertyId/dashboard/conversion-funnel": later(),
   "GET /api/booking/properties/:propertyId/dashboard/day-bookings": later(),
@@ -202,7 +203,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/booking/properties/:propertyId/dashboard/page-views": later(),
   "GET /api/booking/properties/:propertyId/dashboard/revenue-days": later(),
   "GET /api/booking/properties/:propertyId/dashboard/sparklines": later(),
-  "GET /api/booking/properties/:propertyId/dashboard/stats": later(),
   "GET /api/booking/properties/:propertyId/dashboard/tracking": later(),
   "GET /api/booking/properties/:propertyId/guest-rules": later(),
   "PUT /api/booking/properties/:propertyId/guest-rules": later(),
@@ -449,7 +449,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/provider-actions/preapprove":
     later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/read": later(),
-  "GET /api/pms/properties/:propertyId/messaging/unread-count": later(),
   "GET /api/pms/properties/:propertyId/module-activations": notForAi("owner_session"),
   "PATCH /api/pms/properties/:propertyId/module-activations/:moduleId": askLater(
     "product_tracks_and_modules",
@@ -490,7 +489,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "no_caller",
     "recurring pricing",
   ),
-  "GET /api/pms/properties/:propertyId/pricing-v2": notForAi("side_effect_read", PRICING_LOCK),
   "GET /api/pms/properties/:propertyId/pricing-v2/card-readiness": notForAi(
     "side_effect_read",
     PRICING_LOCK,
@@ -510,10 +508,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PUT /api/pms/properties/:propertyId/pricing-v2/drafts/:draftId/rooms/:roomTypeId/offers/:offerId/terms":
     later(),
   "GET /api/pms/properties/:propertyId/pricing-v2/guest-display-rate": notForAi(
-    "side_effect_read",
-    PRICING_LOCK,
-  ),
-  "GET /api/pms/properties/:propertyId/pricing-v2/not-selling": notForAi(
     "side_effect_read",
     PRICING_LOCK,
   ),

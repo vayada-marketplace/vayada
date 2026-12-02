@@ -13,6 +13,8 @@ import {
   CHANGE_ACTIONS,
   delegatedWriteProblem,
   findChangeAction,
+  INTERNAL_ACTIONS,
+  ROUTE_ACTIONS,
 } from "./registry.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 
@@ -297,12 +299,17 @@ describe("the change registry (VAY-2522)", () => {
     );
     expect(reachable.sort()).toEqual(
       [
-        ...new Set([...[...AI_ACTIONS, ...CHANGE_ACTIONS].map((a) => a.route), ...versionReads]),
+        ...new Set([
+          ...[...ROUTE_ACTIONS, ...INTERNAL_ACTIONS, ...CHANGE_ACTIONS].map((a) => a.route),
+          ...versionReads,
+        ]),
       ].sort(),
     );
     // The rooms list is rooms_list's own; the blocks and one conversation are read for versions only.
-    // VAY-2509 adds the reservations list and detail and the Channel manager page's read.
-    expect(reachable).toHaveLength(15);
+    // VAY-2509 adds the reservations list and detail and the Channel manager page's read, and the
+    // five internal reads of the combined actions (prices, rates not selling, unread count, stats,
+    // bookings by source).
+    expect(reachable).toHaveLength(20);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",

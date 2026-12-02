@@ -55,6 +55,11 @@ export type RouteActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * pass the 64 KB every other action gets (VAY-2510): e.g. a 62-night calendar.
    */
   maxAnswerBytes?: number;
+  /**
+   * A read only combined actions use (VAY-2509): never offered as a tool and never run on its
+   * own, so it has no surface. Its route still runs as the person, through this allow-list.
+   */
+  internal?: true;
 };
 
 export type RouteAction<Output extends z.ZodType = z.ZodType> = Readonly<
@@ -88,7 +93,9 @@ export function defineRouteAction<Output extends z.ZodType>(
   definition: RouteActionDefinition<Output>,
 ): RouteAction<Output> {
   const { key, fail, description } = checkActionBasics(definition);
-  if (definition.surfaces.length === 0) fail("needs a surface");
+  if (definition.internal) {
+    if (definition.surfaces.length > 0) fail("an internal read is offered on no surface");
+  } else if (definition.surfaces.length === 0) fail("needs a surface");
 
   const [method, routeUrl] = splitRouteKey(definition.route);
   if (method !== "GET") fail("only GET routes can become read actions");
@@ -107,7 +114,8 @@ export function defineRouteAction<Output extends z.ZodType>(
   }
 
   assertAllowList(definition.output, key);
-  if (definition.surfaces.includes("mcp")) {
+  // An internal read feeds combined actions on MCP, so it keeps the same safe slice.
+  if (definition.surfaces.includes("mcp") || definition.internal) {
     assertMcpSafeSlice(definition.output, key, definition.mcpReviewedFields ?? {});
   }
 
