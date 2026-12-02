@@ -180,6 +180,19 @@ describe("AI call limits (VAY-2510)", () => {
     expect(await limits.admit(connection(1))).toEqual({ ok: true });
   });
 
+  it("precheck from memory alone: no day count read, nothing counted, the same refusals", async () => {
+    const dailyCount = vi.fn(async () => 0);
+    const { limits } = limitsAt({ dailyCount, settings: { perConnectionPerMinute: 2 } });
+    expect(await limits.precheck(connection(1))).toEqual({ ok: true });
+    expect(await limits.precheck(connection(1))).toEqual({ ok: true });
+    expect(dailyCount).not.toHaveBeenCalled();
+    await admitMany(limits, connection(1), 2);
+    expect(await limits.precheck(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
+    expect(await limits.admit(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
+    const off = limitsAt({ rows: [{ surface: "all", organizationId: null, state: "on" }] });
+    expect(await off.limits.precheck(connection(2))).toEqual({ ok: false, code: "switched_off" });
+  });
+
   it("write refused calls as one app-log line per connection, never a row each", async () => {
     const { limits, warn } = limitsAt({ settings: { perConnectionPerMinute: 1 } });
     await admitMany(limits, connection(1), 4);

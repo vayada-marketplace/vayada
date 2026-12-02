@@ -69,6 +69,12 @@ export type AiCallLimits = {
   readonly settings: AiLimitSettings;
   /** Steps 1 to 3. An admitted call is counted; a refused one only summed for the app log. */
   admit(caller: AiCaller): Promise<Admission>;
+  /**
+   * Whether admit would refuse this caller now, from memory alone: no query, nothing counted.
+   * The MCP endpoint asks before it resolves a call's delegated context (VAY-2510 load test), so
+   * an AI app over its limits costs no database work; runRouteAction then admits for real.
+   */
+  precheck(caller: AiCaller): Promise<Admission>;
   /** Step 4: a release function, or null when no slot came free in time. */
   slot(lane: AiLane): Promise<(() => void) | null>;
   /** The switches alone, for listing tools and starting assistant turns. */
@@ -181,56 +187,70 @@ export function createAiCallLimits(config: {
     return day;
   }
 
-  return {
-    settings,
-
-    async admit(caller) {
-      const switched = await config.switches.state(caller.surface, caller.organizationId);
-      // Not readable just now: off, but "try again" rather than "switched off".
-      if (switched === "unknown") return refuse(caller, "unavailable");
-      if (switched === "off") return refuse(caller, "switched_off");
-      let day: Day;
+  /**
+   * Steps 1 to 3. Counting (admit) reads the day's count from the log on first use; a precheck
+   * only looks at what this task holds in memory, so it costs no query and counts nothing.
+   */
+  async function decide(caller: AiCaller, count: boolean): Promise<Admission> {
+    const switched = await config.switches.state(caller.surface, caller.organizationId);
+    // Not readable just now: off, but "try again" rather than "switched off".
+    if (switched === "unknown") return refuse(caller, "unavailable");
+    if (switched === "off") return refuse(caller, "switched_off");
+    let day: Day | undefined;
+    if (count) {
       try {
         day = await dayOf(caller, now());
       } catch {
         return refuse(caller, "unavailable");
       }
-      // From here on nothing waits, so the checks and the counting see the same numbers.
-      const at = now();
-      prune(at);
-      const minute = at - (at % MINUTE_MS);
-      const windows: [string, number][] = [
-        [callerKey(caller), settings.perConnectionPerMinute],
-        [`account:${caller.organizationId}`, settings.perAccountPerMinute],
-      ];
-      if (caller.surface === "mcp") windows.push(["mcp", settings.mcpPerMinute]);
-      const counters = windows.map(([key, limit]) => {
-        let window = minutes.get(key);
-        if (!window || window.start !== minute) {
-          window = { start: minute, count: 0 };
-          minutes.set(key, window);
-        }
-        return { window, limit };
-      });
-      if (counters.some(({ window, limit }) => window.count >= limit)) {
-        return refuse(
-          caller,
-          "rate_limited",
-          Math.max(1, Math.ceil((minute + MINUTE_MS - at) / 1000)),
-        );
+    } else {
+      const known = days.get(callerKey(caller));
+      day = known && !known.seeded ? known : undefined;
+    }
+    // From here on nothing waits, so the checks and the counting see the same numbers.
+    const at = now();
+    prune(at);
+    const minute = at - (at % MINUTE_MS);
+    const windows: [string, number][] = [
+      [callerKey(caller), settings.perConnectionPerMinute],
+      [`account:${caller.organizationId}`, settings.perAccountPerMinute],
+    ];
+    if (caller.surface === "mcp") windows.push(["mcp", settings.mcpPerMinute]);
+    const counters = windows.map(([key, limit]) => {
+      let window = minutes.get(key);
+      if (!window || window.start !== minute) {
+        window = { start: minute, count: 0 };
+        if (count) minutes.set(key, window);
       }
-      const dayStart = at - (at % DAY_MS);
-      if (day.start === dayStart && day.count >= settings.perConnectionPerDay) {
-        return refuse(
-          caller,
-          "rate_limited",
-          Math.max(1, Math.ceil((dayStart + DAY_MS - at) / 1000)),
-        );
-      }
+      return { window, limit };
+    });
+    if (counters.some(({ window, limit }) => window.count >= limit)) {
+      return refuse(
+        caller,
+        "rate_limited",
+        Math.max(1, Math.ceil((minute + MINUTE_MS - at) / 1000)),
+      );
+    }
+    const dayStart = at - (at % DAY_MS);
+    if (day && day.start === dayStart && day.count >= settings.perConnectionPerDay) {
+      return refuse(
+        caller,
+        "rate_limited",
+        Math.max(1, Math.ceil((dayStart + DAY_MS - at) / 1000)),
+      );
+    }
+    if (count) {
       for (const { window } of counters) window.count += 1;
-      if (day.start === dayStart) day.count += 1;
-      return { ok: true };
-    },
+      if (day && day.start === dayStart) day.count += 1;
+    }
+    return { ok: true };
+  }
+
+  return {
+    settings,
+
+    admit: (caller) => decide(caller, true),
+    precheck: (caller) => decide(caller, false),
 
     async slot(lane) {
       if (lane === "general") return general.acquire();
