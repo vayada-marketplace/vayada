@@ -86,7 +86,8 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
 
   return (
     <div className="mx-auto flex max-w-[480px] flex-col gap-5 px-4 py-8 md:py-12">
-      <div className="flex flex-col gap-2">
+      {/* Outcomes replace the title and text: read out when they change. */}
+      <div className="flex flex-col gap-2" aria-live="polite">
         <div className="flex items-center gap-2 text-xs">
           <span className="rounded-full border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700">
             {t("aiConnect.pill")}
@@ -166,7 +167,13 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
         </div>
       )}
 
-      {!outcome && (
+      {!outcome && !preview && (
+        <p role="status" className="px-1 text-sm text-gray-500">
+          {t("common.loading")}
+        </p>
+      )}
+
+      {!outcome && preview && (
         <div className="flex flex-col gap-2.5 px-1 text-[13px] text-gray-600">
           <p>{t("aiConnect.notYou")}</p>
           <p>{t("aiConnect.ownerEmail")}</p>

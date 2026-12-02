@@ -100,6 +100,8 @@ export type AiConnectionStore = {
     userId: string;
     workosUserId: string;
   }): Promise<{ id: string } | null>;
+  /** Closes an unused Yes (WorkOS did not complete the AI app's sign-in). */
+  withdrawApproval(input: { id: string; userId: string }): Promise<void>;
   /** What the connect page shows: the account, the person's role there, and whether they may. */
   preview(input: { organizationId: string; userId: string }): Promise<ConnectPreview | null>;
   /** Live connections of the account, or only this person's. */
@@ -295,6 +297,15 @@ export function createPgAiConnectionStore(config: {
         [input.organizationId, input.userId, input.workosUserId],
       );
       return result.rows[0] ? { id: result.rows[0].id } : null;
+    },
+
+    async withdrawApproval(input) {
+      await db.query(
+        `UPDATE platform.ai_connect_approvals
+            SET expires_at = GREATEST(now(), created_at + interval '1 microsecond')
+          WHERE id = $1::uuid AND user_id = $2::uuid AND consumed_at IS NULL`,
+        [input.id, input.userId],
+      );
     },
 
     async preview(input) {

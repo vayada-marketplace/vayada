@@ -39,6 +39,7 @@ async function routeApp(
   const store = {
     check: vi.fn(),
     approve: vi.fn(async () => ({ id: "approval" })),
+    withdrawApproval: vi.fn(async () => undefined),
     preview: vi.fn(async () =>
       options.preview === undefined
         ? {
@@ -352,6 +353,15 @@ describe("Connected AI apps (VAY-2513)", () => {
           },
           "no_access",
         ],
+        // No PMS access comes before "switched off": switching on would not help this login.
+        [
+          {
+            connect: open(),
+            connectionsEnabled: false,
+            preview: { accountName: "A", roleName: null, roleKey: "front_desk", mayConnect: false },
+          },
+          "no_access",
+        ],
       ] as const) {
         const { app, store } = await routeApp(options);
         const preview = await app.inject({ method: "GET", url: "/api/ai/connect/preview" });
@@ -368,7 +378,7 @@ describe("Connected AI apps (VAY-2513)", () => {
 
     it("refuses a bad link, an expired WorkOS link, and says when WorkOS is down", async () => {
       const connect = open();
-      const { app } = await routeApp({ connect });
+      const { app, store } = await routeApp({ connect });
       const bad = await app.inject({
         method: "POST",
         url: "/api/ai/connect",
@@ -382,13 +392,19 @@ describe("Connected AI apps (VAY-2513)", () => {
         payload: { externalAuthId: "ext_auth_01ABC" },
       });
       expect([expired.statusCode, expired.json().code]).toEqual([422, "link_expired"]);
-      connect.complete.mockRejectedValueOnce(Object.assign(new Error("down"), { status: 503 }));
-      const down = await app.inject({
-        method: "POST",
-        url: "/api/ai/connect",
-        payload: { externalAuthId: "ext_auth_01ABC" },
-      });
-      expect([down.statusCode, down.json().code]).toEqual([503, "unavailable"]);
+      // Our key refused, a rate limit or WorkOS down: starting again wouldn't help, so "try later".
+      for (const status of [401, 429, 503]) {
+        connect.complete.mockRejectedValueOnce(Object.assign(new Error("no"), { status }));
+        const down = await app.inject({
+          method: "POST",
+          url: "/api/ai/connect",
+          payload: { externalAuthId: "ext_auth_01ABC" },
+        });
+        expect([down.statusCode, down.json().code]).toEqual([503, "unavailable"]);
+      }
+      // Every failed completion withdraws its Yes, so no other grant can use it.
+      expect(store.withdrawApproval).toHaveBeenCalledTimes(4);
+      expect(store.withdrawApproval).toHaveBeenCalledWith({ id: "approval", userId: STAFF });
     });
 
     it("never lets staff signed in as the person, or an AI, say Yes", async () => {

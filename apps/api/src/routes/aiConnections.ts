@@ -97,8 +97,9 @@ export async function registerAiConnectionRoutes(
     mayConnect: boolean,
   ): Promise<ConnectBlock | null> {
     if (!connect || !(await connect.available(person.organizationId))) return "not_open";
-    if (!(await store.connectionsEnabled(person.organizationId))) return "switched_off";
+    // No PMS access first: switching AI apps on would not help this login.
     if (!mayConnect) return "no_access";
+    if (!(await store.connectionsEnabled(person.organizationId))) return "switched_off";
     return null;
   }
 
@@ -148,8 +149,15 @@ export async function registerAiConnectionRoutes(
           { status: typeof status === "number" ? status : undefined },
           "AI connect: WorkOS did not complete the sign-in",
         );
-        // WorkOS refusing the link (expired, already used) vs. WorkOS not answering.
-        return typeof status === "number" && status >= 400 && status < 500
+        // No grant came of this Yes: it must not wait for another grant's first call.
+        await store
+          .withdrawApproval({ id: approval.id, userId: person.userId })
+          .catch((withdrawError: unknown) =>
+            request.log.warn({ err: withdrawError }, "AI connect: withdrawing the Yes failed"),
+          );
+        // WorkOS refusing the link (unknown, expired, already used) vs. anything else (our key,
+        // a rate limit, WorkOS down): only the first is fixed by starting again in the AI app.
+        return status === 400 || status === 404 || status === 410
           ? sendError(reply, 422, "link_expired", "This connect link has expired.")
           : reply.status(503).header("retry-after", "5").send({
               statusCode: 503,

@@ -178,9 +178,16 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         WHERE organization_id = $1 AND user_id = $2`,
       [hotelB, person],
     );
-    expect(
-      await store.approve({ organizationId: hotelB, userId: person, workosUserId: personWorkos }),
-    ).toEqual({ id: expect.any(String) });
+    const yesInB = await store.approve({
+      organizationId: hotelB,
+      userId: person,
+      workosUserId: personWorkos,
+    });
+    expect(yesInB).toEqual({ id: expect.any(String) });
+    // WorkOS didn't complete the sign-in: the withdrawn Yes connects nothing.
+    await store.withdrawApproval({ id: yesInB!.id, userId: person });
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
   });
 
   it("turns the connect page's Yes into one connection on the first call, used once", async () => {
