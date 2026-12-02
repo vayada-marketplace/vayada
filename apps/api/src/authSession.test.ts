@@ -373,7 +373,7 @@ describe("AuthKit session routes", () => {
       payload: { transfer: { complete: true }, password: "wrong" },
     });
     expect(wrong.statusCode).toBe(401);
-    expect(wrong.json()).toEqual({ error: "invalid_credentials" });
+    expect(wrong.json()).toEqual({ error: "invalid_credentials", triesLeft: 4 });
     expect(wrong.headers["set-cookie"]?.toString() ?? "").not.toContain("admin_transfer_proof");
     vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
     for (const attempt of [

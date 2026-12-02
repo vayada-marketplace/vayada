@@ -3,7 +3,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("./sessionStore", () => ({ getAuthCsrfToken: () => "csrf-token" }));
 
 import {
+  AdminTransferHttpError,
   completePendingAdminTransfer,
+  confirmAdminTransferWithPassword,
   startAdminTransfer,
   type AdminTransferRequest,
 } from "./adminTransfer";
@@ -33,7 +35,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
 });
 
-it("persists the exact request before redirecting to hosted verification", async () => {
+it("persists the exact request before sending the admin straight to Google", async () => {
   vi.mocked(fetch).mockResolvedValue(
     new Response(JSON.stringify({ authorizationUrl: "https://auth.workos.test/verify" }), {
       status: 200,
@@ -48,7 +50,7 @@ it("persists the exact request before redirecting to hosted verification", async
     expect.objectContaining({
       method: "POST",
       headers: expect.objectContaining({ "x-vayada-csrf": "csrf-token" }),
-      body: JSON.stringify({ transfer }),
+      body: JSON.stringify({ method: "google", transfer }),
     }),
   );
   expect(sessionStorage.getItem("vayada.pending-admin-transfer.v1")).toBe(JSON.stringify(transfer));
@@ -75,4 +77,33 @@ it("retains the request after an uncertain completion and clears it after receip
   expect(sessionStorage.getItem("vayada.pending-admin-transfer.v1")).toBeTruthy();
   await expect(completePendingAdminTransfer()).resolves.toBe("idempotent_replay");
   expect(sessionStorage.getItem("vayada.pending-admin-transfer.v1")).toBeNull();
+});
+
+it("checks the password on our own page and keeps the request for completion", async () => {
+  vi.mocked(fetch)
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "invalid_credentials", triesLeft: 4 }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ verified: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+  const wrong = await confirmAdminTransferWithPassword(transfer, "wrong").catch((error) => error);
+  expect(wrong).toBeInstanceOf(AdminTransferHttpError);
+  expect(wrong).toMatchObject({ status: 401, message: "invalid_credentials", triesLeft: 4 });
+  expect(sessionStorage.getItem("vayada.pending-admin-transfer.v1")).toBeNull();
+
+  await confirmAdminTransferWithPassword(transfer, "right");
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/auth/admin-transfer/password",
+    expect.objectContaining({ body: JSON.stringify({ password: "right", transfer }) }),
+  );
+  expect(sessionStorage.getItem("vayada.pending-admin-transfer.v1")).toBe(JSON.stringify(transfer));
+  expect(window.location.assign).not.toHaveBeenCalled();
 });

@@ -3,7 +3,13 @@
 import { useMemo, useState } from "react";
 import Modal from "@/components/Modal";
 import { useTranslation } from "@/lib/i18n";
-import { startAdminTransfer } from "@/services/auth/adminTransfer";
+import {
+  AdminTransferHttpError,
+  confirmAdminTransferWithPassword,
+  startAdminTransfer,
+  type AdminTransferRequest,
+} from "@/services/auth/adminTransfer";
+import { getAuthSessionUser } from "@/services/auth/sessionStore";
 import {
   getPmsAccountAdmins,
   getPmsStaffAccess,
@@ -11,16 +17,24 @@ import {
   type PmsTeamRole,
 } from "@/services/api/pmsStaffClient";
 
+/**
+ * Transfer the account admin: step 1 picks the new admin and your role after; step 2 is our own
+ * "Confirm it's you" (VAY-2511 board, VAY-2512), with the password of your own login or Google.
+ * WorkOS's hosted page is no longer used, so the Login URI for AI apps can be set.
+ */
 export default function AdminTransferDialog({
   actorMembershipId,
   members,
   roles,
   onClose,
+  onVerified,
 }: {
   actorMembershipId: string;
   members: PmsStaffMember[];
   roles: PmsTeamRole[];
   onClose: () => void;
+  /** The password was confirmed: the page completes the waiting transfer. */
+  onVerified: () => void;
 }) {
   const { t } = useTranslation();
   const candidates = useMemo(
@@ -36,14 +50,18 @@ export default function AdminTransferDialog({
   const [formerRoleId, setFormerRoleId] = useState(defaultRole);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [transfer, setTransfer] = useState<AdminTransferRequest | null>(null);
+  const [password, setPassword] = useState("");
   const selectedRole = formerRoles.find((role) => role.id === formerRoleId);
+  const target = candidates.find((candidate) => candidate.id === targetMembershipId);
+  const email = getAuthSessionUser()?.email ?? "";
 
-  async function start() {
+  async function prepare() {
     if (!targetMembershipId || !selectedRole || busy) return;
     setBusy(true);
     setError("");
     try {
-      const [account, target] = await Promise.all([
+      const [account, targetAccess] = await Promise.all([
         getPmsAccountAdmins(),
         getPmsStaffAccess(targetMembershipId),
       ]);
@@ -55,10 +73,10 @@ export default function AdminTransferDialog({
           admin.roleKey === "hotel_owner",
       );
       if (!actor) throw new Error("Account admin changed");
-      await startAdminTransfer({
+      setTransfer({
         targetMembershipId,
         expectedActorRevision: actor.revision,
-        expectedTargetRevision: target.revision,
+        expectedTargetRevision: targetAccess.revision,
         formerAdmin: {
           roleDefinitionId: selectedRole.id,
           expectedRoleRevision: selectedRole.revision,
@@ -70,9 +88,153 @@ export default function AdminTransferDialog({
       });
     } catch {
       setError(t("settings.team.adminTransferError"));
+    }
+    setBusy(false);
+  }
+
+  function confirmFailure(failure: unknown): string {
+    if (!(failure instanceof AdminTransferHttpError)) return t("settings.team.confirmUnavailable");
+    switch (failure.message) {
+      case "invalid_credentials":
+        return failure.triesLeft === undefined
+          ? t("settings.team.confirmWrongPasswordPlain")
+          : t("settings.team.confirmWrongPassword", { count: String(failure.triesLeft) });
+      case "too_many_attempts":
+        return t("settings.team.confirmTooManyTries");
+      case "method_unavailable":
+        return t("settings.team.confirmUseGoogle");
+      case "stale_transfer":
+        return t("settings.team.confirmTeamChanged");
+      case "invalid_password":
+        return t("settings.team.confirmWrongPasswordPlain");
+      default:
+        return failure.status >= 500
+          ? t("settings.team.confirmUnavailable")
+          : t("settings.team.adminTransferError");
+    }
+  }
+
+  async function confirmWithPassword() {
+    if (!transfer || !password || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await confirmAdminTransferWithPassword(transfer, password);
+      onVerified();
+    } catch (failure) {
+      setError(confirmFailure(failure));
+      setPassword("");
       setBusy(false);
     }
   }
+
+  async function confirmWithGoogle() {
+    if (!transfer || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await startAdminTransfer(transfer);
+    } catch (failure) {
+      setError(confirmFailure(failure));
+      setBusy(false);
+    }
+  }
+
+  const cancel = (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={onClose}
+      className="rounded-lg border border-gray-300 px-4 py-2 text-sm"
+    >
+      {t("common.cancel")}
+    </button>
+  );
+  const errorBox = error && (
+    <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+      {error}
+    </p>
+  );
+
+  if (transfer)
+    return (
+      <Modal
+        ariaLabel={t("settings.team.confirmTitle")}
+        onClose={() => {
+          if (!busy) onClose();
+        }}
+        footer={
+          <div className="flex justify-end gap-3">
+            {cancel}
+            <button
+              type="button"
+              disabled={busy || !password}
+              onClick={() => void confirmWithPassword()}
+              className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {t("settings.team.confirmAndTransfer")}
+            </button>
+          </div>
+        }
+      >
+        <p className="text-xs font-medium text-gray-500">{t("settings.team.confirmStep")}</p>
+        <h2 className="mt-1 text-lg font-semibold text-gray-900">
+          {t("settings.team.confirmTitle")}
+        </h2>
+        <p className="mt-2 text-sm text-gray-600">
+          {t("settings.team.confirmDescription", {
+            name: target?.name || target?.email || "",
+          })}
+        </p>
+        {errorBox}
+        <form
+          className="mt-5 space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void confirmWithPassword();
+          }}
+        >
+          <label className="block text-sm font-medium text-gray-900">
+            {t("settings.team.confirmEmail")}
+            <input
+              type="email"
+              value={email}
+              readOnly
+              autoComplete="username"
+              className="mt-1 block w-full rounded-lg border border-gray-200 bg-gray-50 p-2 text-gray-600"
+            />
+          </label>
+          <label className="block text-sm font-medium text-gray-900">
+            {t("settings.team.confirmPassword")}
+            <input
+              type="password"
+              value={password}
+              disabled={busy}
+              autoFocus
+              autoComplete="current-password"
+              onChange={(event) => setPassword(event.target.value)}
+              className="mt-1 block w-full rounded-lg border border-gray-300 p-2"
+            />
+          </label>
+        </form>
+        <div className="mt-4 flex items-center gap-3 text-xs text-gray-500">
+          <span className="h-px flex-1 bg-gray-200" />
+          {t("settings.team.confirmOr")}
+          <span className="h-px flex-1 bg-gray-200" />
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void confirmWithGoogle()}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 disabled:opacity-50"
+        >
+          {t("settings.team.confirmWithGoogle")}
+        </button>
+        <p className="mt-3 text-xs text-gray-500">
+          {t("settings.team.confirmFootnote", { email })}
+        </p>
+      </Modal>
+    );
 
   return (
     <Modal
@@ -82,32 +244,21 @@ export default function AdminTransferDialog({
       }}
       footer={
         <div className="flex justify-end gap-3">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onClose}
-            className="rounded-lg border border-gray-300 px-4 py-2 text-sm"
-          >
-            {t("common.cancel")}
-          </button>
+          {cancel}
           <button
             type="button"
             disabled={busy || !targetMembershipId || !selectedRole}
-            onClick={() => void start()}
+            onClick={() => void prepare()}
             className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
           >
-            {t(busy ? "settings.team.adminTransferRedirecting" : "settings.team.continueSecurely")}
+            {t("settings.team.continueSecurely")}
           </button>
         </div>
       }
     >
       <h2 className="text-lg font-semibold text-gray-900">{t("settings.team.transferAdmin")}</h2>
       <p className="mt-2 text-sm text-gray-600">{t("settings.team.adminTransferDescription")}</p>
-      {error && (
-        <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+      {errorBox}
       {candidates.length === 0 ? (
         <p role="status" className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           {t("settings.team.adminTransferNoCandidates")}
