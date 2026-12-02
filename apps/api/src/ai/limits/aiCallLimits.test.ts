@@ -186,7 +186,7 @@ describe("AI call limits (VAY-2510)", () => {
     expect(await limits.precheck(connection(1))).toEqual({ ok: true });
     expect(await limits.precheck(connection(1))).toEqual({ ok: true });
     expect(dailyCount).not.toHaveBeenCalled();
-    await admitMany(limits, connection(1), 2);
+    expect(await admitMany(limits, connection(1), 2)).toEqual([{ ok: true }, { ok: true }]);
     expect(await limits.precheck(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
     expect(await limits.admit(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
     const off = limitsAt({ rows: [{ surface: "all", organizationId: null, state: "on" }] });

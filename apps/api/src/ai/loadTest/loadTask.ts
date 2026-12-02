@@ -1,6 +1,7 @@
 // One next-api task under load (VAY-2510 PR2): the real app (buildApp) on the test database with
-// production's pool rules, its normal pages over HTTP and AI reads through runRouteAction as the
-// MCP endpoint will call them, with the AI call limits as configured. Used in-process by
+// production's pool rules and its wiring of /mcp (connection store, action log pool, AI limits).
+// Normal pages, the Channex webhook and AI apps' tool calls all go over HTTP into the app; only
+// the token check is the test's own (verifyLoadMcpToken), no WorkOS. Used in-process by
 // aiLoad.test.ts and as a second process (loadTaskCli.ts) for the rolling-deploy run.
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -8,11 +9,9 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
   createFakeVerifier,
   createPgIdentityRepository,
-  resolveDelegatedContext,
   type VerifiedSession,
 } from "@vayada/backend-auth";
 import {
-  createAuthorizationResolver,
   createPgEntitlementRepository,
   createPgPropertyAccessRepository,
   createPgRolePermissionRepository,
@@ -20,13 +19,17 @@ import {
 import pg from "pg";
 
 import { buildApp } from "../../app.js";
+import { createPgPmsChannexManagementReadRepository } from "../../domains/pmsChannexManagementReadModel.js";
+import { createPmsInboxProductionRuntime } from "../../domains/pmsInboxProductionRuntime.js";
 import { createTargetPmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { createReplacementPricingCommands } from "../../domains/replacementPricingCommands.js";
 import { createTargetBookingDashboardMetricsReadPort } from "../../platform/bookingDashboard.js";
+import { createPgProviderWebhookStore } from "../../platform/providerWebhooks.js";
+import type { PmsChannexManagementRoutesOptions } from "../../routes/pmsChannexManagement.js";
 import { createPgAiActionLog } from "../actionLog/actionLog.js";
 import type { AiAction } from "../actions/defineComposedAction.js";
 import { findAction } from "../actions/registry.js";
-import { admissionError, runRouteAction } from "../actions/runRouteAction.js";
+import { createPgAiConnectionStore } from "../mcp/connections.js";
 import {
   createAiCallLimits,
   createPgAiSwitches,
@@ -34,13 +37,14 @@ import {
   type AiLimitSettings,
 } from "../limits/index.js";
 import { createPgAiBudget } from "../usage/budgetGate.js";
-import type { LoadHotel } from "./loadWorld.js";
+import { loadMcpToken, verifyLoadMcpToken, type LoadHotel } from "./loadWorld.js";
 
 /** A name, a duration and how it ended ("200", "ok", "busy", "rate_limited", "error"...). */
 export type Sample = { name: string; ms: number; outcome: string; at: number };
 
 export class Recorder {
   readonly samples: Sample[] = [];
+  /** `started`: when the call was due (open loops), so a late start counts as waiting. */
   record(name: string, started: number, outcome: string) {
     const at = performance.now();
     this.samples.push({ name, ms: at - started, outcome, at });
@@ -103,13 +107,21 @@ export async function buildLoadApp(options: {
   const rolePermissions = createPgRolePermissionRepository({ connectionString });
   const entitlements = createPgEntitlementRepository({ connectionString });
   const propertyAccess = createPgPropertyAccessRepository({ connectionString });
-  const authorizationResolver = createAuthorizationResolver(
-    rolePermissions,
-    entitlements,
-    propertyAccess,
-  );
   // One general pool as next-api's own (the pool runtime shares it by its settings).
   const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 3_000 });
+  // Production's /mcp wiring (server.ts): the connection store's pool and the action log's
+  // max-2 pool, which the pool runtime folds into the same general pool.
+  const actionLog = createPgAiActionLog({
+    connectionString,
+    pool: new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 5_000 }),
+  });
+  // The PMS Inbox and Channel manager reads, as server.ts wires them (briefing_today reads both).
+  // No Channex API reader: the Channel manager page's channel list stays empty.
+  const inbox = createPmsInboxProductionRuntime({
+    connectionString,
+    attachmentMediaAccessEnabled: false,
+  });
+  const channelManager = createPgPmsChannexManagementReadRepository({ connectionString });
   const warnings: string[] = [];
   const aiLimits = createAiCallLimits({
     switches: createPgAiSwitches({ pool }),
@@ -127,46 +139,76 @@ export async function buildLoadApp(options: {
       propertyAccessRepository: propertyAccess,
     },
     pmsOperationsRepository: createTargetPmsOperationsReadRepository({ connectionString }),
+    ...inbox.routes,
+    pmsChannexManagement: {
+      repository: channelManager,
+      // Only the Channel manager page's read runs here; no command is sent.
+      capabilityModes: {} as PmsChannexManagementRoutesOptions["capabilityModes"],
+    },
     replacementPricing: { commands: (context) => createReplacementPricingCommands(pool, context) },
     bookingDashboardMetricsReadPort: createTargetBookingDashboardMetricsReadPort({
       connectionString,
     }),
     bookingPropertyAccessRepository: propertyAccess,
     aiLimits,
+    mcp: {
+      resource: MCP_RESOURCE,
+      authorizationServer: "https://auth.load-test.invalid",
+      verify: verifyLoadMcpToken,
+      // Every injected request comes from 127.0.0.1: the per-address limit would count them all.
+      perIpLimitPerMinute: 1_000_000_000,
+      connections: createPgAiConnectionStore({ connectionString }),
+      actionLog,
+    },
+    // Channex's webhook: its receipt row, observe only (no booking promotion).
+    providerWebhooks: {
+      store: createPgProviderWebhookStore({ connectionString }),
+      secrets: { channex: CHANNEX_TOKEN },
+      modes: { channex: "observe_only" },
+    },
   });
   await app.ready();
-  const actionLog = createPgAiActionLog({ connectionString: "", pool });
   const budget = createPgAiBudget({ pool, defaultMonthlyLimitMicroUsd: 1_000_000_000_000 });
   return {
     app,
     pool,
     aiLimits,
     warnings,
-    /** One AI call as an MCP connection of the hotel's person, as /mcp will make it. */
-    async aiCall(hotel: LoadHotel, connectionId: string, action: AiAction, input: unknown) {
-      // As /mcp: the limits from memory first, so a call over them costs no query at all.
-      const precheck = await aiLimits.precheck({
-        surface: "mcp",
-        organizationId: hotel.organizationId,
-        userId: hotel.userId,
-        connectionId,
-      });
-      if (!precheck.ok) return { ok: false as const, error: admissionError(precheck) };
-      const context = await resolveDelegatedContext(
-        identity,
-        {
-          userId: hotel.userId,
-          organizationId: hotel.organizationId,
-          delegation: { channel: "mcp", connectionId, toolCallId: `load-${randomUUID()}` },
-          propertyIds: [hotel.propertyId],
+    /** One tools/call of an AI app over POST /mcp (the stateless 2025 era); its outcome. */
+    async mcpCall(token: string, action: AiAction, input: unknown, id: number) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: {
+          host: new URL(MCP_RESOURCE).host,
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": MCP_ERA,
         },
-        { authorizationResolver },
-      );
-      return runRouteAction(app, context, action, input, {
-        log: actionLog,
-        limits: aiLimits,
-        client: "load_test",
+        payload: {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: action.name, arguments: input },
+        },
       });
+      return mcpOutcome(response.statusCode, response.body);
+    },
+    /** A Channex booking webhook for the hotel: a new revision each time. */
+    async channexWebhook(hotel: LoadHotel) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/webhooks/channex",
+        headers: { "content-type": "application/json", "x-vayada-webhook-token": CHANNEX_TOKEN },
+        payload: JSON.stringify({
+          event: "booking_new",
+          property_id: `load-${hotel.propertyId}`,
+          payload: { booking_id: randomUUID(), booking_revision_id: randomUUID() },
+          timestamp: new Date().toISOString(),
+        }),
+      });
+      return String(response.statusCode);
     },
     /** An Inbox AI button: its budget reservation, a stub model 5-20 s, its settlement. */
     async inboxAiButton(hotel: LoadHotel, waitMs: number) {
@@ -191,22 +233,57 @@ export async function buildLoadApp(options: {
     async close() {
       aiLimits.close();
       await app.close();
+      await inbox.close().catch(() => undefined);
+      await channelManager.close?.().catch(() => undefined);
       await pool.end().catch(() => undefined);
     },
   };
 }
 
+const MCP_RESOURCE = "http://localhost:8787/mcp";
+const MCP_ERA = "2025-11-25";
+const CHANNEX_TOKEN = "load-test-channex";
+
+/**
+ * What an AI app got: "ok", a refusal of the AI limits ("rate_limited", "busy"), the per-grant
+ * request limit ("grant_limited", HTTP 429), a refusal of /mcp ("refused:<reason>"), or a failure
+ * ("unavailable", "error", "http_<status>", "rpc_<code>"). The texts are runRouteAction's.
+ */
+export function mcpOutcome(status: number, body: string): string {
+  if (status === 429) return "grant_limited";
+  let message: {
+    error?: { code?: number; data?: { reason?: string } };
+    result?: { isError?: boolean; content?: { text?: string }[] };
+  };
+  try {
+    message = JSON.parse(body);
+  } catch {
+    return `http_${status}`;
+  }
+  if (status !== 200)
+    return message.error?.data?.reason ? `refused:${message.error.data.reason}` : `http_${status}`;
+  if (message.error) return `rpc_${message.error.code ?? "unknown"}`;
+  if (!message.result?.isError) return "ok";
+  const text = message.result.content?.[0]?.text ?? "";
+  if (text.startsWith("Too many requests.")) return "rate_limited";
+  if (text.startsWith("Too many AI requests are running")) return "busy";
+  if (text.startsWith("This is unavailable right now")) return "unavailable";
+  if (text.startsWith("AI is switched off")) return "switched_off";
+  return "error";
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Runs `fire` at `perSecond` for `seconds`, open loop: a slow answer never delays the next start
- * (no coordinated omission), but at most `maxOpen` run at once so a stuck run can't pile up.
+ * Runs `fire` at `perSecond` for `seconds`, open loop: a slow answer never delays the next start,
+ * and `fire` gets the time each run was due, to time it from there (no coordinated omission). At
+ * most `maxOpen` run at once so a stuck run can't pile up; a run not started calls `onSkip`.
  */
 export async function openLoop(
   perSecond: number,
   seconds: number,
-  fire: (n: number) => Promise<void>,
-  options: { maxOpen?: number; phase?: number } = {},
+  fire: (n: number, due: number) => Promise<void>,
+  options: { maxOpen?: number; phase?: number; onSkip?: () => void } = {},
 ) {
   if (perSecond <= 0) return;
   const maxOpen = options.maxOpen ?? 200;
@@ -219,10 +296,10 @@ export async function openLoop(
   if (next > performance.now()) await sleep(next - performance.now());
   while (performance.now() < end) {
     if (open.size < maxOpen) {
-      const run = fire(n++).catch(() => undefined);
+      const run = fire(n++, next).catch(() => undefined);
       open.add(run);
       void run.finally(() => open.delete(run));
-    }
+    } else options.onSkip?.();
     next += interval;
     const wait = next - performance.now();
     if (wait > 0) await sleep(wait);
@@ -274,16 +351,22 @@ export function normalPages(
     ],
     (h: LoadHotel) => ["prices_tab", `/api/pms/properties/${h.propertyId}/pricing-v2`],
   ] as const;
-  return async (n: number) => {
+  return async (n: number, due: number) => {
     const hotel = hotels[n % hotels.length]!;
     const [name, url] = pages[n % pages.length]!(hotel);
-    const started = performance.now();
     const response = await load.app.inject({
       method: "GET",
       url,
       headers: { authorization: `Bearer ${hotel.token}` },
     });
-    recorder.record(name, started, String(response.statusCode));
+    recorder.record(name, due, String(response.statusCode));
+  };
+}
+
+/** Channex booking webhooks, round robin over the hotels, recorded as "channex_webhook". */
+export function channexWebhooks(load: LoadApp, recorder: Recorder, hotels: readonly LoadHotel[]) {
+  return async (n: number, due: number) => {
+    recorder.record("channex_webhook", due, await load.channexWebhook(hotels[n % hotels.length]!));
   };
 }
 
@@ -313,21 +396,25 @@ export function aiMix(today: string) {
   ].map((entry) => ({ action: findAction(entry.key)!, input: entry.input }));
 }
 
-/** Calls of one AI connection, recorded under "ai:<action>" with the result's code. */
+/**
+ * Tool calls of the hotel person's `index`-th MCP connection, recorded under "ai:<action>" with
+ * mcpOutcome's outcome. Timed from `due` when an open loop gives it.
+ */
 export function aiConnection(
   load: LoadApp,
   recorder: Recorder,
   hotel: LoadHotel,
+  index: number,
   mix: ReturnType<typeof aiMix>,
 ) {
-  const connectionId = randomUUID();
+  const token = loadMcpToken(hotel, index);
   let n = 0;
-  return async () => {
+  return async (due?: number) => {
     const { action, input } = mix[n++ % mix.length]!;
-    const started = performance.now();
+    const started = due ?? performance.now();
     try {
-      const result = await load.aiCall(hotel, connectionId, action, input(hotel.propertyId));
-      recorder.record(`ai:${action.name}`, started, result.ok ? "ok" : result.error.code);
+      const outcome = await load.mcpCall(token, action, input(hotel.propertyId), n);
+      recorder.record(`ai:${action.name}`, started, outcome);
     } catch {
       recorder.record(`ai:${action.name}`, started, "thrown");
     }
@@ -393,5 +480,86 @@ export function startSamplers(
       eventLoopDelayP99Ms: Math.round(loop.percentile(99) / 1e6),
       eventLoopDelayMaxMs: Math.round(loop.max / 1e6),
     };
+  };
+}
+
+/** Spreads AI connections' start times over their interval (golden-ratio steps). */
+export const spread = (i: number) => (i * 0.618_034) % 1;
+/** MCP connections per person in the "at their limits" traffic. */
+export const CONNECTIONS_AT_LIMIT = 3;
+
+export type Traffic = {
+  seconds: number;
+  today: string;
+  /** Normal pages, Channex webhooks and Inbox AI buttons a second. */
+  normalRate: number;
+  webhookRate: number;
+  inboxRate: number;
+  /** The first `aiHotelCount` hotels' people each have CONNECTIONS_AT_LIMIT AI apps calling. */
+  aiHotelCount: number;
+  /** Calls a second of each AI app (30 a minute is its limit). */
+  aiPerSecond: number;
+  /** Which hotels the AI apps use: from `aiHotelOffset` on. */
+  aiHotelOffset?: number;
+  /** Spread over their interval, or every app's first call at the same moment (a burst). */
+  aiStart: "spread" | "together";
+  /** Shifts the spread by part of an interval: the second task gets the other half of each app. */
+  aiPhaseShift?: number;
+};
+
+/** A task's share of the traffic; both tasks of a rolling deploy run it. */
+export function taskTraffic(
+  load: LoadApp,
+  recorder: Recorder,
+  hotels: readonly LoadHotel[],
+  traffic: Traffic,
+): Promise<void>[] {
+  const { seconds, today } = traffic;
+  const mix = aiMix(today);
+  const offset = traffic.aiHotelOffset ?? 0;
+  const skipped = (name: string) => () => recorder.record(name, performance.now(), "skipped");
+  return [
+    openLoop(traffic.normalRate, seconds, normalPages(load, recorder, hotels, today), {
+      onSkip: skipped("normal_pages"),
+    }),
+    openLoop(traffic.webhookRate, seconds, channexWebhooks(load, recorder, hotels), {
+      onSkip: skipped("channex_webhook"),
+    }),
+    openLoop(traffic.inboxRate, seconds, async (n, due) => {
+      try {
+        await load.inboxAiButton(hotels[n % hotels.length]!, 5_000 + (n % 4) * 5_000);
+        recorder.record("inbox_ai_button", due, "ok");
+      } catch {
+        recorder.record("inbox_ai_button", due, "error");
+      }
+    }),
+    ...hotels.slice(offset, offset + traffic.aiHotelCount).flatMap((hotel, h) =>
+      Array.from({ length: CONNECTIONS_AT_LIMIT }, (_, c) => {
+        const call = aiConnection(load, recorder, hotel, c, mix);
+        const phase =
+          traffic.aiStart === "together"
+            ? 0
+            : (spread(h * CONNECTIONS_AT_LIMIT + c) + (traffic.aiPhaseShift ?? 0)) % 1;
+        return openLoop(traffic.aiPerSecond, seconds, (_n, due) => call(due), { phase });
+      }),
+    ),
+  ];
+}
+
+/** The task's pool peaks alone, for the second task (it has no sampling connection). */
+export function startPoolSampler(
+  snapshot: () => { totalConnections: number; waitingRequests: number },
+) {
+  const peaks = { poolConnections: 0, poolWaiting: 0, waitingSeconds: 0 };
+  let waitingTicks = 0;
+  const timer = setInterval(() => {
+    const s = snapshot();
+    if (s.waitingRequests > 0) waitingTicks += 1;
+    peaks.poolConnections = Math.max(peaks.poolConnections, s.totalConnections);
+    peaks.poolWaiting = Math.max(peaks.poolWaiting, s.waitingRequests);
+  }, 100);
+  return () => {
+    clearInterval(timer);
+    return { ...peaks, waitingSeconds: Math.round(waitingTicks / 10) };
   };
 }

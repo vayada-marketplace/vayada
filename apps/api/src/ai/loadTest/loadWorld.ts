@@ -1,7 +1,8 @@
 // The load test's world (VAY-2510 PR2): synthetic hotel accounts on a test database, never real
 // data. Each account has one property, one person with every right the traffic needs, two room
 // types with a year of inventory, bookings over two years, and prices published through the real
-// pricing flow (terms, draft, charges confirmed, publish), the same writes a hotel makes.
+// pricing flow (terms, draft, charges confirmed, publish), the same writes a hotel makes, and MCP
+// connections of an AI app for the person, as a connect page's Yes leaves them.
 import { randomUUID } from "node:crypto";
 
 import type { PermissionKey, RequestContext } from "@vayada/backend-auth";
@@ -9,8 +10,48 @@ import type { ReplacementOfferTerms } from "@vayada/domain-booking";
 import type pg from "pg";
 
 import { createBookingPricingOfferTermsStore } from "../../domains/bookingPricingOfferTerms.js";
+import type { McpTokenClaims } from "../mcp/mcpToken.js";
 import { replacementChargeFingerprint } from "../../domains/replacementChargeDeclarations.js";
 import { createReplacementPricingCommands } from "../../domains/replacementPricingCommands.js";
+
+/**
+ * Refuses any database but a local one whose name ends in `_test`: the load test writes rows that
+ * stay. A `host` or `hostaddr` parameter would send the connection elsewhere than the URL's host.
+ */
+export function assertLocalTestDatabase(url: string) {
+  const endpoint = new URL(url);
+  const redirected = [...endpoint.searchParams.keys()].some((key) =>
+    ["host", "hostaddr", "service"].includes(key.toLowerCase()),
+  );
+  if (
+    !["127.0.0.1", "localhost"].includes(endpoint.hostname) ||
+    !endpoint.pathname.endsWith("_test") ||
+    redirected
+  ) {
+    throw new Error("The load test runs only against a local database named *_test");
+  }
+}
+
+/** The AI app of the load test's MCP connections: a known one, as production's rows have. */
+export const LOAD_AI_APP = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+/** MCP connections per hotel's person (the S3 hotel uses up to 7). */
+export const LOAD_CONNECTIONS_PER_HOTEL = 8;
+
+/** The bearer token of a hotel person's n-th MCP connection. */
+export const loadMcpToken = (hotel: LoadHotel, n: number) => `${hotel.userId}:${n}`;
+
+/** The test's token check: the claims a WorkOS token of that connection would carry. */
+export async function verifyLoadMcpToken(token: string): Promise<McpTokenClaims> {
+  const [userId, n] = token.split(":");
+  if (!userId || !n) throw new Error("not a load test token");
+  return {
+    subject: userId,
+    workosOrgId: null,
+    consentId: `load-${userId}-${n}`,
+    clientId: LOAD_AI_APP,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  };
+}
 
 /** Everything the normal pages and the AI reads of the load test need. */
 export const LOAD_PERMISSIONS: readonly PermissionKey[] = [
@@ -379,6 +420,15 @@ export async function seedLoadWorld(
     }
     terms.set(propertyId, saved);
     await publishPrices(admin, hotel, saved, 0, "12000");
+    // The person's MCP connections, as the connect page's Yes and the first call leave them.
+    for (let c = 0; c < LOAD_CONNECTIONS_PER_HOTEL; c += 1) {
+      await admin.query(
+        `INSERT INTO platform.ai_connections
+           (organization_id,user_id,workos_user_id,client_id,consent_id)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [organizationId, userId, workosUserId, LOAD_AI_APP, `load-${userId}-${c}`],
+      );
+    }
     hotels.push(hotel);
   }
   return { hotels, terms };

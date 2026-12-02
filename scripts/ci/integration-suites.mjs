@@ -28,6 +28,8 @@ const TEST_FILE = /\.test\.ts$/;
 export const NOT_IN_CI = {
   "src/domains/pmsInventoryMaterializationRepository.integration.test.ts":
     "VAY-2384: 'keeps provision availability current when an unrelated room awaits materialization' fails on main. PR Checks run the restricted Channex login and added-room cases with -t filters.",
+  "src/ai/loadTest/aiLoad.test.ts":
+    "VAY-2510: the AI load test runs for about 20 minutes and only with AI_LOAD_TEST=1, on the cloud worker; it is not a correctness suite. VAY-2534 decides whether it becomes a scheduled run.",
 };
 
 // Package test files with a PostgreSQL part that PR Checks does not run in full, as

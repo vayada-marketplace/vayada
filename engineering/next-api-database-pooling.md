@@ -39,18 +39,22 @@ pool's eight connections.
 
 The AI share is bounded by the call limits in `apps/api/src/ai/limits`:
 
-- **At most 3 AI calls run their reads at once per task**, plus 1 price read
-  in its own lane. A combined read (such as `performance_compare`) runs its
-  base reads one after another, so one AI call holds one connection at a time.
-  The exception is the dashboard stats read, which runs up to four queries
-  together.
+- **At most 3 AI calls run their reads at once per task.** A price read also
+  needs the price lane's one slot, so at most 1 of the 3 reads prices. A
+  combined read (such as `performance_compare`) runs its base reads one after
+  another, so one AI call holds one connection at a time. The exception is the
+  dashboard stats read, which runs up to four queries together.
 - **Calls a minute:** 30 per MCP connection or person, 120 per account and 600
-  for all MCP traffic per task. A call over a limit is refused from memory.
-  When the caller runs `limits.precheck` before it resolves the person's
-  access, the refused call costs no query at all.
-- **Outside the cap of 3.** The work before a call takes its slot is not
-  bounded by that cap: about one query each to resolve the person's access,
-  seed the connection's day count once, and write the action log row.
+  for all MCP traffic per task, and 120 requests of any kind per AI app grant.
+  A call over a limit is refused from memory, but on `/mcp` only after the
+  work below: today a refused tool call still costs that work.
+- **Outside the cap of 3.** The work of a `/mcp` request before a call takes
+  its slot is not bounded by that cap: the connection check (one or two
+  queries, plus a `last_used_at` update now and then), resolving the person's
+  access (about 7 queries) for the request's tool list and again for the call,
+  the first call's day count of the connection, and the action log row.
+  VAY-2515 adds `limits.precheck` at the start of each `/mcp` request, so a
+  call over its limits is refused before any of it.
 
 Measured with the load test (`apps/api/src/ai/loadTest`, run on the cloud worker
 on 2026-12-02 against a local PostgreSQL 16 test database). Setup: 40 hotels,
@@ -76,17 +80,14 @@ Read these numbers with three differences from production in mind:
 - **CPU:** the worker has 4 vCPUs and the database on the same machine, where
   production runs a 0.5 vCPU task against RDS. Waits that depend on CPU or on
   the network will be longer there.
-- **Rolling deploy:** the limits are kept in memory per task. During a rolling
-  deploy, the 600 a minute MCP cap and the 3 in-flight calls apply to each of
-  the two tasks, so they double. The two-task row above measures that case: 18
-  database connections, normal pages about 3 times slower at p95, still well
-  under 100 ms.
-- **Bursts:** if every connection fires its first call in the same moment,
-  the work before the slot is unbounded. A 30 s run with 60 connections
-  starting together queued 61 callers for the task's pool and tripled the
-  normal pages' p95 (31 to 42 ms). No page failed. `/mcp` should run
-  `limits.precheck` before it resolves the person's access, so calls over the
-  limits never reach the database.
+- **Rolling deploy:** every limit except the day count is kept in memory per
+  task. During a rolling deploy each of the two tasks has its own 3 in-flight
+  calls, 600 MCP calls a minute, and per-connection, per-account and per-grant
+  minutes, so together they let through twice as much. The day count comes
+  from the action log and stays shared.
+- **Bursts:** no limit holds back many first calls at the same moment: each
+  one is under its limits when it arrives. Only the cap of 3 bounds the reads
+  themselves; the work before the slot runs for every call at once.
 
 ### When AI needs its own service (VAY-2534)
 
