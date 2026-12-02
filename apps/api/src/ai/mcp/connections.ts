@@ -123,7 +123,7 @@ type ConnectionRow = {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A connection that no call may use: revoked, too old, or idle too long. */
-const DEAD = (c: string) => `(${c}.status = 'revoked'
+export const DEAD = (c: string) => `(${c}.status = 'revoked'
   OR ${c}.created_at <= now() - interval '${CONNECTION_MAX_LIFETIME}'
   OR ${c}.last_used_at <= now() - interval '${CONNECTION_IDLE_TIMEOUT}')`;
 
@@ -131,10 +131,11 @@ const FIND_CONNECTION = `
   SELECT c.id::text, c.organization_id::text, o.workos_org_id, c.user_id::text,
          c.status = 'revoked' AS revoked, ${DEAD("c")} AS expired,
          (o.kind = 'hotel_group' AND o.status = 'active' AND u.status = 'active'
+          -- An active member who can still open the PMS (losing PMS access ends AI access too).
           AND EXISTS (
             SELECT 1 FROM identity.organization_memberships m
              WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
-               AND m.status = 'active')
+               AND m.status = 'active' AND m.pms_access_enabled)
           -- The row's person is the token's WorkOS user, not only someone the page named.
           AND EXISTS (
             SELECT 1 FROM identity.external_identities e
@@ -172,7 +173,7 @@ const BIND_APPROVAL = `
     ON CONFLICT (user_id, client_id, consent_id) DO UPDATE
        SET organization_id = EXCLUDED.organization_id, workos_user_id = EXCLUDED.workos_user_id,
            status = 'active', created_at = now(), last_used_at = now(), revoked_at = NULL,
-           revoked_by_user_id = NULL, revoked_reason = NULL
+           revoked_by_user_id = NULL, revoked_reason = NULL, workos_revoked_at = NULL
      WHERE ${DEAD("existing")}
     RETURNING id
   )

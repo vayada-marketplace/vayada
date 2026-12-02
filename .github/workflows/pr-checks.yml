@@ -1692,6 +1692,8 @@ jobs:
           npm --workspace vayada-api run test -- --no-file-parallelism \
             src/ai/actionLog/aiActivity.integration.test.ts \
             src/ai/changes/pendingActions.integration.test.ts \
+            src/ai/mcp/connections.integration.test.ts \
+            src/ai/mcp/connectionUpkeep.integration.test.ts \
             src/ai/executor/executor.integration.test.ts \
             src/ai/executor/operationStore.integration.test.ts \
             src/domains/channexOfferPreviewReader.integration.test.ts \

@@ -426,6 +426,8 @@ import { createAiProvider, enabledAiProvidersFromEnv } from "./ai/provider/aiPro
 import { createAiSpendAlert } from "./ai/usage/spendAlert.js";
 import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
 import { createPgAiConnectionStore } from "./ai/mcp/connections.js";
+import { createAiConnectionUpkeep } from "./ai/mcp/connectionUpkeep.js";
+import { createWorkOSAuthorizedAppRevoker } from "./ai/mcp/workosAuthorizedApps.js";
 import {
   createPgGuestProfileLinkStore,
   startGuestProfileLinkWorker,
@@ -3465,6 +3467,56 @@ app.addHook("onClose", async () => {
   await activeAiSpendCheck;
   aiLimits.close();
   await aiBudgetPool.end();
+});
+
+// VAY-2513: AI connection upkeep, a minute after start and then every minute: offboarding sweep,
+// WorkOS grant clean-up (with the WorkOS API key), the owner email per new connection (with
+// email delivery) and retention. Same settings as the general pool, so the runtime shares it.
+const aiConnectionUpkeepPool = config.backgroundWorkersEnabled
+  ? new pg.Pool({ connectionString: targetDatabaseUrl })
+  : undefined;
+const aiConnectionUpkeep = aiConnectionUpkeepPool
+  ? createAiConnectionUpkeep({
+      pool: aiConnectionUpkeepPool,
+      ...(config.authSession?.workosApiKey
+        ? { revoker: createWorkOSAuthorizedAppRevoker({ apiKey: config.authSession.workosApiKey }) }
+        : {}),
+      ...(config.bookingEmailDelivery
+        ? { delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery) }
+        : {}),
+      ...(config.authSession
+        ? { pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"] }
+        : {}),
+      log: app.log,
+    })
+  : undefined;
+let activeAiConnectionUpkeep: Promise<void> | undefined;
+const runAiConnectionUpkeep = () => {
+  if (!aiConnectionUpkeep || activeAiConnectionUpkeep) return;
+  activeAiConnectionUpkeep = aiConnectionUpkeep()
+    .then((result) => {
+      const { failed, ...counts } = result;
+      if (Object.values(counts).some((count) => count > 0))
+        app.log.info({ ...counts, failed }, "AI connection upkeep ran");
+    })
+    .catch((error: unknown) => app.log.warn({ err: error }, "AI connection upkeep failed"))
+    .finally(() => {
+      activeAiConnectionUpkeep = undefined;
+    });
+};
+const aiConnectionUpkeepTimer = aiConnectionUpkeep
+  ? setInterval(runAiConnectionUpkeep, 60_000)
+  : undefined;
+aiConnectionUpkeepTimer?.unref();
+const aiConnectionUpkeepStart = aiConnectionUpkeep
+  ? setTimeout(runAiConnectionUpkeep, 60_000)
+  : undefined;
+aiConnectionUpkeepStart?.unref();
+app.addHook("onClose", async () => {
+  if (aiConnectionUpkeepTimer) clearInterval(aiConnectionUpkeepTimer);
+  if (aiConnectionUpkeepStart) clearTimeout(aiConnectionUpkeepStart);
+  await activeAiConnectionUpkeep;
+  await aiConnectionUpkeepPool?.end();
 });
 
 if (

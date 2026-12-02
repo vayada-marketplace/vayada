@@ -83,7 +83,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         [hotelA, hotelB],
       ]);
     await admin.query(
-      `UPDATE identity.organization_memberships SET status = 'active'
+      `UPDATE identity.organization_memberships SET status = 'active', pms_access_enabled = true
         WHERE organization_id = ANY($1::uuid[])`,
       [[hotelA, hotelB]],
     );
@@ -244,7 +244,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect((await store.check(token())).ok).toBe(true);
   });
 
-  it("refuses a suspended person and a closed account, and doesn't count refused calls as use", async () => {
+  it("refuses a suspended person, lost PMS access and a closed account, and doesn't count refused calls as use", async () => {
     const connection = await connect(hotelA);
     await admin.query(
       `UPDATE platform.ai_connections SET last_used_at = now() - interval '1 hour' WHERE id = $1`,
@@ -253,6 +253,18 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     await admin.query(`UPDATE identity.users SET status = 'suspended' WHERE id = $1`, [person]);
     expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
     await admin.query(`UPDATE identity.users SET status = 'active' WHERE id = $1`, [person]);
+    // Losing PMS access ends AI access at once (VAY-2513 PR2).
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = false
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelA, person],
+    );
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = true
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelA, person],
+    );
     await admin.query(`UPDATE identity.organizations SET status = 'archived' WHERE id = $1`, [
       hotelA,
     ]);
