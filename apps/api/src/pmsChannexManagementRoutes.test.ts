@@ -523,6 +523,112 @@ describe("PMS Channex management command routes", () => {
     expect(h.enqueue).not.toHaveBeenCalled();
   });
 
+  it("lets Rooms & Rates staff press Sync now, never another command (VAY-2625)", async () => {
+    const staff = await testApp({ permissions: ["pms.rooms_rates.manage"] });
+    app = staff.app;
+    const send = (operationType: string) =>
+      app!.inject({
+        method: "POST",
+        url: `/properties/${propertyId}/channex/commands`,
+        headers: { authorization: "Bearer valid" },
+        payload: {
+          commandId: `c-${operationType}`,
+          idempotencyKey: `k-${operationType}`,
+          operationType,
+        },
+      });
+    expect((await send("sync_ari")).statusCode).toBe(202);
+    expect(staff.enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ actor: { internalUserId: "actor-1" } }),
+      propertyId,
+      { commandId: "c-sync_ari", idempotencyKey: "k-sync_ari", operationType: "sync_ari" },
+    );
+    for (const operationType of ["sync_bookings", "enable", "disable", "provision"])
+      expect((await send(operationType)).statusCode, operationType).toBe(403);
+    expect(staff.enqueue).toHaveBeenCalledTimes(1);
+    await app.close();
+
+    // Reading the Channel manager page alone isn't enough.
+    const reader = await testApp({
+      permissions: ["pms.channel_manager.read", "pms.reservation.read"],
+    });
+    app = reader.app;
+    expect((await send("sync_ari")).statusCode).toBe(403);
+    expect(reader.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("answers a Sync now that joined a running sync with that sync (VAY-2625)", async () => {
+    const harness = await testApp({ permissions: ["pms.rooms_rates.manage"] });
+    app = harness.app;
+    const running = {
+      ...operation(),
+      operationType: "sync_ari" as const,
+      status: "running" as const,
+    };
+    harness.enqueue.mockResolvedValueOnce({
+      ok: true,
+      operation: running,
+      replayed: false,
+      joined: true,
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/properties/${propertyId}/channex/commands`,
+      headers: { authorization: "Bearer valid" },
+      payload: { commandId: "c-2", idempotencyKey: "k-2", operationType: "sync_ari" },
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toEqual({ ...running, joined: true });
+  });
+
+  it("lets Rooms & Rates staff follow a price sync, and no other operation (VAY-2625)", async () => {
+    const read = async (access: Access, found: ChannexManagementOperation | null) => {
+      const harness = await testApp(
+        access,
+        mutating,
+        undefined,
+        false,
+        false,
+        propertyId,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        found,
+      );
+      app = harness.app;
+      const response = await app.inject({
+        method: "GET",
+        url: `/properties/${propertyId}/channex/operations/${operationId}`,
+        headers: { authorization: "Bearer valid" },
+      });
+      await app.close();
+      app = null;
+      return response;
+    };
+    const sync = { ...operation(), operationType: "sync_ari" as const };
+    const staff: Access = { permissions: ["pms.rooms_rates.manage"] };
+    const synced = await read(staff, sync);
+    expect(synced.statusCode).toBe(200);
+    expect(synced.json()).toEqual(sync);
+    expect((await read(staff, operation())).statusCode).toBe(404);
+    expect((await read(staff, null)).statusCode).toBe(404);
+    expect((await read({ permissions: ["pms.operations.read"] }, operation())).statusCode).toBe(
+      200,
+    );
+    expect((await read({ permissions: ["pms.channel_manager.read"] }, sync)).statusCode).toBe(403);
+    // A malformed id is simply not found (no database cast error).
+    const harness = await testApp(staff, mutating);
+    app = harness.app;
+    const malformed = await app.inject({
+      method: "GET",
+      url: `/properties/${propertyId}/channex/operations/not-an-id`,
+      headers: { authorization: "Bearer valid" },
+    });
+    expect(malformed.statusCode).toBe(404);
+  });
+
   it("queues an authorized command and preserves actor context", async () => {
     const harness = await testApp();
     app = harness.app;
@@ -927,6 +1033,7 @@ async function testApp(
   claimedOwnedPropertyIds?: readonly string[],
   alertEventType?: string,
   claimedBookingRecoveryPropertyIds?: readonly string[],
+  readOperation: ChannexManagementOperation | null = null,
 ) {
   const app = Fastify({ logger: false });
   const getAlertDiagnostics = vi.fn().mockResolvedValue(null);
@@ -965,6 +1072,7 @@ async function testApp(
   await app.register(registerPmsChannexManagementRoutes, {
     repository: {
       ...repository(),
+      getOperation: async () => readOperation,
       getSnapshot,
       getAlertDiagnostics,
       getAlerts: async () => [

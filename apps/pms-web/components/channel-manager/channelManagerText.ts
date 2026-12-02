@@ -21,6 +21,8 @@ export type ProblemCard = Readonly<{
   seen: boolean;
   /** VAY-2622: a refused OTA booking the hotel can import again (3 rounds), or null. */
   importRetry?: Readonly<{ round: number; running: boolean; usedUp: boolean }> | null;
+  /** VAY-2625: prices that don't go out: offer Sync now here too. */
+  syncNow?: boolean;
 }>;
 
 /** "BookingCom", "AirBNB", "booking_com" → "Booking.com", "Airbnb"; null when unknown. */
@@ -103,6 +105,7 @@ export function problemCards(
   locale: string,
   t: Translate,
   now = new Date(),
+  options: { canSyncNow?: boolean } = {},
 ): ProblemCard[] {
   const cards = view.problems.map((problem) => alertCard(problem, locale, t, now));
   const prices = view.sync.prices;
@@ -123,7 +126,12 @@ export function problemCards(
         ? t("channelManager.problems.pricesRetryingBody", {
             time: clock(locale).format(new Date(prices.retryAt!)),
           })
-        : t("channelManager.problems.pricesFailedBody"),
+        : t(
+            options.canSyncNow
+              ? "channelManager.problems.pricesFailedBodySyncNow"
+              : "channelManager.problems.pricesFailedBody",
+          ),
+      syncNow: !retrying && Boolean(options.canSyncNow),
       meta: prices.lastSuccessAt
         ? t("channelManager.sync.lastSent", {
             when: whenText(prices.lastSuccessAt, locale, t, now),

@@ -99,6 +99,46 @@ describe("Booking Admin notification routes", () => {
     );
   });
 
+  it("lets a Hotel Admin retry the price sync and open the Channel manager, never the booking sync (VAY-2625)", async () => {
+    const repository = repositoryFake();
+    app = await routeApp(repository, {
+      permissions: ["pms.reservation.read", "pms.rooms_rates.manage", "pms.channel_manager.read"],
+      pms: true,
+      syncRetryDomains: ["ari", "booking"],
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(repository.read).toHaveBeenLastCalledWith(
+      propertyId,
+      expect.objectContaining({ retrySyncDomains: ["ari"], canOpenChannelManager: true }),
+    );
+    await app.close();
+
+    // Without Rooms & Rates: no Retry sync, and without the Channel manager permission no "View details".
+    app = await routeApp(repository, {
+      permissions: ["pms.reservation.read", "pms.rooms_rates.read"],
+      pms: true,
+      syncRetryDomains: ["ari", "booking"],
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(repository.read).toHaveBeenLastCalledWith(
+      propertyId,
+      expect.objectContaining({ retrySyncDomains: [], canOpenChannelManager: false }),
+    );
+    await app.close();
+
+    // The owner keeps both syncs.
+    app = await routeApp(repository, {
+      permissions: ["booking.reservation.read", "pms.operations.manage", "pms.reservation.read"],
+      pms: true,
+      syncRetryDomains: ["ari", "booking"],
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(repository.read).toHaveBeenLastCalledWith(
+      propertyId,
+      expect.objectContaining({ retrySyncDomains: ["ari", "booking"] }),
+    );
+  });
+
   it("opens the bell to a Hotel Admin who may read the property's PMS bookings (VAY-2614)", async () => {
     const repository = repositoryFake();
     const hotelAdmin = [

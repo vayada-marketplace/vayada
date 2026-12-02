@@ -25,7 +25,13 @@ export type PmsChannexManagementCommandInput = {
 };
 
 export type PmsChannexManagementCommandResult =
-  | { ok: true; operation: ChannexManagementOperation; replayed: boolean }
+  | {
+      ok: true;
+      operation: ChannexManagementOperation;
+      replayed: boolean;
+      /** VAY-2625: a Sync now that found a price sync already queued or running; `operation` is that sync. */
+      joined?: boolean;
+    }
   | {
       ok: false;
       code:

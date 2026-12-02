@@ -171,7 +171,10 @@ const storage = {
         return record(propertyId, []);
       },
       async getChannelManagerView(propertyId: string) {
-        return record(propertyId, {});
+        // VAY-2625: the route adds whether Sync now runs here to the price sync.
+        return record(propertyId, {
+          sync: { prices: { status: "never", lastSuccessAt: null, retryAt: null, run: null } },
+        });
       },
       async getSnapshot(propertyId: string) {
         return record(propertyId, { channels: [] });

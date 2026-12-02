@@ -30,6 +30,18 @@ const MARKETING_BASE_URL = process.env.NEXT_PUBLIC_MARKETING_URL || "https://vay
 const CONTACT_URL = `${MARKETING_BASE_URL}/contact`;
 const MEAL_PLANS = new Set(["room_only", "breakfast", "half_board", "full_board", "all_inclusive"]);
 
+/** VAY-2625: the Sync now pressed on this page. sending: the press is on its way; running: the sync it started;
+ * joined: a sync was already running and the press joined it; done / failed: how that sync ended; notStarted:
+ * the press was refused. */
+export type SyncNowState =
+  | "idle"
+  | "sending"
+  | "running"
+  | "joined"
+  | "done"
+  | "failed"
+  | "notStarted";
+
 /**
  * VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26). The
  * buttons that change anything are "Mark as seen" (account admins) and, VAY-2622, "Retry import" on a refused
@@ -45,6 +57,9 @@ export function ChannelManagerView({
   retryingImport = null,
   retryImportError = null,
   onRetryImport = () => undefined,
+  canSyncNow = false,
+  syncNow = "idle",
+  onSyncNow = () => undefined,
   now = new Date(),
 }: {
   view: View;
@@ -58,10 +73,22 @@ export function ChannelManagerView({
   /** Message key of the last Retry import that failed to start. */
   retryImportError?: string | null;
   onRetryImport?: (alertId: string, round: number) => void;
+  /** VAY-2625: account admins and Rooms & Rates staff may press Sync now (prices and availability). */
+  canSyncNow?: boolean;
+  syncNow?: SyncNowState;
+  onSyncNow?: () => void;
   now?: Date;
 }) {
   const { t, locale } = useTranslation();
-  const problems = problemCards(view, locale, t, now);
+  const problems = problemCards(view, locale, t, now, { canSyncNow });
+  const syncing =
+    syncNow === "sending" ||
+    syncNow === "running" ||
+    syncNow === "joined" ||
+    Boolean(view.sync.prices.run);
+  const syncAction = (
+    <SyncNowAction syncing={syncing} canSyncNow={canSyncNow} onSyncNow={onSyncNow} />
+  );
   const status = overallStatus(view, problems);
 
   return (
@@ -92,6 +119,7 @@ export function ChannelManagerView({
                 retryingImport={retryingImport}
                 retryImportError={retryImportError}
                 onRetryImport={onRetryImport}
+                syncAction={syncAction}
               />
             )}
             <div className="flex flex-col items-start gap-5 lg:flex-row">
@@ -100,7 +128,14 @@ export function ChannelManagerView({
                 <Rooms view={view} />
               </div>
               <div className="flex w-full min-w-0 flex-col gap-5 lg:[flex:1_1_0%]">
-                <Sync view={view} now={now} />
+                <Sync
+                  view={view}
+                  now={now}
+                  syncing={syncing}
+                  syncNow={syncNow}
+                  action={syncAction}
+                  canSyncNow={canSyncNow}
+                />
                 {problems.length === 0 && (
                   <Card title={t("channelManager.problems.title")}>
                     <div className="flex flex-col gap-1.5 pt-3">
@@ -366,34 +401,84 @@ function Rooms({ view }: { view: View }) {
   );
 }
 
-function Sync({ view, now }: { view: View; now: Date }) {
+function Sync({
+  view,
+  now,
+  syncing,
+  syncNow,
+  action,
+  canSyncNow,
+}: {
+  view: View;
+  now: Date;
+  syncing: boolean;
+  syncNow: SyncNowState;
+  action: ReactNode;
+  canSyncNow: boolean;
+}) {
   const { t, locale } = useTranslation();
   const { prices, bookings } = view.sync;
+  const startedAt = prices.run?.acceptedAt;
+  const note =
+    syncNow === "joined"
+      ? ["text-gray-600", "channelManager.sync.joined"]
+      : syncNow === "done"
+        ? ["text-green-700", "channelManager.sync.done"]
+        : syncNow === "failed"
+          ? ["text-red-700", "channelManager.sync.failed"]
+          : syncNow === "notStarted"
+            ? ["text-red-700", "channelManager.sync.notStarted"]
+            : null;
   const when = (iso: string | null, key: "lastSent" | "lastChecked") =>
     iso ? t(`channelManager.sync.${key}`, { when: whenText(iso, locale, t, now) }) : null;
   const line = (...parts: Array<string | null>) => parts.filter(Boolean).join(" · ");
   const latest = bookings.latest;
   return (
-    <Card title={t("channelManager.sync.title")} subtitle={t("channelManager.sync.subtitle")}>
+    <Card
+      title={t("channelManager.sync.title")}
+      subtitle={t(
+        canSyncNow ? "channelManager.sync.subtitleSyncNow" : "channelManager.sync.subtitle",
+      )}
+    >
       <div className="flex flex-col gap-3 pt-4">
         <SyncRow
-          state={prices.status}
+          state={syncing ? "running" : prices.status}
           title={t("channelManager.sync.prices")}
+          action={action}
+          note={
+            note && (
+              <p
+                role={note[0] === "text-gray-600" ? "status" : "alert"}
+                className={`text-xs leading-[18px] ${note[0]}`}
+              >
+                {t(note[1])}
+              </p>
+            )
+          }
           line={
-            prices.status === "never"
-              ? t("channelManager.sync.notSentYet")
-              : line(
-                  t(
-                    prices.status === "ok"
-                      ? "channelManager.sync.upToDate"
-                      : prices.status === "partial"
-                        ? "channelManager.sync.someRoomsLeftOut"
-                        : prices.status === "retrying"
-                          ? "channelManager.sync.retrying"
-                          : "channelManager.sync.notReaching",
-                  ),
-                  when(prices.lastSuccessAt, "lastSent"),
+            syncing
+              ? line(
+                  t("channelManager.sync.sending"),
+                  startedAt
+                    ? t("channelManager.sync.started", {
+                        when: whenText(startedAt, locale, t, now),
+                      })
+                    : null,
                 )
+              : prices.status === "never"
+                ? t("channelManager.sync.notSentYet")
+                : line(
+                    t(
+                      prices.status === "ok"
+                        ? "channelManager.sync.upToDate"
+                        : prices.status === "partial"
+                          ? "channelManager.sync.someRoomsLeftOut"
+                          : prices.status === "retrying"
+                            ? "channelManager.sync.retrying"
+                            : "channelManager.sync.notReaching",
+                    ),
+                    when(prices.lastSuccessAt, "lastSent"),
+                  )
           }
         />
         <SyncRow
@@ -437,14 +522,22 @@ function SyncRow({
   title,
   line,
   extra = null,
+  action = null,
+  note = null,
 }: {
-  state: "ok" | "partial" | "retrying" | "failed" | "never";
+  state: "ok" | "partial" | "retrying" | "failed" | "never" | "running";
   title: string;
   line: string;
   extra?: string | null;
+  action?: ReactNode;
+  note?: ReactNode;
 }) {
   const [circle, icon] = {
     ok: ["bg-green-50", <CheckIcon key="ok" className="h-4 w-4 text-green-600" strokeWidth={2} />],
+    running: [
+      "bg-gray-100",
+      <ArrowPathIcon key="running" className="h-4 w-4 text-gray-600" strokeWidth={2} />,
+    ],
     retrying: [
       "bg-amber-50",
       <ArrowPathIcon key="retrying" className="h-4 w-4 text-amber-600" strokeWidth={2} />,
@@ -463,19 +556,53 @@ function SyncRow({
     ],
   }[state] as [string, ReactNode];
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-gray-200 p-3.5">
-      <span
-        aria-hidden="true"
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${circle}`}
-      >
-        {icon}
-      </span>
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <p className="text-[13px] font-semibold leading-5 text-gray-900">{title}</p>
-        <p className="text-xs leading-[18px] text-gray-600">{line}</p>
-        {extra && <p className="text-xs leading-[18px] text-gray-500">{extra}</p>}
+    <div className="flex flex-col gap-2 rounded-lg border border-gray-200 p-3.5">
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden="true"
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${circle}`}
+        >
+          {icon}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-[13px] font-semibold leading-5 text-gray-900">{title}</p>
+          <p className="text-xs leading-[18px] text-gray-600">{line}</p>
+          {extra && <p className="text-xs leading-[18px] text-gray-500">{extra}</p>}
+        </div>
+        {action && <div className="shrink-0 self-center">{action}</div>}
       </div>
+      {note && <div className="pl-10">{note}</div>}
     </div>
+  );
+}
+
+/** VAY-2625: Sync now, or "Syncing…" while a price sync runs (pressed here, joined, or scheduled). */
+function SyncNowAction({
+  syncing,
+  canSyncNow,
+  onSyncNow,
+}: {
+  syncing: boolean;
+  canSyncNow: boolean;
+  onSyncNow: () => void;
+}) {
+  const { t } = useTranslation();
+  if (syncing)
+    return (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-gray-600">
+        <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} />
+        {t("channelManager.sync.syncing")}
+      </span>
+    );
+  if (!canSyncNow) return null;
+  return (
+    <button
+      type="button"
+      onClick={onSyncNow}
+      className="inline-flex h-9 items-center whitespace-nowrap rounded-lg border border-gray-300 bg-white px-3.5 text-[13px] font-semibold leading-4 text-gray-800 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+    >
+      {t("channelManager.sync.syncNow")}
+    </button>
   );
 }
 
@@ -489,6 +616,7 @@ function Problems({
   retryingImport,
   retryImportError,
   onRetryImport,
+  syncAction,
 }: {
   problems: readonly ProblemCard[];
   canMarkSeen: boolean;
@@ -499,6 +627,7 @@ function Problems({
   retryingImport: string | null;
   retryImportError: string | null;
   onRetryImport: (alertId: string, round: number) => void;
+  syncAction: ReactNode;
 }) {
   const { t } = useTranslation();
   const open = t(`channelManager.problems.open.${problems.length === 1 ? "one" : "other"}`, {
@@ -551,6 +680,9 @@ function Problems({
               )}
             </div>
           </div>
+          {problem.syncNow && (
+            <div className="flex shrink-0 items-center pl-[42px] sm:pl-0">{syncAction}</div>
+          )}
           {(problem.openCalendar || problem.alertId) && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 pl-[42px] sm:pl-0">
               {problem.openCalendar && (

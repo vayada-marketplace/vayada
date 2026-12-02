@@ -67,6 +67,10 @@ export type ChannelManagerSync = Readonly<{
     status: "ok" | "partial" | "retrying" | "failed" | "never";
     lastSuccessAt: string | null;
     retryAt: string | null;
+    /** VAY-2625: the price sync queued or running for this hotel right now (scheduled or Sync now), if any. */
+    run?: Readonly<{ status: "queued" | "running"; acceptedAt: string }> | null;
+    /** VAY-2625: Sync now runs for this hotel in this environment (the button still needs the person's permission). */
+    syncNowAvailable?: boolean;
   }>;
   /**
    * New bookings coming in from Channex. The pull runs every five minutes: `retrying` after a failed run,

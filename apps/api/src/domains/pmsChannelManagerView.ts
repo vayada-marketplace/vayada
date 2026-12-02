@@ -9,6 +9,7 @@ import {
 import type pg from "pg";
 
 import { listChannexAlerts } from "./channexOperationalAlerts.js";
+import { CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL } from "./channexPriceSyncInFlight.js";
 import { CHANNEX_ARI_MAPPING_MISSING_SQL } from "./pmsChannexAriMapping.js";
 
 type Pool = Pick<pg.Pool, "query">;
@@ -79,7 +80,7 @@ export async function readChannelManagerView(
   };
   if (!connection || !CONNECTED.has(status)) return empty;
 
-  const [rooms, prices, pulls, latest, alerts, roomNames, channels] = await Promise.all([
+  const [rooms, prices, pulls, latest, alerts, roomNames, channels, priceRun] = await Promise.all([
     readRooms(pool, propertyId, now),
     pool.query<{
       status: string;
@@ -147,15 +148,33 @@ export async function readChannelManagerView(
             return UNAVAILABLE;
           })
       : Promise.resolve(UNAVAILABLE),
+    // VAY-2625: the price sync to come (the one Sync now joins): running first, else the newest queued.
+    pool.query<{ status: "pending" | "running"; acceptedAt: Date | string }>(
+      `SELECT status, created_at AS "acceptedAt"
+       FROM platform.jobs
+       WHERE property_id = $1::uuid AND ${CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL}
+       ORDER BY (status = 'running') DESC, created_at DESC
+       LIMIT 1`,
+      [propertyId],
+    ),
   ]);
 
   const names = new Map(roomNames.rows.map((row) => [row.externalRoomTypeId, row.name]));
+  const run = priceRun.rows[0];
   return {
     ...empty,
     channels,
     rooms,
     sync: {
-      prices: priceSync(prices.rows[0], connection.ariMappingMissing, now),
+      prices: {
+        ...priceSync(prices.rows[0], connection.ariMappingMissing, now),
+        run: run
+          ? {
+              status: run.status === "running" ? "running" : "queued",
+              acceptedAt: iso(run.acceptedAt)!,
+            }
+          : null,
+      },
       bookings: bookingSync(pulls.rows[0], latest.rows[0] ?? null, now),
     },
     problems: alerts

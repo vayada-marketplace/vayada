@@ -1,6 +1,7 @@
 import type { RequestContext } from "@vayada/backend-auth";
 import { describe, expect, it } from "vitest";
 
+import { CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL } from "./channexPriceSyncInFlight.js";
 import { createPgPmsChannexManagementCommandPort } from "./pmsChannexManagementCommandStore.js";
 
 const propertyId = "123e4567-e89b-42d3-a456-426614174000";
@@ -127,6 +128,85 @@ describe("PMS Channex management command store", () => {
     expect(replay.sql()).not.toContain("FROM hotel_catalog.property_source_links");
   });
 
+  it("joins a price sync that is already queued or running instead of queueing another (VAY-2625)", async () => {
+    const db = new FakeDb("join");
+    const port = createPgPmsChannexManagementCommandPort({
+      connectionString: "postgresql://target",
+      pool: db.pool(),
+      now: () => acceptedAt,
+    });
+
+    expect(await port.enqueue(context(), propertyId, command("sync_ari"))).toMatchObject({
+      ok: true,
+      replayed: false,
+      joined: true,
+      operation: { operationId: runningId, operationType: "sync_ari", status: "running" },
+    });
+    expect(db.sql()).not.toContain("INSERT INTO platform.jobs");
+    // Only a full price sync the worker will still run is joined (channexPriceSyncInFlight.ts).
+    const lookup = db.calls.find(({ text }) => text.includes("status IN ('pending', 'running')"));
+    expect(lookup?.text).toContain(CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL);
+    expect(lookup?.values).toEqual([propertyId]);
+    const key = db.calls.find(({ text }) => text.includes("'joined', true"));
+    expect(key?.values).toEqual(["idem-1", runningId]);
+    const audit = db.calls.find(({ text }) =>
+      text.includes("INSERT INTO platform.product_audit_events"),
+    );
+    expect(audit?.values?.slice(0, 2)).toEqual([
+      "channex.management.joined:idem-1",
+      "pms.channex.sync_ari.joined",
+    ]);
+    expect(audit?.values?.[5]).toBe(runningId);
+    expect(db.calls.at(-1)?.text).toBe("COMMIT");
+  });
+
+  it("queues a price sync when none is running, and never joins a restriction-only or recovery sync", async () => {
+    const idle = new FakeDb("connected");
+    expect(
+      await createPgPmsChannexManagementCommandPort({
+        connectionString: "postgresql://target",
+        pool: idle.pool(),
+      }).enqueue(context(), propertyId, command("sync_ari")),
+    ).toMatchObject({ ok: true, replayed: false, operation: { operationId: jobId } });
+    expect(idle.sql()).toContain("INSERT INTO platform.jobs");
+    expect(
+      idle.calls.find(({ text }) => text.includes("INSERT INTO platform.product_audit_events"))
+        ?.values?.[1],
+    ).toBe("pms.channex.sync_ari.accepted");
+
+    for (const extra of [{ restrictionsOnly: true }, { recoveryAlertId: "alert-1" }]) {
+      const busy = new FakeDb("join");
+      const result = await createPgPmsChannexManagementCommandPort({
+        connectionString: "postgresql://target",
+        pool: busy.pool(),
+      }).enqueue(context(), propertyId, { ...command("sync_ari"), ...extra });
+      expect(result).toMatchObject({ ok: true, operation: { operationId: jobId } });
+      expect(result).not.toHaveProperty("joined");
+      expect(busy.sql()).not.toContain("status IN ('pending', 'running')");
+      expect(busy.sql()).toContain("INSERT INTO platform.jobs");
+    }
+  });
+
+  it("replays a joined Sync now as the sync it joined (VAY-2625)", async () => {
+    const db = new FakeDb("joinedReplay");
+    expect(
+      await createPgPmsChannexManagementCommandPort({
+        connectionString: "postgresql://target",
+        pool: db.pool(),
+      }).enqueue(context(), propertyId, command("sync_ari")),
+    ).toMatchObject({
+      ok: true,
+      replayed: true,
+      joined: true,
+      operation: { operationId: runningId },
+    });
+    const lookup = db.calls.find(
+      ({ text }) => text.includes("FROM platform.jobs") && text.includes("id = $2::uuid"),
+    );
+    expect(lookup?.values).toEqual(["pms.channex.management", runningId, propertyId]);
+    expect(db.sql()).not.toContain("INSERT INTO platform.jobs");
+  });
+
   it("requires a target connection before dependent operations", async () => {
     const db = new FakeDb("disconnected");
     const port = createPgPmsChannexManagementCommandPort({
@@ -145,6 +225,9 @@ describe("PMS Channex management command store", () => {
 
 type Mode =
   | "new"
+  | "connected"
+  | "join"
+  | "joinedReplay"
   | "replay"
   | "conflict"
   | "disconnected"
@@ -172,7 +255,10 @@ class FakeDb {
 
   async query<T>(text: string, values?: unknown[]) {
     this.calls.push({ text, values });
-    if (text.includes("FROM pms.channel_connections")) return rows<T>([]);
+    if (text.includes("FROM pms.channel_connections"))
+      return rows<T>(
+        ["connected", "join", "joinedReplay"].includes(this.mode) ? [{ "?column?": 1 }] : [],
+      );
     if (text.includes("FROM hotel_catalog.property_source_links"))
       return rows<T>(this.mode === "imported" ? [{ "?column?": 1 }] : []);
     // A replayed enable already created its active claim; replay must still win.
@@ -187,16 +273,23 @@ class FakeDb {
     if (text.includes("INSERT INTO platform.idempotency_keys")) {
       this.fingerprint = String(values?.[2]);
       return rows<T>(
-        ["new", "bound", "imported", "importedBound"].includes(this.mode) ? [{ id: "idem-1" }] : [],
+        ["new", "bound", "imported", "importedBound", "connected", "join"].includes(this.mode)
+          ? [{ id: "idem-1" }]
+          : [],
       );
     }
     if (text.includes("SELECT request_fingerprint_hash")) {
       return rows<T>([
-        { requestFingerprintHash: this.mode === "conflict" ? "different" : this.fingerprint },
+        {
+          requestFingerprintHash: this.mode === "conflict" ? "different" : this.fingerprint,
+          joinedJobId: this.mode === "joinedReplay" ? runningId : null,
+        },
       ]);
     }
+    if (text.includes("status IN ('pending', 'running')"))
+      return rows<T>(this.mode === "join" ? [runningSync()] : []);
     if (text.includes("INSERT INTO platform.jobs") || text.includes("FROM platform.jobs")) {
-      return rows<T>([job()]);
+      return rows<T>([this.mode === "joinedReplay" ? runningSync() : job()]);
     }
     return rows<T>([]);
   }
@@ -206,9 +299,22 @@ function rows<T>(values: unknown[]) {
   return { rows: values as T[], rowCount: values.length };
 }
 
+const jobId = "323e4567-e89b-42d3-a456-426614174000";
+const runningId = "523e4567-e89b-42d3-a456-426614174000";
+
+function runningSync() {
+  return {
+    ...job(),
+    operationId: runningId,
+    status: "running",
+    attemptsMade: 1,
+    payload: { commandId: "scheduled", idempotencyKey: "scheduled:1", operationType: "sync_ari" },
+  };
+}
+
 function job() {
   return {
-    operationId: "323e4567-e89b-42d3-a456-426614174000",
+    operationId: jobId,
     propertyId,
     status: "pending",
     attemptsMade: 0,

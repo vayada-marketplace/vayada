@@ -91,7 +91,12 @@ export async function enforcePropertyRoutePolicy(
 export function canUsePms(
   request: FastifyRequest,
   propertyId: string,
-  permission: "pms.operations.read" | "pms.operations.manage" | "pms.reservation.read",
+  permission:
+    | "pms.operations.read"
+    | "pms.operations.manage"
+    | "pms.reservation.read"
+    | "pms.rooms_rates.manage"
+    | "pms.channel_manager.read",
 ): boolean {
   const resource = {
     product: "pms",
