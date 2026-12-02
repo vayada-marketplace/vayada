@@ -47,9 +47,10 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
   /** Says Yes for the person in the account, then makes the AI app's first call. */
   const connect = async (who: Person, organizationId: string, clientId = CLAUDE) => {
     consent += 1;
+    // As WorkOS Standalone Connect issues them: our user id as `sub`, no account.
     const token = {
-      workosUserId: who.workos,
-      workosOrgId: organizationId === hotelA ? orgA : orgB,
+      subject: who.id,
+      workosOrgId: null,
       clientId,
       consentId: `app_consent_${prefix}_${consent}`,
     };
