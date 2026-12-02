@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "Не удалось завершить подключение. Попробуйте ещё раз.",
   "settings.cards.connectedApps.title": "Подключённые приложения",
   "settings.cards.connectedApps.description": "Приложения, которым вы разрешили создавать промокоды для этого отеля и видеть бронирования с ними.",
+  "settings.cards.aiApps.title": "Подключённые ИИ-приложения",
+  "settings.cards.aiApps.description": "Claude, ChatGPT и другие ИИ-приложения, подключённые к vayada. Открывается в PMS.",
   "settings.connectedApps.subtitle": "Приложения, которые разрешил этот отель. Отключённое приложение сразу теряет доступ.",
   "settings.connectedApps.empty": "К этому отелю не подключено ни одного приложения.",
   "settings.connectedApps.connectedBy": "Подключено {date}, {name}",

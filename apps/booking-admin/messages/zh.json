@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "无法完成连接。请重试。",
   "settings.cards.connectedApps.title": "已连接的应用",
   "settings.cards.connectedApps.description": "您已允许为本酒店创建折扣码并查看使用这些折扣码的预订的应用。",
+  "settings.cards.aiApps.title": "已连接的 AI 应用",
+  "settings.cards.aiApps.description": "已连接到 vayada 的 Claude、ChatGPT 等 AI 应用。在 PMS 中打开。",
   "settings.connectedApps.subtitle": "本酒店已允许的应用。断开连接后会立即停止其访问。",
   "settings.connectedApps.empty": "本酒店尚未连接任何应用。",
   "settings.connectedApps.connectedBy": "{name} 于 {date} 连接",

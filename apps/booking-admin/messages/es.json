@@ -2498,6 +2498,8 @@
   "partner.authorize.submitError": "No se pudo completar la conexión. Inténtalo de nuevo.",
   "settings.cards.connectedApps.title": "Apps conectadas",
   "settings.cards.connectedApps.description": "Apps a las que has permitido crear códigos de descuento para este hotel y ver las reservas que los usan.",
+  "settings.cards.aiApps.title": "Apps de IA conectadas",
+  "settings.cards.aiApps.description": "Claude, ChatGPT y otras apps de IA conectadas a vayada. Se abre en el PMS.",
   "settings.connectedApps.subtitle": "Apps que este hotel ha permitido. Al desconectar una, pierde el acceso al instante.",
   "settings.connectedApps.empty": "No hay apps conectadas a este hotel.",
   "settings.connectedApps.connectedBy": "Conectada el {date} por {name}",
