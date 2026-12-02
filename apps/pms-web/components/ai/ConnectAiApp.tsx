@@ -9,6 +9,7 @@ import {
   type AiConnectPreview,
 } from "@/services/api/aiConnectClient";
 import { getAuthSessionUser } from "@/services/auth/sessionStore";
+import { roleLabel } from "./roleLabel";
 
 /** What the page shows instead of the card (approved VAY-2511 outcomes board). */
 type Outcome =
@@ -19,13 +20,6 @@ type Outcome =
   | "cancelled"
   | "unavailable"
   | "almost_done";
-
-const ROLE_KEYS: Record<string, string> = {
-  hotel_owner: "settings.team.accountAdmin",
-  hotel_manager: "notifications.role.hotel_manager",
-  front_desk: "notifications.role.front_desk",
-  housekeeping: "notifications.role.housekeeping",
-};
 
 function outcomeOf(error: unknown): Outcome {
   if (!(error instanceof ApiErrorResponse)) return "unavailable";
@@ -80,9 +74,7 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
 
   // No preview when the API refused this login outright: the account stays unnamed.
   const account = preview?.accountName ?? t("aiConnect.thisAccount");
-  const role = preview
-    ? preview.roleName || t(ROLE_KEYS[preview.roleKey] ?? "notifications.role.hotel_custom")
-    : "";
+  const role = preview ? roleLabel(t, preview) : "";
 
   return (
     <div className="mx-auto flex max-w-[480px] flex-col gap-5 px-4 py-8 md:py-12">

@@ -18,6 +18,10 @@ const item: AiConnectionItem = {
   appName: "ChatGPT",
   createdAt: "2026-12-14T09:00:00+00:00",
   lastUsedAt: "2026-12-14T09:05:00+00:00",
+  personName: "Lukas Brandt",
+  personEmail: "lukas@example.test",
+  roleName: null,
+  roleKey: "front_desk",
 };
 
 async function routeApp(
@@ -30,6 +34,8 @@ async function routeApp(
     connect?: AiConnectionRoutesOptions["connect"];
     preview?: Awaited<ReturnType<AiConnectionStore["preview"]>>;
     connectionsEnabled?: boolean;
+    switchedBy?: string;
+    mcpAddress?: string;
     sessionId?: string | null;
     impersonated?: boolean;
     delegated?: boolean;
@@ -53,6 +59,13 @@ async function routeApp(
     list: vi.fn(async () => [item]),
     revoke: vi.fn(async () => revokeAnswers.shift() ?? 0),
     connectionsEnabled: vi.fn(async () => options.connectionsEnabled ?? true),
+    accountSettings: vi.fn(async () => ({
+      accountName: "Hotel Alpenrose",
+      connectionsEnabled: options.connectionsEnabled ?? true,
+      updatedAt: options.switchedBy ? "2026-12-16T08:00:00+00:00" : null,
+      updatedByUserId: options.switchedBy ?? null,
+      updatedByName: options.switchedBy ? "Anna Weber" : null,
+    })),
     setConnectionsEnabled: vi.fn(async () => undefined),
   } satisfies AiConnectionStore;
   const app = Fastify({ logger: false });
@@ -99,6 +112,7 @@ async function routeApp(
     store,
     allowedOrigins: [ORIGIN],
     ...(options.connect ? { connect: options.connect } : {}),
+    ...(options.mcpAddress ? { mcpAddress: options.mcpAddress } : {}),
   });
   // Every request comes from a vayada app unless a test says otherwise.
   const inject = (request: {
@@ -120,6 +134,11 @@ describe("Connected AI apps (VAY-2513)", () => {
       connections: [{ ...item, mine: true }],
       owner: false,
       connectionsEnabled: true,
+      accountName: "Hotel Alpenrose",
+      switchedOff: null,
+      // Without MCP set up nothing is open, and no address is shown.
+      available: false,
+      mcpAddress: null,
     });
     expect(staff.store.list).toHaveBeenCalledWith({ organizationId: ORG, userId: STAFF });
 
@@ -130,6 +149,42 @@ describe("Connected AI apps (VAY-2513)", () => {
       owner: true,
     });
     expect(owner.store.list).toHaveBeenCalledWith({ organizationId: ORG });
+  });
+
+  it("says whether AI apps are open, where to connect, and who switched them off (VAY-2514)", async () => {
+    const connect = {
+      available: vi.fn(async () => true),
+      complete: vi.fn(async () => ({ redirectUri: "https://auth.example.test/next" })),
+    };
+    const mcpAddress = "https://mcp.vayada.test/mcp";
+    const open = await routeApp({ connect, mcpAddress });
+    expect(
+      (await open.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+    ).toMatchObject({ available: true, mcpAddress, switchedOff: null });
+    expect((await open.app.inject({ method: "GET", url: "/api/ai/settings" })).json()).toEqual({
+      connectionsEnabled: true,
+      available: true,
+    });
+
+    for (const [switchedBy, byMe] of [
+      [OWNER, true],
+      [STAFF, false],
+    ] as const) {
+      const off = await routeApp({
+        userId: OWNER,
+        roleKey: "hotel_owner",
+        connect,
+        mcpAddress,
+        connectionsEnabled: false,
+        switchedBy,
+      });
+      expect(
+        (await off.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+      ).toMatchObject({
+        connectionsEnabled: false,
+        switchedOff: { at: "2026-12-16T08:00:00+00:00", byMe, byName: "Anna Weber" },
+      });
+    }
   });
 
   it("revokes your own connection; the owner may revoke anyone's in the account", async () => {
@@ -213,6 +268,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     const staff = await routeApp();
     expect((await staff.app.inject({ method: "GET", url: "/api/ai/settings" })).json()).toEqual({
       connectionsEnabled: true,
+      available: false,
     });
     const refused = await staff.app.inject({
       method: "PUT",

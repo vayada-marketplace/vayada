@@ -2805,6 +2805,7 @@ const app = buildApp({
                 }),
             };
           })(),
+          mcpAddress: config.mcp.resource,
         }
       : {}),
   },

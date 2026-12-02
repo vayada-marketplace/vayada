@@ -287,6 +287,12 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       actorUserId: person,
     });
     expect(await store.connectionsEnabled(hotelA)).toBe(false);
+    expect(await store.accountSettings(hotelA)).toMatchObject({
+      accountName: `${prefix}-a`,
+      connectionsEnabled: false,
+      updatedAt: expect.any(String),
+      updatedByUserId: person,
+    });
     expect(await store.check(token())).toEqual({ ok: false, reason: "switched_off" });
     await store.setConnectionsEnabled({
       organizationId: hotelA,
@@ -416,8 +422,24 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       "ChatGPT",
       "Claude",
     ]);
+    // The owner's view names a colleague's app by the colleague, with their role there.
+    expect(await store.list({ organizationId: hotelA })).toContainEqual(
+      expect.objectContaining({
+        userId: colleague,
+        appName: "ChatGPT",
+        personEmail: `${prefix}-2@example.test`,
+        roleKey: "front_desk",
+      }),
+    );
     expect(await store.list({ organizationId: hotelA, userId: person })).toEqual([
-      expect.objectContaining({ id: mine.id, appName: "Claude", userId: person }),
+      expect.objectContaining({
+        id: mine.id,
+        appName: "Claude",
+        userId: person,
+        personEmail: `${prefix}@example.test`,
+        roleKey: "hotel_owner",
+        roleName: null,
+      }),
     ]);
     // Revoking by id in the wrong account does nothing.
     expect(

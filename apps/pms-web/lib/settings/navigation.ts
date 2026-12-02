@@ -6,6 +6,7 @@ import {
   IdentificationIcon,
   KeyIcon,
   ReceiptPercentIcon,
+  SparklesIcon,
   UserCircleIcon,
   UserGroupIcon,
 } from "@heroicons/react/24/outline";
@@ -15,10 +16,14 @@ import type { PmsSelfAccess } from "@/services/api/pmsStaffClient";
 
 type PmsSettingsCard = SettingsCardLink & { id: string };
 
-/** The Settings card grid (VAY-2275): Feature Hub on top, then the cards this role may open. */
+/**
+ * The Settings card grid (VAY-2275): Feature Hub on top, then the cards this role may open.
+ * "Connected AI apps" (VAY-2514) shows only while AI apps are open for the account.
+ */
 export function getPmsSettingsCards(
   t: (key: string) => string,
   access?: PmsSelfAccess,
+  options: { aiApps?: boolean } = {},
 ): { featured: SettingsCardLink & { href: string }; cards: PmsSettingsCard[] } {
   const card = (id: string, titleKey: string, icon: PmsSettingsCard["icon"], href?: string) => ({
     id,
@@ -48,6 +53,10 @@ export function getPmsSettingsCards(
     // PMS has no account page yet, the same as Booking Admin.
     card("account", "settings.navigation.account", UserCircleIcon),
     card("billing", "settings.navigation.billing", CreditCardIcon, "/settings/billing"),
+    // Last: it appears once the availability answer arrives, so no other card moves.
+    ...(options.aiApps
+      ? [card("aiApps", "settings.navigation.aiApps", SparklesIcon, "/settings/ai-apps")]
+      : []),
   ];
   const featured = {
     title: t("layout.sidebar.featureHub"),
@@ -64,7 +73,8 @@ export function getPmsSettingsCards(
     cards: cards.filter((item) => {
       if (item.id === "team") return access.permissions.includes("identity.staff.manage");
       if (item.id === "billing") return access.roleKey === "hotel_owner";
-      if (item.id === "account") return true;
+      // Everyone sees their own AI apps; the owner sees everyone's.
+      if (item.id === "account" || item.id === "aiApps") return true;
       return canReadSettings;
     }),
   };
