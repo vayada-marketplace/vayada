@@ -12,6 +12,8 @@
 -- Login URI page, VAY-2512), which records the approval for the account they picked; the AI app's
 -- first MCP call within 10 minutes turns it into the connection for that app and WorkOS consent
 -- (decision of 2026-12-01, plan row 54). A call with no connection and no open approval is refused.
+-- The token names the person by our own user id (`sub`: the external id the connect page hands
+-- WorkOS) and names no account, so connections key on user_id and the account comes from the Yes.
 --
 -- No guest data and no secrets here; WorkOS's consent id is an identifier, never a session.
 -- Ordinary tables: the API login gets its DML from the default privileges, no GRANT here.
@@ -40,13 +42,15 @@ CREATE TABLE platform.ai_connections (
   )
 );
 
--- Every MCP call finds its connection by the token's user, app and consent.
+-- Every MCP call finds its connection by the token's person, app and consent.
 CREATE UNIQUE INDEX uq_platform_ai_connections_token
-  ON platform.ai_connections (workos_user_id, client_id, consent_id);
+  ON platform.ai_connections (user_id, client_id, consent_id);
+-- WorkOS keeps one grant per WorkOS user and app: the clean-up finds a pair's connections.
+CREATE INDEX idx_platform_ai_connections_workos_user
+  ON platform.ai_connections (workos_user_id, client_id);
 -- "Connected AI apps": an account's connections, and a person's own.
 CREATE INDEX idx_platform_ai_connections_account
   ON platform.ai_connections (organization_id, status);
-CREATE INDEX idx_platform_ai_connections_user ON platform.ai_connections (user_id);
 CREATE INDEX idx_platform_ai_connections_revoked_by
   ON platform.ai_connections (revoked_by_user_id) WHERE revoked_by_user_id IS NOT NULL;
 
@@ -65,9 +69,9 @@ CREATE TABLE platform.ai_connect_approvals (
   )
 );
 
--- A first call looks for the person's open approvals, oldest first.
+-- A first call looks for the person's open approval.
 CREATE INDEX idx_platform_ai_connect_approvals_open
-  ON platform.ai_connect_approvals (workos_user_id, created_at) WHERE consumed_at IS NULL;
+  ON platform.ai_connect_approvals (user_id, created_at) WHERE consumed_at IS NULL;
 CREATE INDEX idx_platform_ai_connect_approvals_account
   ON platform.ai_connect_approvals (organization_id);
 CREATE INDEX idx_platform_ai_connect_approvals_user ON platform.ai_connect_approvals (user_id);

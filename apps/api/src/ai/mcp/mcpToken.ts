@@ -5,8 +5,13 @@ import { isKnownAiApp } from "./knownAiApps.js";
 
 /** What an MCP request may rely on once its token passed (VAY-2512). */
 export type McpTokenClaims = {
-  workosUserId: string;
-  /** Only present when the person picked an account on WorkOS's consent screen. */
+  /**
+   * The token's `sub`. WorkOS Standalone Connect puts the external id the connect page gave
+   * (`completeOAuth2`'s `user.id`, our own user id) here, not the WorkOS user id; a WorkOS user
+   * without an external id keeps the WorkOS id. Connections resolve both (VAY-2513).
+   */
+  subject: string;
+  /** Only present when the token names an account; Standalone Connect documents none. */
   workosOrgId: string | null;
   /** WorkOS's consent id (`sid`): one per person, AI app and grant. Connections key on it. */
   consentId: string;
@@ -64,7 +69,7 @@ export function createMcpTokenVerifier(config: {
       throw new McpTokenError("not_allowed");
     if (!isKnownAiApp(claims["client_id"])) throw new McpTokenError("unknown_app");
     return {
-      workosUserId: payload.sub!,
+      subject: payload.sub!,
       workosOrgId: typeof claims["org_id"] === "string" ? claims["org_id"] : null,
       consentId: claims["sid"],
       clientId: claims["client_id"],

@@ -23,9 +23,10 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   const personWorkos = `user_${prefix}`;
   const colleagueWorkos = `user_${prefix}_2`;
   let consent = 0;
+  // As WorkOS Standalone Connect issues them: our user id as `sub`, no account.
   const token = (patch: Partial<ConnectionToken> = {}): ConnectionToken => ({
-    workosUserId: personWorkos,
-    workosOrgId: orgA,
+    subject: person,
+    workosOrgId: null,
     clientId: CLAUDE,
     consentId: `app_consent_${prefix}_${consent}`,
     ...patch,
@@ -36,9 +37,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
   const connect = async (organizationId: string, patch: Partial<ConnectionToken> = {}) => {
     consent += 1;
     await yes(organizationId);
-    const result = await store.check(
-      token({ workosOrgId: organizationId === hotelA ? orgA : orgB, ...patch }),
-    );
+    const result = await store.check(token(patch));
     if (!result.ok) throw new Error(`not connected: ${result.reason}`);
     return result.connection;
   };
@@ -123,9 +122,17 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       workosUserId: colleagueWorkos,
     });
     expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
-    // A token that names no account binds nothing.
+    // A token that names another account than the Yes binds nothing; nor does an unknown person.
     await yes(hotelA);
-    expect(await store.check(token({ workosOrgId: null }))).toEqual({
+    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+    expect(await store.check(token({ subject: randomUUID() }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+    expect(await store.check(token({ subject: `user_${prefix}_nobody` }))).toEqual({
       ok: false,
       reason: "not_connected",
     });
@@ -139,9 +146,11 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       userId: person,
       clientId: CLAUDE,
     });
-    // Later calls find the same connection, also with a token that names no account.
+    // Later calls find the same connection, also with a token that names its account, or names
+    // the person by WorkOS user id (a WorkOS user without our external id).
     expect(await store.check(token())).toEqual({ ok: true, connection });
-    expect(await store.check(token({ workosOrgId: null }))).toEqual({ ok: true, connection });
+    expect(await store.check(token({ workosOrgId: orgA }))).toEqual({ ok: true, connection });
+    expect(await store.check(token({ subject: personWorkos }))).toEqual({ ok: true, connection });
     consent += 1;
     expect(await store.check(token({ clientId: CHATGPT }))).toEqual({
       ok: false,
@@ -166,32 +175,37 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       `SELECT (SELECT count(*)::int FROM platform.ai_connections WHERE organization_id = $1)
                 AS connections,
               (SELECT count(*)::int FROM platform.ai_connect_approvals
-                WHERE organization_id = $1 AND consumed_at IS NULL) AS open`,
+                WHERE organization_id = $1 AND consumed_at IS NULL AND expires_at > now()) AS open`,
       [hotelA],
     );
-    expect(counts.rows[0]).toEqual({ connections: 1, open: 1 });
+    // The second Yes closed the first; the one open Yes was used.
+    expect(counts.rows[0]).toEqual({ connections: 1, open: 0 });
   });
 
   it("never acts in an account other than the one in its row (two-account user)", async () => {
-    // The Yes was for hotel B and the token names B: the connection is B's.
+    // The Yes was for hotel B: the connection is B's.
     const inB = await connect(hotelB);
     expect(inB.organizationId).toBe(hotelB);
-    // The same grant's token naming hotel A is refused, never moved to A, even with a Yes for A.
+    // The same grant stays in B, even after a newer Yes for A; a token naming A is refused.
     await yes(hotelA);
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelB },
+    });
     expect(await store.check(token({ workosOrgId: orgA }))).toEqual({
       ok: false,
       reason: "account_mismatch",
     });
-    expect(await store.check(token({ workosOrgId: orgB }))).toMatchObject({
-      ok: true,
-      connection: { organizationId: hotelB },
-    });
-    // A Yes for A is not used by a new grant whose token names B.
+    // A new grant takes the person's latest Yes (A's); the older Yes for B was closed by it.
+    await yes(hotelB);
+    await yes(hotelA);
     consent += 1;
-    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
-      ok: false,
-      reason: "not_connected",
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelA },
     });
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
   });
 
   it("refuses a revoked connection, a removed member and a switched-off account on the next call", async () => {
@@ -212,10 +226,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         WHERE organization_id = $1 AND user_id = $2`,
       [hotelB, person],
     );
-    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
-      ok: false,
-      reason: "no_access",
-    });
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
 
     await connect(hotelA);
     await store.setConnectionsEnabled({
@@ -301,9 +312,9 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(row.rows[0]).toEqual({ status: "active", revoked_reason: null, fresh: true });
     // A live connection is never taken over by a Yes for another account.
     await yes(hotelB);
-    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
-      ok: false,
-      reason: "account_mismatch",
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelA },
     });
   });
 

@@ -51,7 +51,7 @@ async function refusal(token: Promise<string>): Promise<string> {
 describe("MCP token check", () => {
   it("accepts a known AI app's Connect token for the MCP address", async () => {
     await expect(verify(await sign(connectClaims()))).resolves.toEqual({
-      workosUserId: "user_01",
+      subject: "user_01",
       workosOrgId: "org_01",
       consentId: "app_consent_01",
       clientId: claudeCode,

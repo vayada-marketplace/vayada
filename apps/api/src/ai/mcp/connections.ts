@@ -15,7 +15,13 @@ const LAST_USED_RESOLUTION = "5 minutes";
 
 /** What a verified MCP token says (VAY-2512's McpTokenClaims). */
 export type ConnectionToken = {
-  workosUserId: string;
+  /**
+   * The token's `sub`: our user id, the external id the connect page handed WorkOS. A WorkOS user
+   * without an external id keeps the WorkOS user id there; it is looked up as the person's WorkOS
+   * identity.
+   */
+  subject: string;
+  /** Standalone Connect documents no account claim; when one comes, it must match. */
   workosOrgId: string | null;
   clientId: string;
   consentId: string;
@@ -64,7 +70,10 @@ export type RevokeTarget =
 
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
-  /** The person's Yes on the connect page, for the account they picked there. */
+  /**
+   * The person's Yes on the connect page, for the account they picked there. One open Yes per
+   * person: a new one closes the older ones, since the AI app's token names no account.
+   */
   approve(input: {
     organizationId: string;
     userId: string;
@@ -111,6 +120,8 @@ type ConnectionRow = {
   enabled: boolean;
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** A connection that no call may use: revoked, too old, or idle too long. */
 const DEAD = (c: string) => `(${c}.status = 'revoked'
   OR ${c}.created_at <= now() - interval '${CONNECTION_MAX_LIFETIME}'
@@ -134,32 +145,32 @@ const FIND_CONNECTION = `
     JOIN identity.organizations o ON o.id = c.organization_id
     JOIN identity.users u ON u.id = c.user_id
     LEFT JOIN platform.ai_account_settings s ON s.organization_id = c.organization_id
-   WHERE c.workos_user_id = $1 AND c.client_id = $2 AND c.consent_id = $3`;
+   WHERE c.user_id = $1::uuid AND c.client_id = $2 AND c.consent_id = $3`;
 
 /**
- * A new grant's first call, or a dead connection's grant coming back: the person's oldest open
- * Yes for the account the token names becomes this app's connection. WorkOS puts the account in
- * the token for everyone who has one, so a Yes only binds to the account it was given for; a
- * token without an account binds nothing. A live connection is never replaced. Concurrent calls
- * of one grant make one connection: the second waits for the first's lock, then finds it. A Yes
- * is used once.
+ * A new grant's first call, or a dead connection's grant coming back: the person's open Yes
+ * becomes this app's connection, for the account the Yes was given for (the token names none; if
+ * a token ever names one, it must be the Yes's). The Yes also brings the WorkOS user id the
+ * connect page's session had, which the member check pairs with the person. A live connection is
+ * never replaced. Concurrent calls of one grant make one connection: the second waits for the
+ * first's lock, then finds it. A Yes is used once.
  */
 const BIND_APPROVAL = `
   WITH approval AS (
-    SELECT a.id, a.organization_id, a.user_id
+    SELECT a.id, a.organization_id, a.user_id, a.workos_user_id
       FROM platform.ai_connect_approvals a
       JOIN identity.organizations o ON o.id = a.organization_id
-     WHERE a.workos_user_id = $1 AND a.consumed_at IS NULL AND a.expires_at > now()
-       AND o.workos_org_id = $4::text
-     ORDER BY a.created_at, a.id
+     WHERE a.user_id = $1::uuid AND a.consumed_at IS NULL AND a.expires_at > now()
+       AND ($4::text IS NULL OR o.workos_org_id = $4::text)
+     ORDER BY a.created_at DESC, a.id
      LIMIT 1
      FOR UPDATE OF a
   ), bound AS (
     INSERT INTO platform.ai_connections AS existing
       (organization_id, user_id, workos_user_id, client_id, consent_id)
-    SELECT organization_id, user_id, $1, $2, $3 FROM approval
-    ON CONFLICT (workos_user_id, client_id, consent_id) DO UPDATE
-       SET organization_id = EXCLUDED.organization_id, user_id = EXCLUDED.user_id,
+    SELECT organization_id, user_id, workos_user_id, $2, $3 FROM approval
+    ON CONFLICT (user_id, client_id, consent_id) DO UPDATE
+       SET organization_id = EXCLUDED.organization_id, workos_user_id = EXCLUDED.workos_user_id,
            status = 'active', created_at = now(), last_used_at = now(), revoked_at = NULL,
            revoked_by_user_id = NULL, revoked_reason = NULL
      WHERE ${DEAD("existing")}
@@ -194,28 +205,30 @@ export function createPgAiConnectionStore(config: {
     throw new Error("AI connection store connectionString must not be empty");
   const db: Queryable =
     config.pool ?? new pg.Pool({ connectionString: config.connectionString, max: config.max });
-  const find = async (token: ConnectionToken) =>
-    (
-      await db.query<ConnectionRow>(FIND_CONNECTION, [
-        token.workosUserId,
-        token.clientId,
-        token.consentId,
-      ])
-    ).rows[0];
+  const find = async (userId: string, token: ConnectionToken) =>
+    (await db.query<ConnectionRow>(FIND_CONNECTION, [userId, token.clientId, token.consentId]))
+      .rows[0];
+  /** The token's person: our user id, or the user a WorkOS user id belongs to. */
+  const userOf = async (subject: string): Promise<string | null> => {
+    if (UUID.test(subject)) return subject.toLowerCase();
+    const result = await db.query<{ user_id: string }>(
+      `SELECT user_id::text FROM identity.external_identities
+        WHERE provider = 'workos' AND provider_user_id = $1`,
+      [subject],
+    );
+    return result.rows[0]?.user_id ?? null;
+  };
 
   return {
     async check(claims) {
       // An empty account claim is no account claim.
       const token = { ...claims, workosOrgId: claims.workosOrgId || null };
-      let row = await find(token);
-      if ((!row || row.expired) && token.workosOrgId) {
-        await db.query(BIND_APPROVAL, [
-          token.workosUserId,
-          token.clientId,
-          token.consentId,
-          token.workosOrgId,
-        ]);
-        row = await find(token);
+      const userId = await userOf(token.subject);
+      if (!userId) return { ok: false, reason: "not_connected" };
+      let row = await find(userId, token);
+      if (!row || row.expired) {
+        await db.query(BIND_APPROVAL, [userId, token.clientId, token.consentId, token.workosOrgId]);
+        row = await find(userId, token);
       }
       if (!row) return { ok: false, reason: "not_connected" };
       const refusal = refusalOf(row, token);
@@ -239,8 +252,14 @@ export function createPgAiConnectionStore(config: {
     },
 
     async approve(input) {
+      // The person's older open Yeses close: the first call takes the one open Yes.
       const result = await db.query<{ id: string }>(
-        `INSERT INTO platform.ai_connect_approvals
+        `WITH closed AS (
+           UPDATE platform.ai_connect_approvals
+              SET expires_at = GREATEST(now(), created_at + interval '1 microsecond')
+            WHERE user_id = $2::uuid AND consumed_at IS NULL AND expires_at > now()
+         )
+         INSERT INTO platform.ai_connect_approvals
            (organization_id, user_id, workos_user_id, expires_at)
          VALUES ($1::uuid, $2::uuid, $3, now() + interval '${CONNECT_APPROVAL_LIFETIME}')
          RETURNING id::text`,

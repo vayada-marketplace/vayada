@@ -9,7 +9,7 @@ const resource = "https://mcp.vayada.com/mcp";
 const host = "mcp.vayada.com";
 const metadataUrl = "https://mcp.vayada.com/.well-known/oauth-protected-resource/mcp";
 const claims: McpTokenClaims = {
-  workosUserId: "user_01",
+  subject: "user_01",
   workosOrgId: "org_01",
   consentId: "app_consent_01",
   clientId: "https://claude.ai/oauth/claude-code-client-metadata",
