@@ -94,8 +94,9 @@ const reservation = (propertyId: string) => ({
       externalReservationId: FORBIDDEN,
     },
   ],
-  checkin: { completedAt: null, pendingFlags: ["id_missing"] },
-  checkout: { completedAt: null, pendingFlags: [] },
+  // The check-in page stores flag labels that name the guests (VAY-2509 review).
+  checkin: { completedAt: null, pendingFlags: [`Registration details missing: ${FORBIDDEN}`] },
+  checkout: { completedAt: null, pendingFlags: [FORBIDDEN] },
   privateNoteCount: 3,
   additionalGuestCount: 1,
   cancellationOutcome: { kept: FORBIDDEN },
@@ -245,7 +246,13 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "bookings_search@1",
     appOptions: () => ({ pmsOperationsRepository }),
-    input: (propertyId) => ({ propertyId, search: "PMS-7K2", limit: 20, offset: 0 }),
+    // Only declared arguments (ids, dates, enums), so the log tests see every field kept.
+    input: (propertyId) => ({
+      propertyId,
+      arrivalFrom: "2026-12-01",
+      arrivalTo: "2026-12-31",
+      status: "confirmed",
+    }),
   },
   {
     action: "bookings_get@1",

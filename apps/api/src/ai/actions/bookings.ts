@@ -1,14 +1,29 @@
 // Bookings of one property (VAY-2509; design note §3.2 bookings_search / bookings_get). The safe
 // slice for outside AI apps: references, dates, rooms, status and guest counts. No guest name,
 // contact, request or note, no amount, payment or refund (money waits for the owner's finance
-// opt-in, P4). The search takes a reference or a name; when an AI runs it, the route never
-// matches guest emails or phone numbers (decision 206, VAY-2510 plan decision 4).
+// opt-in, P4), no check-in flags (their labels name the guests whose details are missing).
+// The search takes a reference or a name; when an AI runs it, the route matches only a whole
+// reference or name and never guest emails or phone numbers (decision 206), so an AI app can't
+// spell out guest data from which bookings match.
 import { z } from "zod";
 
 import { defineRouteAction } from "./defineRouteAction.js";
 
-/** The most bookings one call returns (VAY-2510's 50-row rule for AI lists). */
+/** The most bookings one call returns (VAY-2510's 50-row rule for AI lists; the route's default). */
 export const BOOKINGS_MAX_ROWS = 50;
+/** The statuses the reservations list filters by (the PMS's own, as the list shows them). */
+export const BOOKING_STATUSES = [
+  "pending_payment",
+  "confirmed",
+  "declined",
+  "canceled",
+  "expired",
+  "completed",
+  "no_show",
+  "checked_in",
+  "in_house",
+  "checked_out",
+] as const;
 /** At most about two months of stays per call, as for the calendar. */
 export const BOOKINGS_MAX_STAY_NIGHTS = 62;
 
@@ -62,11 +77,12 @@ export const bookingsSearch = defineRouteAction({
   version: 1,
   description:
     "Finds bookings of one property, earliest arrival first, up to 50 per call. Give `search` (a " +
-    "booking reference or a guest's name, never an email or phone number), or arrivals between " +
-    "`arrivalFrom` and `arrivalTo`, or stays overlapping `stayFrom` to `stayTo` (at most 62 " +
-    "nights; not combined with the other filters). `status` narrows to one status, e.g. " +
-    "confirmed, canceled, checked_in. Returns references, dates, rooms, status and guest counts; " +
-    "no guest names, contacts or amounts. Page with `limit` and `offset`.",
+    "whole booking reference, OTA reservation number, first name, last name or full name; not " +
+    "part of one, never an email or phone number), or arrivals between `arrivalFrom` and " +
+    "`arrivalTo`, or stays overlapping `stayFrom` to `stayTo` (at most 62 nights, including " +
+    "canceled and declined bookings; not combined with the other filters). `status` narrows to " +
+    "one status. Returns references, dates, rooms, status and guest counts; no guest names, " +
+    "contacts or amounts. Page with `limit` and `offset`.",
   route: "GET /api/pms/properties/:propertyId/reservations",
   query: {
     search: z
@@ -74,18 +90,16 @@ export const bookingsSearch = defineRouteAction({
       .trim()
       .min(2)
       .max(60)
-      .regex(/^[^@%_]*$/, "search by a booking reference or a name, not an email")
+      .regex(/^[^@%_]*$/, "search by a whole booking reference or name: no email, % or _")
       .optional(),
-    status: z
-      .string()
-      .regex(/^[a-z_]{2,30}$/)
-      .optional(),
+    status: z.enum(BOOKING_STATUSES).optional(),
     arrivalFrom: isoDate.optional(),
     arrivalTo: isoDate.optional(),
     stayFrom: isoDate.optional(),
     stayTo: isoDate.optional(),
-    limit: z.number().int().min(1).max(BOOKINGS_MAX_ROWS).default(20),
-    offset: z.number().int().min(0).max(10_000).default(0),
+    // No defaults: without them the route answers 50 from the start.
+    limit: z.number().int().min(1).max(BOOKINGS_MAX_ROWS).optional(),
+    offset: z.number().int().min(0).max(10_000).optional(),
   },
   check: (input) => {
     const { search, status, arrivalFrom, arrivalTo, stayFrom, stayTo } = input;
@@ -128,7 +142,7 @@ export const bookingsGet = defineRouteAction({
   version: 1,
   description:
     "Reads one booking of a property by its id (guestBookingId from bookings_search): " +
-    "reference, status, dates, guest counts, rooms per night range, check-in and check-out " +
+    "reference, status, dates, guest counts, the rooms with their dates, check-in and check-out " +
     "times, the add-ons booked (name, quantity, days) and whether it was booked flexible or " +
     "non-refundable. No guest names, contacts, requests, notes or amounts.",
   route: "GET /api/pms/properties/:propertyId/reservations/:guestBookingId",
@@ -146,11 +160,6 @@ export const bookingsGet = defineRouteAction({
             .optional(),
         }),
       ),
-      checkin: z.object({ completedAt: z.string().nullable(), pendingFlags: z.array(z.string()) }),
-      checkout: z.object({
-        completedAt: z.string().nullable(),
-        pendingFlags: z.array(z.string()),
-      }),
       addOns: z.array(
         z.object({
           addonId: z.string(),

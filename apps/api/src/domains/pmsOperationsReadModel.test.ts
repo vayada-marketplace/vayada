@@ -606,7 +606,7 @@ describe("target PMS room block calendar projection", () => {
 });
 
 describe("an AI's booking search (VAY-2509)", () => {
-  it("never matches guest emails or phone numbers, even for a user who may read them", async () => {
+  it("matches only a whole reference or name, never guest emails or phones", async () => {
     const queries: string[] = [];
     const pool: PmsOperationsReadPool = {
       async query<T extends QueryResultRow = QueryResultRow>(
@@ -614,7 +614,13 @@ describe("an AI's booking search (VAY-2509)", () => {
       ): Promise<QueryResult<T>> {
         queries.push(text);
         const rows = text.includes("SELECT COUNT(*)::text AS total") ? [{ total: "0" }] : [];
-        return { command: "SELECT", rowCount: rows.length, oid: 0, fields: [], rows: rows as T[] };
+        return {
+          command: "SELECT",
+          rowCount: rows.length,
+          oid: 0,
+          fields: [],
+          rows: rows as unknown as T[],
+        };
       },
     };
     const repository = createTargetPmsOperationsReadRepository({
@@ -629,15 +635,20 @@ describe("an AI's booking search (VAY-2509)", () => {
     await repository.listReservationsByPropertyId("property-1", {
       ...search,
       searchGuestContact: false,
+      exactSearch: true,
     });
     const ai = queries.join("\n");
 
     expect(person).toContain("primary_guest.email ILIKE");
     expect(person).toContain("primary_guest.phone ILIKE");
+    expect(person).toContain("booking.public_reference ILIKE");
     expect(ai).not.toContain("primary_guest.email ILIKE");
-    expect(ai).not.toContain("primary_guest.phone ILIKE");
-    // A reference or a name still matches.
-    expect(ai).toContain("booking.public_reference ILIKE");
-    expect(ai).toContain("primary_guest.last_name ILIKE");
+    expect(ai).not.toContain("lower(primary_guest.email)");
+    expect(ai).not.toContain("lower(primary_guest.phone)");
+    // Only a whole reference or name matches, never a part of one.
+    expect(ai).not.toContain("ILIKE");
+    expect(ai).toContain("lower(booking.public_reference) = lower($2)");
+    expect(ai).toContain("lower(primary_guest.last_name) = lower($2)");
+    expect(ai).toContain("lower(assignment_search.external_reservation_id) = lower($2)");
   });
 });

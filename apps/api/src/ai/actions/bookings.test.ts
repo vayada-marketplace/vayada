@@ -16,9 +16,17 @@ import { runRouteAction } from "./runRouteAction.js";
 
 const PERMISSIONS: PermissionKey[] = ["pms.reservation.read", "pms.guest_contact.read"];
 const seen: PmsReservationListFilters[] = [];
+const stayRanges: { from: string; to: string; canReadGuestContact: boolean }[] = [];
 const repository = {
   async listReservationsByPropertyId(_propertyId: string, filters: PmsReservationListFilters) {
     seen.push(filters);
+    return { items: [], total: 0, sourceFreshness: {} };
+  },
+  async listReservationsOverlappingStayRangeByPropertyId(
+    _propertyId: string,
+    range: { from: string; to: string; canReadGuestContact: boolean },
+  ) {
+    stayRanges.push(range);
     return { items: [], total: 0, sourceFreshness: {} };
   },
 } as unknown as PmsOperationsReadRepository;
@@ -53,7 +61,7 @@ async function delegatedReadFor(
 }
 
 describe("bookings_search (VAY-2509)", () => {
-  it("lets the person's own search match contacts, but never an AI's", async () => {
+  it("lets the person's own search match parts and contacts, an AI's only a whole reference or name", async () => {
     seen.length = 0;
     const own = await app.inject({
       method: "GET",
@@ -63,21 +71,46 @@ describe("bookings_search (VAY-2509)", () => {
     expect(own.statusCode).toBe(200);
     expect(seen[0]).toMatchObject({ search: "ada", canReadGuestContact: true });
     expect(seen[0]!.searchGuestContact).toBeUndefined();
+    expect(seen[0]!.exactSearch).toBeUndefined();
 
     const ai = await delegatedReadFor(app, PERMISSIONS, bookingsSearch, {
       propertyId: WORLD.P1,
       search: "ada",
     });
     expect(ai).toMatchObject({ ok: true });
-    expect(seen[1]).toMatchObject({ search: "ada", searchGuestContact: false, limit: 20 });
+    // Without a limit the route's own page of 50 applies.
+    expect(seen[1]).toMatchObject({
+      search: "ada",
+      searchGuestContact: false,
+      exactSearch: true,
+      limit: 50,
+      offset: 0,
+    });
   });
 
-  it("refuses an email, a wildcard and a stay range mixed with other filters, before anything runs", async () => {
+  it("reads a stay range through the route's overlap read", async () => {
+    stayRanges.length = 0;
+    const result = await delegatedReadFor(app, PERMISSIONS, bookingsSearch, {
+      propertyId: WORLD.P1,
+      stayFrom: "2026-12-14",
+      stayTo: "2026-12-18",
+      limit: 10,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      data: { items: [], pagination: { total: 0, limit: 10, offset: 0 } },
+    });
+    expect(stayRanges).toEqual([expect.objectContaining({ from: "2026-12-14", to: "2026-12-18" })]);
+  });
+
+  it("refuses an email, a wildcard, an unknown status and mixed filters, before anything runs", async () => {
     seen.length = 0;
+    stayRanges.length = 0;
     for (const input of [
       { search: "ada@example.com" },
       { search: "a%" },
       { search: "x" },
+      { status: "cancelled" },
       { stayFrom: "2026-12-01" },
       { stayFrom: "2026-12-01", stayTo: "2026-12-05", status: "confirmed" },
       { stayFrom: "2026-12-01", stayTo: "2027-03-01" },
@@ -94,12 +127,12 @@ describe("bookings_search (VAY-2509)", () => {
       });
     }
     expect(seen).toEqual([]);
+    expect(stayRanges).toEqual([]);
   });
 
-  it("asks for at most 50 bookings, 20 when no limit is given", () => {
-    expect(bookingsSearch.input.parse({ propertyId: WORLD.P1 })).toMatchObject({
-      limit: 20,
-      offset: 0,
+  it("asks for at most 50 bookings", () => {
+    expect(bookingsSearch.input.parse({ propertyId: WORLD.P1, limit: 50 })).toMatchObject({
+      limit: 50,
     });
     expect(() => bookingsSearch.input.parse({ propertyId: WORLD.P1, limit: 51 })).toThrow();
   });

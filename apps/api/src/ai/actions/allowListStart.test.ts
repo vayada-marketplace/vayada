@@ -18,8 +18,8 @@ describe("the allow-list starting file (VAY-2509)", () => {
     const answer = {
       propertyId: "p1",
       items: [
-        { id: "a", count: 2, note: null },
-        { id: "b", note: "text", open: true },
+        { id: "a", count: 2, note: null, tags: [] },
+        { id: "b", note: "text", open: true, tags: ["x"] },
       ],
       "odd-key": [],
     };
@@ -31,14 +31,21 @@ describe("the allow-list starting file (VAY-2509)", () => {
         "  // propertyId: z.string(),",
         "  // items: z.array(z.object({",
         "  //   id: z.string(),",
-        "  //   count: z.number(),",
-        "  //   note: z.string(),",
-        "  //   open: z.boolean(),",
+        "  //   count: z.number().optional(),",
+        "  //   note: z.string().nullable(),",
+        "  //   tags: z.array(z.string()),",
+        "  //   open: z.boolean().optional(),",
         "  // })),",
-        '  // "odd-key": z.array(z.unknown()) /* empty in this answer */,',
+        '  // "odd-key": z.array(z.unknown() /* empty in this answer */),',
         "}),",
         "",
       ].join("\n"),
+    );
+  });
+
+  it("comments out an answer that is not an object with fields", () => {
+    expect(startingAllowList(["a"], "list_action").split("\n")[2]).toBe(
+      "// output: z.array(z.string()),",
     );
   });
 

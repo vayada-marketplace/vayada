@@ -10,6 +10,7 @@ import { buildApp } from "../../app.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { memoryAiActionLog, type LoggedRow } from "../actionLog/memoryActionLog.fixtures.js";
 import { ACTION_FIXTURES, type ActionFixture } from "./actionFixtures.fixtures.js";
+import { BOOKING_STATUSES } from "./bookings.js";
 import { FORBIDDEN, WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
 import { defineRouteAction, type RouteAction } from "./defineRouteAction.js";
 import { AI_ACTIONS } from "./registry.js";
@@ -199,6 +200,17 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
       "properties_list@1": {},
       "rooms_list@1": { propertyId: "id" },
       "calendar_days@1": { propertyId: "id", from: "date", to: "date" },
+      // VAY-2509: the search text, page size and offset are never kept.
+      "bookings_search@1": {
+        propertyId: "id",
+        status: { oneOf: [...BOOKING_STATUSES] },
+        arrivalFrom: "date",
+        arrivalTo: "date",
+        stayFrom: "date",
+        stayTo: "date",
+      },
+      "bookings_get@1": { propertyId: "id", guestBookingId: "id" },
+      "channel_alerts_list@1": { propertyId: "id" },
     });
   });
 
