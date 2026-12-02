@@ -1470,6 +1470,7 @@ jobs:
             src/channexInventoryAriJobScope.integration.test.ts \
             src/channexOfferTargets.integration.test.ts \
             src/channexRoomAvailabilityAttempts.integration.test.ts \
+            src/channexRoomAvailabilityDeliveries.integration.test.ts \
             src/financeOnlineCardExecutionEvidence.test.ts \
             src/financePaymentCurrencyCascadeMigration.integration.test.ts \
             src/financialsActivationReadiness.integration.test.ts \
