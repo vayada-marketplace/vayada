@@ -27,7 +27,7 @@ const binding = {
   targetMembershipId: "target-membership",
   requestDigest: "a".repeat(64),
 };
-const reauthentication = { start: vi.fn(), complete: vi.fn() };
+const reauthentication = { start: vi.fn(), complete: vi.fn(), verifyPassword: vi.fn() };
 const coordinator = createAdminTransferCoordinator({ pool: {} as never, reauthentication });
 
 beforeEach(() => {
@@ -56,7 +56,12 @@ it("binds preparation, hosted reauthentication, and transfer to the current owne
       flowCookie: "flow",
     },
   );
-  expect(reauthentication.start).toHaveBeenCalledWith(binding, "state", "owner@example.test");
+  expect(reauthentication.start).toHaveBeenCalledWith(
+    binding,
+    "state",
+    "owner@example.test",
+    "authkit",
+  );
   await expect(
     coordinator.completeReauthentication({
       source,
@@ -93,6 +98,51 @@ it("fails closed when the live session no longer resolves to the owner", async (
   expect(reauthentication.start).not.toHaveBeenCalled();
   expect(reauthentication.complete).not.toHaveBeenCalled();
   expect(mocks.transfer).not.toHaveBeenCalled();
+});
+
+it("prepares the proof and checks the password in one call on our own page", async () => {
+  reauthentication.verifyPassword.mockResolvedValue({ outcome: "verified", proofId: "proof" });
+  await expect(
+    coordinator.reauthenticateWithPassword({
+      source,
+      request: { request: true },
+      email: "owner@example.test",
+      password: "secret",
+      ipAddress: "203.0.113.7",
+    }),
+  ).resolves.toEqual({ outcome: "verified", proofId: "proof" });
+  expect(mocks.prepare).toHaveBeenCalledWith({}, resolved, { request: true });
+  expect(reauthentication.verifyPassword).toHaveBeenCalledWith(
+    expect.objectContaining({
+      binding,
+      state: "state",
+      email: "owner@example.test",
+      password: "secret",
+      ipAddress: "203.0.113.7",
+    }),
+  );
+
+  mocks.prepare.mockResolvedValueOnce({ outcome: "rejected", reason: "stale_transfer" });
+  await expect(
+    coordinator.reauthenticateWithPassword({
+      source,
+      request: {},
+      email: "owner@example.test",
+      password: "secret",
+    }),
+  ).resolves.toEqual({ outcome: "rejected", reason: "stale_transfer" });
+
+  mocks.resolveOwner.mockResolvedValueOnce(null);
+  reauthentication.verifyPassword.mockClear();
+  await expect(
+    coordinator.reauthenticateWithPassword({
+      source,
+      request: {},
+      email: "owner@example.test",
+      password: "secret",
+    }),
+  ).resolves.toEqual({ outcome: "rejected", reason: "forbidden" });
+  expect(reauthentication.verifyPassword).not.toHaveBeenCalled();
 });
 
 it("allows a demoted source membership to receive its completed transfer receipt", async () => {

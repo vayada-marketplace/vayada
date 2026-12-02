@@ -254,6 +254,9 @@ const SESSION_COOKIE = "vayada_workos_session";
 const CSRF_COOKIE = "vayada_auth_csrf";
 const OAUTH_STATE_COOKIE = "vayada_oauth_state";
 const ADMIN_TRANSFER_FLOW_COOKIE = "vayada_admin_transfer_flow";
+/** Wrong passwords on the admin re-login page before a 15-minute pause (per signed-in session). */
+const ADMIN_TRANSFER_PASSWORD_TRIES = 5;
+const ADMIN_TRANSFER_PASSWORD_WINDOW_MS = 15 * 60_000;
 const ADMIN_TRANSFER_PROOF_COOKIE = "vayada_admin_transfer_proof";
 const OAUTH_STATE_MAX_AGE_SECONDS = 10 * 60;
 const DEFAULT_SURFACE: AuthSurface = "platform-admin";
@@ -597,8 +600,16 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         return reply.code(403).send({ error: "forbidden" });
       const live = await resolveLiveAdminTransferSession(request, reply, options, surfacePolicy);
       if (!live) return;
-      const body = request.body as { transfer?: unknown } | undefined;
-      const result = await options.adminTransfer!.start(live.source, body?.transfer, live.email);
+      const body = request.body as { transfer?: unknown; method?: unknown } | undefined;
+      // No method = WorkOS's hosted page, until the PMS has our own "Confirm it's you" page.
+      if (body?.method !== undefined && body.method !== "google")
+        return reply.code(400).send({ error: "invalid_method" });
+      const result = await options.adminTransfer!.start(
+        live.source,
+        body?.transfer,
+        live.email,
+        body?.method === "google" ? "google" : "authkit",
+      );
       if (result.outcome === "rejected")
         return reply
           .code(
@@ -663,6 +674,83 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         .header("Cache-Control", "private, no-store")
         .header("set-cookie", cookies)
         .redirect(returnUrl.toString());
+    });
+
+    // Our own "Confirm it's you" page: the signed-in admin's password, checked by WorkOS. The
+    // email is the live session's, never the request's. On success the page calls /complete.
+    // Wrong passwords per signed-in session: the page exists for the stolen-session case.
+    const passwordFailures = new Map<string, { count: number; resetAt: number }>();
+    app.post("/admin-transfer/password", async (request, reply) => {
+      reply.header("Cache-Control", "private, no-store");
+      if (
+        !writeCorsHeaders(request, reply, options) ||
+        !passesCsrfCheck(request, options, surfacePolicy)
+      )
+        return reply.code(403).send({ error: "forbidden" });
+      const body = request.body as { transfer?: unknown; password?: unknown } | undefined;
+      if (typeof body?.password !== "string" || !body.password || body.password.length > 1024)
+        return reply.code(400).send({ error: "invalid_password" });
+      const live = await resolveLiveAdminTransferSession(request, reply, options, surfacePolicy);
+      if (!live) return;
+      const now = Date.now();
+      const failures = passwordFailures.get(live.source.sessionId);
+      if (failures && failures.resetAt > now && failures.count >= ADMIN_TRANSFER_PASSWORD_TRIES)
+        return reply
+          .code(429)
+          .header("Retry-After", String(Math.ceil((failures.resetAt - now) / 1000)))
+          .send({ error: "too_many_attempts" });
+      const result = await options.adminTransfer!.reauthenticateWithPassword({
+        source: live.source,
+        request: body.transfer,
+        email: live.email,
+        password: body.password,
+        ipAddress: request.ip,
+        userAgent: request.headers["user-agent"],
+        onError: (error) =>
+          request.log.warn(safeErrorLog(error), "Administrator transfer password check failed"),
+      });
+      if (result.outcome === "rejected") {
+        if (result.reason === "invalid_credentials") {
+          if (passwordFailures.size >= 10_000)
+            for (const [key, entry] of passwordFailures)
+              if (entry.resetAt <= now) passwordFailures.delete(key);
+          const open = failures && failures.resetAt > now ? failures : undefined;
+          passwordFailures.set(live.source.sessionId, {
+            count: (open?.count ?? 0) + 1,
+            resetAt: open?.resetAt ?? now + ADMIN_TRANSFER_PASSWORD_WINDOW_MS,
+          });
+        }
+        if (result.reason === "unavailable") reply.header("Retry-After", "5");
+        return reply
+          .code(
+            result.reason === "invalid_credentials"
+              ? 401
+              : result.reason === "unavailable"
+                ? 503
+                : result.reason === "stale_transfer"
+                  ? 409
+                  : result.reason === "forbidden" ||
+                      result.reason === "reauthentication_failed" ||
+                      result.reason === "method_unavailable"
+                    ? 403
+                    : 400,
+          )
+          .send({ error: result.reason });
+      }
+      passwordFailures.delete(live.source.sessionId);
+      return reply
+        .header(
+          "set-cookie",
+          adminTransferCookieHeader(
+            ADMIN_TRANSFER_PROOF_COOKIE,
+            result.proofId,
+            300,
+            "/auth/admin-transfer/complete",
+            surfacePolicy,
+            options,
+          ),
+        )
+        .send({ verified: true });
     });
 
     app.post("/admin-transfer/complete", async (request, reply) => {
@@ -3722,7 +3810,8 @@ async function resolveLiveAdminTransferSession(
       workosOrgId: resolution.session.organizationId,
       sessionId: resolution.session.sessionId,
     },
-    email: resolution.user.email,
+    // The email WorkOS signs this person in with (the re-login's password check and login hint).
+    email: resolution.session.user.email,
   };
 }
 

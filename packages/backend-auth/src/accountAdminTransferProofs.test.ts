@@ -86,6 +86,9 @@ describe.skipIf(!url)("single-use admin transfer proof", () => {
       { workosUserId: "different" },
       { workosOrgId: "different" },
       { sessionId: null },
+      { impersonated: true as const },
+      // More than WorkOS's allowed 2 s behind the proof.
+      { authenticatedAt: Math.floor(Date.now() / 1000) - 4 },
     ]) {
       expect(await verify(proof.state, binding, { ...session(), ...patch })).toBeNull();
     }
@@ -95,6 +98,16 @@ describe.skipIf(!url)("single-use admin transfer proof", () => {
       }),
     ).rejects.toThrow("bad signature");
     expect(await verify(proof.state)).toBe(proof.id);
+  });
+
+  it("accepts a sign-in up to 2 s before the proof (WorkOS's clock behind ours)", async () => {
+    const proof = await createAdminTransferProof(client, binding);
+    expect(
+      await verify(proof.state, binding, {
+        ...session(),
+        authenticatedAt: Math.floor(Date.now() / 1000) - 2,
+      }),
+    ).toBe(proof.id);
   });
 
   it("rejects changes to every binding at verification and consumption", async () => {
