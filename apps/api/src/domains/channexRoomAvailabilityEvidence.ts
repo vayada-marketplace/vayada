@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
-import { verifyChannexAvailabilityTaskFinish } from "../integrations/channexAriTaskReadback.js";
+import {
+  ChannexReadUnavailableError,
+  verifyChannexAvailabilityTaskFinish,
+} from "../integrations/channexAriTaskReadback.js";
 import { verifyChannexRoomAvailability } from "../integrations/channexAvailabilityReadback.js";
 import type {
   ChannexPricingJobLeaseInput,
@@ -418,7 +421,15 @@ export async function boundedProviderCall<T>(run: (signal: AbortSignal) => Promi
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new Error("Channex availability reconciliation deadline"));
+      // VAY-2626: Channex too slow to answer is a failed read; the worker waits before retrying.
+      reject(
+        new ChannexReadUnavailableError(
+          "timeout",
+          null,
+          null,
+          "Channex availability reconciliation deadline",
+        ),
+      );
     }, 15_000);
   });
   try {
