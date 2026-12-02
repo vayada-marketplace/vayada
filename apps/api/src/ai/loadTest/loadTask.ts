@@ -34,6 +34,7 @@ import {
   createAiCallLimits,
   createPgAiSwitches,
   createPgDailyCallCount,
+  type AiCallLimits,
   type AiLimitSettings,
 } from "../limits/index.js";
 import { createPgAiBudget } from "../usage/budgetGate.js";
@@ -123,12 +124,29 @@ export async function buildLoadApp(options: {
   });
   const channelManager = createPgPmsChannexManagementReadRepository({ connectionString });
   const warnings: string[] = [];
-  const aiLimits = createAiCallLimits({
+  const limits = createAiCallLimits({
     switches: createPgAiSwitches({ pool }),
     dailyCount: createPgDailyCallCount(pool),
     settings: options.limits ?? {},
     log: { warn: (_fields, message) => warnings.push(message) },
   });
+  // The AI reads holding a slot, and the most at once: shows whether the cap of 3 was reached.
+  const slots = { inUse: 0, peak: 0 };
+  const aiLimits: AiCallLimits = {
+    ...limits,
+    async slot(lane) {
+      const release = await limits.slot(lane);
+      if (!release) return null;
+      slots.inUse += 1;
+      slots.peak = Math.max(slots.peak, slots.inUse);
+      let released = false;
+      return () => {
+        if (!released) slots.inUse -= 1;
+        released = true;
+        release();
+      };
+    },
+  };
   const app = buildApp({
     logger: false,
     auth: {
@@ -169,32 +187,43 @@ export async function buildLoadApp(options: {
   });
   await app.ready();
   const budget = createPgAiBudget({ pool, defaultMonthlyLimitMicroUsd: 1_000_000_000_000 });
+  /** One JSON-RPC message of an AI app over POST /mcp (the stateless 2025 era); its outcome. */
+  async function mcpRequest(
+    token: string,
+    message: { id: number; method: string; params?: object },
+  ) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        host: new URL(MCP_RESOURCE).host,
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": MCP_ERA,
+      },
+      payload: { jsonrpc: "2.0", ...message },
+    });
+    return mcpOutcome(response.statusCode, response.body);
+  }
   return {
     app,
     pool,
     aiLimits,
     warnings,
-    /** One tools/call of an AI app over POST /mcp (the stateless 2025 era); its outcome. */
-    async mcpCall(token: string, action: AiAction, input: unknown, id: number) {
-      const response = await app.inject({
-        method: "POST",
-        url: "/mcp",
-        headers: {
-          host: new URL(MCP_RESOURCE).host,
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-protocol-version": MCP_ERA,
-        },
-        payload: {
-          jsonrpc: "2.0",
-          id,
-          method: "tools/call",
-          params: { name: action.name, arguments: input },
-        },
-      });
-      return mcpOutcome(response.statusCode, response.body);
+    /** The most AI reads that held a slot at once since the last `startAiSlotPeak`. */
+    aiSlotPeak: () => slots.peak,
+    startAiSlotPeak: () => {
+      slots.peak = slots.inUse;
     },
+    mcpRequest,
+    /** One tools/call of an AI app; its outcome. */
+    mcpCall: (token: string, action: AiAction, input: unknown, id: number) =>
+      mcpRequest(token, {
+        id,
+        method: "tools/call",
+        params: { name: action.name, arguments: input },
+      }),
     /** A Channex booking webhook for the hotel: a new revision each time. */
     async channexWebhook(hotel: LoadHotel) {
       const response = await app.inject({
@@ -269,6 +298,8 @@ export function mcpOutcome(status: number, body: string): string {
   if (text.startsWith("Too many AI requests are running")) return "busy";
   if (text.startsWith("This is unavailable right now")) return "unavailable";
   if (text.startsWith("AI is switched off")) return "switched_off";
+  // The SDK's answer to a tool name it doesn't offer.
+  if (/\bnot found\b/i.test(text)) return "not_found";
   return "error";
 }
 
@@ -354,19 +385,25 @@ export function normalPages(
   return async (n: number, due: number) => {
     const hotel = hotels[n % hotels.length]!;
     const [name, url] = pages[n % pages.length]!(hotel);
-    const response = await load.app.inject({
-      method: "GET",
-      url,
-      headers: { authorization: `Bearer ${hotel.token}` },
-    });
-    recorder.record(name, due, String(response.statusCode));
+    try {
+      const response = await load.app.inject({
+        method: "GET",
+        url,
+        headers: { authorization: `Bearer ${hotel.token}` },
+      });
+      recorder.record(name, due, String(response.statusCode));
+    } catch {
+      // Recorded, never dropped: it counts as "not 200".
+      recorder.record(name, due, "thrown");
+    }
   };
 }
 
 /** Channex booking webhooks, round robin over the hotels, recorded as "channex_webhook". */
 export function channexWebhooks(load: LoadApp, recorder: Recorder, hotels: readonly LoadHotel[]) {
   return async (n: number, due: number) => {
-    recorder.record("channex_webhook", due, await load.channexWebhook(hotels[n % hotels.length]!));
+    const outcome = await load.channexWebhook(hotels[n % hotels.length]!).catch(() => "thrown");
+    recorder.record("channex_webhook", due, outcome);
   };
 }
 
@@ -418,6 +455,26 @@ export function aiConnection(
     } catch {
       recorder.record(`ai:${action.name}`, started, "thrown");
     }
+  };
+}
+
+/**
+ * An AI app's requests that aren't tool calls the limits count: `tools/list` and a tool name
+ * vayada doesn't have, alternately (an agent looping on a wrong name). Each one still costs the
+ * connection check and the person's access; only the per-grant 120 a minute bounds them.
+ * Recorded under "ai_probe:<kind>".
+ */
+export function aiProbe(load: LoadApp, recorder: Recorder, hotel: LoadHotel, index: number) {
+  const token = loadMcpToken(hotel, index);
+  let n = 0;
+  return async () => {
+    const list = n % 2 === 0;
+    const message = list
+      ? { id: ++n, method: "tools/list" }
+      : { id: ++n, method: "tools/call", params: { name: "bookings_export_all", arguments: {} } };
+    const started = performance.now();
+    const outcome = await load.mcpRequest(token, message).catch(() => "thrown");
+    recorder.record(`ai_probe:${list ? "tools_list" : "unknown_tool"}`, started, outcome);
   };
 }
 

@@ -7,13 +7,16 @@
 //   S1 plus 60 AI apps in 20 accounts, each at its 30 calls a minute (over the 600 MCP cap)
 //   S2 plus 10 AI apps that ignore the limits, 4 calls at a time each
 //   S3 price reads and why_not_bookable on one hotel while it publishes new prices back to back
-//   S4 S1's traffic split over this task and a second next-api process (a rolling deploy)
+//   S4a the normal traffic split over this task and a second next-api process (a rolling deploy)
+//   S4 S4a plus S1's AI apps, split over the two tasks
 //   S5 S1's AI apps all making their first call at the same moment (a burst), 30 s
 //
 // The checks (VAY-2510 acceptance: with the cap reached, booking and webhook routes keep
 // answering normally): the PMS pages and the Channex webhook never fail in any run, and their p95
-// stays within max(+25%, +20 ms) of S0 in S1-S4; AI calls get answers or the limits' refusals,
-// never an error; price saves never fail; each task stays within its pool budget. The guest
+// stays within max(+25%, +20 ms) of S0 in S1-S3, and of S4a in both tasks of S4 (two processes
+// on one machine are slower without AI too); AI calls get answers or the limits' refusals, never
+// an error, and the limits both serve and refuse; price saves never fail; each task stays within
+// its pool budget. S5's latency is reported, not checked: no limit holds a burst back. The guest
 // booking page's checkout is not in this test (it needs a published booking page): it uses the
 // same general pool. The report goes to AI_LOAD_REPORT (Markdown and JSON) and stdout.
 import { spawn } from "node:child_process";
@@ -29,7 +32,9 @@ import { installPostgresPoolRuntime } from "../../platform/postgresRuntime.js";
 import {
   aiConnection,
   aiMix,
+  aiProbe,
   buildLoadApp,
+  CONNECTIONS_AT_LIMIT,
   closedLoop,
   openLoop,
   Recorder,
@@ -76,6 +81,8 @@ type Scenario = {
   name: string;
   routes: ReturnType<typeof summarize>;
   peaks: Peaks;
+  /** The most AI reads that held a slot at once (the cap is DEFAULT_AI_LIMITS.inFlight). */
+  aiSlotsPeak: number;
   second?: SecondTask;
 };
 
@@ -99,6 +106,8 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
 
   beforeAll(async () => {
     assertLocalTestDatabase(url!);
+    // S1 and S4 use hotels 0-19, S2 and S5 hotels 20-39: with fewer, a run has no AI apps.
+    if (HOTELS < 40) throw new Error(`AI_LOAD_HOTELS must be 40 or more, not ${HOTELS}`);
     // Made before the pool runtime: the test's own sampling connections stay out of its pools.
     admin = new pg.Pool({ connectionString: url, max: ADMIN_CONNECTIONS });
     world = await seedLoadWorld(admin, { hotels: HOTELS, bookings: BOOKINGS, today: TODAY });
@@ -106,6 +115,8 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     await admin.query(
       "UPDATE platform.ai_switches SET state = 'on' WHERE surface = 'mcp' AND organization_id IS NULL",
     );
+    // Planner statistics for the seeded rows, as a production database has them.
+    await admin.query("ANALYZE");
     runtime = installPostgresPoolRuntime(pg);
     load = await buildLoadApp({ connectionString: url!, hotels: world.hotels });
   }, 900_000);
@@ -117,12 +128,17 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
   });
 
   async function scenario(name: string, run: (recorder: Recorder) => Promise<unknown>) {
+    // The minute limits count per clock minute: start each run in a fresh one, so no run
+    // inherits the calls of the one before (a burst refused by S4's full minute, say).
+    await new Promise((resolve) => setTimeout(resolve, 61_000 - (Date.now() % 60_000)));
     const recorder = new Recorder();
     // Progress on stderr, so a stalled run shows where it stopped.
     process.stderr.write(`[ai-load] ${new Date().toISOString()} ${name}: started\n`);
+    load.startAiSlotPeak();
     const stop = startSamplers(admin, () => runtime.snapshot());
     const result = await run(recorder);
     const peaks = await stop();
+    const aiSlotsPeak = load.aiSlotPeak();
     const second =
       result && typeof result === "object" && "exitCode" in result
         ? (result as SecondTask)
@@ -131,6 +147,7 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       name,
       routes: summarize(recorder.samples),
       peaks,
+      aiSlotsPeak,
       ...(second ? { second } : {}),
     });
     process.stderr.write(
@@ -142,7 +159,9 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
   }
 
   /** Starts the second task of a rolling deploy, with `traffic` as its share. */
-  async function startSecondTask(traffic: Traffic): Promise<() => Promise<SecondTask>> {
+  async function startSecondTask(
+    traffic: Traffic,
+  ): Promise<{ finished: () => Promise<SecondTask>; kill: () => void }> {
     const worldFile = join(REPORT, "world.json");
     await mkdir(REPORT, { recursive: true });
     await writeFile(worldFile, JSON.stringify(world.hotels));
@@ -158,14 +177,21 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     );
     // A second task that doesn't finish its run in time is killed, not waited for.
     const kill = setTimeout(() => child.kill("SIGKILL"), (traffic.seconds + 120) * 1000);
-    return async () => {
-      const exitCode = await closed;
-      clearTimeout(kill);
-      try {
-        return { exitCode, ...JSON.parse(output.trim().split("\n").pop() ?? "{}") };
-      } catch {
-        return { exitCode, output: output.slice(-2_000) };
-      }
+    return {
+      finished: async () => {
+        const exitCode = await closed;
+        clearTimeout(kill);
+        try {
+          return { exitCode, ...JSON.parse(output.trim().split("\n").pop() ?? "{}") };
+        } catch {
+          return { exitCode, output: output.slice(-2_000) };
+        }
+      },
+      // When this task's own run fails: the second task must not outlive the test.
+      kill: () => {
+        clearTimeout(kill);
+        child.kill("SIGKILL");
+      },
     };
   }
 
@@ -173,16 +199,21 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     const traffic = (recorder: Recorder, overrides: Partial<Traffic> = {}) =>
       Promise.all(taskTraffic(load, recorder, world.hotels, { ...full, ...overrides }));
 
+    // Warm-up, not measured: the first queries and the JIT would otherwise slow S0 alone.
+    await Promise.all(taskTraffic(load, new Recorder(), world.hotels, { ...full, seconds: 20 }));
+
     await scenario("S0 baseline", (r) => traffic(r));
 
     await scenario("S1 AI apps at their limits", (r) => traffic(r, { aiHotelCount: 20 }));
 
+    // Connections 3 and 4: S5's first calls use 0-2 of the same hotels, which stay unused.
     await scenario("S2 AI apps ignoring the limits", (r) =>
       Promise.all([
         traffic(r),
-        ...world.hotels.slice(20, 30).map((hotel) => {
-          const call = aiConnection(load, r, hotel, 0, aiMix(TODAY));
-          return closedLoop(4, SECONDS, () => call());
+        ...world.hotels.slice(20, 30).flatMap((hotel) => {
+          const call = aiConnection(load, r, hotel, CONNECTIONS_AT_LIMIT, aiMix(TODAY));
+          const probe = aiProbe(load, r, hotel, CONNECTIONS_AT_LIMIT + 1);
+          return [closedLoop(4, SECONDS, () => call()), closedLoop(2, SECONDS, probe)];
         }),
       ]),
     );
@@ -231,13 +262,21 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       aiHotelCount: 20,
       aiPerSecond: AT_LIMIT / 2,
     };
-    await scenario("S4 two tasks (rolling deploy)", async (r) => {
-      const second = await startSecondTask({ ...full, ...half, aiPhaseShift: 0.5 });
-      await traffic(r, half);
-      return second();
-    });
+    const deploy = (shares: Partial<Traffic>) => async (r: Recorder) => {
+      const second = await startSecondTask({ ...full, ...shares, aiPhaseShift: 0.5 });
+      try {
+        await traffic(r, shares);
+      } catch (error) {
+        second.kill();
+        throw error;
+      }
+      return second.finished();
+    };
+    await scenario("S4a two tasks, no AI (deploy baseline)", deploy({ ...half, aiHotelCount: 0 }));
+    await scenario("S4 two tasks (rolling deploy)", deploy(half));
 
-    // Accounts S1-S4 didn't use, so no limit window is still counting their calls.
+    // Hotels 20-39's connections 0-2, which no run used before: each first call reads its
+    // connection's day count from the action log.
     await scenario("S5 AI apps' first calls at once (burst)", (r) =>
       traffic(r, {
         seconds: BURST_SECONDS,
@@ -261,6 +300,7 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       "S1",
       "S2",
       "S3",
+      "S4a",
       "S4",
       "S5",
     ]);
@@ -272,6 +312,8 @@ const NORMAL = ["bookings_list", "calendar", "prices_tab"];
 /** The routes the acceptance names: bookings (the PMS list) and a webhook (Channex). */
 const MUST_ANSWER = [...NORMAL, "channex_webhook"];
 const AI_ANSWERS = new Set(["ok", "busy", "rate_limited", "grant_limited"]);
+/** A tool list, the SDK's "not found" for an unknown tool (either era's form), or HTTP 429. */
+const PROBE_ANSWERS = new Set(["ok", "not_found", "rpc_-32602", "grant_limited"]);
 
 type Routes = ReturnType<typeof summarize>;
 type Check = { check: string; pass: boolean; detail: string };
@@ -305,20 +347,42 @@ function answered(name: string, routes: Routes, checks: Check[]) {
   });
 }
 
-function fast(name: string, routes: Routes, baseline: Routes, checks: Check[]) {
+function fast(
+  name: string,
+  routes: Routes,
+  baseline: Routes,
+  checks: Check[],
+  baselineName = "S0",
+) {
   for (const route of MUST_ANSWER) {
     const base = baseline[route]?.p95 ?? 0;
     const now = routes[route]?.p95 ?? Number.POSITIVE_INFINITY;
+    const b = baselineName;
     checks.push({
-      check: `${name}: ${route} p95 at most max(S0 +25%, S0 +20 ms)`,
+      check: `${name}: ${route} p95 at most max(${b} +25%, ${b} +20 ms)`,
       pass: now <= Math.max(base * 1.25, base + 20),
       detail: `${now} ms vs ${base} ms`,
     });
   }
 }
 
+/** How many AI calls of a run got `outcome`. */
+const aiOutcomes = (routes: Routes, outcome: string) =>
+  Object.entries(routes)
+    .filter(([route]) => route.startsWith("ai:"))
+    .reduce((sum, [, r]) => sum + (r.outcomes[outcome] ?? 0), 0);
+
 function verdicts(scenarios: Scenario[]): Check[] {
-  const [s0, s1, s2, s3, s4] = scenarios as [Scenario, Scenario, Scenario, Scenario, Scenario];
+  const run = (id: string) => scenarios.find((s) => s.name.split(" ")[0] === id)!;
+  const [s0, s1, s2, s3, s4a, s4, s5] = ["S0", "S1", "S2", "S3", "S4a", "S4", "S5"].map(run) as [
+    Scenario,
+    Scenario,
+    Scenario,
+    Scenario,
+    Scenario,
+    Scenario,
+    Scenario,
+  ];
   const checks: Check[] = [];
   for (const s of scenarios) {
     answered(s.name, s.routes, checks);
@@ -328,16 +392,36 @@ function verdicts(scenarios: Scenario[]): Check[] {
       detail: `${s.peaks.poolConnections} at peak`,
     });
   }
-  for (const s of [s1, s2, s3, s4]) fast(s.name, s.routes, s0.routes, checks);
+  for (const s of [s1, s2, s3]) fast(s.name, s.routes, s0.routes, checks);
 
-  const served = s1.routes;
-  const ok = Object.entries(served)
-    .filter(([route]) => route.startsWith("ai:"))
-    .reduce((sum, [, r]) => sum + (r.outcomes["ok"] ?? 0), 0);
+  // The limits must both serve and refuse: a run where nothing was refused proves nothing.
+  const expectOutcome = (s: Scenario, outcome: string, what: string) => {
+    const count = aiOutcomes(s.routes, outcome);
+    checks.push({ check: `${s.name}: ${what}`, pass: count > 0, detail: `${count} ${outcome}` });
+  };
+  expectOutcome(s1, "ok", "AI calls within the limits are served");
+  expectOutcome(s1, "rate_limited", "the 600 a minute MCP limit refuses the calls over it");
+  expectOutcome(s2, "ok", "AI calls within the limits are served");
+  expectOutcome(s2, "rate_limited", "calls over a connection's 30 a minute are refused");
+  expectOutcome(s2, "grant_limited", "requests over a grant's 120 a minute are refused (HTTP 429)");
+  expectOutcome(s5, "ok", "first calls at once are served");
   checks.push({
-    check: "S1: AI calls within the limits are served",
-    pass: ok > 0,
-    detail: `${ok} answered`,
+    check: `S5: the cap of ${DEFAULT_AI_LIMITS.inFlight} AI reads at once is reached`,
+    pass: s5.aiSlotsPeak === DEFAULT_AI_LIMITS.inFlight,
+    detail: `${s5.aiSlotsPeak} at peak`,
+  });
+  const probes = Object.entries(s2.routes).filter(([route]) => route.startsWith("ai_probe:"));
+  const badProbes = probes.flatMap(([route, r]) =>
+    Object.entries(r.outcomes)
+      .filter(([outcome]) => !PROBE_ANSWERS.has(outcome))
+      .map(([outcome, count]) => `${route} ${outcome}×${count}`),
+  );
+  checks.push({
+    check: "S2: tool lists and unknown tool names get answers, never an error",
+    pass: probes.length === 2 && badProbes.length === 0,
+    detail:
+      probes.map(([route, r]) => `${route} ${r.count}`).join(", ") +
+      (badProbes.length ? `; ${badProbes.join(", ")}` : ""),
   });
 
   const saves = s3.routes["price_save"];
@@ -348,23 +432,29 @@ function verdicts(scenarios: Scenario[]): Check[] {
     detail: `${saves?.count ?? 0} saves, ${failedSaves} failed, p95 ${saves?.p95 ?? "-"} ms`,
   });
 
-  const second = s4.second;
-  checks.push({
-    check: "S4: the second task ran to the end",
-    pass: second?.exitCode === 0 && !!second.routes,
-    detail: `exit ${second?.exitCode ?? "-"}`,
-  });
-  if (second?.routes) {
-    answered("S4 second task", second.routes, checks);
-    fast("S4 second task", second.routes, s0.routes, checks);
+  for (const s of [s4a, s4]) {
+    const id = s.name.split(" ")[0]!;
+    const second = s.second;
+    checks.push({
+      check: `${id}: the second task ran to the end`,
+      pass: second?.exitCode === 0 && !!second.routes,
+      detail: `exit ${second?.exitCode ?? "-"}`,
+    });
+    if (second?.routes) answered(`${id} second task`, second.routes, checks);
+    checks.push({
+      check: `${id}: both tasks stay within ${2 * TASK_BUDGET} database connections (+${ADMIN_CONNECTIONS} of the test)`,
+      pass:
+        s.peaks.dbConnections <= 2 * TASK_BUDGET + ADMIN_CONNECTIONS &&
+        (second?.peaks?.poolConnections ?? Number.POSITIVE_INFINITY) <= TASK_BUDGET,
+      detail: `${s.peaks.dbConnections} at peak; second task's pool ${second?.peaks?.poolConnections ?? "-"}`,
+    });
   }
-  checks.push({
-    check: `S4: both tasks stay within ${2 * TASK_BUDGET} database connections (+${ADMIN_CONNECTIONS} of the test)`,
-    pass:
-      s4.peaks.dbConnections <= 2 * TASK_BUDGET + ADMIN_CONNECTIONS &&
-      (second?.peaks?.poolConnections ?? Number.POSITIVE_INFINITY) <= TASK_BUDGET,
-    detail: `${s4.peaks.dbConnections} at peak; second task's pool ${second?.peaks?.poolConnections ?? "-"}`,
-  });
+  // Each task of S4 against the same task without AI.
+  fast(s4.name, s4.routes, s4a.routes, checks, "S4a");
+  if (s4.second?.routes && s4a.second?.routes)
+    fast("S4 second task", s4.second.routes, s4a.second.routes, checks, "S4a");
+  else
+    checks.push({ check: "S4 second task: compared with S4a", pass: false, detail: "no routes" });
   return checks;
 }
 
@@ -403,7 +493,8 @@ function toMarkdown(scenarios: Scenario[], checks: Check[]) {
         `database ${s.peaks.dbConnections} connections, ${s.peaks.lockWaits} lock waits; ` +
         `callers waited for a connection in ${s.peaks.waitingSeconds} of ${s.peaks.runSeconds} s; ` +
         `${s.peaks.dbTransactionsPerSecond} database transactions a second; ` +
-        `event loop p99 ${s.peaks.eventLoopDelayP99Ms} ms, max ${s.peaks.eventLoopDelayMaxMs} ms.`,
+        `event loop p99 ${s.peaks.eventLoopDelayP99Ms} ms, max ${s.peaks.eventLoopDelayMaxMs} ms; ` +
+        `AI reads at once at most ${s.aiSlotsPeak} of ${DEFAULT_AI_LIMITS.inFlight}.`,
       "",
       ...routeTable(s.routes),
       "",
