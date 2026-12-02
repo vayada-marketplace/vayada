@@ -49,6 +49,69 @@ const block = (propertyId: string) => ({
   protected: false,
 });
 
+/** The booking every reservation fixture returns. */
+const GUEST_BOOKING = "eeeeeeee-0000-4000-8000-000000000001";
+
+/** A booking as the reservation reads return it, with every dropped field planted. */
+const reservation = (propertyId: string) => ({
+  guestBookingId: GUEST_BOOKING,
+  bookingReference: "PMS-7K2Q9",
+  status: "confirmed",
+  source: "channel",
+  stay: { checkIn: "2026-12-14", checkOut: "2026-12-16", adults: 2, children: 1 },
+  primaryGuest: {
+    displayName: FORBIDDEN,
+    email: FORBIDDEN,
+    phone: FORBIDDEN,
+    countryCode: FORBIDDEN,
+    specialRequests: FORBIDDEN,
+  },
+  addOns: [
+    {
+      selectionId: FORBIDDEN,
+      addonId: `addon-${propertyId.slice(-2)}`,
+      name: "Breakfast",
+      quantity: 2,
+      serviceDates: ["2026-12-15"],
+    },
+  ],
+  assignments: [
+    {
+      assignmentId: FORBIDDEN,
+      roomTypeId: `type-${propertyId.slice(-2)}`,
+      ratePlanId: FORBIDDEN,
+      pricingOfferId: FORBIDDEN,
+      childAgesAtCheckIn: [7],
+      bookedCancellation: { kind: "flexible", terms: { note: FORBIDDEN } },
+      roomId: `room-${propertyId.slice(-2)}-1`,
+      roomNumber: "101",
+      position: 0,
+      assignmentStatus: "assigned",
+      channel: "booking_com",
+      assignedAt: "2026-12-01T09:00:00.000Z",
+      stay: { checkIn: "2026-12-14", checkOut: "2026-12-16", adults: 2, children: 1 },
+      nightly: [{ stayDate: "2026-12-14", amount: FORBIDDEN }],
+      externalReservationId: FORBIDDEN,
+    },
+  ],
+  // The check-in page stores flag labels that name the guests (VAY-2509 review).
+  checkin: { completedAt: null, pendingFlags: [`Registration details missing: ${FORBIDDEN}`] },
+  checkout: { completedAt: null, pendingFlags: [FORBIDDEN] },
+  privateNoteCount: 3,
+  additionalGuestCount: 1,
+  cancellationOutcome: { kept: FORBIDDEN },
+  cardRefund: { status: FORBIDDEN },
+  bookedAt: "2026-12-01T08:59:00.000Z",
+  mealDescription: FORBIDDEN,
+  bookedOffer: { roomTypeId: `type-${propertyId.slice(-2)}`, roomName: FORBIDDEN },
+  roomLines: [{ label: FORBIDDEN }],
+  roomCount: 1,
+  pricing: { totalAmount: FORBIDDEN, balanceAmount: FORBIDDEN, amountStatus: "recorded" },
+  payment: { method: FORBIDDEN, status: FORBIDDEN },
+  hostResponseDeadlineAt: "2026-12-02T09:00:00.000Z",
+  awaitingHotelPaymentConfirmation: true,
+});
+
 const pmsOperationsRepository = {
   async listRoomsByPropertyId(propertyId: string) {
     return {
@@ -76,7 +139,54 @@ const pmsOperationsRepository = {
       sourceFreshness: { calendar: FORBIDDEN },
     };
   },
+  async listReservationsByPropertyId(propertyId: string) {
+    return { items: [reservation(propertyId)], total: 1, sourceFreshness: { r: FORBIDDEN } };
+  },
+  async listReservationsOverlappingStayRangeByPropertyId(propertyId: string) {
+    return { items: [reservation(propertyId)], total: 1, sourceFreshness: { r: FORBIDDEN } };
+  },
+  async findReservationByGuestBookingId(propertyId: string, guestBookingId: string) {
+    return guestBookingId === GUEST_BOOKING ? reservation(propertyId) : null;
+  },
 } as unknown as PmsOperationsReadRepository;
+
+/** The PMS Channel manager page's read (VAY-2606), with the OTA codes and retries planted. */
+const channelManagerView = (propertyId: string) => ({
+  contractVersion: "pms-channel-manager-view.v1",
+  propertyId,
+  connection: { status: "degraded" },
+  channels: { booking_com: { otaPropertyId: FORBIDDEN, markup: FORBIDDEN } },
+  rooms: [{ targetId: FORBIDDEN, roomTypeName: FORBIDDEN }],
+  sync: {
+    prices: { status: "retrying", lastSuccessAt: "2026-12-01T08:00:00.000Z", retryAt: FORBIDDEN },
+    bookings: {
+      status: "ok",
+      lastCheckedAt: "2026-12-01T09:00:00.000Z",
+      latest: {
+        channel: FORBIDDEN,
+        roomTypeName: FORBIDDEN,
+        checkIn: FORBIDDEN,
+        checkOut: FORBIDDEN,
+      },
+    },
+  },
+  problems: [
+    {
+      id: `alert-${propertyId.slice(-2)}`,
+      eventType: "booking_unmapped_room",
+      channel: "BookingCom",
+      roomTypeName: "Deluxe Double",
+      dateFrom: "2026-12-14",
+      dateTo: "2026-12-16",
+      reference: FORBIDDEN,
+      errorType: "unmapped_room",
+      firstOccurredAt: "2026-12-01T07:00:00.000Z",
+      acknowledgedAt: null,
+      recoveryRound: 1,
+      recoveryRunning: false,
+    },
+  ],
+});
 
 const shared_identity = {
   taskId: "shared_identity",
@@ -132,6 +242,36 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     action: "calendar_days@1",
     appOptions: () => ({ pmsOperationsRepository }),
     input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-07" }),
+  },
+  {
+    action: "bookings_search@1",
+    appOptions: () => ({ pmsOperationsRepository }),
+    // Only declared arguments (ids, dates, enums), so the log tests see every field kept.
+    input: (propertyId) => ({
+      propertyId,
+      arrivalFrom: "2026-12-01",
+      arrivalTo: "2026-12-31",
+      status: "confirmed",
+    }),
+  },
+  {
+    action: "bookings_get@1",
+    appOptions: () => ({ pmsOperationsRepository }),
+    input: (propertyId) => ({ propertyId, guestBookingId: GUEST_BOOKING }),
+  },
+  {
+    action: "channel_alerts_list@1",
+    appOptions: () => ({
+      pmsChannexManagement: {
+        repository: {
+          async getChannelManagerView(propertyId: string) {
+            return channelManagerView(propertyId);
+          },
+        },
+        capabilityModes: {},
+      } as unknown as AppOptions["pmsChannexManagement"],
+    }),
+    input: (propertyId) => ({ propertyId }),
   },
 ];
 

@@ -301,7 +301,8 @@ describe("the change registry (VAY-2522)", () => {
       ].sort(),
     );
     // The rooms list is rooms_list's own; the blocks and one conversation are read for versions only.
-    expect(reachable).toHaveLength(12);
+    // VAY-2509 adds the reservations list and detail and the Channel manager page's read.
+    expect(reachable).toHaveLength(15);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",

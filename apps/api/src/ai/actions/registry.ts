@@ -11,7 +11,9 @@ import { neverArea } from "../neverList.js";
 import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
+import { bookingsGet, bookingsSearch } from "./bookings.js";
 import { calendarDays } from "./calendarDays.js";
+import { channelAlertsList } from "./channelAlertsList.js";
 import { isDefinedChangeAction, type ChangeAction } from "./defineChangeAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { propertiesList } from "./propertiesList.js";
@@ -24,6 +26,10 @@ export const AI_ACTIONS: readonly RouteAction[] = assertRegistry([
   propertiesList,
   roomsList,
   calendarDays,
+  // VAY-2509: the first read batch.
+  bookingsSearch,
+  bookingsGet,
+  channelAlertsList,
 ]);
 
 /** The first change batch (plan row 50). */

@@ -250,6 +250,18 @@ export type PmsReservationListFilters = {
   arrivalTo?: PmsDate;
   search?: string;
   canReadGuestContact: boolean;
+  /**
+   * Whether `search` also matches guest emails and phone numbers; defaults to
+   * `canReadGuestContact`. Never for an AI (VAY-2509): a search must not tell an AI app whether a
+   * given contact is staying at the hotel.
+   */
+  searchGuestContact?: boolean;
+  /**
+   * `search` matches a whole reference, first name, last name or full name (any case) instead of
+   * any part of one. For an AI (VAY-2509): a part search would let an AI app spell out a guest's
+   * name or an OTA's reservation code letter by letter from which bookings match.
+   */
+  exactSearch?: boolean;
   limit: number;
   offset: number;
 };
@@ -1871,7 +1883,26 @@ function toReservationWhere(
     conditions.push(`booking.check_in <= $${params.length}::date`);
   }
 
-  if (filters.search) {
+  if (filters.search && filters.exactSearch) {
+    params.push(filters.search);
+    const value = `lower($${params.length})`;
+    conditions.push(
+      `(lower(booking.public_reference) = ${value}
+        OR lower(primary_guest.first_name) = ${value}
+        OR lower(primary_guest.last_name) = ${value}
+        OR lower(CONCAT(primary_guest.first_name, ' ', primary_guest.last_name)) = ${value}
+        OR EXISTS (
+          SELECT 1
+          FROM pms.operational_booking_assignments assignment_search
+          WHERE assignment_search.guest_booking_id = booking.id
+            AND assignment_search.property_id = booking.property_id
+            AND (
+              lower(assignment_search.pms_reservation_ref) = ${value}
+              OR lower(assignment_search.external_reservation_id) = ${value}
+            )
+        ))`,
+    );
+  } else if (filters.search) {
     params.push(`%${filters.search}%`);
     conditions.push(
       `(booking.public_reference ILIKE $${params.length}
@@ -1879,7 +1910,7 @@ function toReservationWhere(
         OR primary_guest.last_name ILIKE $${params.length}
         OR CONCAT(primary_guest.first_name, ' ', primary_guest.last_name) ILIKE $${params.length}
         ${
-          filters.canReadGuestContact
+          (filters.searchGuestContact ?? filters.canReadGuestContact)
             ? `OR (
           (${propertyPlan.limits.guestContactAccess === "always"}
             OR ${BOOKING_HAS_EVER_BEEN_ACCEPTED_SQL})
