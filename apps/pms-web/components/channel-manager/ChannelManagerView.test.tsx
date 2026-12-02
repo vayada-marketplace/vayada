@@ -26,7 +26,7 @@ vi.mock("next/link", () => ({
 
 import type { ChannelManagerView as View } from "@/services/channelManager";
 
-import { ChannelManagerView } from "./ChannelManagerView";
+import { ChannelManagerView, type SyncNowState } from "./ChannelManagerView";
 import { markupText } from "./channelManagerText";
 
 // Local times, so the page's "today, 14:02" holds in any time zone the tests run in.
@@ -291,6 +291,118 @@ describe("Channel manager page (VAY-2606, view only)", () => {
       expect(text(section(failed, "Problems"))).toContain(
         "The import couldn't be started. Try again.",
       );
+    });
+  });
+
+  // VAY-2625: Sync now, prices and availability (Paper "VAY-2625 Sync now", approved 2026-12-01).
+  describe("Sync now", () => {
+    const renderSync = (
+      view: View,
+      options: { canSyncNow?: boolean; syncNow?: SyncNowState } = {},
+    ) => {
+      const onSyncNow = vi.fn();
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChannelManagerView
+            view={view}
+            canMarkSeen={false}
+            markingSeen={null}
+            markSeenFailed={false}
+            onMarkSeen={vi.fn()}
+            canSyncNow={options.canSyncNow ?? true}
+            syncNow={options.syncNow ?? "idle"}
+            onSyncNow={onSyncNow}
+            now={now}
+          />,
+        );
+      });
+      return { root: renderer.root, onSyncNow };
+    };
+    const running = (status: "queued" | "running" = "running"): View => ({
+      ...connected,
+      sync: {
+        ...connected.sync,
+        prices: { ...connected.sync.prices, run: { status, acceptedAt: at(14, 16) } },
+      },
+    });
+    const pricesFailed: View = {
+      ...connected,
+      sync: {
+        ...connected.sync,
+        prices: { status: "failed", lastSuccessAt: at(23, 10, 1), retryAt: null },
+      },
+    };
+
+    it("offers Sync now in the Sync card to those who may press it", () => {
+      const { root, onSyncNow } = renderSync(connected);
+      expect(buttons(root)).toEqual(["Sync now"]);
+      expect(text(section(root, "Sync"))).toContain(
+        "Changes go out by themselves. Sync now sends anything that hasn't gone out yet.",
+      );
+      act(() => root.findByType("button").props.onClick());
+      expect(onSyncNow).toHaveBeenCalledTimes(1);
+
+      const viewOnly = renderSync(connected, { canSyncNow: false }).root;
+      expect(buttons(viewOnly)).toEqual([]);
+      expect(text(section(viewOnly, "Sync"))).toContain("You don't need to press anything.");
+    });
+
+    it("shows a sync that is queued or running instead of the button, to everyone", () => {
+      for (const canSyncNow of [true, false]) {
+        const root = renderSync(running(), { canSyncNow }).root;
+        expect(buttons(root)).toEqual([]);
+        const sync = text(section(root, "Sync"));
+        expect(sync).toContain("Sending changes now · started today, 14:16");
+        expect(sync).toContain("Syncing…");
+      }
+      expect(buttons(renderSync(running("queued")).root)).toEqual([]);
+      // The press itself is on its way.
+      expect(buttons(renderSync(connected, { syncNow: "sending" }).root)).toEqual([]);
+    });
+
+    it("says when a press joined the running sync, and how the sync ended", () => {
+      const joined = text(section(renderSync(running(), { syncNow: "joined" }).root, "Sync"));
+      expect(joined).toContain(
+        "A sync was already running, so yours joined it. No need to press again.",
+      );
+      expect(joined).not.toContain("Sync finished");
+
+      const done = renderSync(connected, { syncNow: "done" }).root;
+      expect(text(section(done, "Sync"))).toContain(
+        "Up to date · last sent today, 14:02Sync nowSync finished. Only what had changed was sent.",
+      );
+      expect(text(section(renderSync(pricesFailed, { syncNow: "failed" }).root, "Sync"))).toContain(
+        "The sync didn't go through. Try again, or contact the vayada team if it keeps failing.",
+      );
+      expect(
+        text(section(renderSync(connected, { syncNow: "notStarted" }).root, "Sync")),
+      ).toContain("Sync now couldn't start. Try again in a moment.");
+    });
+
+    it("puts Sync now on the problem card when prices don't go out", () => {
+      const root = renderSync(pricesFailed).root;
+      const problems = text(section(root, "Problems"));
+      expect(problems).toContain("New prices aren't reaching Booking.com and Airbnb");
+      expect(problems).toContain(
+        "Press Sync now to send them again. If it keeps failing, contact the vayada team.",
+      );
+      expect(buttons(root)).toEqual(["Sync now", "Sync now"]);
+
+      const viewOnly = renderSync(pricesFailed, { canSyncNow: false }).root;
+      expect(text(section(viewOnly, "Problems"))).toContain(
+        "Booking.com and Airbnb keep showing your previous prices and open nights. Contact the vayada team.",
+      );
+      expect(buttons(viewOnly)).toEqual([]);
+    });
+
+    it("reads in German", () => {
+      i18n.lang = "de";
+      try {
+        expect(buttons(renderSync(connected).root)).toEqual(["Jetzt abgleichen"]);
+      } finally {
+        i18n.lang = "en";
+      }
     });
   });
 

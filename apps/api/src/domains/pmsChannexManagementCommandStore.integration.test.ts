@@ -119,3 +119,140 @@ describe.skipIf(!url)("VAY-1362 Channex enable guard for imported hotels", () =>
     expect(await enable(imported)).toMatchObject({ ok: false, code: "channex_binding_exists" });
   });
 });
+
+const syncUser = randomUUID(),
+  syncHotel = randomUUID();
+
+describe.skipIf(!url)("VAY-2625 Sync now joins a price sync already queued or running", () => {
+  const db = new pg.Pool({ connectionString: url });
+  const commands = createPgPmsChannexManagementCommandPort({
+    connectionString: url ?? "postgresql://disabled",
+  });
+  const context = {
+    actor: { internalUserId: syncUser },
+    audit: { requestId: "vay2625", correlationId: "vay2625" },
+  } as RequestContext;
+  const press = (key: string) =>
+    commands.enqueue(context, syncHotel, {
+      commandId: randomUUID(),
+      idempotencyKey: `vay2625:${key}`,
+      operationType: "sync_ari",
+    });
+  const priceJobs = async () =>
+    (
+      await db.query<{ id: string }>(
+        `SELECT id::text FROM platform.jobs WHERE property_id=$1::uuid AND job_type='channex.sync_ari'
+           AND COALESCE(payload->'restrictionsOnly','false'::jsonb)='false'::jsonb ORDER BY created_at`,
+        [syncHotel],
+      )
+    ).rows.map((row) => row.id);
+
+  beforeAll(async () => {
+    await db.query("INSERT INTO identity.users(id,email,name) VALUES($1,$2,'Sync now tester')", [
+      syncUser,
+      `vay2625-${syncUser}@example.test`,
+    ]);
+    await db.query(
+      "INSERT INTO hotel_catalog.properties(id,public_id,display_name) VALUES($1::uuid,$1::text,'Sync now')",
+      [syncHotel],
+    );
+    const external = randomUUID();
+    await db.query(
+      `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+       VALUES($1,'channex',$2,'active','repair')`,
+      [syncHotel, external],
+    );
+    await db.query(
+      `INSERT INTO pms.channel_connections(property_id,provider,external_property_id,connection_status)
+       VALUES($1,'channex',$2,'connected')`,
+      [syncHotel, external],
+    );
+  });
+  afterAll(async () => {
+    // Keep the shared queue free of claimable sync jobs.
+    await db.query(
+      `UPDATE platform.jobs SET status='canceled',finished_at=now(),locked_at=NULL,locked_by=NULL
+       WHERE property_id=$1::uuid AND status IN ('pending','running')`,
+      [syncHotel],
+    );
+    await commands.close?.();
+    await db.end();
+  });
+
+  it("queues one sync, joins it on the next presses and replays a joined press", async () => {
+    const first = await press("first");
+    expect(first).toMatchObject({ ok: true, replayed: false });
+    expect(first).not.toHaveProperty("joined");
+    const [queued] = await priceJobs();
+    expect(first.ok && first.operation.operationId).toBe(queued);
+
+    const second = await press("second");
+    expect(second).toMatchObject({
+      ok: true,
+      replayed: false,
+      joined: true,
+      operation: { operationId: queued, operationType: "sync_ari", status: "queued" },
+    });
+    expect(await priceJobs()).toEqual([queued]);
+    const audit = await db.query(
+      `SELECT action, job_id::text AS "jobId", actor_user_id::text AS "actorUserId"
+       FROM platform.product_audit_events WHERE property_id=$1::uuid ORDER BY occurred_at, action`,
+      [syncHotel],
+    );
+    expect(audit.rows).toEqual([
+      { action: "pms.channex.sync_ari.accepted", jobId: queued, actorUserId: syncUser },
+      { action: "pms.channex.sync_ari.joined", jobId: queued, actorUserId: syncUser },
+    ]);
+    // A client retry of the joined press answers the same sync.
+    expect(await press("second")).toMatchObject({
+      ok: true,
+      replayed: true,
+      joined: true,
+      operation: { operationId: queued },
+    });
+
+    // A running sync is joined too.
+    await db.query(
+      "UPDATE platform.jobs SET status='running',locked_at=now(),locked_by='vay2625' WHERE id=$1::uuid",
+      [queued],
+    );
+    expect(await press("running")).toMatchObject({
+      joined: true,
+      operation: { operationId: queued, status: "running" },
+    });
+  });
+
+  it("doesn't join a restriction-only, recovery or long-unclaimed sync, and queues anew once the sync has ended", async () => {
+    await db.query(
+      "UPDATE platform.jobs SET status='succeeded',finished_at=now(),locked_at=NULL,locked_by=NULL WHERE property_id=$1::uuid",
+      [syncHotel],
+    );
+    await db.query(
+      `INSERT INTO platform.jobs(job_key,queue_name,job_type,tenant_scope,property_id,resource_product,
+         resource_type,resource_id,payload)
+       VALUES('vay2625-restrictions:'||$1::text,'pms.channex.management','channex.sync_ari','property',$1::uuid,'pms',
+         'channex_connection',$1::text,jsonb_build_object('operationType','sync_ari','commandId','r',
+         'idempotencyKey','r','restrictionsOnly',true))`,
+      [syncHotel],
+    );
+    // A recovery keeps its own job; a sync nobody picked up for 6 hours will not run (VAY-2625).
+    await db.query(
+      `INSERT INTO platform.jobs(job_key,queue_name,job_type,tenant_scope,property_id,resource_product,
+         resource_type,resource_id,payload,created_at)
+       VALUES('vay2625-recovery:'||$1::text,'pms.channex.management','channex.sync_ari','property',$1::uuid,'pms',
+         'channex_connection',$1::text,jsonb_build_object('operationType','sync_ari','commandId','a',
+         'idempotencyKey','a','recoveryAlertId',gen_random_uuid()),now()),
+         ('vay2625-unclaimed:'||$1::text,'pms.channex.management','channex.sync_ari','property',$1::uuid,'pms',
+         'channex_connection',$1::text,jsonb_build_object('operationType','sync_ari','commandId','u',
+         'idempotencyKey','u'),now()-interval '7 hours')`,
+      [syncHotel],
+    );
+    const before = await priceJobs();
+    const fresh = await press("after");
+    expect(fresh).toMatchObject({ ok: true, replayed: false });
+    expect(fresh).not.toHaveProperty("joined");
+    const after = await priceJobs();
+    expect(after).toHaveLength(before.length + 1);
+    expect(fresh.ok && fresh.operation.operationId).toBe(after.at(-1));
+  });
+});

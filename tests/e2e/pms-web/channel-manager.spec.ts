@@ -11,6 +11,8 @@ import { watchPageHealth } from "../support/pageHealth";
 const viewUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager`;
 const acknowledgeUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/acknowledge`;
 const recoverUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/recover`;
+const commandsUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/commands`;
+const operationUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/operations/*`;
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
 const connected = {
@@ -235,6 +237,167 @@ test("lets Rooms & Rates staff retry a refused booking's import and shows it run
   await expect(page.getByRole("button", { name: "Mark as seen" })).toHaveCount(0);
   expect(sent).toEqual([{ round: 0 }]);
   await assertHealthy();
+});
+
+// VAY-2625: Sync now, prices and availability (Paper "VAY-2625 Sync now", approved 2026-12-01).
+const syncable = {
+  ...connected,
+  sync: { ...connected.sync, prices: { ...connected.sync.prices, syncNowAvailable: true } },
+};
+const syncRunning = (status: "ok" | "failed") => ({
+  ...syncable,
+  sync: {
+    ...syncable.sync,
+    prices: {
+      ...syncable.sync.prices,
+      status,
+      run: { status: "running", acceptedAt: new Date().toISOString() },
+    },
+  },
+});
+
+test("lets Rooms & Rates staff press Sync now and follows the sync to the end", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await staff(page, ["pms.channel_manager.read", "pms.rooms_rates.manage"]);
+  // Before the press: idle; right after it: running; at the next look: finished.
+  let phase: "idle" | "running" | "finished" = "idle";
+  await page.route(viewUrl, (route) => {
+    const json = phase === "running" ? syncRunning("ok") : syncable;
+    if (phase === "running") phase = "finished";
+    return route.fulfill({ json });
+  });
+  const sent: Array<Record<string, unknown>> = [];
+  await page.route(commandsUrl, (route) => {
+    sent.push(route.request().postDataJSON());
+    phase = "running";
+    return route.fulfill({
+      status: 202,
+      json: { operationId: "26250000-0000-4000-8000-000000000001", operationType: "sync_ari" },
+    });
+  });
+  // The page follows the sync it pressed by its own operation, as the bell's Retry sync does.
+  const followed: string[] = [];
+  await page.route(operationUrl, (route) => {
+    followed.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { status: "succeeded" } });
+  });
+
+  await page.goto("/channel-manager");
+
+  const sync = page.getByRole("region", { name: "Sync" });
+  await expect(
+    sync.getByText(
+      "Changes go out by themselves. Sync now sends anything that hasn't gone out yet.",
+    ),
+  ).toBeVisible();
+  await sync.getByRole("button", { name: "Sync now" }).click();
+  await expect(sync.getByText("Syncing…")).toBeVisible();
+  await expect(sync.getByText(/^Sending changes now · started today, \d\d:\d\d$/)).toBeVisible();
+  await expect(sync.getByRole("button", { name: "Sync now" })).toHaveCount(0);
+  // The page looks again every 10 seconds while the sync runs.
+  await expect(sync.getByText("Sync finished. Only what had changed was sent.")).toBeVisible();
+  await expect(sync.getByRole("button", { name: "Sync now" })).toBeVisible();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ operationType: "sync_ari" });
+  expect(sent[0]!.idempotencyKey).toBe(sent[0]!.commandId);
+  expect(followed[0]).toBe(
+    `/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/operations/26250000-0000-4000-8000-000000000001`,
+  );
+  await assertHealthy();
+});
+
+test("says when a press joined a sync that was already running, and when it failed", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  let phase: "idle" | "running" | "finished" = "idle";
+  await page.route(viewUrl, (route) => {
+    const json =
+      phase === "idle"
+        ? syncable
+        : phase === "running"
+          ? syncRunning("ok")
+          : {
+              ...syncable,
+              sync: {
+                ...syncable.sync,
+                prices: { ...syncable.sync.prices, status: "failed", run: null },
+              },
+            };
+    if (phase === "running") phase = "finished";
+    return route.fulfill({ json });
+  });
+  await page.route(commandsUrl, (route) => {
+    phase = "running";
+    return route.fulfill({
+      status: 202,
+      json: {
+        operationId: "26250000-0000-4000-8000-000000000002",
+        operationType: "sync_ari",
+        joined: true,
+      },
+    });
+  });
+  await page.route(operationUrl, (route) => route.fulfill({ json: { status: "dead_lettered" } }));
+
+  await page.goto("/channel-manager");
+
+  const sync = page.getByRole("region", { name: "Sync" });
+  await sync.getByRole("button", { name: "Sync now" }).click();
+  await expect(
+    sync.getByText("A sync was already running, so yours joined it. No need to press again."),
+  ).toBeVisible();
+  await expect(
+    sync.getByText(
+      "The sync didn't go through. Try again, or contact the vayada team if it keeps failing.",
+    ),
+  ).toBeVisible();
+  await expect(sync.getByRole("button", { name: "Sync now" })).toBeVisible();
+  await assertHealthy();
+});
+
+test("says when Sync now couldn't start, from the failed-prices problem card", async ({ page }) => {
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await page.route(viewUrl, (route) =>
+    route.fulfill({
+      json: {
+        ...syncable,
+        sync: {
+          ...syncable.sync,
+          prices: { ...syncable.sync.prices, status: "failed", lastSuccessAt: hoursAgo(20) },
+        },
+      },
+    }),
+  );
+  let presses = 0;
+  await page.route(commandsUrl, (route) => {
+    presses += 1;
+    return route.fulfill({ status: 409, json: { code: "channex_capability_not_mutating" } });
+  });
+
+  await page.goto("/channel-manager");
+
+  const problems = page.getByRole("region", { name: "Problems" });
+  await expect(
+    problems.getByText(
+      "Booking.com and Airbnb keep showing your previous prices and open nights. Press Sync now to send them again. If it keeps failing, contact the vayada team.",
+    ),
+  ).toBeVisible();
+  await problems.getByRole("button", { name: "Sync now" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Sync" })
+      .getByText("Sync now couldn't start. Try again in a moment."),
+  ).toBeVisible();
+  await expect(problems.getByRole("button", { name: "Sync now" })).toBeVisible();
+  expect(presses).toBe(1);
 });
 
 test("shows staff with the Channel manager permission the same page, without Mark as seen", async ({

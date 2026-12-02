@@ -222,7 +222,7 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
 
   it("reads the price sync, the booking pull's own runs and the newest booking without guest details", async () => {
     expect((await readChannelManagerView(db, P)).sync).toEqual({
-      prices: { status: "never", lastSuccessAt: null, retryAt: null },
+      prices: { status: "never", lastSuccessAt: null, retryAt: null, run: null },
       bookings: { status: "never", lastCheckedAt: null, latest: null },
     });
 
@@ -296,6 +296,55 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       status: "failed",
       lastCheckedAt: expect.any(String),
     });
+  });
+
+  it("shows the price sync queued or running now, never a restriction-only one (VAY-2625)", async () => {
+    const job = (
+      key: string,
+      status: string,
+      payload: Record<string, unknown>,
+      minutesAgo: number,
+    ) =>
+      db.query(
+        `INSERT INTO platform.jobs(job_key,queue_name,job_type,status,tenant_scope,property_id,resource_product,
+           resource_type,resource_id,payload,created_at,finished_at,locked_at,locked_by)
+         VALUES($1,'pms.channex.management','channex.sync_ari',$2,'property',$3::uuid,'pms','channex_connection',$3::text,
+           $4::jsonb,now()-($5::int*interval '1 minute'),
+           CASE WHEN $2::text = 'succeeded' THEN now() END,
+           CASE WHEN $2::text = 'running' THEN now() END,
+           CASE WHEN $2::text = 'running' THEN 'vay2625' END)`,
+        [`vay2625-${key}`, status, P, JSON.stringify(payload), minutesAgo],
+      );
+    const sync = { operationType: "sync_ari", commandId: "c", idempotencyKey: "k" };
+    try {
+      await job("restrictions", "pending", { ...sync, restrictionsOnly: true }, 3);
+      await job("done", "succeeded", sync, 10);
+      await job("other-queue-type", "pending", { ...sync, operationType: "provision" }, 3);
+      await job(
+        "recovery",
+        "pending",
+        { ...sync, recoveryAlertId: "26250000-0000-4000-8000-000000000001" },
+        3,
+      );
+      // Queued 7 hours ago and never picked up: it won't run, so it isn't shown as running.
+      await job("unclaimed", "pending", sync, 7 * 60);
+      expect((await readChannelManagerView(db, P)).sync.prices.run).toBeNull();
+
+      await job("queued", "pending", sync, 2);
+      expect((await readChannelManagerView(db, P)).sync.prices.run).toEqual({
+        status: "queued",
+        acceptedAt: expect.any(String),
+      });
+      await job("running", "running", sync, 1);
+      expect((await readChannelManagerView(db, P)).sync.prices.run).toMatchObject({
+        status: "running",
+      });
+    } finally {
+      await db.query(
+        "DELETE FROM platform.jobs WHERE job_key LIKE 'vay2625-%' AND property_id=$1",
+        [P],
+      );
+    }
   });
 
   it("lists open problems with the hotel's own room name, and leaves closed ones out", async () => {

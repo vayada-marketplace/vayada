@@ -62,8 +62,67 @@ describe("Channel manager view route (VAY-2606)", () => {
     const response = await app.inject({ method: "GET", url, headers });
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("private, no-store");
-    expect(response.json()).toEqual(view);
+    expect(response.json()).toEqual({
+      ...view,
+      sync: { ...view.sync, prices: { ...view.sync.prices, run: null, syncNowAvailable: false } },
+    });
     expect(harness.getChannelManagerView).toHaveBeenCalledWith(propertyId);
+  });
+
+  it("offers Sync now, and shows a sync running, only where price syncs run for the hotel (VAY-2625)", async () => {
+    const run = { status: "queued", acceptedAt: "2026-12-01T14:16:00.000Z" } as const;
+    const prices = async (channex: ChannexOptions) => {
+      const harness = await testApp({ permissions: ACCOUNT_ADMIN }, true, channex);
+      harness.getChannelManagerView.mockResolvedValue({
+        ...view,
+        sync: { ...view.sync, prices: { ...view.sync.prices, run } },
+      });
+      app = harness.app;
+      const body = (await app.inject({ method: "GET", url, headers })).json();
+      await app.close();
+      app = null;
+      return body.sync.prices;
+    };
+    const available = async (channex: ChannexOptions) => (await prices(channex)).syncNowAvailable;
+    const commandPort = { enqueue: vi.fn() };
+    const ariSync = { ...OBSERVE_ONLY, ariSync: "mutating" as const };
+    expect(await available({ capabilityModes: ariSync, commandPort })).toBe(true);
+    expect(
+      await available({
+        capabilityModes: ariSync,
+        commandPort,
+        claimedOwnedPropertyIds: [propertyId],
+      }),
+    ).toBe(true);
+    expect(
+      await available({
+        capabilityModes: ariSync,
+        commandPort,
+        claimedOwnedPropertyIds: [otherPropertyId],
+      }),
+    ).toBe(false);
+    expect(await available({ capabilityModes: OBSERVE_ONLY, commandPort })).toBe(false);
+    expect(await available({ capabilityModes: ariSync })).toBe(false);
+    // A sync queued for a hotel the worker doesn't serve never runs: it isn't shown as running.
+    expect(
+      (
+        await prices({
+          capabilityModes: ariSync,
+          commandPort,
+          claimedOwnedPropertyIds: [propertyId],
+        })
+      ).run,
+    ).toEqual(run);
+    expect(
+      (
+        await prices({
+          capabilityModes: ariSync,
+          commandPort,
+          claimedOwnedPropertyIds: [otherPropertyId],
+        })
+      ).run,
+    ).toBeNull();
+    expect((await prices({ capabilityModes: OBSERVE_ONLY })).run).toBeNull();
   });
 
   it("gives staff with the Channel manager permission the view for a hotel they work for", async () => {
@@ -141,7 +200,27 @@ describe("Channel manager view route (VAY-2606)", () => {
   });
 });
 
-async function testApp(access: Access = {}, wired = true) {
+const OBSERVE_ONLY = {
+  connection: "observe_only",
+  provisioning: "observe_only",
+  ariSync: "observe_only",
+  bookingSync: "observe_only",
+  markups: "observe_only",
+  messaging: "observe_only",
+  iframe: "observe_only",
+} as const;
+
+type ChannexOptions = {
+  capabilityModes: Record<keyof typeof OBSERVE_ONLY, "observe_only" | "mutating">;
+  commandPort?: { enqueue: ReturnType<typeof vi.fn> };
+  claimedOwnedPropertyIds?: readonly string[];
+};
+
+async function testApp(
+  access: Access = {},
+  wired = true,
+  channex: ChannexOptions = { capabilityModes: OBSERVE_ONLY },
+) {
   const roleKey = access.roleKey ?? "hotel_owner";
   const getChannelManagerView = vi.fn().mockResolvedValue(view);
   const acknowledgeAlert = vi.fn().mockResolvedValue(true);
@@ -212,16 +291,8 @@ async function testApp(access: Access = {}, wired = true) {
     logger: false,
     pmsChannexManagement: {
       repository,
-      capabilityModes: {
-        connection: "observe_only",
-        provisioning: "observe_only",
-        ariSync: "observe_only",
-        bookingSync: "observe_only",
-        markups: "observe_only",
-        messaging: "observe_only",
-        iframe: "observe_only",
-      },
-    },
+      ...channex,
+    } as NonNullable<Parameters<typeof buildApp>[0]>["pmsChannexManagement"],
     auth: {
       verifier: createFakeVerifier(
         access.signedIn === false

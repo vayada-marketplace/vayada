@@ -207,10 +207,17 @@ async function authorize(
         organizationId: context.selectedOrganization.organizationId,
         canReadPromos: hasPermission(context, "booking.promos.read"),
         canReadGuestContact: hasPermission(context, "pms.guest_contact.read"),
+        // VAY-2625: Rooms & Rates staff (Hotel Admin) may retry the price sync, as with Sync now; a
+        // booking sync retry stays with the owner.
         retrySyncDomains: canUsePms(request, propertyId, "pms.operations.manage")
           ? syncRetryDomains
-          : [],
-        canOpenChannelManager: canUsePms(request, propertyId, "pms.operations.read"),
+          : canUsePms(request, propertyId, "pms.rooms_rates.manage")
+            ? syncRetryDomains.filter((domain) => domain === "ari")
+            : [],
+        // "View details" opens PMS → Channel manager, which staff with its permission read too (VAY-2606).
+        canOpenChannelManager:
+          canUsePms(request, propertyId, "pms.operations.read") ||
+          canUsePms(request, propertyId, "pms.channel_manager.read"),
         canOpenPmsBookings: canUsePms(request, propertyId, "pms.reservation.read"),
       },
     };

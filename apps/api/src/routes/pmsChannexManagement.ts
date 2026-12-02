@@ -159,7 +159,21 @@ export async function registerPmsChannexManagementRoutes(
       reply.header("Cache-Control", "private, no-store");
       if (!options.repository.getChannelManagerView)
         return reply.code(503).send({ code: "channel_manager_unavailable" });
-      return options.repository.getChannelManagerView(propertyId);
+      const view = await options.repository.getChannelManagerView(propertyId);
+      // VAY-2625: Sync now, and a sync shown as running, only where price syncs run for this hotel (see the
+      // commands route): elsewhere a queued sync is never picked up, so it would read "Syncing…" forever.
+      const runs = priceSyncRuns(options, propertyId);
+      return {
+        ...view,
+        sync: {
+          ...view.sync,
+          prices: {
+            ...view.sync.prices,
+            run: runs ? (view.sync.prices.run ?? null) : null,
+            syncNowAvailable: runs && Boolean(options.commandPort),
+          },
+        },
+      };
     },
   );
 
@@ -278,19 +292,37 @@ export async function registerPmsChannexManagementRoutes(
     "/properties/:propertyId/channex/operations/:operationId",
     async (request, reply) => {
       const { propertyId, operationId } = request.params;
-      enforcePmsChannexPolicy(request, propertyId, "pms.operations.read");
+      // VAY-2625: Rooms & Rates staff follow the price syncs they may start (the bell's Retry sync),
+      // and nothing else.
+      const permission = firstHeldPermission(request, [
+        "pms.operations.read",
+        "pms.rooms_rates.manage",
+      ]);
+      enforcePmsChannexPolicy(request, propertyId, permission);
+      if (!z.uuid().safeParse(operationId).success)
+        return reply.code(404).send({ code: "operation_not_found" });
       const operation = await options.repository.getOperation(propertyId, operationId);
-      return operation ?? reply.code(404).send({ code: "operation_not_found" });
+      if (
+        !operation ||
+        (permission !== "pms.operations.read" && operation.operationType !== "sync_ari")
+      )
+        return reply.code(404).send({ code: "operation_not_found" });
+      return operation;
     },
   );
 
   app.post<{ Params: { propertyId: string }; Body: unknown }>(
     "/properties/:propertyId/channex/commands",
     async (request, reply) => {
+      // VAY-2625: Sync now (prices and availability) is Rooms & Rates work too, so Hotel Admin may
+      // press it, as with Retry import; every other command keeps the owner key.
+      const priceSync = (request.body as { operationType?: unknown } | null)?.operationType;
       const context = enforcePmsChannexPolicy(
         request,
         request.params.propertyId,
-        "pms.operations.manage",
+        priceSync === "sync_ari"
+          ? firstHeldPermission(request, ["pms.operations.manage", "pms.rooms_rates.manage"])
+          : "pms.operations.manage",
       );
       const input = parseCommand(request.body);
       if (!input) return reply.code(400).send({ code: "invalid_channex_command" });
@@ -299,12 +331,11 @@ export async function registerPmsChannexManagementRoutes(
       if (
         !isMutating(options.capabilityModes, input.operationType) ||
         (options.connectionOnly && input.operationType === "disable") ||
+        (input.operationType === "sync_ari" &&
+          !priceSyncRuns(options, request.params.propertyId)) ||
         (options.claimedOwnedPropertyIds &&
-          ((input.operationType === "sync_ari" &&
-            !options.claimedOwnedPropertyIds.includes(request.params.propertyId)) ||
-            // Plain provisioning (room types) is D7b; only the published-offer route provisions.
-            input.operationType === "provision" ||
-            input.operationType === "update_inventory_rules"))
+          // Plain provisioning (room types) is D7b; only the published-offer route provisions.
+          (input.operationType === "provision" || input.operationType === "update_inventory_rules"))
       ) {
         return reply.code(409).send({ code: "channex_capability_not_mutating" });
       }
@@ -543,11 +574,23 @@ function isMutating(modes: ChannexManagementCapabilityModes, type: ChannexManage
   return modes[capability] === "mutating";
 }
 
+/** VAY-2108 D7: under the claimed scope the worker syncs prices only for the owned hotels. */
+function priceSyncRuns(options: PmsChannexManagementRoutesOptions, propertyId: string) {
+  return (
+    isMutating(options.capabilityModes, "sync_ari") &&
+    (!options.claimedOwnedPropertyIds || options.claimedOwnedPropertyIds.includes(propertyId))
+  );
+}
+
 function sendCommandResult(
   reply: FastifyReply,
   result: Awaited<ReturnType<PmsChannexManagementCommandPort["enqueue"]>>,
 ) {
-  if (result.ok) return reply.code(202).send(result.operation);
+  // VAY-2625: a joined Sync now answers with the sync it joined.
+  if (result.ok)
+    return reply
+      .code(202)
+      .send(result.joined ? { ...result.operation, joined: true } : result.operation);
   return reply.code(409).send({ code: result.code, message: result.message });
 }
 

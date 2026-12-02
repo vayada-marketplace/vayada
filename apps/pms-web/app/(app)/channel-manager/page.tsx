@@ -3,17 +3,25 @@
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import { useCallback, useEffect, useState } from "react";
 
-import { ChannelManagerView } from "@/components/channel-manager/ChannelManagerView";
+import {
+  ChannelManagerView,
+  type SyncNowState,
+} from "@/components/channel-manager/ChannelManagerView";
 import { useTranslation } from "@/lib/i18n";
 import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 import { ApiErrorResponse } from "@/services/api/client";
 import { resolveSelectedPmsPropertyId } from "@/services/api/pmsPropertyClient";
 import {
   getChannelManagerView,
+  getChannelSyncStatus,
   markChannelProblemSeen,
   retryChannelProblemImport,
+  syncChannelPrices,
   type ChannelManagerView as View,
 } from "@/services/channelManager";
+
+/** VAY-2625: how long the page follows a Sync now it pressed before it falls back to the sync status it reads. */
+const SYNC_FOLLOW_MS = 10 * 60_000;
 
 type State =
   | { kind: "loading" }
@@ -25,6 +33,7 @@ type State =
  * VAY-2606: the Channel manager, view only. Account admins and staff with the Channel manager permission open it
  * for the hotels they work for; only account admins (pms.operations.manage) can mark a problem as seen.
  * VAY-2622: account admins and Rooms & Rates staff (pms.rooms_rates.manage) can Retry import a refused OTA booking.
+ * VAY-2625: the same people can press Sync now (prices and availability) where it runs for the hotel.
  */
 export default function ChannelManagerPage() {
   const { t } = useTranslation();
@@ -35,6 +44,8 @@ export default function ChannelManagerPage() {
   const [markSeenFailed, setMarkSeenFailed] = useState(false);
   const [retryingImport, setRetryingImport] = useState<string | null>(null);
   const [retryImportError, setRetryImportError] = useState<string | null>(null);
+  const [syncNow, setSyncNow] = useState<SyncNowState>("idle");
+  const [syncOperation, setSyncOperation] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -85,12 +96,58 @@ export default function ChannelManagerPage() {
   // waits for the next one).
   const importRunning =
     state.kind === "ready" && state.view.problems.some((problem) => problem.recoveryRunning);
+  // VAY-2625: a price sync queued or running (Sync now, joined, or scheduled) is followed the same way.
+  const followingSync = syncNow === "running" || syncNow === "joined";
+  const priceSyncRunning =
+    state.kind === "ready" && (Boolean(state.view.sync.prices.run) || followingSync);
   const readyPropertyId = state.kind === "ready" ? state.propertyId : null;
   useEffect(() => {
-    if (!importRunning || !readyPropertyId) return;
+    if ((!importRunning && !priceSyncRunning) || !readyPropertyId) return;
     const timer = setInterval(() => void refresh(readyPropertyId), 10_000);
     return () => clearInterval(timer);
-  }, [importRunning, readyPropertyId, refresh]);
+  }, [importRunning, priceSyncRunning, readyPropertyId, refresh]);
+
+  // VAY-2625: the sync this page pressed (or joined) is followed by its own operation, as the bell's Retry sync
+  // does: other syncs (scheduled, restrictions) change the page's status too, so the page alone can't tell how
+  // this one ended. A failed look waits for the next one; an operation that is gone counts as failed. After
+  // 10 minutes the page stops following and shows the sync status as it reads it.
+  useEffect(() => {
+    if (!followingSync || !syncOperation || !readyPropertyId) return;
+    let stopped = false;
+    const until = Date.now() + SYNC_FOLLOW_MS;
+    const timer = setInterval(() => {
+      void getChannelSyncStatus(readyPropertyId, syncOperation)
+        .catch((error: unknown) =>
+          error instanceof ApiErrorResponse && error.status === 404 ? ("failed" as const) : null,
+        )
+        .then((status) => {
+          if (stopped || status === null) return;
+          if (status === "running") {
+            if (Date.now() > until) setSyncNow("idle");
+            return;
+          }
+          setSyncNow(status === "succeeded" ? "done" : "failed");
+          void refresh(readyPropertyId);
+        });
+    }, 10_000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [followingSync, syncOperation, readyPropertyId, refresh]);
+
+  const pressSyncNow = async () => {
+    if (state.kind !== "ready") return;
+    setSyncNow("sending");
+    try {
+      const operation = await syncChannelPrices(state.propertyId);
+      setSyncOperation(operation.operationId);
+      setSyncNow(operation.joined ? "joined" : "running");
+    } catch {
+      setSyncNow("notStarted");
+    }
+    await refresh(state.propertyId);
+  };
 
   const retryImport = async (alertId: string, round: number) => {
     if (state.kind !== "ready") return;
@@ -167,6 +224,11 @@ export default function ChannelManagerPage() {
       retryingImport={retryingImport}
       retryImportError={retryImportError}
       onRetryImport={(alertId, round) => void retryImport(alertId, round)}
+      canSyncNow={
+        (canMarkSeen || canEditRoomsRates) && state.view.sync.prices.syncNowAvailable === true
+      }
+      syncNow={syncNow}
+      onSyncNow={() => void pressSyncNow()}
     />
   );
 }

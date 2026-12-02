@@ -33,6 +33,34 @@ export function markChannelProblemSeen(propertyId: string, problemId: string) {
 }
 
 /**
+ * VAY-2625: Sync now, prices and availability (account admins and Rooms & Rates staff). Sends only what changed
+ * since Channex last confirmed it. While a price sync is already queued or running, the answer is that sync
+ * (`joined: true`), never a second one.
+ */
+export function syncChannelPrices(propertyId: string) {
+  const id = crypto.randomUUID();
+  return pmsOperationsClient.post<{ operationId: string; joined?: boolean }>(
+    `${base(propertyId)}/channex/commands`,
+    { commandId: id, idempotencyKey: id, operationType: "sync_ari" },
+    pmsOperationsRequestOptions,
+  );
+}
+
+/** VAY-2625: where a Sync now stands, read from its operation (the bell follows its Retry sync the same way). */
+export async function getChannelSyncStatus(
+  propertyId: string,
+  operationId: string,
+): Promise<"running" | "succeeded" | "failed"> {
+  const operation = await pmsOperationsClient.get<{ status?: unknown }>(
+    `${base(propertyId)}/channex/operations/${encodeURIComponent(operationId)}`,
+    pmsOperationsRequestOptions,
+  );
+  if (operation.status === "succeeded") return "succeeded";
+  if (operation.status === "failed" || operation.status === "dead_lettered") return "failed";
+  return "running";
+}
+
+/**
  * VAY-2622: imports a refused OTA booking again (account admins and Rooms & Rates staff). `round` is the
  * problem's rounds already used; the PMS allows 3. Answers 202 when queued, 409 with a code otherwise.
  */

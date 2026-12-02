@@ -6,6 +6,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { buildChannexManagementJobKey } from "@vayada/domain-pms-channex";
 import { createHash } from "node:crypto";
 import pg from "pg";
+import { CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL } from "./channexPriceSyncInFlight.js";
 import { validateInventoryRules } from "./pmsChannexInventoryRules.js";
 
 import type {
@@ -111,6 +112,32 @@ async function enqueue(
       if (!transactionClient) await client.query(replay.ok ? "COMMIT" : "ROLLBACK");
       return replay;
     }
+    // VAY-2625: Sync now while a full price sync is queued or running (scheduled, Sync now or the bell's
+    // Retry sync) joins it instead of queueing a second one. The connection row lock above serialises
+    // presses for one hotel, so two quick presses never both queue. Alert recovery keeps its own job.
+    if (input.operationType === "sync_ari" && !input.restrictionsOnly && !input.recoveryAlertId) {
+      const running = await runningPriceSync(client, propertyId);
+      if (running) {
+        await client.query(
+          `UPDATE platform.idempotency_keys
+           SET idempotency_metadata = idempotency_metadata
+             || jsonb_build_object('jobId', $2::text, 'joined', true)
+           WHERE id = $1::uuid`,
+          [reservation.rows[0].id, running.operationId],
+        );
+        await insertAudit(client, context, propertyId, input, running.operationId, acceptedAt, {
+          outcome: "joined",
+          auditKey: `channex.management.joined:${reservation.rows[0].id}`,
+        });
+        if (!transactionClient) await client.query("COMMIT");
+        return {
+          ok: true,
+          operation: mapPmsChannexManagementOperation(running),
+          replayed: false,
+          joined: true,
+        };
+      }
+    }
     // VAY-2055: the connection worker only serves hotels without a binding; a
     // retained claim needs audited repair, so never queue work nobody will claim.
     // Checked after the replay path so a retried successful enable still replays.
@@ -209,7 +236,10 @@ async function enqueue(
        WHERE id = $1::uuid`,
       [reservation.rows[0].id, row.operationId],
     );
-    await insertAcceptedAudit(client, context, propertyId, input, row.operationId, acceptedAt);
+    await insertAudit(client, context, propertyId, input, row.operationId, acceptedAt, {
+      outcome: "accepted",
+      auditKey: `channex.management.accepted:${row.operationId}`,
+    });
     if (!transactionClient) await client.query("COMMIT");
     return { ok: true, operation: mapPmsChannexManagementOperation(row), replayed: false };
   } catch (error) {
@@ -228,8 +258,13 @@ async function replayExisting(
   fingerprint: string,
   jobKey: string,
 ): Promise<PmsChannexManagementCommandResult> {
-  const record = await client.query<{ requestFingerprintHash: string }>(
-    `SELECT request_fingerprint_hash AS "requestFingerprintHash"
+  const record = await client.query<{
+    requestFingerprintHash: string;
+    joinedJobId?: string | null;
+  }>(
+    `SELECT request_fingerprint_hash AS "requestFingerprintHash",
+       CASE WHEN idempotency_metadata->>'joined' = 'true'
+         THEN idempotency_metadata->>'jobId' END AS "joinedJobId"
      FROM platform.idempotency_keys
      WHERE operation_scope = 'pms' AND operation = $1 AND key_hash = $2
        AND tenant_scope = 'property' AND property_id = $3::uuid
@@ -243,24 +278,51 @@ async function replayExisting(
       message: "The idempotency key was already used for another command.",
     };
   }
+  // VAY-2625: a joined Sync now has no job of its own; its key names the sync it joined.
+  const joinedJobId = record.rows[0].joinedJobId ?? null;
   const job = await client.query<PmsChannexManagementJobRow>(
-    `SELECT id::text AS "operationId", property_id::text AS "propertyId", status,
-       attempts_count AS "attemptsMade", max_attempts AS "maxAttempts",
-       run_after AS "runAfter", created_at AS "acceptedAt", payload, job_metadata AS metadata
-     FROM platform.jobs WHERE queue_name = $1 AND job_key = $2 LIMIT 1`,
-    [PMS_CHANNEX_MANAGEMENT_QUEUE, jobKey],
+    `${JOB_COLUMNS}
+     FROM platform.jobs WHERE queue_name = $1
+       AND ${joinedJobId ? "id = $2::uuid AND property_id = $3::uuid" : "job_key = $2"} LIMIT 1`,
+    joinedJobId
+      ? [PMS_CHANNEX_MANAGEMENT_QUEUE, joinedJobId, propertyId]
+      : [PMS_CHANNEX_MANAGEMENT_QUEUE, jobKey],
   );
   if (!job.rows[0]) throw new Error("Reserved Channex management job is missing");
-  return { ok: true, operation: mapPmsChannexManagementOperation(job.rows[0]), replayed: true };
+  return {
+    ok: true,
+    operation: mapPmsChannexManagementOperation(job.rows[0]),
+    replayed: true,
+    ...(joinedJobId ? { joined: true } : {}),
+  };
 }
 
-async function insertAcceptedAudit(
+const JOB_COLUMNS = `SELECT id::text AS "operationId", property_id::text AS "propertyId", status,
+       attempts_count AS "attemptsMade", max_attempts AS "maxAttempts",
+       run_after AS "runAfter", created_at AS "acceptedAt", payload, job_metadata AS metadata`;
+
+/** VAY-2625: the hotel's full price sync that is queued or running, if any. A queued one is preferred:
+ * it starts after the running one and sends everything that hasn't gone out by then. */
+async function runningPriceSync(client: Client, propertyId: string) {
+  const result = await client.query<PmsChannexManagementJobRow>(
+    `${JOB_COLUMNS}
+     FROM platform.jobs
+     WHERE property_id = $1::uuid AND ${CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL}
+     ORDER BY (status = 'pending') DESC, created_at DESC
+     LIMIT 1`,
+    [propertyId],
+  );
+  return result.rows[0] ?? null;
+}
+
+async function insertAudit(
   client: Client,
   context: RequestContext,
   propertyId: string,
   input: PmsChannexManagementCommandInput,
   jobId: string,
   acceptedAt: Date,
+  audit: { outcome: "accepted" | "joined"; auditKey: string },
 ) {
   await client.query(
     `INSERT INTO platform.product_audit_events (
@@ -274,8 +336,8 @@ async function insertAcceptedAudit(
        jsonb_build_object('operationType', $9::text), jsonb_build_object('source', 'pms-web')
      ) ON CONFLICT (product, audit_key) DO NOTHING`,
     [
-      `channex.management.accepted:${jobId}`,
-      `pms.channex.${input.operationType}.accepted`,
+      audit.auditKey,
+      `pms.channex.${input.operationType}.${audit.outcome}`,
       acceptedAt.toISOString(),
       propertyId,
       context.actor.internalUserId,
