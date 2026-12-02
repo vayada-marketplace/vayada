@@ -102,6 +102,15 @@ export const ROUTE_CLASS_RULES: readonly { match: RegExp; routeClass: RouteClass
  * belongs to one of the areas above.
  */
 export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
+  // VAY-2512: the MCP server itself and its sign-in metadata; AI apps call these, actions never do.
+  "GET /.well-known/oauth-protected-resource": notForAi("infrastructure", "MCP sign-in metadata"),
+  "GET /.well-known/oauth-protected-resource/mcp": notForAi(
+    "infrastructure",
+    "MCP sign-in metadata",
+  ),
+  "DELETE /mcp": notForAi("ai_calling_ai", "the MCP endpoint"),
+  "GET /mcp": notForAi("ai_calling_ai", "the MCP endpoint"),
+  "POST /mcp": notForAi("ai_calling_ai", "the MCP endpoint"),
   "GET /api/booking/account-booking-page": later(),
   "PUT /api/booking/account-booking-page": later(),
   "GET /api/booking/hotels/:hotelId/addon-items": later(),

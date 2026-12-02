@@ -1464,6 +1464,46 @@ describe("api config", () => {
     );
   });
 
+  it("mounts the MCP sign-in gate only with both MCP settings (VAY-2512)", () => {
+    expect(loadConfig({}).mcp).toBeUndefined();
+    expect(
+      loadConfig({
+        MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp",
+        MCP_AUTHORIZATION_SERVER: "https://example.authkit.app/",
+      }).mcp,
+    ).toEqual({
+      resource: "https://mcp.vayada.com/mcp",
+      authorizationServer: "https://example.authkit.app",
+      perIpLimitPerMinute: 300,
+    });
+    expect(
+      loadConfig({
+        MCP_RESOURCE_URL: "http://localhost:8787/mcp",
+        MCP_AUTHORIZATION_SERVER: "https://example-staging.authkit.app",
+        MCP_PER_IP_LIMIT_PER_MINUTE: "50",
+      }).mcp,
+    ).toMatchObject({ resource: "http://localhost:8787/mcp", perIpLimitPerMinute: 50 });
+    const server = { MCP_AUTHORIZATION_SERVER: "https://example.authkit.app" };
+    for (const env of [
+      { MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp" },
+      server,
+      { ...server, MCP_RESOURCE_URL: "http://mcp.vayada.com/mcp" },
+      { ...server, MCP_RESOURCE_URL: "https://mcp.vayada.com/" },
+      { ...server, MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp?x=1" },
+      { ...server, MCP_RESOURCE_URL: "not a url" },
+      {
+        MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp",
+        MCP_AUTHORIZATION_SERVER: "https://example.authkit.app/path",
+      },
+      {
+        ...server,
+        MCP_RESOURCE_URL: "https://mcp.vayada.com/mcp",
+        MCP_PER_IP_LIMIT_PER_MINUTE: "0",
+      },
+    ])
+      expect(() => loadConfig(env)).toThrow();
+  });
+
   it("keeps the in-app assistant's API off unless AI_ASSISTANT_ENABLED is true (VAY-2518)", () => {
     expect(loadConfig({}).aiAssistantEnabled).toBe(false);
     expect(loadConfig({ AI_ASSISTANT_ENABLED: "false" }).aiAssistantEnabled).toBe(false);

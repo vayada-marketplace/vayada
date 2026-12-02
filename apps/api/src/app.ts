@@ -327,6 +327,12 @@ import {
 } from "./routes/pmsChannexManagement.js";
 import { registerPropertySetupDraftRoutes } from "./routes/propertySetupDrafts.js";
 import { registerBookingPublicationRoutes } from "./routes/bookingPublication.js";
+import {
+  MCP_PATH_PREFIXES,
+  mcpHostGuard,
+  registerMcpRoutes,
+  type McpRoutesOptions,
+} from "./ai/mcp/mcpRoutes.js";
 import type { BookingPublicationRoutesOptions } from "./routes/bookingPublication.js";
 import {
   registerBookingGuestPolicyRoutes,
@@ -490,6 +496,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
      */
     propose?: AssistantChangeProposer;
   };
+  /** VAY-2512: the MCP server's sign-in gate at MCP_RESOURCE_URL. */
+  mcp?: McpRoutesOptions;
   hotelAccountInviteCodeRepository?: HotelAccountInviteCodeRepository;
   hotelAccountInvites?: Omit<HotelAccountInviteRoutesOptions, "trackCommandRepository">;
   /** Approved public profile images for the auth session (platform media). */
@@ -633,6 +641,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   app.setErrorHandler(handleApiError);
 
+  // First of all hooks: the MCP paths answer only on the MCP host (VAY-2512).
+  if (options.mcp) app.addHook("onRequest", mcpHostGuard(options.mcp.resource));
+
   registerBrowserCors(app, options.browserAllowedOrigins ?? []);
 
   // The auth plugin's resolver; the in-app assistant resolves its delegated contexts with it too.
@@ -654,7 +665,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       // AI actions may run exactly the routes of registered actions as the user (VAY-2506/2507).
       delegation: authOptions.delegation ?? aiActionRouteGate,
       // Partner apps send their own tokens to /partner; they are never WorkOS tokens (VAY-2436).
-      skipPathPrefixes: ["/partner/"],
+      // MCP tokens are checked by the MCP gate alone (VAY-2512).
+      skipPathPrefixes: ["/partner/", ...(options.mcp ? MCP_PATH_PREFIXES : [])],
       authorizationResolver,
     });
     // The gate lets an AI write reach the route of an AI change; this holds the request itself to
@@ -680,6 +692,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   }
 
   app.register(registerHealthRoutes, { databaseHealth: options.databaseHealth });
+  if (options.mcp) app.register(registerMcpRoutes, options.mcp);
   if (options.authSession) {
     app.register(registerAuthSessionRoutes, {
       prefix: "/auth",
