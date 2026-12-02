@@ -22,6 +22,10 @@ const routes = [
     path: "/contact",
     heading: /Get in touch with vayada/i,
   },
+  {
+    path: "/ai-apps",
+    heading: /Ask your own AI app about your hotel/i,
+  },
 ];
 
 test.describe("landing smoke", () => {
