@@ -25,7 +25,7 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AiActionLog } from "../actionLog/actionLog.js";
-import type { RouteAction } from "../actions/defineRouteAction.js";
+import type { AiAction } from "../actions/defineComposedAction.js";
 import { toolDefinition } from "../actions/registry.js";
 import { runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
@@ -76,8 +76,8 @@ export type McpTools = {
 
 /** One request's connection and what it may offer, handed to the SDK's server factory. */
 type McpSession = {
-  actions: readonly RouteAction[];
-  call(action: RouteAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  actions: readonly AiAction[];
+  call(action: AiAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
 };
 
 /** Why a connection may not call at all: the person reads this in their AI app. */
@@ -103,7 +103,7 @@ const SIGN_IN_AGAIN: ReadonlySet<ConnectionRefusal> = new Set([
  * own check in runRouteAction answers "invalid input" with a log row and counts against the
  * limits, as every other call does.
  */
-function listedInput(action: RouteAction): StandardSchemaWithJSON {
+function listedInput(action: AiAction): StandardSchemaWithJSON {
   const schema = toolDefinition(action).inputSchema;
   return {
     "~standard": {
