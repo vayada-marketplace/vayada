@@ -8,6 +8,8 @@ import { z } from "zod";
 
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, surfaceOf } from "../actions/registry.js";
+import { admissionError } from "../actions/runRouteAction.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import { STOPPED, unlessStopped, type AssistantTool, type ToolOutcome } from "./assistantTurn.js";
 
 /** What the in-app assistant sends the proposer (VAY-2524's ProposeChangeRequest). */
@@ -61,6 +63,11 @@ export function changeTools(options: {
   /** A fresh delegated context for each tool call (the proposer reads its conversation). */
   contextFor: (toolCallId: string) => Promise<RequestContext>;
   propose: AssistantChangeProposer;
+  /**
+   * The task's AI call limits (VAY-2510): a proposal is an AI call like a read (staff's switch,
+   * calls a minute and a day), and it holds a slot while vayada reads the current state.
+   */
+  limits: AiCallLimits;
   /** The model route vayada pays for, as logged with each call. */
   model: string | null;
   /** For tests: the change actions to choose from. */
@@ -93,14 +100,36 @@ export function changeTools(options: {
     const context = await options.contextFor(call.toolCallId);
     // Stopped while the context was read: nothing is asked.
     if (call.signal.aborted) return STOPPED;
-    const result = await options.propose(context, {
-      action: action.key,
-      arguments: input,
-      client: "in_app_assistant",
-      requestScope: call.turnId,
-      externalCallId: call.toolCallId,
-      model: options.model,
+    const admission = await options.limits.admit({
+      surface: surfaceOf(context) ?? "in_app",
+      organizationId: context.selectedOrganization.organizationId,
+      userId: context.actor.internalUserId,
+      connectionId: null,
     });
+    if (!admission.ok) return { ok: false, error: admissionError(admission) };
+    const release = await options.limits.slot("general");
+    if (!release) {
+      return {
+        ok: false,
+        error: {
+          code: "busy",
+          message: "Too many AI requests are running right now. Try again in a moment.",
+        },
+      };
+    }
+    let result: InAppChangeResult;
+    try {
+      result = await options.propose(context, {
+        action: action.key,
+        arguments: input,
+        client: "in_app_assistant",
+        requestScope: call.turnId,
+        externalCallId: call.toolCallId,
+        model: options.model,
+      });
+    } finally {
+      release();
+    }
     if (!result.ok) return { ok: false, error: result.error };
     // Unchanged, so the panel finds its pendingActionId; a new change waits for the Yes.
     return { ok: true, data: result, waitsForAnswer: result.status === "pending" };

@@ -15,11 +15,12 @@ import {
   type AiBudgetOverview,
 } from "@/services/api/aiBudgets";
 import { AiBudgetDialog } from "./AiBudgetDialog";
+import { AiSwitchesPanel } from "./AiSwitchesPanel";
 
 /**
  * VAY-2504: what each hotel account spent on AI this month and its monthly AI budget. Only
  * vayada staff can open it or change a budget (the API checks); AI that reaches a hotel's budget
- * pauses until the 1st of next month (UTC).
+ * pauses until the 1st of next month (UTC). VAY-2510: staff's AI switches sit above the budgets.
  */
 export default function AiBudgetsPage() {
   const [data, setData] = useState<AiBudgetOverview | null>(null);
@@ -95,6 +96,14 @@ export default function AiBudgetsPage() {
           </p>
         )}
       </div>
+
+      <AiSwitchesPanel
+        accounts={data?.accounts ?? []}
+        onNotice={(message) => {
+          setEditing(null);
+          setNotice(message);
+        }}
+      />
 
       {loading && !data ? (
         <div className="animate-pulse h-64 bg-gray-100 rounded-xl" />

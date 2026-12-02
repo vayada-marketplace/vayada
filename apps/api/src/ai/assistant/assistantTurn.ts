@@ -98,10 +98,11 @@ export type TurnEndEvent = { type: "end"; status: TurnEnd["status"]; reason: str
 export type RefusedEvent = {
   type: "refused";
   /**
-   * unavailable: AI is switched off (no allowed route). restarting: this API task is shutting
-   * down; ask again in a moment. Nothing was stored for either.
+   * unavailable: AI is switched off (no allowed route, or staff's switch). restarting: this API
+   * task is shutting down; ask again in a moment. daily_limit: the person asked their questions
+   * for today (VAY-2510). Nothing was stored for any of them.
    */
-  reason: "unavailable" | "restarting" | "not_found" | "busy" | "read_only";
+  reason: "unavailable" | "restarting" | "not_found" | "busy" | "read_only" | "daily_limit";
   readOnlyReason?: ReadOnlyReason;
 };
 export type AssistantEvent =

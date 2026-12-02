@@ -234,6 +234,90 @@ export async function resolveSupersededChannexBookingAlerts(
   );
 }
 
+/**
+ * VAY-2623: Channex kept showing another count than the PMS on nights whose latest send it
+ * confirmed: "more" even after the nights were sent again (rooms could be sold twice), "fewer" with
+ * no booking on its way into the PMS (one may be missing). One open alert per direction and
+ * binding; the drift check closes it once Channex matches again.
+ */
+export const CHANNEX_AVAILABILITY_DRIFT_EVENT = "availability_drift";
+export type ChannexAvailabilityDriftDirection = "more" | "fewer";
+
+export async function raiseChannexAvailabilityDriftAlert(
+  client: Pick<pg.PoolClient, "query">,
+  input: {
+    propertyId: string;
+    connectionId: string;
+    bindingGeneration: string;
+    direction: ChannexAvailabilityDriftDirection;
+    /** In night order per room; the alert names the first room and its first to last night. */
+    nights: readonly { externalRoomTypeId: string; date: string }[];
+  },
+): Promise<void> {
+  const first = input.nights[0];
+  if (!first) return;
+  const sameRoom = input.nights.filter(
+    (night) => night.externalRoomTypeId === first.externalRoomTypeId,
+  );
+  const problemKey = createHash("sha256")
+    .update(JSON.stringify([CHANNEX_AVAILABILITY_DRIFT_EVENT, input.direction]))
+    .digest("hex");
+  // dateFrom/dateTo are the first and last wrong night of that room (both included).
+  const impact = {
+    roomTypeId: first.externalRoomTypeId,
+    dateFrom: first.date,
+    dateTo: sameRoom.at(-1)!.date,
+    errorType: `channex_shows_${input.direction}`,
+    nights: input.nights.length,
+  };
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+    `channex-alert:${input.connectionId}:${problemKey}`,
+  ]);
+  await client.query(
+    `INSERT INTO pms.channel_operational_alerts(property_id,connection_id,binding_generation,problem_key,event_type,impact,first_occurred_at,last_occurred_at)
+     VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,now(),now())
+     ON CONFLICT(connection_id,binding_generation,problem_key) WHERE resolved_at IS NULL DO UPDATE
+     SET impact=EXCLUDED.impact,last_occurred_at=EXCLUDED.last_occurred_at`,
+    [
+      input.propertyId,
+      input.connectionId,
+      input.bindingGeneration,
+      problemKey,
+      CHANNEX_AVAILABILITY_DRIFT_EVENT,
+      JSON.stringify(impact),
+    ],
+  );
+}
+
+/**
+ * Closes the binding's open drift alerts of the given directions whose first night (room|date) the
+ * clean check compared; returns how many closed.
+ */
+export async function resolveChannexAvailabilityDriftAlerts(
+  client: Pick<pg.PoolClient, "query">,
+  input: {
+    connectionId: string;
+    bindingGeneration: string;
+    directions: readonly ChannexAvailabilityDriftDirection[];
+    comparedNights: readonly string[];
+  },
+): Promise<number> {
+  const result = await client.query(
+    `UPDATE pms.channel_operational_alerts SET resolved_at=now()
+     WHERE connection_id=$1::uuid AND binding_generation=$2::uuid AND resolved_at IS NULL
+       AND event_type=$3 AND impact->>'errorType'=ANY($4::text[])
+       AND (impact->>'roomTypeId')||'|'||(impact->>'dateFrom')=ANY($5::text[])`,
+    [
+      input.connectionId,
+      input.bindingGeneration,
+      CHANNEX_AVAILABILITY_DRIFT_EVENT,
+      input.directions.map((direction) => `channex_shows_${direction}`),
+      input.comparedNights,
+    ],
+  );
+  return result.rowCount ?? 0;
+}
+
 export type ChannexAlert = {
   id: string;
   eventType: string;

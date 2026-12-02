@@ -23,7 +23,7 @@ export type TurnEndEvent = {
 };
 export type RefusedEvent = {
   type: "refused";
-  reason: "unavailable" | "restarting" | "not_found" | "busy" | "read_only";
+  reason: "unavailable" | "restarting" | "not_found" | "busy" | "read_only" | "daily_limit";
   readOnlyReason?: ReadOnlyReason;
 };
 export type AssistantEvent =

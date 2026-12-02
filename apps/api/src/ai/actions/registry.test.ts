@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { calendarDays } from "./calendarDays.js";
 import { ActionDefinitionError, defineRouteAction } from "./defineRouteAction.js";
 import {
@@ -178,7 +179,7 @@ describe("the registry", () => {
     } as unknown as RequestContext;
     const app = {} as never; // never reached
     const propertyId = crypto.randomUUID();
-    const options = { log: memoryAiActionLog(), client: "test" };
+    const options = { log: memoryAiActionLog(), limits: testLimits(), client: "test" };
     const tooLong = await runRouteAction(
       app,
       context,

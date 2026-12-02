@@ -318,6 +318,41 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     ).toEqual(["Open calendar"]);
   });
 
+  it.each([
+    [
+      "channex_shows_more",
+      "Channex shows more free rooms than your PMS",
+      "Channex shows more free rooms than your PMS for these nights, even after we tried to send your PMS's numbers again.",
+    ],
+    [
+      "channex_shows_fewer",
+      "Channex shows fewer free rooms than your PMS",
+      "A booking may be missing here: check your channels' extranets for these nights.",
+    ],
+  ])(
+    "says when Channex keeps showing another number of free rooms (%s, VAY-2623)",
+    (errorType, title, body) => {
+      const drift: View = {
+        ...connected,
+        problems: [
+          {
+            ...withProblems.problems[0]!,
+            channel: null,
+            reference: null,
+            eventType: "availability_drift",
+            errorType,
+          },
+        ],
+      };
+      const root = render(drift);
+      const problems = text(section(root, "Problems"));
+      expect(problems).toContain(title);
+      expect(problems).toContain(body);
+      expect(problems).toContain("This closes by itself once Channex matches your PMS.");
+      expect(buttons(root)).toEqual(["Mark as seen"]);
+    },
+  );
+
   it("keeps a seen problem listed, without the badge asking for attention", () => {
     const seen: View = {
       ...connected,

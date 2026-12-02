@@ -23,6 +23,39 @@ export class ChannexAriTaskPendingError extends Error {
   }
 }
 
+/**
+ * VAY-2626: a Channex read (task finish, availability readback) that got no usable answer: an
+ * error status (kept, with Channex's Retry-After when it sent one), no answer at all, no answer
+ * within the read's time limit, or a body that couldn't be read. The sync worker waits about a
+ * minute before its next try, instead of the 1-8 s backoff that dead-lettered Tiga's syncs within
+ * two minutes on 2026-12-01.
+ */
+export type ChannexReadFailure = "http_status" | "no_answer" | "timeout" | "unreadable";
+
+export class ChannexReadUnavailableError extends Error {
+  constructor(
+    readonly failure: ChannexReadFailure,
+    readonly statusCode: number | null = null,
+    readonly retryAfterMs: number | null = null,
+    message = statusCode === null
+      ? "Channex completion read unavailable."
+      : `Channex completion read unavailable (HTTP ${statusCode}).`,
+  ) {
+    super(message);
+  }
+}
+
+/** A Retry-After header (delay seconds or an IMF date) in milliseconds; null when unreadable. */
+export function channexRetryAfterMs(header: string | null, now = Date.now()): number | null {
+  if (!header) return null;
+  const value = header.trim();
+  if (/^\d{1,6}$/.test(value)) return Number(value) * 1_000;
+  // Only the IMF date form: Date.parse reads "-5" or "2" as dates in the past.
+  if (!/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
 /** Historical task finish observation only. Caller owns immutable-receipt
  * provenance, bounded authenticated IO, authority and definitive reconciliation. */
 export async function verifyChannexAriTaskFinish(

@@ -2,6 +2,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { describe, expect, it, vi } from "vitest";
 import { ASSISTANT_INSTRUCTIONS, ASSISTANT_INSTRUCTIONS_WITH_CHANGES } from "./instructions.js";
 
+import type { AdmitTurn } from "../limits/turnLimit.js";
 import type { AiStepInput, AiStepOptions, AiStepResult } from "../provider/aiProvider.js";
 import type { ModelRoute } from "../provider/catalog.js";
 import { createAssistantRuntime, type AssistantToolsFor } from "./assistantRuntime.js";
@@ -54,6 +55,7 @@ function runtimeWith(
     timeZoneOf?: () => Promise<string | null>;
     /** No model can be asked (AI off). */
     noRoute?: boolean;
+    admitTurn?: AdmitTurn;
   } = {},
 ) {
   const memory = memoryConversationStore();
@@ -76,6 +78,7 @@ function runtimeWith(
     },
     toolsFor,
     ...(options.timeZoneOf ? { timeZoneOf: options.timeZoneOf } : {}),
+    ...(options.admitTurn ? { admitTurn: options.admitTurn } : {}),
     now: () => new Date("2026-11-23T20:00:00Z"),
   });
   return { runtime, memory, conversations };
@@ -205,6 +208,30 @@ describe("assistant runtime (VAY-2518)", () => {
       type: "refused",
       reason: "restarting",
     });
+  });
+
+  it("refuses a question staff switched off or past the day's 50, storing nothing (VAY-2510)", async () => {
+    const step = vi.fn<Step>();
+    const admitTurn = vi.fn<AdmitTurn>().mockResolvedValueOnce("daily_limit");
+    const { runtime, memory } = runtimeWith([step], { admitTurn });
+    const run = await runtime.prepareTurn({ ...scope, question: "Which rooms?", requestId: "r1" });
+    const events: AssistantEvent[] = [];
+    expect(await run!((event) => events.push(event))).toEqual({
+      type: "refused",
+      reason: "daily_limit",
+    });
+    expect(events).toEqual([{ type: "refused", reason: "daily_limit" }]);
+    expect(admitTurn).toHaveBeenCalledWith({
+      organizationId: ORG,
+      propertyId: PROPERTY,
+      userId: USER,
+      app: "pms",
+    });
+    admitTurn.mockResolvedValueOnce("unavailable");
+    const off = await runtime.prepareTurn({ ...scope, question: "Again?", requestId: "r2" });
+    expect(await off!(() => undefined)).toEqual({ type: "refused", reason: "unavailable" });
+    expect(step).not.toHaveBeenCalled();
+    expect(memory.messages).toEqual([]);
   });
 
   it("does not cut a turn that finishes within the grace", async () => {

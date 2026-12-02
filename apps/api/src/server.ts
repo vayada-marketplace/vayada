@@ -408,6 +408,14 @@ import {
 import { startAiActionLogRetentionWorker } from "./jobs/aiActionLogRetention.js";
 import { createAiChangesRuntime } from "./ai/changes/runtime.js";
 import { createPgAiBudgetAdmin } from "./ai/usage/budgetAdmin.js";
+import {
+  createAiCallLimits,
+  createPgAiSwitchAdmin,
+  createPgAiSwitches,
+  createPgDailyCallCount,
+  createPgTurnsSince,
+  createTurnAdmission,
+} from "./ai/limits/index.js";
 import { createPgAiBudget } from "./ai/usage/budgetGate.js";
 import { createPgAiActionLog } from "./ai/actionLog/actionLog.js";
 import {
@@ -416,6 +424,7 @@ import {
 } from "./ai/assistant/conversationStore.js";
 import { createAiProvider, enabledAiProvidersFromEnv } from "./ai/provider/aiProvider.js";
 import { createAiSpendAlert } from "./ai/usage/spendAlert.js";
+import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
 import {
   createPgGuestProfileLinkStore,
   startGuestProfileLinkWorker,
@@ -470,7 +479,8 @@ const { publicHotelProfileRepository } = createPublicRuntimeRepositories(config)
 const aiActivityStore = createPgAiActivityStore({ connectionString: targetDatabaseUrl });
 // VAY-2504: vayada staff set each hotel account's monthly AI budget; the spend alert reads the
 // same ledger. A staff page and an hourly check need few connections (the pool runtime may share
-// or cap this pool).
+// or cap this pool). VAY-2510's AI switches (one read every 10 s) and each AI connection's first
+// call of the day use it too.
 const aiBudgetPool = new pg.Pool({
   connectionString: targetDatabaseUrl,
   connectionTimeoutMillis: 5_000,
@@ -480,6 +490,19 @@ const aiBudgetAdmin = createPgAiBudgetAdmin({
   pool: aiBudgetPool,
   defaultMonthlyLimitMicroUsd: config.aiDefaultMonthlyBudgetMicroUsd,
 });
+// VAY-2510: staff's AI switches and the AI call limits every AI surface shares in this task
+// (in-app assistant, MCP): calls a minute and a day, and at most 3 AI reads at once, the price
+// reads one at a time. A switch read that fails counts as off.
+const aiSwitches = createPgAiSwitches({
+  pool: aiBudgetPool,
+  onError: (error) => app.log.error({ err: error }, "AI switches not read: AI counts as off"),
+});
+const aiLimits = createAiCallLimits({
+  switches: aiSwitches,
+  dailyCount: createPgDailyCallCount(aiBudgetPool),
+  log: { warn: (fields, message) => app.log.warn(fields, message) },
+});
+const aiSwitchAdmin = createPgAiSwitchAdmin({ pool: aiBudgetPool, switches: aiSwitches });
 const apiAuth = buildAuthOptions(config.auth);
 // VAY-2524: AI changes (Ask first): the record of every change, the one executor, its recovery job
 // and the person's Yes/No routes. Off unless AI_CHANGES_ENABLED; an account without an AI budget
@@ -532,6 +555,11 @@ const assistant =
           log: { warn: (fields, message) => app.log.warn(fields, message) },
         }),
         actionLog: assistantActionLog,
+        // VAY-2510: staff's in-app switch and 50 questions a day per person.
+        admitTurn: createTurnAdmission({
+          switches: aiSwitches,
+          turnsSince: createPgTurnsSince(assistantPool),
+        }),
         timeZoneOf: async (propertyId: string) => {
           const { rows } = await assistantPool.query<{ timezone: string | null }>(
             "SELECT timezone FROM hotel_catalog.property_locations WHERE property_id = $1::uuid",
@@ -2084,6 +2112,18 @@ const hotelSetupChecklist = (() => {
     });
 })();
 const app = buildApp({
+  // VAY-2512: the MCP sign-in gate, only with MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVER.
+  ...(config.mcp
+    ? {
+        mcp: {
+          ...config.mcp,
+          verify: createMcpTokenVerifier({
+            issuer: config.mcp.authorizationServer,
+            resource: config.mcp.resource,
+          }),
+        },
+      }
+    : {}),
   airbnbImports: airbnbImportRuntime?.routes,
   databaseHealth: postgresRuntime.healthCheck(targetDatabaseUrl),
   trustProxy: PRODUCTION_TRUST_PROXY,
@@ -2618,6 +2658,7 @@ const app = buildApp({
     }),
   },
   platformAiBudgets: { admin: aiBudgetAdmin },
+  platformAiSwitches: { admin: aiSwitchAdmin },
   platformPropertySlug: {
     command: createPropertySlugChangeCommand({
       connectionString: targetDatabaseUrl,
@@ -2722,6 +2763,7 @@ const app = buildApp({
   publicHotelProfileRepository,
   aiActivityStore,
   aiPendingActions: aiChanges?.routes,
+  aiLimits,
   assistant,
   bookingWebCheckoutAdapter,
   bookingWebDisplayRates,
@@ -2980,11 +3022,15 @@ const runChannexFeedPull = () => {
     excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
     workerId: channexFeedPullWorkerId,
     signal: channexFeedPullAbort.signal,
+    // VAY-2623: the availability drift check runs only while the target sends the hotels' ARI.
+    availabilityDrift: channexClaimedAri,
   })
-    .then(({ failures, truncated }) => {
+    .then(({ failures, truncated, drift }) => {
       if (failures.length) app.log.warn({ failures }, "Channex booking feed pulls failed");
       if (truncated.length)
         app.log.warn({ truncated }, "Channex booking feed is longer than one pull reads");
+      if (drift.length)
+        app.log.warn({ drift }, "Channex availability differs from the PMS on confirmed nights");
     })
     .catch((error: unknown) => app.log.warn({ err: error }, "Channex booking feed pull failed"))
     .finally(() => {
@@ -3410,6 +3456,7 @@ app.addHook("onClose", async () => {
   if (aiSpendTimer) clearInterval(aiSpendTimer);
   if (aiSpendStart) clearTimeout(aiSpendStart);
   await activeAiSpendCheck;
+  aiLimits.close();
   await aiBudgetPool.end();
 });
 

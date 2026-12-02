@@ -99,6 +99,8 @@ import {
 import { registerAiActivityRoutes } from "./routes/aiActivity.js";
 import type { AiActivityStore } from "./ai/actionLog/aiActivity.js";
 import type { AiActionLog } from "./ai/actionLog/actionLog.js";
+import type { AiCallLimits } from "./ai/limits/aiCallLimits.js";
+import type { AdmitTurn } from "./ai/limits/turnLimit.js";
 import { createAssistantRuntime } from "./ai/assistant/assistantRuntime.js";
 import type { AssistantChangeProposer } from "./ai/assistant/changeTools.js";
 import type { ConversationStore } from "./ai/assistant/conversationStore.js";
@@ -229,6 +231,10 @@ import {
   type PlatformAiBudgetRoutesOptions,
 } from "./routes/platform/admin/aiBudgets.js";
 import {
+  registerPlatformAiSwitchRoutes,
+  type PlatformAiSwitchRoutesOptions,
+} from "./routes/platform/admin/aiSwitches.js";
+import {
   registerPlatformPropertyLifecycleRoutes,
   type PlatformPropertyLifecycleRoutesOptions,
 } from "./routes/platform/admin/propertyLifecycle.js";
@@ -327,6 +333,12 @@ import {
 } from "./routes/pmsChannexManagement.js";
 import { registerPropertySetupDraftRoutes } from "./routes/propertySetupDrafts.js";
 import { registerBookingPublicationRoutes } from "./routes/bookingPublication.js";
+import {
+  MCP_PATH_PREFIXES,
+  mcpHostGuard,
+  registerMcpRoutes,
+  type McpRoutesOptions,
+} from "./ai/mcp/mcpRoutes.js";
 import type { BookingPublicationRoutesOptions } from "./routes/bookingPublication.js";
 import {
   registerBookingGuestPolicyRoutes,
@@ -484,12 +496,16 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
     actionLog: AiActionLog;
     /** The property's IANA time zone, for the assistant's "today". */
     timeZoneOf?: (propertyId: string) => Promise<string | null | undefined>;
+    /** VAY-2510: staff's in-app switch and the person's questions a day. */
+    admitTurn?: AdmitTurn;
     /**
      * VAY-2524's proposer, only with AI_CHANGES_ENABLED: the assistant may ask for changes (the
      * person's Yes on vayada's card makes them). Without it the assistant only reads.
      */
     propose?: AssistantChangeProposer;
   };
+  /** VAY-2512: the MCP server's sign-in gate at MCP_RESOURCE_URL. */
+  mcp?: McpRoutesOptions;
   hotelAccountInviteCodeRepository?: HotelAccountInviteCodeRepository;
   hotelAccountInvites?: Omit<HotelAccountInviteRoutesOptions, "trackCommandRepository">;
   /** Approved public profile images for the auth session (platform media). */
@@ -532,6 +548,13 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   platformPropertySlug?: PlatformPropertySlugRoutesOptions;
   /** VAY-2504: vayada staff set each hotel account's monthly AI budget. */
   platformAiBudgets?: PlatformAiBudgetRoutesOptions;
+  /** VAY-2510: staff's AI switches (/api/platform/admin/ai-switches). */
+  platformAiSwitches?: PlatformAiSwitchRoutesOptions;
+  /**
+   * VAY-2510: the task's AI call limits, one for every AI surface (in-app assistant, MCP), so
+   * the slots and the account's calls a minute are shared. The assistant needs it.
+   */
+  aiLimits?: AiCallLimits;
   identityPrivacyAllowedOrigins?: string[];
   bookingWebCheckoutAdapter?: BookingWebCheckoutAdapter;
   bookingWebAttributionSink?: BookingWebAttributionSink;
@@ -633,6 +656,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   app.setErrorHandler(handleApiError);
 
+  // First of all hooks: the MCP paths answer only on the MCP host (VAY-2512).
+  if (options.mcp) app.addHook("onRequest", mcpHostGuard(options.mcp.resource));
+
   registerBrowserCors(app, options.browserAllowedOrigins ?? []);
 
   // The auth plugin's resolver; the in-app assistant resolves its delegated contexts with it too.
@@ -654,7 +680,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       // AI actions may run exactly the routes of registered actions as the user (VAY-2506/2507).
       delegation: authOptions.delegation ?? aiActionRouteGate,
       // Partner apps send their own tokens to /partner; they are never WorkOS tokens (VAY-2436).
-      skipPathPrefixes: ["/partner/"],
+      // MCP tokens are checked by the MCP gate alone (VAY-2512).
+      skipPathPrefixes: ["/partner/", ...(options.mcp ? MCP_PATH_PREFIXES : [])],
       authorizationResolver,
     });
     // The gate lets an AI write reach the route of an AI change; this holds the request itself to
@@ -680,6 +707,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   }
 
   app.register(registerHealthRoutes, { databaseHealth: options.databaseHealth });
+  if (options.mcp) app.register(registerMcpRoutes, options.mcp);
   if (options.authSession) {
     app.register(registerAuthSessionRoutes, {
       prefix: "/auth",
@@ -724,18 +752,20 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       root: app,
     });
   }
-  if (options.assistant && !(options.auth && authorizationResolver)) {
-    app.log.warn("The in-app assistant needs auth: its routes are not mounted");
-  } else if (options.assistant && options.auth && authorizationResolver) {
-    const { store, provider, actionLog, timeZoneOf, propose } = options.assistant;
+  if (options.assistant && !(options.auth && authorizationResolver && options.aiLimits)) {
+    app.log.warn("The in-app assistant needs auth and the AI limits: its routes are not mounted");
+  } else if (options.assistant && options.auth && authorizationResolver && options.aiLimits) {
+    const { store, provider, actionLog, timeZoneOf, propose, admitTurn } = options.assistant;
     const runtime = createAssistantRuntime({
       store,
       provider,
       ...(timeZoneOf ? { timeZoneOf } : {}),
+      ...(admitTurn ? { admitTurn } : {}),
       toolsFor: delegatedAssistantTools(app, {
         identityRepository: options.auth.repository,
         authorizationResolver,
         log: actionLog,
+        limits: options.aiLimits,
         model: () => {
           const route = provider.routeFor("assistant_chat");
           return route ? routeKey(route) : null;
@@ -1412,6 +1442,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     app.register(registerPlatformAiBudgetRoutes, {
       prefix: "/api/platform/admin",
       ...options.platformAiBudgets,
+    });
+  }
+  if (options.platformAiSwitches) {
+    app.register(registerPlatformAiSwitchRoutes, {
+      prefix: "/api/platform/admin",
+      ...options.platformAiSwitches,
     });
   }
   if (options.platformMedia) {

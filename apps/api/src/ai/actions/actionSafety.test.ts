@@ -15,6 +15,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { buildApp } from "../../app.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { testLimits } from "../limits/limits.fixtures.js";
 import { runDelegatedRead } from "../delegatedRead.js";
 import { ACTION_FIXTURES, type ActionFixture } from "./actionFixtures.fixtures.js";
 import {
@@ -30,7 +31,7 @@ import { runRouteAction } from "./runRouteAction.js";
 
 const apps: ReturnType<typeof buildApp>[] = [];
 /** Every runner call writes its log row (VAY-2508); actionLogging.test.ts checks the rows. */
-const LOGGED = { log: memoryAiActionLog(), client: "safety_tests" };
+const LOGGED = { log: memoryAiActionLog(), limits: testLimits(), client: "safety_tests" };
 afterAll(async () => {
   await Promise.all(apps.map((app) => app.close()));
 });

@@ -201,6 +201,10 @@ describe("AuthKit session routes", () => {
       })),
       completeReauthentication: vi.fn(async () => ({ proofId: "proof-id", binding: {} })),
       transfer: vi.fn(async () => ({ outcome: "transferred" as const })),
+      reauthenticateWithPassword: vi.fn(async () => ({
+        outcome: "verified" as const,
+        proofId: "password-proof-id",
+      })),
     } as unknown as AdminTransferCoordinator;
     app = buildAuthSessionApp({
       adminTransfer,
@@ -298,13 +302,145 @@ describe("AuthKit session routes", () => {
     expect(adminTransfer.start).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: "org_hotel", sessionId: "session_workos" }),
       { complete: true },
-      "f.maliqi@vayada.com",
+      "owner@example.test",
+      "authkit",
     );
     expect(adminTransfer.transfer).toHaveBeenCalledWith(
       expect.objectContaining({ actorUserId: "user_platform_admin" }),
       { complete: true },
       "proof-id",
     );
+
+    // Our own "Confirm it's you" page: Google goes straight to Google, other methods are refused.
+    const csrfHeaders = {
+      origin: "https://pms.localhost",
+      "x-vayada-csrf": "csrf",
+      cookie: baseCookie,
+    };
+    const google = await app.inject({
+      method: "POST",
+      url: "/auth/admin-transfer/start",
+      headers: csrfHeaders,
+      payload: { transfer: { complete: true }, method: "google" },
+    });
+    expect(google.statusCode).toBe(200);
+    expect(adminTransfer.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "session_workos" }),
+      { complete: true },
+      "owner@example.test",
+      "google",
+    );
+    const otherMethod = await app.inject({
+      method: "POST",
+      url: "/auth/admin-transfer/start",
+      headers: csrfHeaders,
+      payload: { transfer: { complete: true }, method: "authkit" },
+    });
+    expect(otherMethod.statusCode).toBe(400);
+
+    // The password check uses the live session's email and hands back the proof cookie.
+    const password = await app.inject({
+      method: "POST",
+      url: "/auth/admin-transfer/password",
+      headers: csrfHeaders,
+      payload: { transfer: { complete: true }, password: "secret", email: "other@example.test" },
+    });
+    expect(password.statusCode).toBe(200);
+    expect(password.json()).toEqual({ verified: true });
+    expect(password.headers["cache-control"]).toBe("private, no-store");
+    expect(cookieHeader(password, "vayada_fp_admin_transfer_proof")).toBe(
+      "vayada_fp_admin_transfer_proof=password-proof-id",
+    );
+    expect(password.headers["set-cookie"]?.toString()).toContain(
+      "Path=/auth/admin-transfer/complete",
+    );
+    expect(adminTransfer.reauthenticateWithPassword).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: expect.objectContaining({ sessionId: "session_workos" }),
+        request: { complete: true },
+        email: "owner@example.test",
+        password: "secret",
+      }),
+    );
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockResolvedValueOnce({
+      outcome: "rejected",
+      reason: "invalid_credentials",
+    });
+    const wrong = await app.inject({
+      method: "POST",
+      url: "/auth/admin-transfer/password",
+      headers: csrfHeaders,
+      payload: { transfer: { complete: true }, password: "wrong" },
+    });
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json()).toEqual({ error: "invalid_credentials", triesLeft: 4 });
+    expect(wrong.headers["set-cookie"]?.toString() ?? "").not.toContain("admin_transfer_proof");
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
+    for (const attempt of [
+      { headers: csrfHeaders, payload: { transfer: { complete: true } }, status: 400 },
+      {
+        headers: { origin: "https://pms.localhost", cookie: baseCookie },
+        payload: { transfer: { complete: true }, password: "secret" },
+        status: 403,
+      },
+    ]) {
+      const refused = await app.inject({
+        method: "POST",
+        url: "/auth/admin-transfer/password",
+        headers: attempt.headers,
+        payload: attempt.payload,
+      });
+      expect(refused.statusCode).toBe(attempt.status);
+    }
+    expect(adminTransfer.reauthenticateWithPassword).not.toHaveBeenCalled();
+
+    // WorkOS down: "try again", with a pause.
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockResolvedValueOnce({
+      outcome: "rejected",
+      reason: "unavailable",
+    });
+    const passwordApp = app;
+    const tryPassword = () =>
+      passwordApp.inject({
+        method: "POST",
+        url: "/auth/admin-transfer/password",
+        headers: csrfHeaders,
+        payload: { transfer: { complete: true }, password: "wrong" },
+      });
+    const down = await tryPassword();
+    expect(down.statusCode).toBe(503);
+    expect(down.headers["retry-after"]).toBe("5");
+    // Five wrong passwords per signed-in session (one above; WorkOS down gave its try back), then a
+    // pause before WorkOS is asked. A try counts before WorkOS answers: guesses sent side by side
+    // can't get past the cap.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockImplementation(async () => {
+      await answered;
+      return { outcome: "rejected", reason: "invalid_credentials" };
+    });
+    const sideBySide = Array.from({ length: 6 }, () => tryPassword());
+    await vi.waitFor(() =>
+      expect(adminTransfer.reauthenticateWithPassword).toHaveBeenCalledTimes(4),
+    );
+    answer();
+    const answers = await Promise.all(sideBySide);
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([
+      401, 401, 401, 401, 429, 429,
+    ]);
+    expect(adminTransfer.reauthenticateWithPassword).toHaveBeenCalledTimes(4);
+    expect(answers.find((answer) => answer.statusCode === 401)!.json()).toEqual({
+      error: "invalid_credentials",
+      triesLeft: 0,
+    });
+    vi.mocked(adminTransfer.reauthenticateWithPassword).mockClear();
+    const paused = await tryPassword();
+    expect(paused.statusCode).toBe(429);
+    expect(Number(paused.headers["retry-after"])).toBeGreaterThan(800);
+    expect(adminTransfer.reauthenticateWithPassword).not.toHaveBeenCalled();
   });
 
   it("logs in with email and password through WorkOS and creates the AuthKit browser session", async () => {

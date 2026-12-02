@@ -64,7 +64,10 @@ async function proxyAuthRequest(request: Request, context: AuthRouteContext): Pr
 
   let upstreamResponse: Response;
   const upstreamTimeout = AbortSignal.timeout(
-    path.join("/") === "admin-transfer/callback" ? 20_000 : AUTH_GATEWAY_UPSTREAM_TIMEOUT_MS,
+    // The admin re-login chains WorkOS calls (VAY-2512): give it the same 20 s.
+    ["admin-transfer/callback", "admin-transfer/password"].includes(path.join("/"))
+      ? 20_000
+      : AUTH_GATEWAY_UPSTREAM_TIMEOUT_MS,
   );
   try {
     upstreamResponse = await fetch(upstreamUrl, {
