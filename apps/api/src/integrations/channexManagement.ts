@@ -592,25 +592,37 @@ export function createChannexManagementProvider(config: {
           // and delivery keep their own outcomes.
           let sentAttemptId: string | undefined;
           let sentAt = 0;
-          const continued = (attemptId: string) => ({
-            ok: false as const,
-            code: "availability_upload_retained" as const,
-            attemptId,
-          });
+          // VAY-2565: whether the last send was a batch (its own progress code: the worker store
+          // reads the batch tables only for it, so a worker without their grant never does).
+          let sentBatch = false;
+          const continued = (attemptId: string) =>
+            sentBatch
+              ? { ok: false as const, code: "availability_batch_retained" as const, attemptId }
+              : { ok: false as const, code: "availability_upload_retained" as const, attemptId };
           try {
             for (let sends = 0; ; ) {
               if (sentAttemptId !== undefined) await pacing.sleep(pacing.settleMs);
               const reconciled = await config.reconcileRoomAvailability(lease, readClosedUpload);
               if (reconciled.kind !== "pending_availability_reconciled") {
-                if (sentAttemptId !== undefined) return continued(sentAttemptId);
+                const reason = "reason" in reconciled ? reconciled.reason : null;
+                // VAY-2565: a refused batch, or a night Channex keeps showing otherwise, was settled
+                // and ends the job even after a send this turn: continuing would send it again.
+                const batchStop =
+                  reason === "availability_batch_refused" ||
+                  reason === "availability_batch_mismatch_repeated";
+                if (sentAttemptId !== undefined && !batchStop) return continued(sentAttemptId);
                 return failure(
                   // VAY-2352: a lost response is resent once it has settled, on a later try.
-                  "reason" in reconciled &&
-                    (reconciled.reason === "availability_reconciliation_batch_pending" ||
-                      reconciled.reason === "availability_send_settling")
+                  reason === "availability_reconciliation_batch_pending" ||
+                    reason === "availability_send_settling" ||
+                    reason === "availability_batch_mismatch_repeated"
                     ? "provider_unavailable"
                     : "invalid_state",
-                  new Error("Saved Channex availability still requires reconciliation."),
+                  new Error(
+                    batchStop
+                      ? `Saved Channex availability still requires reconciliation (${reason}).`
+                      : "Saved Channex availability still requires reconciliation.",
+                  ),
                 );
               }
               await input.onProgress?.();
@@ -777,6 +789,7 @@ export function createChannexManagementProvider(config: {
                 if (result.kind === "retained" || result.kind === "receipt_pending") {
                   sends++;
                   sentAttemptId = result.attemptId;
+                  sentBatch = "batch" in prepared && prepared.batch === true;
                   sentAt = pacing.now();
                   // Unpaced (the default): one send per turn, reconciled by the next attempt.
                   if (pacing.maxSends <= 1) return continued(sentAttemptId);
@@ -1573,6 +1586,9 @@ function transientDeliveryReason(reason: string): boolean {
   ].includes(reason);
 }
 
+/** VAY-2565: the longest availability read, the sync's window (PMS_INVENTORY_HORIZON_MAX_DAYS). */
+const AVAILABILITY_READ_MAX_NIGHTS = 366;
+
 function allowedChannexReconciliationRead(url: URL, apiBaseUrl: string): boolean {
   if (url.origin !== new URL(apiBaseUrl).origin || url.hash || url.username || url.password)
     return false;
@@ -1594,13 +1610,20 @@ function allowedChannexReconciliationRead(url: URL, apiBaseUrl: string): boolean
     date = (key: string) => validChannexDate(params.get(key));
   if (url.pathname === "/api/v1/rate_plans/options")
     return exactKeys(["filter[property_id]"]) && uuid("filter[property_id]");
-  if (url.pathname === "/api/v1/availability")
+  if (url.pathname === "/api/v1/availability") {
+    // One night, or (VAY-2565) one read over a batch's nights, within the sync's 366-night window.
+    const from = params.get("filter[date][gte]") ?? "",
+      through = params.get("filter[date][lte]") ?? "";
     return (
       exactKeys(["filter[property_id]", "filter[date][gte]", "filter[date][lte]"]) &&
       uuid("filter[property_id]") &&
       date("filter[date][gte]") &&
-      params.get("filter[date][gte]") === params.get("filter[date][lte]")
+      date("filter[date][lte]") &&
+      from <= through &&
+      Date.parse(`${through}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) <=
+        (AVAILABILITY_READ_MAX_NIGHTS - 1) * 86_400_000
     );
+  }
   if (url.pathname !== "/api/v1/restrictions") return false;
   const restrictions = params.get("filter[restrictions]");
   if (restrictions === "rate,stop_sell")

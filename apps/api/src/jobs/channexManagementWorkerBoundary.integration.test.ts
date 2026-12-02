@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   CHANNEX_MANAGEMENT_WORKER_ROLE as role,
   channexManagementWorkerPrivileges as privileges,
+  optionalChannexAvailabilityBatchRelations,
 } from "./channexManagementWorkerPrivileges.js";
 import { preflightChannexManagementWorker } from "./channexManagementWorkerStartup.js";
 import {
@@ -897,6 +898,49 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
     await owner.query(`REVOKE ALL ON ${tables.join(",")} FROM ${role}`);
     try {
       // Before the platform's delivery grant mode: an image with delivery off still starts.
+      await boundary(false);
+      await expect(boundary(true)).rejects.toThrow(
+        secured ? "channex_worker_grant_missing" : "channex_worker_rls_disabled",
+      );
+    } finally {
+      for (const table of tables)
+        for (const [kind, columns] of Object.entries(privileges[table]!))
+          await owner.query(
+            `GRANT ${kind}${columns === true ? "" : `(${columns.join(",")})`} ON ${table} TO ${role}`,
+          );
+    }
+    await boundary(false);
+  });
+
+  it("requires the batch availability grants only once a hotel sends batches (VAY-2565)", async () => {
+    const tables = [...optionalChannexAvailabilityBatchRelations];
+    const boundary = async (availabilityBatch: boolean) => {
+      const client = await pool.connect();
+      try {
+        await assertChannexManagementWorkerBoundary(client, {
+          propertyId: property,
+          availabilityBatch,
+        });
+      } finally {
+        client.release();
+      }
+    };
+    // Row security on the batch tables arrives with 0561, one release after this image; until
+    // then an image with batches on refuses to start, with batches off it starts.
+    const secured = (
+      await owner.query<{ all: boolean }>(
+        `SELECT bool_and(c.relrowsecurity) AS all FROM pg_class c
+         JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE c.relkind='r' AND n.nspname='pms' AND c.oid=ANY($1::regclass[])`,
+        [tables],
+      )
+    ).rows[0]!.all;
+    await boundary(false);
+    if (secured) await boundary(true);
+    else await expect(boundary(true)).rejects.toThrow("channex_worker_rls_disabled");
+    await owner.query(`REVOKE ALL ON ${tables.join(",")} FROM ${role}`);
+    try {
+      // Before the platform's grant: an image with batches off still starts.
       await boundary(false);
       await expect(boundary(true)).rejects.toThrow(
         secured ? "channex_worker_grant_missing" : "channex_worker_rls_disabled",
