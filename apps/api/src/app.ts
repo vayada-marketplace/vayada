@@ -99,6 +99,8 @@ import {
 import { registerAiActivityRoutes } from "./routes/aiActivity.js";
 import type { AiActivityStore } from "./ai/actionLog/aiActivity.js";
 import type { AiActionLog } from "./ai/actionLog/actionLog.js";
+import type { AiCallLimits } from "./ai/limits/aiCallLimits.js";
+import type { AdmitTurn } from "./ai/limits/turnLimit.js";
 import { createAssistantRuntime } from "./ai/assistant/assistantRuntime.js";
 import type { AssistantChangeProposer } from "./ai/assistant/changeTools.js";
 import type { ConversationStore } from "./ai/assistant/conversationStore.js";
@@ -228,6 +230,10 @@ import {
   registerPlatformAiBudgetRoutes,
   type PlatformAiBudgetRoutesOptions,
 } from "./routes/platform/admin/aiBudgets.js";
+import {
+  registerPlatformAiSwitchRoutes,
+  type PlatformAiSwitchRoutesOptions,
+} from "./routes/platform/admin/aiSwitches.js";
 import {
   registerPlatformPropertyLifecycleRoutes,
   type PlatformPropertyLifecycleRoutesOptions,
@@ -490,6 +496,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
     actionLog: AiActionLog;
     /** The property's IANA time zone, for the assistant's "today". */
     timeZoneOf?: (propertyId: string) => Promise<string | null | undefined>;
+    /** VAY-2510: staff's in-app switch and the person's questions a day. */
+    admitTurn?: AdmitTurn;
     /**
      * VAY-2524's proposer, only with AI_CHANGES_ENABLED: the assistant may ask for changes (the
      * person's Yes on vayada's card makes them). Without it the assistant only reads.
@@ -540,6 +548,13 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   platformPropertySlug?: PlatformPropertySlugRoutesOptions;
   /** VAY-2504: vayada staff set each hotel account's monthly AI budget. */
   platformAiBudgets?: PlatformAiBudgetRoutesOptions;
+  /** VAY-2510: staff's AI switches (/api/platform/admin/ai-switches). */
+  platformAiSwitches?: PlatformAiSwitchRoutesOptions;
+  /**
+   * VAY-2510: the task's AI call limits, one for every AI surface (in-app assistant, MCP), so
+   * the slots and the account's calls a minute are shared. The assistant needs it.
+   */
+  aiLimits?: AiCallLimits;
   identityPrivacyAllowedOrigins?: string[];
   bookingWebCheckoutAdapter?: BookingWebCheckoutAdapter;
   bookingWebAttributionSink?: BookingWebAttributionSink;
@@ -737,18 +752,20 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       root: app,
     });
   }
-  if (options.assistant && !(options.auth && authorizationResolver)) {
-    app.log.warn("The in-app assistant needs auth: its routes are not mounted");
-  } else if (options.assistant && options.auth && authorizationResolver) {
-    const { store, provider, actionLog, timeZoneOf, propose } = options.assistant;
+  if (options.assistant && !(options.auth && authorizationResolver && options.aiLimits)) {
+    app.log.warn("The in-app assistant needs auth and the AI limits: its routes are not mounted");
+  } else if (options.assistant && options.auth && authorizationResolver && options.aiLimits) {
+    const { store, provider, actionLog, timeZoneOf, propose, admitTurn } = options.assistant;
     const runtime = createAssistantRuntime({
       store,
       provider,
       ...(timeZoneOf ? { timeZoneOf } : {}),
+      ...(admitTurn ? { admitTurn } : {}),
       toolsFor: delegatedAssistantTools(app, {
         identityRepository: options.auth.repository,
         authorizationResolver,
         log: actionLog,
+        limits: options.aiLimits,
         model: () => {
           const route = provider.routeFor("assistant_chat");
           return route ? routeKey(route) : null;
@@ -1425,6 +1442,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     app.register(registerPlatformAiBudgetRoutes, {
       prefix: "/api/platform/admin",
       ...options.platformAiBudgets,
+    });
+  }
+  if (options.platformAiSwitches) {
+    app.register(registerPlatformAiSwitchRoutes, {
+      prefix: "/api/platform/admin",
+      ...options.platformAiSwitches,
     });
   }
   if (options.platformMedia) {

@@ -709,6 +709,8 @@ function Notice({
       return <Box tone="gray" title={m.busyTitle} body={m.busyBody} action={retry} />;
     case "restarting":
       return <Box tone="gray" title={m.restartingTitle} body={m.restartingBody} action={retry} />;
+    case "daily_limit":
+      return <Box tone="gray" title={m.dailyLimitTitle} body={m.dailyLimitBody} />;
     case "failed":
       return <Box tone="gray" title={m.failedTitle} body={m.failedBody} action={retry} />;
     case "not_found":

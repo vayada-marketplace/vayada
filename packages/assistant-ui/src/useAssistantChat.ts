@@ -17,7 +17,14 @@ import { runningTurn, transcriptOf, type TranscriptItem } from "./transcript";
 export const FOLLOW_MS = 2_000;
 
 /** What happened to the last question, shown once under the chat. */
-export type Notice = "reloaded" | "busy" | "restarting" | "failed" | "not_found" | "load_failed";
+export type Notice =
+  | "reloaded"
+  | "busy"
+  | "restarting"
+  | "daily_limit"
+  | "failed"
+  | "not_found"
+  | "load_failed";
 
 /** Why no question can be asked here now. */
 export type Blocker =
