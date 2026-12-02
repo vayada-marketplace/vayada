@@ -693,12 +693,21 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
       const live = await resolveLiveAdminTransferSession(request, reply, options, surfacePolicy);
       if (!live) return;
       const now = Date.now();
-      const failures = passwordFailures.get(live.source.sessionId);
-      if (failures && failures.resetAt > now && failures.count >= ADMIN_TRANSFER_PASSWORD_TRIES)
+      const stored = passwordFailures.get(live.source.sessionId);
+      const open = stored && stored.resetAt > now ? stored : undefined;
+      if (open && open.count >= ADMIN_TRANSFER_PASSWORD_TRIES)
         return reply
           .code(429)
-          .header("Retry-After", String(Math.ceil((failures.resetAt - now) / 1000)))
+          .header("Retry-After", String(Math.ceil((open.resetAt - now) / 1000)))
           .send({ error: "too_many_attempts" });
+      // The try counts before WorkOS answers, so guesses sent side by side can't all start from
+      // the old count; any answer other than a wrong password gives it back.
+      if (!open && passwordFailures.size >= 10_000)
+        for (const [key, entry] of passwordFailures)
+          if (entry.resetAt <= now) passwordFailures.delete(key);
+      const attempt = open ?? { count: 0, resetAt: now + ADMIN_TRANSFER_PASSWORD_WINDOW_MS };
+      attempt.count += 1;
+      passwordFailures.set(live.source.sessionId, attempt);
       const result = await options.adminTransfer!.reauthenticateWithPassword({
         source: live.source,
         request: body.transfer,
@@ -710,16 +719,11 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
           request.log.warn(safeErrorLog(error), "Administrator transfer password check failed"),
       });
       if (result.outcome === "rejected") {
-        if (result.reason === "invalid_credentials") {
-          if (passwordFailures.size >= 10_000)
-            for (const [key, entry] of passwordFailures)
-              if (entry.resetAt <= now) passwordFailures.delete(key);
-          const open = failures && failures.resetAt > now ? failures : undefined;
-          passwordFailures.set(live.source.sessionId, {
-            count: (open?.count ?? 0) + 1,
-            resetAt: open?.resetAt ?? now + ADMIN_TRANSFER_PASSWORD_WINDOW_MS,
-          });
-        }
+        let triesLeft: number | undefined;
+        // The page says how many tries are left before the pause (VAY-2511 board).
+        if (result.reason === "invalid_credentials")
+          triesLeft = Math.max(0, ADMIN_TRANSFER_PASSWORD_TRIES - attempt.count);
+        else attempt.count = Math.max(0, attempt.count - 1);
         if (result.reason === "unavailable") reply.header("Retry-After", "5");
         return reply
           .code(
@@ -735,7 +739,7 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
                     ? 403
                     : 400,
           )
-          .send({ error: result.reason });
+          .send({ error: result.reason, ...(triesLeft === undefined ? {} : { triesLeft }) });
       }
       passwordFailures.delete(live.source.sessionId);
       return reply

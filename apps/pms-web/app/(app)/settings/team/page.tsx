@@ -429,6 +429,10 @@ export default function TeamSettingsPage() {
             members={members}
             roles={roles}
             onClose={() => setDialog(null)}
+            onVerified={() => {
+              setDialog(null);
+              void completeTransfer();
+            }}
           />
         )}
       </SettingsSection>
