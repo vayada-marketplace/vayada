@@ -461,6 +461,10 @@ export async function mockBookingAdminShellRoutes(
   await mockBookingModules(page, BOOKING_ADMIN_PROPERTY_ID);
   // Settings asks whether the account has an agency booking page to set up (VAY-2457): one property, no card.
   await mockSinglePropertyAccountBookingPage(page);
+  // Settings asks whether AI apps are open for the account (VAY-2514): not open, so no card.
+  await page.route("**/api/ai/settings", (route) =>
+    route.fulfill({ json: { connectionsEnabled: true, available: false } }),
+  );
   await page.route(/\/api\/pms\/properties\/[^/]+\/navigation-modules$/, (route) =>
     route.fulfill({
       json: {
