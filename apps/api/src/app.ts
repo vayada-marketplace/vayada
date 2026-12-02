@@ -343,6 +343,7 @@ import {
   registerMcpRoutes,
   type McpRoutesOptions,
 } from "./ai/mcp/mcpRoutes.js";
+import { createMcpTools, type McpToolsOptions } from "./ai/mcp/mcpTools.js";
 import type { BookingPublicationRoutesOptions } from "./routes/bookingPublication.js";
 import {
   registerBookingGuestPolicyRoutes,
@@ -510,8 +511,16 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
      */
     propose?: AssistantChangeProposer;
   };
-  /** VAY-2512: the MCP server's sign-in gate at MCP_RESOURCE_URL. */
-  mcp?: McpRoutesOptions;
+  /**
+   * VAY-2512: the MCP server's sign-in gate at MCP_RESOURCE_URL. VAY-2515: with the connections and
+   * an action log (plus auth and the AI limits) it serves the registry's read actions as tools.
+   */
+  mcp?: Omit<McpRoutesOptions, "tools"> & {
+    connections?: McpToolsOptions["connections"];
+    actionLog?: AiActionLog;
+    /** Signed-in requests per AI app grant and minute (default 120). */
+    requestsPerMinute?: number;
+  };
   hotelAccountInviteCodeRepository?: HotelAccountInviteCodeRepository;
   hotelAccountInvites?: Omit<HotelAccountInviteRoutesOptions, "trackCommandRepository">;
   /** Approved public profile images for the auth session (platform media). */
@@ -713,7 +722,40 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   }
 
   app.register(registerHealthRoutes, { databaseHealth: options.databaseHealth });
-  if (options.mcp) app.register(registerMcpRoutes, options.mcp);
+  if (options.mcp) {
+    // Field by field, not by spreading: the route list test hands a stand-in here.
+    const {
+      connections,
+      actionLog,
+      resource,
+      authorizationServer,
+      verify,
+      perIpLimitPerMinute,
+      requestsPerMinute,
+    } = options.mcp;
+    const tools =
+      connections && actionLog && options.auth && authorizationResolver && options.aiLimits
+        ? createMcpTools(app, {
+            connections,
+            identityRepository: options.auth.repository,
+            authorizationResolver,
+            log: actionLog,
+            limits: options.aiLimits,
+            resource,
+            ...(typeof requestsPerMinute === "number" ? { requestsPerMinute } : {}),
+            onError: (error) => app.log.warn({ err: error }, "MCP request failed"),
+          })
+        : undefined;
+    if (connections && !tools)
+      app.log.warn("MCP tools need auth, the AI limits and an action log: /mcp answers 503");
+    app.register(registerMcpRoutes, {
+      resource,
+      authorizationServer,
+      verify,
+      perIpLimitPerMinute,
+      ...(tools ? { tools } : {}),
+    });
+  }
   if (options.authSession) {
     app.register(registerAuthSessionRoutes, {
       prefix: "/auth",

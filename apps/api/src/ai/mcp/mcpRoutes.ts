@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { extractBearerToken } from "@vayada/backend-auth";
 
 import { McpTokenError, type McpTokenClaims, type McpTokenVerifier } from "./mcpToken.js";
+import type { McpTools } from "./mcpTools.js";
 
 export const MCP_PATH = "/mcp";
 /** RFC 9728: the metadata of https://mcp.vayada.com/mcp; some clients only try the root one. */
@@ -24,6 +25,8 @@ export type McpRoutesOptions = {
   verify: McpTokenVerifier;
   /** Requests per IP address and minute, counted before any token work. */
   perIpLimitPerMinute: number;
+  /** VAY-2515: the tools; without them a signed-in call gets 503 "not available". */
+  tools?: McpTools;
 };
 
 declare module "fastify" {
@@ -126,7 +129,7 @@ export function addressBucket(ip: string): string {
     .join(":")}::/64`;
 }
 
-/** The MCP endpoint's sign-in gate and its metadata (VAY-2512). The tools come with VAY-2515. */
+/** The MCP endpoint's sign-in gate and its metadata (VAY-2512), then its tools (VAY-2515). */
 export async function registerMcpRoutes(app: FastifyInstance, options: McpRoutesOptions) {
   app.decorateRequest("mcpToken", undefined);
   const metadataUrl = `${new URL(options.resource).origin}${MCP_METADATA_PATHS[0]}`;
@@ -188,7 +191,8 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRoutes
       // Stateless JSON only: no event stream to open and no session to end.
       if (request.method !== "POST")
         return reply.code(405).header("allow", "POST").send({ error: "method_not_allowed" });
-      return reply.code(503).send({ error: "mcp_not_available" });
+      if (!options.tools) return reply.code(503).send({ error: "mcp_not_available" });
+      return options.tools.serve(request, reply, () => signInFirst(reply, "invalid_token"));
     },
   });
 }

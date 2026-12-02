@@ -539,6 +539,17 @@ const aiChanges =
 // VAY-2518: the in-app assistant, mounted only with AI_ASSISTANT_ENABLED=true. Even then no model
 // is called until AI_PROVIDERS_ENABLED names a provider: it answers that AI is off. Every model
 // call is reserved against the hotel account's budget.
+// VAY-2515: the MCP tools' action log rows, on a small pool of their own.
+const mcpActionLog = config.mcp
+  ? createPgAiActionLog({
+      connectionString: targetDatabaseUrl,
+      pool: new pg.Pool({
+        connectionString: targetDatabaseUrl,
+        max: 2,
+        connectionTimeoutMillis: 5_000,
+      }),
+    })
+  : undefined;
 const assistantPool = config.aiAssistantEnabled
   ? new pg.Pool({ connectionString: targetDatabaseUrl, connectionTimeoutMillis: 5_000 })
   : undefined;
@@ -2124,6 +2135,9 @@ const app = buildApp({
             issuer: config.mcp.authorizationServer,
             resource: config.mcp.resource,
           }),
+          // VAY-2515: the tools, each call checked against its connection and logged.
+          connections: aiConnectionStore,
+          actionLog: mcpActionLog,
         },
       }
     : {}),
@@ -3465,6 +3479,7 @@ app.addHook("onClose", async () => {
   await activeAiSpendCheck;
   aiLimits.close();
   await aiBudgetPool.end();
+  await mcpActionLog?.close();
 });
 
 if (
