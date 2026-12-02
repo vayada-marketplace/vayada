@@ -2646,7 +2646,10 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
       );
 
       expect(platformTableRows.map((row) => row.table_name)).toEqual([
+        "ai_account_settings",
         "ai_budgets",
+        "ai_connect_approvals",
+        "ai_connections",
         "ai_conversation_messages",
         "ai_conversation_turns",
         "ai_conversations",

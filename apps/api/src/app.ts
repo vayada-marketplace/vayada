@@ -97,6 +97,10 @@ import {
   type PendingActionRouteOptions,
 } from "./ai/changes/pendingActions.js";
 import { registerAiActivityRoutes } from "./routes/aiActivity.js";
+import {
+  registerAiConnectionRoutes,
+  type AiConnectionRoutesOptions,
+} from "./routes/aiConnections.js";
 import type { AiActivityStore } from "./ai/actionLog/aiActivity.js";
 import type { AiActionLog } from "./ai/actionLog/actionLog.js";
 import type { AiCallLimits } from "./ai/limits/aiCallLimits.js";
@@ -484,6 +488,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   publicHotelProfileRepository?: PublicHotelProfileRepository;
   /** VAY-2508: the AI action log behind GET /api/ai/activity. */
   aiActivityStore?: AiActivityStore;
+  /** VAY-2513: "Connected AI apps" and the owner's switch (/api/ai/connections, /api/ai/settings). */
+  aiConnections?: AiConnectionRoutesOptions;
   /** VAY-2524: the person's Yes or No to AI changes (AI_CHANGES_ENABLED). */
   aiPendingActions?: Omit<PendingActionRouteOptions, "root">;
   /**
@@ -744,6 +750,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   app.register(registerRouteGroups, { prefix: "/api" });
   if (options.aiActivityStore) {
     app.register(registerAiActivityRoutes, { prefix: "/api/ai", store: options.aiActivityStore });
+  }
+  if (options.aiConnections) {
+    app.register(registerAiConnectionRoutes, { prefix: "/api/ai", ...options.aiConnections });
   }
   if (options.aiPendingActions) {
     app.register(registerPendingActionRoutes, {

@@ -1,0 +1,397 @@
+import { randomUUID } from "node:crypto";
+
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { createPgAiConnectionStore, type ConnectionToken } from "./connections.js";
+
+const url = process.env["TEST_DATABASE_URL"];
+const CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+const CHATGPT = "https://chatgpt.com/oauth/client.json";
+
+describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
+  const admin = new pg.Client({ connectionString: url });
+  const store = createPgAiConnectionStore({ connectionString: url ?? "postgresql://disabled" });
+  const prefix = `t2513-${randomUUID().slice(0, 8)}`;
+  // One person in two hotel accounts, and a colleague in the first.
+  const hotelA = randomUUID();
+  const hotelB = randomUUID();
+  const orgA = `org_${prefix}_a`;
+  const orgB = `org_${prefix}_b`;
+  const person = randomUUID();
+  const colleague = randomUUID();
+  const personWorkos = `user_${prefix}`;
+  const colleagueWorkos = `user_${prefix}_2`;
+  let consent = 0;
+  // As WorkOS Standalone Connect issues them: our user id as `sub`, no account.
+  const token = (patch: Partial<ConnectionToken> = {}): ConnectionToken => ({
+    subject: person,
+    workosOrgId: null,
+    clientId: CLAUDE,
+    consentId: `app_consent_${prefix}_${consent}`,
+    ...patch,
+  });
+  const yes = (organizationId: string) =>
+    store.approve({ organizationId, userId: person, workosUserId: personWorkos });
+  /** A new AI app grant: a fresh consent id, connected through a Yes for the account. */
+  const connect = async (organizationId: string, patch: Partial<ConnectionToken> = {}) => {
+    consent += 1;
+    await yes(organizationId);
+    const result = await store.check(token(patch));
+    if (!result.ok) throw new Error(`not connected: ${result.reason}`);
+    return result.connection;
+  };
+
+  beforeAll(async () => {
+    await admin.connect();
+    for (const [id, suffix, workos] of [
+      [hotelA, "a", orgA],
+      [hotelB, "b", orgB],
+    ] as const)
+      await admin.query(
+        `INSERT INTO identity.organizations (id, kind, name, slug, workos_org_id)
+         VALUES ($1::uuid, 'hotel_group', $2, $2, $3)`,
+        [id, `${prefix}-${suffix}`, workos],
+      );
+    for (const [id, email, workos] of [
+      [person, `${prefix}@example.test`, personWorkos],
+      [colleague, `${prefix}-2@example.test`, colleagueWorkos],
+    ] as const) {
+      await admin.query(`INSERT INTO identity.users (id, email) VALUES ($1, $2)`, [id, email]);
+      await admin.query(
+        `INSERT INTO identity.external_identities (user_id, provider, provider_user_id)
+         VALUES ($1, 'workos', $2)`,
+        [id, workos],
+      );
+    }
+    for (const [org, user, role] of [
+      [hotelA, person, "hotel_owner"],
+      [hotelB, person, "front_desk"],
+      [hotelA, colleague, "front_desk"],
+    ] as const)
+      await admin.query(
+        `INSERT INTO identity.organization_memberships
+           (organization_id, user_id, status, role_key, access_origin, property_access_mode)
+         VALUES ($1, $2, 'active', $3, 'agency', 'all')`,
+        [org, user, role],
+      );
+  });
+
+  beforeEach(async () => {
+    for (const table of ["ai_connect_approvals", "ai_connections", "ai_account_settings"])
+      await admin.query(`DELETE FROM platform.${table} WHERE organization_id = ANY($1::uuid[])`, [
+        [hotelA, hotelB],
+      ]);
+    await admin.query(
+      `UPDATE identity.organization_memberships SET status = 'active'
+        WHERE organization_id = ANY($1::uuid[])`,
+      [[hotelA, hotelB]],
+    );
+    await admin.query(
+      `UPDATE identity.organizations SET status = 'active' WHERE id = ANY($1::uuid[])`,
+      [[hotelA, hotelB]],
+    );
+    await admin.query(`UPDATE identity.users SET status = 'active' WHERE id = $1`, [person]);
+  });
+
+  afterAll(async () => {
+    await admin.query(
+      `DELETE FROM identity.organization_memberships WHERE user_id = ANY($1::uuid[])`,
+      [[person, colleague]],
+    );
+    await admin.query(`DELETE FROM identity.organizations WHERE id = ANY($1::uuid[])`, [
+      [hotelA, hotelB],
+    ]);
+    await admin.query(`DELETE FROM identity.external_identities WHERE user_id = ANY($1::uuid[])`, [
+      [person, colleague],
+    ]);
+    await admin.query(`DELETE FROM identity.users WHERE id = ANY($1::uuid[])`, [
+      [person, colleague],
+    ]);
+    await admin.end();
+    await store.close();
+  });
+
+  it("refuses an AI app nobody said yes to on the connect page", async () => {
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+    // Another person's Yes never connects this person's app.
+    await store.approve({
+      organizationId: hotelA,
+      userId: colleague,
+      workosUserId: colleagueWorkos,
+    });
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+    // A token that names another account than the Yes binds nothing; nor does an unknown person.
+    await yes(hotelA);
+    expect(await store.check(token({ workosOrgId: orgB }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+    expect(await store.check(token({ subject: randomUUID() }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+    expect(await store.check(token({ subject: `user_${prefix}_nobody` }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+  });
+
+  it("turns the connect page's Yes into one connection on the first call, used once", async () => {
+    const connection = await connect(hotelA);
+    expect(connection).toMatchObject({
+      organizationId: hotelA,
+      workosOrgId: orgA,
+      userId: person,
+      clientId: CLAUDE,
+    });
+    // Later calls find the same connection, also with a token that names its account, or names
+    // the person by WorkOS user id (a WorkOS user without our external id).
+    expect(await store.check(token())).toEqual({ ok: true, connection });
+    expect(await store.check(token({ workosOrgId: orgA }))).toEqual({ ok: true, connection });
+    expect(await store.check(token({ subject: personWorkos }))).toEqual({ ok: true, connection });
+    consent += 1;
+    expect(await store.check(token({ clientId: CHATGPT }))).toEqual({
+      ok: false,
+      reason: "not_connected",
+    });
+    const rows = await admin.query(
+      `SELECT consumed_at IS NOT NULL AS used, connection_id::text
+         FROM platform.ai_connect_approvals WHERE organization_id = $1`,
+      [hotelA],
+    );
+    expect(rows.rows).toEqual([{ used: true, connection_id: connection.id }]);
+  });
+
+  it("makes one connection when the first calls of a grant come at once", async () => {
+    consent += 1;
+    await yes(hotelA);
+    await yes(hotelA);
+    const [first, second] = await Promise.all([store.check(token()), store.check(token())]);
+    expect(first).toEqual(second);
+    expect(first.ok).toBe(true);
+    const counts = await admin.query<{ connections: number; open: number }>(
+      `SELECT (SELECT count(*)::int FROM platform.ai_connections WHERE organization_id = $1)
+                AS connections,
+              (SELECT count(*)::int FROM platform.ai_connect_approvals
+                WHERE organization_id = $1 AND consumed_at IS NULL AND expires_at > now()) AS open`,
+      [hotelA],
+    );
+    // The second Yes closed the first; the one open Yes was used.
+    expect(counts.rows[0]).toEqual({ connections: 1, open: 0 });
+  });
+
+  it("never acts in an account other than the one in its row (two-account user)", async () => {
+    // The Yes was for hotel B: the connection is B's.
+    const inB = await connect(hotelB);
+    expect(inB.organizationId).toBe(hotelB);
+    // The same grant stays in B, even after a newer Yes for A; a token naming A is refused.
+    await yes(hotelA);
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelB },
+    });
+    expect(await store.check(token({ workosOrgId: orgA }))).toEqual({
+      ok: false,
+      reason: "account_mismatch",
+    });
+    // A new grant takes the person's latest Yes (A's); the older Yes for B was closed by it.
+    await yes(hotelB);
+    await yes(hotelA);
+    consent += 1;
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelA },
+    });
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+  });
+
+  it("refuses a revoked connection, a removed member and a switched-off account on the next call", async () => {
+    const revoked = await connect(hotelA);
+    expect(
+      await store.revoke({
+        organizationId: hotelA,
+        target: { connectionId: revoked.id, userId: person },
+        actorUserId: person,
+        reason: "self",
+      }),
+    ).toBe(1);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "revoked" });
+
+    await connect(hotelB);
+    await admin.query(
+      `UPDATE identity.organization_memberships SET status = 'inactive'
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelB, person],
+    );
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+
+    await connect(hotelA);
+    await store.setConnectionsEnabled({
+      organizationId: hotelA,
+      enabled: false,
+      actorUserId: person,
+    });
+    expect(await store.connectionsEnabled(hotelA)).toBe(false);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "switched_off" });
+    await store.setConnectionsEnabled({
+      organizationId: hotelA,
+      enabled: true,
+      actorUserId: person,
+    });
+    expect((await store.check(token())).ok).toBe(true);
+  });
+
+  it("refuses a suspended person and a closed account, and doesn't count refused calls as use", async () => {
+    const connection = await connect(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '1 hour' WHERE id = $1`,
+      [connection.id],
+    );
+    await admin.query(`UPDATE identity.users SET status = 'suspended' WHERE id = $1`, [person]);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    await admin.query(`UPDATE identity.users SET status = 'active' WHERE id = $1`, [person]);
+    await admin.query(`UPDATE identity.organizations SET status = 'archived' WHERE id = $1`, [
+      hotelA,
+    ]);
+    expect(await store.check(token())).toEqual({ ok: false, reason: "no_access" });
+    const used = await admin.query<{ stale: boolean }>(
+      `SELECT last_used_at < now() - interval '30 minutes' AS stale
+         FROM platform.ai_connections WHERE id = $1`,
+      [connection.id],
+    );
+    expect(used.rows[0]?.stale).toBe(true);
+  });
+
+  it("refuses connections older than 90 days or unused for 30, and an expired Yes", async () => {
+    const old = await connect(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connections SET created_at = now() - interval '91 days',
+              last_used_at = now() WHERE id = $1`,
+      [old.id],
+    );
+    expect(await store.check(token())).toEqual({ ok: false, reason: "expired" });
+
+    const idle = await connect(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '31 days' WHERE id = $1`,
+      [idle.id],
+    );
+    expect(await store.check(token())).toEqual({ ok: false, reason: "expired" });
+
+    consent += 1;
+    await yes(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connect_approvals
+          SET created_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute'
+        WHERE consumed_at IS NULL AND organization_id = $1`,
+      [hotelA],
+    );
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+  });
+
+  it("lets a new Yes bring back a revoked or expired grant with the same consent", async () => {
+    const connection = await connect(hotelA);
+    await store.revoke({
+      organizationId: hotelA,
+      target: { connectionId: connection.id },
+      actorUserId: person,
+      reason: "owner",
+    });
+    expect(await store.check(token())).toEqual({ ok: false, reason: "revoked" });
+    await yes(hotelA);
+    const back = await store.check(token());
+    expect(back).toEqual({ ok: true, connection: { ...connection } });
+    const row = await admin.query(
+      `SELECT status, revoked_reason, created_at > now() - interval '1 minute' AS fresh
+         FROM platform.ai_connections WHERE id = $1`,
+      [connection.id],
+    );
+    expect(row.rows[0]).toEqual({ status: "active", revoked_reason: null, fresh: true });
+    // A live connection is never taken over by a Yes for another account.
+    await yes(hotelB);
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelA },
+    });
+  });
+
+  it("notes when a connection was last used, at most every few minutes", async () => {
+    const connection = await connect(hotelA);
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '1 hour' WHERE id = $1`,
+      [connection.id],
+    );
+    await store.check(token());
+    const after = await admin.query<{ fresh: boolean }>(
+      `SELECT last_used_at > now() - interval '1 minute' AS fresh
+         FROM platform.ai_connections WHERE id = $1`,
+      [connection.id],
+    );
+    expect(after.rows[0]?.fresh).toBe(true);
+  });
+
+  it("lists live connections and revokes one or all within the account only", async () => {
+    const mine = await connect(hotelA);
+    await admin.query(
+      `INSERT INTO platform.ai_connections
+         (organization_id, user_id, workos_user_id, client_id, consent_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [hotelA, colleague, colleagueWorkos, CHATGPT, `app_consent_${prefix}_colleague`],
+    );
+    const inB = await connect(hotelB);
+    const idle = await connect(hotelA, { clientId: CHATGPT });
+    await admin.query(
+      `UPDATE platform.ai_connections SET last_used_at = now() - interval '31 days' WHERE id = $1`,
+      [idle.id],
+    );
+
+    expect((await store.list({ organizationId: hotelA })).map((c) => c.appName).sort()).toEqual([
+      "ChatGPT",
+      "Claude",
+    ]);
+    expect(await store.list({ organizationId: hotelA, userId: person })).toEqual([
+      expect.objectContaining({ id: mine.id, appName: "Claude", userId: person }),
+    ]);
+    // Revoking by id in the wrong account does nothing.
+    expect(
+      await store.revoke({
+        organizationId: hotelA,
+        target: { connectionId: inB.id },
+        actorUserId: person,
+        reason: "owner",
+      }),
+    ).toBe(0);
+    // An open Yes is closed by "revoke all", so it can't connect another app afterwards.
+    await yes(hotelA);
+    // The owner's "revoke all" ends the account's connections, not the person's other account.
+    expect(
+      await store.revoke({
+        organizationId: hotelA,
+        target: { wholeAccount: true },
+        actorUserId: person,
+        reason: "owner",
+      }),
+    ).toBe(3);
+    expect(await store.list({ organizationId: hotelA })).toEqual([]);
+    expect(await store.list({ organizationId: hotelB })).toHaveLength(1);
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+    const reasons = await admin.query(
+      `SELECT DISTINCT revoked_reason, revoked_by_user_id::text AS by
+         FROM platform.ai_connections WHERE organization_id = $1`,
+      [hotelA],
+    );
+    expect(reasons.rows).toEqual([{ revoked_reason: "owner", by: person }]);
+    await expect(
+      store.revoke({
+        organizationId: hotelA,
+        target: {} as never,
+        actorUserId: person,
+        reason: "owner",
+      }),
+    ).rejects.toThrow("revoke needs");
+  });
+});

@@ -425,6 +425,7 @@ import {
 import { createAiProvider, enabledAiProvidersFromEnv } from "./ai/provider/aiProvider.js";
 import { createAiSpendAlert } from "./ai/usage/spendAlert.js";
 import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
+import { createPgAiConnectionStore } from "./ai/mcp/connections.js";
 import {
   createPgGuestProfileLinkStore,
   startGuestProfileLinkWorker,
@@ -477,6 +478,8 @@ if (!targetDatabaseUrl) {
 const { publicHotelProfileRepository } = createPublicRuntimeRepositories(config);
 // VAY-2508: the AI action log behind GET /api/ai/activity.
 const aiActivityStore = createPgAiActivityStore({ connectionString: targetDatabaseUrl });
+// VAY-2513: same settings as the general pool, so the pool runtime shares it (no new connections).
+const aiConnectionStore = createPgAiConnectionStore({ connectionString: targetDatabaseUrl });
 // VAY-2504: vayada staff set each hotel account's monthly AI budget; the spend alert reads the
 // same ledger. A staff page and an hourly check need few connections (the pool runtime may share
 // or cap this pool). VAY-2510's AI switches (one read every 10 s) and each AI connection's first
@@ -2762,6 +2765,10 @@ const app = buildApp({
   identityPrivacyAllowedOrigins: config.identityPrivacyAllowedOrigins,
   publicHotelProfileRepository,
   aiActivityStore,
+  aiConnections: {
+    store: aiConnectionStore,
+    allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
+  },
   aiPendingActions: aiChanges?.routes,
   aiLimits,
   assistant,
@@ -4227,6 +4234,7 @@ app.addHook("onClose", async () => {
 
 app.addHook("onClose", async () => {
   await aiActivityStore.close();
+  await aiConnectionStore.close();
   // The action log shares the assistant's pool: ending the pool closes both.
   await assistantPool?.end();
 });
