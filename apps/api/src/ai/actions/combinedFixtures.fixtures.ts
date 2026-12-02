@@ -17,7 +17,8 @@ const includedGuests = {
     { kind: "percentage", basisPoints: 1000 },
   ],
 };
-const PRICES = [flat, occupancy, includedGuests];
+const perPerson = { mode: "per_person", unitMinor: "6000" };
+const PRICES = [flat, occupancy, includedGuests, perPerson];
 const rules = (minArrivalNights: number, extra: Record<string, unknown> = {}) => ({
   minArrivalNights,
   maxStayNights: null,
@@ -40,7 +41,7 @@ const independent = (id: string, base: unknown) => ({
     kind: "independent",
     calendar: {
       base,
-      months: PRICES.map((price, i) => ({ month: 10 + i, price })),
+      months: PRICES.map((price, i) => ({ month: 9 + i, price })),
       seasons: PRICES.map((price, i) => ({
         name: `Winter ${i + 1}`,
         tier: FORBIDDEN,
@@ -96,6 +97,7 @@ export const pricingSnapshot = (propertyId: string) => ({
         independent("flex", flat),
         independent("flex-occupancy", occupancy),
         independent("flex-guests", includedGuests),
+        independent("flex-per-person", perPerson),
         linked("non-refundable", { kind: "fixed", deltaMinor: "-1000" }, "channels_only"),
         linked("member", { kind: "percentage", basisPoints: -500 }, "not_sold"),
       ],

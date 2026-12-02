@@ -105,7 +105,8 @@ export const whyNotBookable = defineComposedAction({
     "(arriving that night needs `minStayNights`), payment_not_ready (guests can't pay for any " +
     "of its rates yet). No reason means vayada sees nothing stopping it; if guests still can't " +
     "book, the cause is one this can't read (the inventory rate gate or a room type closing). " +
-    "`pricesChecked` is false when the person may not read prices.",
+    "`pricesChecked` is false when the person may not read prices; `paymentChecked` is false " +
+    "when payment_not_ready could not be checked (prices unread, or no access to it).",
   input: {
     propertyId: z.uuid(),
     roomTypeId: z.uuid().optional(),
@@ -120,6 +121,7 @@ export const whyNotBookable = defineComposedAction({
     from: z.string(),
     to: z.string(),
     pricesChecked: z.boolean(),
+    paymentChecked: z.boolean(),
     nights: z.array(
       z.object({
         stayDate: z.string(),
@@ -134,17 +136,24 @@ export const whyNotBookable = defineComposedAction({
   surfaces: ["mcp", "in_app"],
   lane: "pricing",
   reviewedBy: "VAY-2509",
+  mcpReviewedFields: {
+    paymentChecked:
+      "a yes or no: whether the rates guests can't pay for could be read, not a payment",
+  },
   async run(input, read) {
     const { propertyId, roomTypeId, from, to } = input as Record<string, string>;
     const calendar = await read(calendarDays, { propertyId, from, to });
     if (!calendar.ok) return calendar;
     const prices = await read(pricingRulesRead, { propertyId });
-    // No prices published yet answers 404: every room type then has no rate.
+    // No prices published yet answers 404: every room type then has no rate. No access leaves
+    // prices out; any other failure (busy, unavailable) fails the answer, never "nothing wrong".
+    if (!prices.ok && !["not_found", "not_allowed"].includes(prices.error.code)) return prices;
     const pricesKnown = prices.ok || prices.error.code === "not_found";
     const rooms = prices.ok ? (prices.data as { rooms: PricingRoom[] }).rooms : [];
     let notSelling: Set<string> | null = null;
     if (prices.ok) {
       const rates = await read(ratesNotSellingRead, { propertyId });
+      if (!rates.ok && rates.error.code !== "not_allowed") return rates;
       if (rates.ok) {
         notSelling = new Set(
           (rates.data as { rates: { roomTypeId: string; offerId: string }[] }).rates.map(
@@ -156,6 +165,12 @@ export const whyNotBookable = defineComposedAction({
     const days = (calendar.data as { days: CalendarDay[] }).days.filter(
       (day) => !roomTypeId || day.roomTypeId === roomTypeId,
     );
+    if (roomTypeId && days.length === 0) {
+      return {
+        ok: false,
+        error: { code: "not_found", message: "This room type is not in the calendar." },
+      };
+    }
     return {
       ok: true,
       data: {
@@ -163,6 +178,7 @@ export const whyNotBookable = defineComposedAction({
         from,
         to,
         pricesChecked: pricesKnown,
+        paymentChecked: notSelling !== null,
         nights: days.map((day) => {
           const room = rooms.find((candidate) => candidate.roomTypeId === day.roomTypeId);
           const { reasons, minStayNights } = pricesKnown

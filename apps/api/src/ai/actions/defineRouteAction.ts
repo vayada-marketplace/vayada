@@ -265,7 +265,7 @@ const MCP_BLOCKED_KEY = new RegExp(
     "email|phone|contact|address",
     // money (sell prices are not money here; per-booking amounts are)
     "amount|balance|revenue|payment|payout|fee|commission|refund|adr$|invoice|folio|pricing",
-    "^totals?$|applied|rateSummary|nightlyRate|avgNightly|cancellationOutcome|charge",
+    "^totals?$|applied|rateSummary|nightlyRate|avgNightly|cancellationOutcome|charge|Minor$",
   ].join("|"),
   "i",
 );

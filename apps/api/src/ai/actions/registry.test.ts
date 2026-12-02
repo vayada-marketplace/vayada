@@ -71,6 +71,7 @@ describe("defineRouteAction (VAY-2507)", () => {
     ["guest names", z.object({ items: z.array(z.object({ primaryGuest: z.string() })) })],
     ["contact details", z.object({ email: z.string() })],
     ["money", z.object({ totalAmount: z.string() })],
+    ["amounts in minor units", z.object({ offers: z.array(z.object({ unitMinor: z.string() })) })],
     ["payouts", z.object({ payout: z.object({ id: z.string() }) })],
     ["staff names", z.object({ items: z.array(z.object({ assignedToName: z.string() })) })],
     ["booking prices", z.object({ pricing: z.object({ currency: z.string() }) })],

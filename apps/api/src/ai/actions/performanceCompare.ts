@@ -5,9 +5,13 @@
 // 2026, so last year is often empty: then it says "no data for last year" instead of zeros.
 import { z } from "zod";
 
-import { aYearEarlier, isoDate, rangeCheck } from "./actionDates.js";
+import { aYearEarlier, isoDate, nightsIncluded, rangeCheck } from "./actionDates.js";
 import { calendarDays } from "./calendarDays.js";
-import { defineComposedAction, type BaseRead } from "./defineComposedAction.js";
+import {
+  defineComposedAction,
+  type BaseRead,
+  type BaseReadResult,
+} from "./defineComposedAction.js";
 import { bookingSourcesRead, bookingStatsRead } from "./internalReads.js";
 
 export const PERFORMANCE_MAX_NIGHTS = 31;
@@ -15,6 +19,8 @@ export const PERFORMANCE_MAX_NIGHTS = 31;
 const period = z.object({
   from: z.string(),
   to: z.string(),
+  /** Nights in the period: last year has one fewer when this period spans 29 February. */
+  nights: z.number(),
   bookingsMade: z.number(),
   bookingPageViews: z.number(),
   /** Null when the person may not read the PMS calendar. */
@@ -27,8 +33,14 @@ const period = z.object({
 });
 type Period = z.infer<typeof period>;
 
+type Failed = Extract<BaseReadResult, { ok: false }>;
+/** A failure that isn't "no access" (busy, unavailable): it fails the answer, never reads as null. */
+const failed = (result: BaseReadResult): result is Failed =>
+  !result.ok && result.error.code !== "not_allowed";
+
 async function occupancy(read: BaseRead, propertyId: string, from: string, to: string) {
   const calendar = await read(calendarDays, { propertyId, from, to });
+  if (failed(calendar)) return calendar;
   if (!calendar.ok) return { roomNightsSold: null, roomNights: null, blockedRoomNights: null };
   const days = (
     calendar.data as { days: { totalCount: number; occupiedCount: number; blockedCount: number }[] }
@@ -44,10 +56,17 @@ async function occupancy(read: BaseRead, propertyId: string, from: string, to: s
 
 async function sources(read: BaseRead, propertyId: string, from: string, to: string) {
   const mix = await read(bookingSourcesRead, { propertyId, periodStart: from, periodEnd: to });
+  if (failed(mix)) return mix;
   if (!mix.ok) return null;
   return (
-    mix.data as { sourceMix: { items: { source: string; bookingCount: number }[] } }
-  ).sourceMix.items.map((item) => ({ source: item.source, bookings: item.bookingCount }));
+    (
+      mix.data as { sourceMix: { items: { source: string; bookingCount: number }[] } }
+    ).sourceMix.items
+      .map((item) => ({ source: item.source, bookings: item.bookingCount }))
+      // The route sorts by booking value: by bookings and name instead, so the order never
+      // tells which channel earned most (no revenue before the owner's finance opt-in).
+      .sort((a, b) => b.bookings - a.bookings || a.source.localeCompare(b.source))
+  );
 }
 
 const percent = (sold: number | null, all: number | null) =>
@@ -59,7 +78,8 @@ export const performanceCompare = defineComposedAction({
   description:
     "Compares a period of at most 31 nights (`from` and `to`, YYYY-MM-DD, both included) with " +
     "the same dates last year: direct bookings made in it, booking page views, bookings by " +
-    "channel, room nights sold and occupancy. No revenue or average rate. `lastYear` is null " +
+    "channel (most bookings first), room nights sold and occupancy, with each period's `nights`. " +
+    "No revenue or average rate. `lastYear` is null " +
     "with `lastYearHasData` false when there is no data for last year (common: most hotels' history in " +
     "vayada starts in 2026). Room nights and occupancy are null when the person may not read the " +
     "PMS calendar.",
@@ -97,19 +117,25 @@ export const performanceCompare = defineComposedAction({
     const build = async (
       range: { from: string; to: string },
       counts: { bookingCount: number; pageViewCount: number },
-    ): Promise<Period> => {
+    ): Promise<Period | Failed> => {
       const nights = await occupancy(read, propertyId!, range.from, range.to);
+      if ("ok" in nights) return nights;
+      const mix = await sources(read, propertyId!, range.from, range.to);
+      if (mix && "ok" in mix) return mix;
       return {
         ...range,
+        nights: nightsIncluded(range.from, range.to),
         bookingsMade: counts.bookingCount,
         bookingPageViews: counts.pageViewCount,
         ...nights,
         occupancyPercent: percent(nights.roomNightsSold, nights.roomNights),
-        sources: await sources(read, propertyId!, range.from, range.to),
+        sources: mix,
       };
     };
     const thisPeriod = await build({ from: from!, to: to! }, metrics.current);
+    if ("ok" in thisPeriod) return thisPeriod;
     const lastYear = await build({ from: lastFrom, to: lastTo }, metrics.previous);
+    if ("ok" in lastYear) return lastYear;
     const empty =
       lastYear.bookingsMade === 0 &&
       lastYear.bookingPageViews === 0 &&

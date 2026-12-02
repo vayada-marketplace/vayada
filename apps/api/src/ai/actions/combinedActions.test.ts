@@ -22,16 +22,18 @@ import {
   bookingStatsRead,
   inboxUnreadRead,
   pricingRulesRead,
+  ratesNotSellingRead,
   type PricingOfferRead,
 } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
 import { offerInWindow } from "./pricingGet.js";
 import { runRouteAction } from "./runRouteAction.js";
-import { nightReasons, restrictionsOn } from "./whyNotBookable.js";
+import { nightReasons, restrictionsOn, whyNotBookable } from "./whyNotBookable.js";
 
 const P = "6f1c2a4e-0000-4000-8000-000000000001";
 const ok = (data: unknown): BaseReadResult => ({ ok: true, data });
 const refused: BaseReadResult = { ok: false, error: { code: "not_allowed", message: "no" } };
+const busy: BaseReadResult = { ok: false, error: { code: "busy", message: "try again" } };
 
 const rules = (extra: Partial<Record<string, unknown>> = {}) => ({
   minArrivalNights: 1,
@@ -217,7 +219,7 @@ const booking = (status: string, checkIn: string, checkOut: string) => ({
 });
 
 describe("briefing_today's counts (VAY-2509)", () => {
-  it("counts arrivals, departures, tonight and in house, leaving out ended bookings", async () => {
+  it("counts confirmed stays only, as the PMS dashboard does: no ended, draft or pending ones", async () => {
     const stays = [
       booking("confirmed", "2026-12-14", "2026-12-16"), // arrives, not checked in
       booking("checked_in", "2026-12-14", "2026-12-15"), // arrives, in house
@@ -225,6 +227,8 @@ describe("briefing_today's counts (VAY-2509)", () => {
       booking("in_house", "2026-12-10", "2026-12-20"), // stays on
       booking("canceled", "2026-12-14", "2026-12-15"), // ended: not counted
       booking("no_show", "2026-12-13", "2026-12-14"), // ended: not counted
+      booking("draft", "2026-12-14", "2026-12-15"), // a checkout in progress: not counted
+      booking("pending_payment", "2026-12-14", "2026-12-16"), // only in awaitingConfirmation
     ];
     const { read, asked } = reads(
       new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
@@ -285,6 +289,60 @@ describe("briefing_today's counts (VAY-2509)", () => {
     const { read } = reads(new Map());
     expect(await briefingToday.run({ propertyId: P, date: "2026-12-14" }, read)).toEqual(refused);
   });
+
+  it("fails when a part is busy, rather than saying the person may not see it", async () => {
+    const { read } = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [bookingsSearch, () => ok({ items: [], pagination: { total: 0 } })],
+        [inboxUnreadRead, () => busy],
+      ]),
+    );
+    expect(await briefingToday.run({ propertyId: P, date: "2026-12-14" }, read)).toEqual(busy);
+  });
+});
+
+describe("why_not_bookable's answer (VAY-2509)", () => {
+  const night = () => ok({ days: [day({ stayDate: "2026-12-14" })] });
+  const prices = () => ok({ rooms: [{ roomTypeId: "rt", offers: [offer("flex", own())] }] });
+  const input = { propertyId: P, from: "2026-12-14", to: "2026-12-14" };
+
+  it("fails when the price read is busy, never answering that nothing stops it", async () => {
+    const { read } = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [calendarDays, night],
+        [pricingRulesRead, () => busy],
+      ]),
+    );
+    expect(await whyNotBookable.run(input, read)).toEqual(busy);
+  });
+
+  it("says payment wasn't checked when the person may not read it", async () => {
+    const { read } = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [calendarDays, night],
+        [pricingRulesRead, prices],
+        [ratesNotSellingRead, () => refused],
+      ]),
+    );
+    expect(await whyNotBookable.run(input, read)).toMatchObject({
+      ok: true,
+      data: { pricesChecked: true, paymentChecked: false },
+    });
+  });
+
+  it("answers not found for a room type the calendar doesn't have", async () => {
+    const { read } = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [calendarDays, night],
+        [pricingRulesRead, prices],
+        [ratesNotSellingRead, () => ok({ rates: [] })],
+      ]),
+    );
+    expect(await whyNotBookable.run({ ...input, roomTypeId: "other" }, read)).toMatchObject({
+      ok: false,
+      error: { code: "not_found" },
+    });
+  });
 });
 
 describe("performance_compare (VAY-2509)", () => {
@@ -310,7 +368,17 @@ describe("performance_compare (VAY-2509)", () => {
         [calendarDays, (input) => calendar(input["from"] === "2026-12-01" ? 7 : 3)()],
         [
           bookingSourcesRead,
-          () => ok({ sourceMix: { items: [{ source: "direct", bookingCount: 4 }] } }),
+          // Sorted by value by the route: the answer sorts by bookings and name instead.
+          () =>
+            ok({
+              sourceMix: {
+                items: [
+                  { source: "booking_com", bookingCount: 2 },
+                  { source: "direct", bookingCount: 4 },
+                  { source: "airbnb", bookingCount: 2 },
+                ],
+              },
+            }),
         ],
       ]),
     );
@@ -324,12 +392,17 @@ describe("performance_compare (VAY-2509)", () => {
         thisPeriod: {
           from: "2026-12-01",
           to: "2026-12-02",
+          nights: 2,
           bookingsMade: 4,
           roomNightsSold: 14,
           roomNights: 20,
           blockedRoomNights: 1,
           occupancyPercent: 70,
-          sources: [{ source: "direct", bookings: 4 }],
+          sources: [
+            { source: "direct", bookings: 4 },
+            { source: "airbnb", bookings: 2 },
+            { source: "booking_com", bookings: 2 },
+          ],
         },
         lastYear: {
           from: "2025-12-01",
@@ -367,6 +440,38 @@ describe("performance_compare (VAY-2509)", () => {
         thisPeriod: { bookingsMade: 4, roomNightsSold: null, occupancyPercent: null },
         lastYear: null,
         lastYearHasData: false,
+      },
+    });
+  });
+
+  it("fails when the calendar is busy, and counts last year's nights over 29 February", async () => {
+    const busyCalendar = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [bookingStatsRead, stats(4, 2)],
+        [calendarDays, () => busy],
+      ]),
+    );
+    expect(
+      await performanceCompare.run(
+        { propertyId: P, from: "2026-12-01", to: "2026-12-02" },
+        busyCalendar.read,
+      ),
+    ).toEqual(busy);
+
+    const { read } = reads(
+      new Map<unknown, (input: Record<string, unknown>) => BaseReadResult>([
+        [bookingStatsRead, stats(4, 2)],
+        [calendarDays, calendar(5)],
+        [bookingSourcesRead, () => ok({ sourceMix: { items: [] } })],
+      ]),
+    );
+    expect(
+      await performanceCompare.run({ propertyId: P, from: "2028-02-28", to: "2028-03-01" }, read),
+    ).toMatchObject({
+      ok: true,
+      data: {
+        thisPeriod: { from: "2028-02-28", to: "2028-03-01", nights: 3 },
+        lastYear: { from: "2027-02-28", to: "2027-03-01", nights: 2 },
       },
     });
   });

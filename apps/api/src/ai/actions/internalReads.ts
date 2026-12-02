@@ -7,6 +7,7 @@ import { defineRouteAction } from "./defineRouteAction.js";
 
 const isoDate = z.iso.date();
 
+// Every mode the Prices tab can store (packages/domain-pms replacementPricing.ts RoomPrice).
 const roomPrice = z.union([
   z.object({ mode: z.literal("flat"), amountMinor: z.string() }),
   z.object({ mode: z.literal("occupancy"), amountsMinor: z.array(z.string()) }),
@@ -21,6 +22,7 @@ const roomPrice = z.union([
       ]),
     ),
   }),
+  z.object({ mode: z.literal("per_person"), unitMinor: z.string() }),
 ]);
 const adjustment = z.union([
   z.object({ kind: z.literal("fixed"), deltaMinor: z.string() }),
@@ -100,8 +102,13 @@ export function sellPriceReviewedFields(offers: string): Record<string, string> 
     ...prices.flatMap((price) => [
       [`${price}.amountMinor`, SELL_PRICE],
       [`${price}.amountsMinor`, SELL_PRICE],
+      [`${price}.baseMinor`, SELL_PRICE],
+      [`${price}.unitMinor`, SELL_PRICE],
+      [`${price}.adjustments[].deltaMinor`, SELL_PRICE],
       [`${price}.baseGuests`, "how many guests a price includes, not guest data"],
     ]),
+    [`${calendar}.weekdays[].adjustment.deltaMinor`, SELL_PRICE],
+    [`${offers}.price.adjustment.deltaMinor`, SELL_PRICE],
     [`${calendar}.seasons[].name`, "the hotel's own season name, not a person's"],
   ]);
 }

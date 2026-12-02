@@ -14,8 +14,12 @@ import { inboxUnreadRead } from "./internalReads.js";
 /** Pages of 50 the briefing reads at most: a property with more stays is marked partial. */
 const MAX_PAGES = 4;
 const PAGE = 50;
-/** Not staying: these bookings neither arrive, stay nor leave. */
-const ENDED = new Set(["canceled", "declined", "expired", "no_show"]);
+/**
+ * The bookings that arrive, stay and leave: the PMS dashboard's own list
+ * (apps/pms-web/lib/dashboardBookings.ts). Drafts and bookings waiting for the hotel or a payment
+ * are counted once, as not confirmed yet.
+ */
+const COUNTED = new Set(["confirmed", "checked_in", "in_house", "checked_out"]);
 const IN_HOUSE = new Set(["checked_in", "in_house"]);
 
 type Stay = {
@@ -30,7 +34,8 @@ export const briefingToday = defineComposedAction({
     "Gives one property's day at a glance as counts, for `date` (YYYY-MM-DD, the hotel's " +
     "today): arrivals, departures, bookings staying that night, guests checked in now, arrivals " +
     "not checked in yet, bookings not confirmed yet (waiting for the hotel's answer or a " +
-    "payment), unread Inbox threads and open channel manager problems. A count is null when the " +
+    "payment), unread Inbox threads and open channel manager problems. Arrivals, departures and " +
+    "stays count confirmed bookings only, as the PMS dashboard does. A count is null when the " +
     "person may not see it; `partial` is true when the hotel has more stays than the briefing " +
     "reads. No names or amounts: use bookings_search for the bookings themselves.",
   input: { propertyId: z.uuid(), date: isoDate },
@@ -77,10 +82,14 @@ export const briefingToday = defineComposedAction({
       limit: 1,
     });
     if (!pending.ok) return pending;
+    // A part the person may not read is null; any other failure fails the briefing (try again),
+    // so a busy read never looks like "no access".
     const unread = await read(inboxUnreadRead, { propertyId });
+    if (!unread.ok && unread.error.code !== "not_allowed") return unread;
     const channel = await read(channelAlertsList, { propertyId });
+    if (!channel.ok && channel.error.code !== "not_allowed") return channel;
 
-    const live = stays.filter((booking) => !ENDED.has(booking.status));
+    const live = stays.filter((booking) => COUNTED.has(booking.status));
     const arriving = live.filter((booking) => booking.stay.checkIn === date);
     return {
       ok: true,
@@ -93,9 +102,7 @@ export const briefingToday = defineComposedAction({
           (booking) => booking.stay.checkIn <= date! && booking.stay.checkOut > date!,
         ).length,
         inHouse: live.filter((booking) => IN_HOUSE.has(booking.status)).length,
-        notCheckedIn: arriving.filter(
-          (booking) => !IN_HOUSE.has(booking.status) && booking.status !== "checked_out",
-        ).length,
+        notCheckedIn: arriving.filter((booking) => booking.status === "confirmed").length,
         awaitingConfirmation: (pending.data as { pagination: { total: number } }).pagination.total,
         unreadThreads: unread.ok ? (unread.data as { threadCount: number }).threadCount : null,
         channelProblems: channel.ok
