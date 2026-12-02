@@ -228,6 +228,84 @@ describe("PMS Channex management worker", () => {
     }
   });
 
+  // VAY-2626: on 2026-12-01 a Channex read failing for about two minutes used up Tiga's five tries
+  // (1-8 s apart) and dead-lettered its sync. A failed read now waits about a minute.
+  it("rides out a few minutes of failing Channex reads instead of dead-lettering the sync (VAY-2626)", async () => {
+    const outageEnds = now.getTime() + 200_000;
+    let clock = now.getTime(),
+      reads = 0;
+    const provider = createChannexManagementProvider({
+      apiBaseUrl: "https://staging.channex.io",
+      apiKey: "synthetic",
+      plans: { plan: async () => ({ requests: [] }) },
+      canSyncAri: true,
+      fetch: vi.fn<typeof fetch>(async () => {
+        reads += 1;
+        if (clock >= outageEnds) return Response.json({ data: {} });
+        return reads === 2
+          ? new Response("slow down", { status: 429, headers: { "retry-after": "120" } })
+          : new Response("unavailable", { status: 503 });
+      }),
+      reconcileClosedUploads: async () => ({
+        kind: "pending_uploads_reconciled" as const,
+        count: 0,
+      }),
+      dispatchClosedUpload: async () => ({ kind: "no_closed_upload" as const }),
+      // The last send's task is read back before the next night: the read that failed at Tiga.
+      reconcileRoomAvailability: (async (
+        _lease: unknown,
+        get: (path: string, signal: AbortSignal) => Promise<unknown>,
+      ) => {
+        await get(
+          "/api/v1/tasks/6f1c3a5e-2b7d-4c1e-9a3f-0d2e4b6c8a10",
+          new AbortController().signal,
+        );
+        return { kind: "pending_availability_reconciled" as const, count: 1 };
+      }) as never,
+      prepareRoomAvailability: (async () => ({
+        kind: "room_availability_current" as const,
+        from: "2026-08-13",
+        through: "2026-08-13",
+        roomCount: 1,
+        dayCount: 1,
+      })) as never,
+    });
+    let claimed: ChannexManagementJob = {
+      ...job(),
+      input: { ...job().input, operationType: "sync_ari" },
+    };
+    const outcomes: string[] = [],
+      waits: number[] = [],
+      statuses: unknown[] = [];
+    for (let run = 0; run < claimed.maxAttempts; run += 1) {
+      const harness = store(claimed);
+      harness.fail.mockImplementation(async (_job, _failure, options) =>
+        options.retryAt ? "retry_scheduled" : "dead_lettered",
+      );
+      const result = await runPmsChannexManagementWorkerOnce({
+        store: harness.port,
+        provider,
+        workerId: "worker-1",
+        now: new Date(clock),
+      });
+      outcomes.push(result.outcome);
+      if (result.outcome !== "retry_scheduled") break;
+      const [, failure, options] = harness.fail.mock.calls[0]!;
+      statuses.push(failure.statusCode);
+      waits.push(options.retryAt!.getTime() - clock);
+      clock = options.retryAt!.getTime();
+      claimed = { ...claimed, attemptNumber: claimed.attemptNumber + 1 };
+    }
+    expect(outcomes).toEqual([
+      "retry_scheduled",
+      "retry_scheduled",
+      "retry_scheduled",
+      "succeeded",
+    ]);
+    expect(waits).toEqual([60_000, 120_000, 60_000]);
+    expect(statuses).toEqual([503, 429, 503]);
+  });
+
   // VAY-2622: a Channex task still running is not a failed try, even on the job's last one.
   it("gives the try back for work still in progress at Channex and retries in a minute", async () => {
     const claimed = { ...job(), attemptNumber: 5, maxAttempts: 5 };

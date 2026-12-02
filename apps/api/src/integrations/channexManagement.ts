@@ -4,7 +4,11 @@ import type { advancePublishedChannexOfferCreates } from "../domains/channexPubl
 import type { prepareNextChannexRoomAvailabilityDispatch } from "../domains/channexRoomAvailabilityCoordinator.js";
 import type { reconcilePendingChannexRoomAvailability } from "../domains/channexPendingRoomAvailabilityReconciliation.js";
 import { readChannexResponse } from "./channexResponseBody.js";
-import { ChannexAriTaskPendingError } from "./channexAriTaskReadback.js";
+import {
+  ChannexAriTaskPendingError,
+  ChannexReadUnavailableError,
+  channexRetryAfterMs,
+} from "./channexAriTaskReadback.js";
 import type { reconcilePendingChannexUploads } from "../domains/channexPendingUploadReconciliation.js";
 import {
   ChannexMealSyncError,
@@ -189,7 +193,7 @@ export function createChannexManagementProvider(config: {
     get: (path: string, signal: AbortSignal) => Promise<unknown>,
   ) => Promise<
     | { kind: "pending_deliveries_reconciled"; count: number }
-    | { kind: "unavailable"; reason: string }
+    | { kind: "unavailable"; reason: string; readFailure?: ChannexReadUnavailableError }
   >;
   /** VAY-2108 D3: claim the next ongoing offer ARI delivery of the owned hotel. */
   prepareOfferDelivery?: (lease: {
@@ -252,13 +256,27 @@ export function createChannexManagementProvider(config: {
     if (!allowedChannexReconciliationRead(url, apiBaseUrl))
       throw new Error("Invalid Channex read scope.");
     signal.throwIfAborted();
-    const response = await fetcher(url, {
-      method: "GET",
-      headers: { "user-api-key": apiKey },
-      signal,
-      redirect: "error",
-    });
-    if (!response.ok) throw new Error("Channex completion read unavailable.");
+    let response: Response;
+    try {
+      response = await fetcher(url, {
+        method: "GET",
+        headers: { "user-api-key": apiKey },
+        signal,
+        redirect: "error",
+      });
+    } catch {
+      // VAY-2626: no answer (a dropped link, or the read's time limit) is a failed read too.
+      throw new ChannexReadUnavailableError(signal.aborted ? "timeout" : "no_answer");
+    }
+    if (!response.ok) {
+      // VAY-2626: the status and Retry-After decide how long the worker waits; both are kept.
+      await response.body?.cancel().catch(() => undefined);
+      throw new ChannexReadUnavailableError(
+        "http_status",
+        response.status,
+        channexRetryAfterMs(response.headers.get("retry-after")),
+      );
+    }
     const parsed = await readChannexResponse(response, ({ body }) => {
       try {
         return { outcome: "complete_json", value: JSON.parse(body) as unknown };
@@ -266,7 +284,14 @@ export function createChannexManagementProvider(config: {
         return { outcome: "invalid", value: null };
       }
     });
-    if (parsed.outcome !== "complete_json") throw new Error("Invalid Channex completion response.");
+    // VAY-2626: a cut-off, slow or unreadable body is a failed read too.
+    if (parsed.outcome !== "complete_json")
+      throw new ChannexReadUnavailableError(
+        "unreadable",
+        null,
+        null,
+        "Invalid Channex completion response.",
+      );
     return parsed.value;
   };
   const provider = {
@@ -431,9 +456,16 @@ export function createChannexManagementProvider(config: {
             ...reconciliationFailureCause(error),
           });
           // VAY-2622: an upload task Channex is still running waits, as availability does.
+          // VAY-2626: so does a failed Channex read, and its HTTP status is kept.
           return {
-            ...failure("provider_unavailable", new Error("Channex completion read unavailable.")),
+            ...failure(
+              "provider_unavailable",
+              error instanceof ChannexReadUnavailableError
+                ? error
+                : new Error("Channex completion read unavailable."),
+            ),
             ...channexTaskPendingRetry(error),
+            ...channexReadRetry(error),
           };
         }
       }
@@ -629,6 +661,21 @@ export function createChannexManagementProvider(config: {
                           `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
                         ),
                       );
+                      // VAY-2626: a failed Channex read waits about a minute, as availability does,
+                      // and the job's message names it.
+                      if ("readFailure" in delivered && delivered.readFailure) {
+                        const retry = channexReadRetry(delivered.readFailure);
+                        logChannexReadRetry(job, delivered.readFailure, retry.retryAfterMs);
+                        return {
+                          ...failure(
+                            "provider_unavailable",
+                            new Error(
+                              `Saved Channex offer deliveries still require reconciliation (${delivered.reason}; ${channexReadReason(delivered.readFailure)}).`,
+                            ),
+                          ),
+                          ...retry,
+                        };
+                      }
                       // VAY-2622: a Channex task still running waits, as availability does.
                       return delivered.reason === "delivery_task_pending"
                         ? {
@@ -762,7 +809,10 @@ export function createChannexManagementProvider(config: {
             if (sentAttemptId !== undefined) return continued(sentAttemptId);
             // VAY-2622: name the real error (it was dropped here), and give a Channex task that
             // is still running a minute instead of the 1-8 s backoff that dead-lettered Tiga's
-            // syncs while Channex took up to two minutes per task.
+            // syncs while Channex took up to two minutes per task. VAY-2626: a failed read too.
+            const readRetry = channexReadRetry(error);
+            if (error instanceof ChannexReadUnavailableError)
+              logChannexReadRetry(job, error, readRetry.retryAfterMs);
             return {
               ...failure(
                 "provider_unavailable",
@@ -771,6 +821,7 @@ export function createChannexManagementProvider(config: {
                 ),
               ),
               ...channexTaskPendingRetry(error),
+              ...readRetry,
             };
           }
         } else if (config.dispatchClosedUpload) {
@@ -1443,10 +1494,55 @@ export function channexTaskPendingRetry(
     : { retryAfterMs: CHANNEX_TASK_PENDING_RETRY_MS };
 }
 
+/**
+ * VAY-2626: a failed Channex read waits a minute, or longer when Channex's Retry-After asks (at
+ * most 15 minutes), instead of the worker's 1-8 s backoff; a shorter Retry-After never brings the
+ * fast retries back. It still spends a try, so an outage longer than the job's tries (about five
+ * minutes) ends the job; the next change queues a new one.
+ */
+export const CHANNEX_READ_RETRY_MS = 60_000;
+const CHANNEX_READ_RETRY_MAX_MS = 15 * 60_000;
+
+export function channexReadRetry(
+  error: unknown,
+): Pick<ChannexManagementProviderFailure, "retryAfterMs" | "statusCode"> {
+  if (!(error instanceof ChannexReadUnavailableError)) return {};
+  return {
+    retryAfterMs: Math.min(
+      CHANNEX_READ_RETRY_MAX_MS,
+      Math.max(CHANNEX_READ_RETRY_MS, error.retryAfterMs ?? 0),
+    ),
+    ...(error.statusCode === null ? {} : { statusCode: error.statusCode }),
+  };
+}
+
+/** A failed read as a fixed code for the job's message: the kind, and the HTTP status if any. */
+function channexReadReason(error: ChannexReadUnavailableError) {
+  return error.statusCode === null
+    ? `channex_read_${error.failure}`
+    : `channex_read_${error.failure}; HTTP ${error.statusCode}`;
+}
+
+/** VAY-2626: a failed read the sync rides out leaves one line in the log, with its status. */
+function logChannexReadRetry(
+  job: ChannexManagementJob,
+  error: ChannexReadUnavailableError,
+  retryAfterMs: number | undefined,
+) {
+  console.warn("Channex read failed; the sync tries again later.", {
+    jobId: job.jobId,
+    attemptNumber: job.attemptNumber,
+    propertyId: job.propertyId,
+    reason: channexReadReason(error),
+    retryAfterMs,
+  });
+}
+
 /** VAY-2622: why an availability turn stopped, for the job's error message (which the PMS reads):
  * fixed reason codes and SQLSTATEs only, never free database text. */
 function availabilityErrorReason(error: unknown): string {
   if (error instanceof ChannexAriTaskPendingError) return "channex_task_not_finished";
+  if (error instanceof ChannexReadUnavailableError) return channexReadReason(error);
   const cause = reconciliationFailureCause(error);
   const observed = (error as { observedCount?: unknown } | null)?.observedCount;
   return [

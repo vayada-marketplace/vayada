@@ -1,7 +1,10 @@
 import { readChannexInitialAriHistory } from "./channexInitialAriHistory.js";
 import { verifyChannexStagedNightPrices } from "../integrations/channexStagedPriceReadback.js";
 import { verifyChannexMinimumStayCapability } from "../integrations/channexMinimumStayCapability.js";
-import { verifyChannexAriTaskFinish } from "../integrations/channexAriTaskReadback.js";
+import {
+  ChannexReadUnavailableError,
+  verifyChannexAriTaskFinish,
+} from "../integrations/channexAriTaskReadback.js";
 import {
   prepareChannexAriReceiptPersistence,
   prepareChannexAriTransportFailurePersistence,
@@ -1376,7 +1379,8 @@ async function boundedProviderCall<T>(run: (signal: AbortSignal) => Promise<T>):
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new Error("Channex request deadline"));
+      // VAY-2626: a read that timed out waits about a minute (a send's caller ignores the class).
+      reject(new ChannexReadUnavailableError("timeout", null, null, "Channex request deadline"));
     }, 15000);
   });
   try {

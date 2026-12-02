@@ -3,13 +3,18 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ChannexManagementJob } from "../jobs/pmsChannexManagementWorker.js";
 import {
+  CHANNEX_READ_RETRY_MS,
   CHANNEX_TASK_PENDING_LIMIT_MS,
   CHANNEX_TASK_PENDING_RETRY_MS,
   ChannexAriMappingMissingError,
   channexRequests,
   createChannexManagementProvider,
 } from "./channexManagement.js";
-import { ChannexAriTaskPendingError } from "./channexAriTaskReadback.js";
+import {
+  ChannexAriTaskPendingError,
+  ChannexReadUnavailableError,
+  channexRetryAfterMs,
+} from "./channexAriTaskReadback.js";
 
 describe("Channex management provider", () => {
   it("sends one retained published rate creation before the ordinary ARI plan", async () => {
@@ -868,6 +873,152 @@ describe("closed upload worker completion", () => {
           }),
         }),
       ).toEqual(stopped("unclassified; SQLSTATE 23505"));
+    });
+  });
+  // VAY-2626: on 2026-12-01 a Channex read that kept failing used up Tiga's five tries 1-8 s apart.
+  describe("a failed Channex read (VAY-2626)", () => {
+    const TASK = "6f1c3a5e-2b7d-4c1e-9a3f-0d2e4b6c8a10";
+    const read = (answer: () => Promise<Response>, where: "availability" | "upload" | "offers") =>
+      createChannexManagementProvider({
+        apiBaseUrl: "https://staging.channex.io",
+        apiKey: "synthetic",
+        plans: { plan: async () => ({ requests: [] }) },
+        canSyncAri: true,
+        fetch: vi.fn<typeof fetch>(answer),
+        // Each step reads the last send's task back, as the real ones do.
+        reconcileClosedUploads: (async (
+          _lease: unknown,
+          get: (path: string, signal: AbortSignal) => Promise<unknown>,
+        ) => {
+          if (where === "upload") await get(`/api/v1/tasks/${TASK}`, new AbortController().signal);
+          return { kind: "pending_uploads_reconciled" as const, count: 0 };
+        }) as never,
+        dispatchClosedUpload: async () => ({ kind: "no_closed_upload" as const }),
+        reconcileRoomAvailability: (async (
+          _lease: unknown,
+          get: (path: string, signal: AbortSignal) => Promise<unknown>,
+        ) => {
+          if (where === "availability")
+            await get(`/api/v1/tasks/${TASK}`, new AbortController().signal);
+          return { kind: "pending_availability_reconciled" as const, count: 0 };
+        }) as never,
+        prepareRoomAvailability: (async () => ({
+          kind: "room_availability_current" as const,
+          from: "2027-06-08",
+          through: "2027-06-08",
+          roomCount: 1,
+          dayCount: 1,
+        })) as never,
+        activatePublishedOffers: async () => ({ kind: "all_targets_active" as const }),
+        reconcileOfferDeliveries: async (
+          _lease: unknown,
+          get: (path: string, signal: AbortSignal) => Promise<unknown>,
+        ) => {
+          try {
+            await get(`/api/v1/tasks/${TASK}`, new AbortController().signal);
+          } catch (error) {
+            if (error instanceof ChannexReadUnavailableError)
+              return {
+                kind: "unavailable" as const,
+                reason: "delivery_task_observation_unavailable",
+                readFailure: error,
+              };
+            throw error;
+          }
+          return { kind: "pending_deliveries_reconciled" as const, count: 0 };
+        },
+        prepareOfferDelivery: async () => ({ kind: "offer_ari_current" as const, skipped: [] }),
+      } as never).execute(job("sync_ari"), { workerId: "worker" });
+    const status =
+      (code: number, headers: Record<string, string> = {}) =>
+      async () =>
+        new Response("busy", { status: code, headers });
+
+    it("waits a minute and keeps the HTTP status, wherever the sync reads", async () => {
+      expect(await read(status(503), "availability")).toEqual({
+        ok: false,
+        code: "provider_unavailable",
+        message:
+          "Channex availability reconciliation or upload unavailable (channex_read_http_status; HTTP 503).",
+        retryAfterMs: CHANNEX_READ_RETRY_MS,
+        statusCode: 503,
+      });
+      expect(await read(status(502), "upload")).toEqual({
+        ok: false,
+        code: "provider_unavailable",
+        message: "Channex completion read unavailable (HTTP 502).",
+        retryAfterMs: CHANNEX_READ_RETRY_MS,
+        statusCode: 502,
+      });
+      expect(await read(status(500), "offers")).toMatchObject({
+        ok: false,
+        code: "provider_unavailable",
+        message:
+          "Saved Channex offer deliveries still require reconciliation (delivery_task_observation_unavailable; channex_read_http_status; HTTP 500).",
+        retryAfterMs: CHANNEX_READ_RETRY_MS,
+        statusCode: 500,
+      });
+    });
+
+    it("waits longer when Channex's Retry-After asks, never shorter, at most 15 minutes", async () => {
+      for (const [header, wait] of [
+        ["120", 120_000],
+        ["7200", 15 * 60_000],
+        // A short or zero Retry-After must not bring the 1-8 s retries back.
+        ["45", CHANNEX_READ_RETRY_MS],
+        ["0", CHANNEX_READ_RETRY_MS],
+      ] as const)
+        expect(await read(status(429, { "retry-after": header }), "availability")).toMatchObject({
+          retryAfterMs: wait,
+          statusCode: 429,
+        });
+      expect(
+        channexRetryAfterMs("Wed, 01 Dec 2026 18:03:00 GMT", Date.parse("2026-12-01T18:02:00Z")),
+      ).toBe(60_000);
+      // Date.parse would read these as dates in the past.
+      for (const unreadable of ["soon", "-5", "1.5", "3600, 10"])
+        expect(channexRetryAfterMs(unreadable)).toBeNull();
+    });
+
+    it("waits a minute when no answer, no answer in time or no readable answer came", async () => {
+      const stopped = (reason: string) => ({
+        ok: false,
+        code: "provider_unavailable",
+        message: `Channex availability reconciliation or upload unavailable (${reason}).`,
+        retryAfterMs: CHANNEX_READ_RETRY_MS,
+      });
+      expect(
+        await read(async () => {
+          throw new TypeError("fetch failed");
+        }, "availability"),
+      ).toEqual(stopped("channex_read_no_answer"));
+      expect(
+        await read(async () => new Response("<html>busy</html>", { status: 200 }), "availability"),
+      ).toEqual(stopped("channex_read_unreadable"));
+      // The reads' 15 s limit (boundedProviderCall) throws the same error.
+      expect(
+        await createChannexManagementProvider({
+          apiBaseUrl: "https://staging.channex.io",
+          apiKey: "synthetic",
+          plans: { plan: async () => ({ requests: [] }) },
+          canSyncAri: true,
+          fetch: vi.fn<typeof fetch>(),
+          reconcileClosedUploads: async () => ({
+            kind: "pending_uploads_reconciled" as const,
+            count: 0,
+          }),
+          dispatchClosedUpload: async () => ({ kind: "no_closed_upload" as const }),
+          reconcileRoomAvailability: (async () => {
+            throw new ChannexReadUnavailableError(
+              "timeout",
+              null,
+              null,
+              "Channex availability reconciliation deadline",
+            );
+          }) as never,
+          prepareRoomAvailability: vi.fn() as never,
+        }).execute(job("sync_ari"), { workerId: "worker" }),
+      ).toEqual(stopped("channex_read_timeout"));
     });
   });
   describe("paced availability turn (VAY-2108)", () => {

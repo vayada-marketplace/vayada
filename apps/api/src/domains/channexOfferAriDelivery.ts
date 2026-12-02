@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import {
   ChannexAriTaskPendingError,
+  ChannexReadUnavailableError,
   verifyChannexAriTaskFinish,
 } from "../integrations/channexAriTaskReadback.js";
 import { DEFAULT_FULL_ARI_DAYS_AHEAD } from "../jobs/pmsChannexAriHorizon.js";
@@ -230,8 +231,11 @@ async function reconcileDelivery(
     });
   } catch (error) {
     // VAY-2622: a task Channex has not finished yet is in progress, not lost.
-    return error instanceof ChannexAriTaskPendingError
-      ? { ...unavailable("delivery_task_pending"), receivedAt: error.receivedAt }
+    if (error instanceof ChannexAriTaskPendingError)
+      return { ...unavailable("delivery_task_pending"), receivedAt: error.receivedAt };
+    // VAY-2626: a failed read keeps its HTTP status and Retry-After, so the worker waits.
+    return error instanceof ChannexReadUnavailableError
+      ? { ...unavailable("delivery_task_observation_unavailable"), readFailure: error }
       : unavailable("delivery_task_observation_unavailable");
   }
   const settled = await settleDelivery(pool, lease, delivery.id, "reconciled", {
@@ -712,7 +716,8 @@ async function boundedProviderCall<T>(run: (signal: AbortSignal) => Promise<T>):
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new Error("Channex request deadline"));
+      // VAY-2626: a read that timed out waits about a minute (a send's caller ignores the class).
+      reject(new ChannexReadUnavailableError("timeout", null, null, "Channex request deadline"));
     }, 15_000);
   });
   try {
