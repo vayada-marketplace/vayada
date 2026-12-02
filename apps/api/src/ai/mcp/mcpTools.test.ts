@@ -1,0 +1,346 @@
+// VAY-2515: the MCP endpoint's tools, through the whole app: the sign-in gate, the connection
+// check, staff's MCP switch, the registry's read actions on the real route and its log row, in
+// both protocol eras (2025 initialize and stateless 2026-07-28), always plain JSON.
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+import { buildApp } from "../../app.js";
+import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { ACTION_FIXTURES } from "../actions/actionFixtures.fixtures.js";
+import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
+import { AI_ACTIONS } from "../actions/registry.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
+import { testLimits } from "../limits/limits.fixtures.js";
+import type { ConnectionCheck } from "./connections.js";
+import type { McpTokenClaims } from "./mcpToken.js";
+
+const fixture = ACTION_FIXTURES.find((candidate) => candidate.action.startsWith("rooms_list@"))!;
+const action = AI_ACTIONS.find((candidate) => candidate.key === fixture.action)!;
+const granted = [action.permission, ...(fixture.alsoNeeds ?? [])];
+const CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+const RESOURCE = "http://localhost:8787/mcp";
+const MODERN = "2026-07-28";
+const LEGACY = "2025-11-25";
+
+const claims: McpTokenClaims = {
+  subject: WORLD.OWNER,
+  workosOrgId: null,
+  consentId: "consent_1",
+  clientId: CLAUDE,
+  expiresAt: 4_102_444_800,
+};
+const connected: ConnectionCheck = {
+  ok: true,
+  connection: {
+    id: WORLD.CONVERSATION,
+    organizationId: WORLD.ORG_A,
+    workosOrgId: "org_wos_a",
+    userId: WORLD.OWNER,
+    clientId: CLAUDE,
+  },
+};
+
+const apps: { close(): Promise<unknown> }[] = [];
+afterAll(async () => {
+  await Promise.all(apps.map((app) => app.close()));
+});
+
+function mcpApp(
+  options: {
+    check?: ConnectionCheck;
+    limits?: AiCallLimits;
+    permissions?: readonly string[];
+    requestsPerMinute?: number;
+  } = {},
+) {
+  const log = memoryAiActionLog();
+  const check = vi.fn(async () => options.check ?? connected);
+  const app = buildApp({
+    logger: false,
+    ...fixture.appOptions(),
+    auth: worldAuthorization((options.permissions ?? granted) as typeof granted).auth,
+    aiLimits: options.limits ?? testLimits(),
+    mcp: {
+      resource: RESOURCE,
+      authorizationServer: "https://auth.example.test",
+      perIpLimitPerMinute: 1_000,
+      verify: async () => claims,
+      connections: { check },
+      actionLog: log,
+      ...(options.requestsPerMinute ? { requestsPerMinute: options.requestsPerMinute } : {}),
+    },
+  });
+  apps.push(app);
+  const post = (body: object, headers: Record<string, string> = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        host: "localhost:8787",
+        authorization: "Bearer token",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...headers,
+      },
+      payload: body,
+    });
+  return { post, log, check };
+}
+
+/** A 2026-07-28 request: the envelope in `_meta` and the method in the headers. */
+const modern = (id: number, method: string, params: Record<string, unknown> = {}) => ({
+  body: {
+    jsonrpc: "2.0",
+    id,
+    method,
+    params: {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": { name: "test", version: "0" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  },
+  headers: {
+    "mcp-protocol-version": MODERN,
+    "mcp-method": method,
+    ...(typeof params["name"] === "string" ? { "mcp-name": params["name"] } : {}),
+  },
+});
+
+describe("MCP tools (VAY-2515)", () => {
+  it("serves the 2025 era statelessly as JSON: initialize, the tool list, a logged call", async () => {
+    const { post, log } = mcpApp();
+    const init = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: LEGACY,
+        capabilities: {},
+        clientInfo: { name: "test", version: "0" },
+      },
+    });
+    expect(init.statusCode).toBe(200);
+    expect(init.headers["content-type"]).toMatch(/^application\/json/);
+    expect(init.headers["mcp-session-id"]).toBeUndefined();
+    expect(init.json().result.serverInfo.name).toBe("vayada");
+
+    const list = await post(
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { "mcp-protocol-version": LEGACY },
+    );
+    const tools = list.json().result.tools as {
+      name: string;
+      annotations: object;
+      outputSchema?: object;
+    }[];
+    expect(tools.map((tool) => tool.name)).toContain(action.name);
+    for (const tool of tools) {
+      expect(tool.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+      expect(tool.outputSchema).toBeDefined();
+    }
+
+    const call = await post(
+      {
+        jsonrpc: "2.0",
+        id: "call-3",
+        method: "tools/call",
+        params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(call.statusCode).toBe(200);
+    const result = call.json().result;
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+    // One action log row: the connection's person and app, the JSON-RPC id joined.
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({
+      surface: "mcp",
+      client: CLAUDE,
+      userId: WORLD.OWNER,
+      organizationId: WORLD.ORG_A,
+      connectionId: WORLD.CONVERSATION,
+      externalCallId: "call-3",
+      outcome: "ok",
+    });
+  });
+
+  it("serves 2026-07-28 statelessly as JSON, with a short private cache on the tool list", async () => {
+    const { post, log } = mcpApp();
+    const listing = modern(1, "tools/list");
+    const list = await post(listing.body, listing.headers);
+    expect(list.statusCode).toBe(200);
+    expect(list.headers["content-type"]).toMatch(/^application\/json/);
+    const listed = list.json().result;
+    expect(listed.tools.map((tool: { name: string }) => tool.name)).toContain(action.name);
+    expect(listed).toMatchObject({ ttlMs: 60_000, cacheScope: "private" });
+
+    const calling = modern(2, "tools/call", {
+      name: action.name,
+      arguments: fixture.input(WORLD.P1),
+    });
+    const call = await post(calling.body, calling.headers);
+    expect(call.json().result.structuredContent).toBeDefined();
+    expect(log.rows).toHaveLength(1);
+  });
+
+  it("starts a new sign-in for an ended connection, and refuses one the account stopped", async () => {
+    for (const reason of ["not_connected", "revoked", "expired", "account_mismatch"] as const) {
+      const { post } = mcpApp({ check: { ok: false, reason } });
+      const refused = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+      expect(refused.statusCode).toBe(401);
+      expect(refused.headers["www-authenticate"]).toContain('error="invalid_token"');
+    }
+    for (const reason of ["no_access", "switched_off"] as const) {
+      const { post } = mcpApp({ check: { ok: false, reason } });
+      const refused = await post({ jsonrpc: "2.0", id: 7, method: "tools/list" });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json()).toMatchObject({ id: 7, error: { data: { reason } } });
+    }
+  });
+
+  it("answers nothing while staff have MCP off for the account (the test-week gate)", async () => {
+    const { post, log } = mcpApp({
+      limits: testLimits({
+        rows: [
+          { surface: "all", organizationId: null, state: "on" },
+          { surface: "in_app", organizationId: null, state: "on" },
+          { surface: "mcp", organizationId: null, state: "off" },
+        ],
+      }),
+    });
+    const refused = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+    });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().error.data.reason).toBe("not_open");
+    expect(log.rows).toEqual([]);
+  });
+
+  it("tells the AI app when a limit refuses a call, with the seconds to wait", async () => {
+    const { post } = mcpApp({ limits: testLimits({ settings: { perConnectionPerMinute: 1 } }) });
+    const call = (id: number) =>
+      post(
+        {
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+        },
+        { "mcp-protocol-version": LEGACY },
+      );
+    expect((await call(1)).json().result.isError).toBeFalsy();
+    const refused = (await call(2)).json().result;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toMatch(/^Too many requests\. Try again in \d+ seconds\.$/);
+  });
+
+  it("takes one message per request: a batch or a subscription is refused before anything is read", async () => {
+    const { post, check } = mcpApp();
+    const batch = await post([
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    ] as unknown as object);
+    expect(batch.statusCode).toBe(400);
+    expect(batch.json().error.code).toBe(-32600);
+    const listen = modern(3, "subscriptions/listen");
+    const subscribed = await post(listen.body, listen.headers);
+    expect(subscribed.json().error.code).toBe(-32601);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("checks the connection with the token's own claims, and keeps the answers out of caches", async () => {
+    const { post, check } = mcpApp();
+    const list = await post(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(list.headers["cache-control"]).toContain("no-store");
+    expect(check).toHaveBeenCalledWith({
+      subject: WORLD.OWNER,
+      workosOrgId: null,
+      clientId: CLAUDE,
+      consentId: "consent_1",
+    });
+  });
+
+  it("offers only what the person's role allows, and runs nothing else", async () => {
+    const { post, log } = mcpApp({ permissions: [] });
+    const list = await post(
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { "mcp-protocol-version": LEGACY },
+    );
+    // No tools at all: the SDK then offers no tools capability, so the list is "not found".
+    expect(list.json().result?.tools ?? []).toEqual([]);
+    const call = await post(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(call.json().result?.structuredContent).toBeUndefined();
+    expect(log.rows).toEqual([]);
+  });
+
+  it("logs a call with bad input as invalid, like every other call", async () => {
+    const { post, log } = mcpApp();
+    const call = await post(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: action.name, arguments: { unexpected: "x" } },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(call.json().result.isError).toBe(true);
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ outcome: "invalid", surface: "mcp" });
+  });
+
+  it("never hands the AI app an internal error's own words", async () => {
+    const failing: AiCallLimits = {
+      ...testLimits(),
+      admit: async () => {
+        throw new Error("connection to db-internal-7 refused");
+      },
+    };
+    const { post } = mcpApp({ limits: failing });
+    const call = await post(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    const text = JSON.stringify(call.json());
+    expect(text).toContain("This is unavailable right now.");
+    expect(text).not.toContain("db-internal-7");
+  });
+
+  it("caps each AI app grant's signed-in requests a minute", async () => {
+    const { post } = mcpApp({ requestsPerMinute: 2 });
+    const ping = () =>
+      post({ jsonrpc: "2.0", id: 1, method: "ping" }, { "mcp-protocol-version": LEGACY });
+    expect((await ping()).statusCode).toBe(200);
+    expect((await ping()).statusCode).toBe(200);
+    const third = await ping();
+    expect(third.statusCode).toBe(429);
+    expect(Number(third.headers["retry-after"])).toBeGreaterThan(0);
+  });
+});

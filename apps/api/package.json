@@ -37,6 +37,7 @@
     "@aws-sdk/client-sts": "^3.1088.0",
     "@aws-sdk/credential-provider-node": "3.972.81",
     "@aws-sdk/s3-request-presigner": "^3.1088.0",
+    "@modelcontextprotocol/server": "2.4.0",
     "@smithy/node-http-handler": "4.9.13",
     "@vayada/backend-auth": "0.0.0",
     "@vayada/backend-authorization": "0.0.0",
