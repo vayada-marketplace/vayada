@@ -29,9 +29,15 @@ export function createWorkOSAuthorizedAppRevoker(config: {
         headers: { Authorization: `Bearer ${config.apiKey}` },
         signal: AbortSignal.timeout(config.timeoutMs ?? TIMEOUT_MS),
       });
-      // Already gone (revoked in WorkOS, or never granted) is the same outcome.
-      if (response.ok || response.status === 404) return;
-      throw new Error(`WorkOS refused to revoke the AI app grant: HTTP ${response.status}.`);
+      if (response.ok) return;
+      // Already gone (revoked in WorkOS, or never granted) is the same outcome, but only when
+      // WorkOS says the grant is not found: a 404 for an unknown route must not pass as done.
+      const body = (await response.json().catch(() => null)) as { code?: unknown } | null;
+      const code = typeof body?.code === "string" ? body.code.slice(0, 80) : "";
+      if (response.status === 404 && /not_found/.test(code)) return;
+      throw new Error(
+        `WorkOS refused to revoke the AI app grant: HTTP ${response.status}${code ? ` (${code})` : ""}.`,
+      );
     },
   };
 }

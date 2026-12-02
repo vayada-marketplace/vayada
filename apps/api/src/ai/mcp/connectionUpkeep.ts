@@ -10,6 +10,8 @@ import type { WorkOSAuthorizedAppRevoker } from "./workosAuthorizedApps.js";
  * 1. Offboarding: a connection whose person left the account, lost PMS access or was suspended,
  *    or whose account closed, is revoked for good. The per-call check refuses these at once
  *    already; the sweep makes it stick, so re-adding the person never brings the old AI app back.
+ *    A connection past 90 days or idle 30 days is revoked too (reason "vayada"), so its WorkOS
+ *    grant is cleared; a new Yes can still bring the grant back.
  * 2. WorkOS clean-up: once a person has no live connection left for an AI app, their grant for
  *    that app is deleted at WorkOS too (WorkOS revokes per person and app, across accounts).
  * 3. Owner email: every owner of the account hears about each new (or revived) connection once.
@@ -43,10 +45,7 @@ export type AiConnectionUpkeepResult = {
 
 type Queryable = Pick<pg.Pool, "query">;
 
-/**
- * The owner email's words. Plain text and English until the VAY-2511 Paper board for this email
- * is approved; its final wording replaces this.
- */
+/** The owner email's words, as on the approved VAY-2511 board (plain text, English). */
 export function ownerEmailText(input: {
   accountName: string;
   personName: string | null;
@@ -55,20 +54,30 @@ export function ownerEmailText(input: {
   connectedAtUtc: string;
   pmsOrigin?: string;
 }): { subject: string; text: string } {
-  const person = input.personName
-    ? `${input.personName} (${input.personEmail})`
-    : input.personEmail;
+  // Names come from people's own profiles: one plain line, no links smuggled in as new lines.
+  const clean = (value: string) =>
+    value
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .trim()
+      .slice(0, 80);
+  const accountName = clean(input.accountName);
+  const personName = input.personName ? clean(input.personName) : "";
+  const person = personName ? `"${personName}" (${input.personEmail})` : input.personEmail;
+  const firstName = personName.split(" ")[0];
   const lines = [
-    `${person} connected ${input.appName} to ${input.accountName} on vayada on ${input.connectedAtUtc} UTC.`,
+    "Hello,",
     "",
-    `${input.appName} can now read what this person can see in vayada, with their own rights. It can't change anything.`,
+    `${person} connected ${input.appName} to ${accountName} on ${input.connectedAtUtc} UTC.`,
     "",
-    "If you don't know about this, open the vayada PMS and go to Settings > Connected AI apps to revoke it, or switch AI connections off for the whole account.",
-    ...(input.pmsOrigin ? ["", input.pmsOrigin] : []),
+    `${input.appName} can now read what ${firstName || "this person"} can see in vayada, with ${firstName ? `${firstName}'s` : "their"} own rights. It can't change anything, and it never sees guest names, contact details or payments.`,
     "",
-    `You get this email because you are an owner of ${input.accountName} on vayada.`,
+    `Didn't expect this? Remove it in the vayada PMS under Settings › Connected AI apps, or switch AI apps off for the whole account${input.pmsOrigin ? ":" : "."}`,
+    ...(input.pmsOrigin ? [input.pmsOrigin] : []),
+    "",
+    "You get this email for every new AI app in your account.",
+    "vayada",
   ];
-  return { subject: `New AI app connected to ${input.accountName}`, text: lines.join("\n") };
+  return { subject: `New AI app connected to ${accountName}`, text: lines.join("\n") };
 }
 
 export function createAiConnectionUpkeep(config: {
@@ -94,7 +103,12 @@ export function createAiConnectionUpkeep(config: {
              WHERE o.id = c.organization_id AND o.kind = 'hotel_group' AND o.status = 'active'
                AND u.status = 'active' AND m.status = 'active' AND m.pms_access_enabled)`,
     );
-    return result.rowCount ?? 0;
+    const ended = await pool.query(
+      `UPDATE platform.ai_connections c
+          SET status = 'revoked', revoked_at = now(), revoked_reason = 'vayada'
+        WHERE c.status = 'active' AND ${DEAD("c")}`,
+    );
+    return (result.rowCount ?? 0) + (ended.rowCount ?? 0);
   }
 
   async function clearAtWorkOS(revoker: WorkOSAuthorizedAppRevoker): Promise<number> {
@@ -102,15 +116,33 @@ export function createAiConnectionUpkeep(config: {
       SELECT 1 FROM platform.ai_connections live
        WHERE live.workos_user_id = c.workos_user_id AND live.client_id = c.client_id
          AND NOT ${DEAD("live")})`;
+    // Random order: a pair WorkOS keeps refusing can't hold up the others.
     const pending = await pool.query<{ workos_user_id: string; client_id: string }>(
-      `SELECT DISTINCT c.workos_user_id, c.client_id
-         FROM platform.ai_connections c
-        WHERE c.status = 'revoked' AND c.workos_revoked_at IS NULL AND ${noLiveConnection}
-        LIMIT ${BATCH}`,
+      `SELECT workos_user_id, client_id FROM (
+         SELECT DISTINCT c.workos_user_id, c.client_id
+           FROM platform.ai_connections c
+          WHERE c.status = 'revoked' AND c.workos_revoked_at IS NULL AND ${noLiveConnection}
+       ) pairs
+       ORDER BY random()
+       LIMIT ${BATCH}`,
     );
     let cleared = 0;
     let failure: unknown;
     for (const pair of pending.rows) {
+      // Asked again right before the call: the person may have reconnected meanwhile, or said
+      // Yes on the connect page for a new grant that WorkOS has not issued yet.
+      const still = await pool.query<{ clear: boolean }>(
+        `SELECT NOT EXISTS (
+                  SELECT 1 FROM platform.ai_connections live
+                   WHERE live.workos_user_id = $1 AND live.client_id = $2
+                     AND NOT ${DEAD("live")})
+                AND NOT EXISTS (
+                  SELECT 1 FROM platform.ai_connect_approvals a
+                   WHERE a.workos_user_id = $1 AND a.consumed_at IS NULL
+                     AND a.expires_at > now()) AS clear`,
+        [pair.workos_user_id, pair.client_id],
+      );
+      if (!still.rows[0]?.clear) continue;
       try {
         await revoker.revoke({ workosUserId: pair.workos_user_id, clientId: pair.client_id });
       } catch (error) {
@@ -133,14 +165,16 @@ export function createAiConnectionUpkeep(config: {
     const due = await pool.query<{
       approval_id: string;
       client_id: string;
+      live: boolean;
       account_name: string;
       connected_at_utc: string;
       person_name: string | null;
       person_email: string;
       owners: { userId: string; email: string }[];
     }>(
-      `SELECT a.id::text AS approval_id, c.client_id, o.name AS account_name,
-              to_char(a.consumed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS connected_at_utc,
+      `SELECT a.id::text AS approval_id, c.client_id, c.status = 'active' AS live,
+              o.name AS account_name,
+              to_char(a.consumed_at AT TIME ZONE 'UTC', 'FMDD Mon YYYY "at" HH24:MI') AS connected_at_utc,
               p.name AS person_name, p.email AS person_email,
               COALESCE((
                 SELECT json_agg(json_build_object('userId', ou.id::text, 'email', ou.email)
@@ -160,7 +194,23 @@ export function createAiConnectionUpkeep(config: {
     );
     let sent = 0;
     let failure: unknown;
+    const markTold = (approvalId: string) =>
+      pool.query(
+        `UPDATE platform.ai_connect_approvals SET owner_notified_at = now()
+          WHERE id = $1::uuid AND owner_notified_at IS NULL`,
+        [approvalId],
+      );
     for (const row of due.rows) {
+      // Already revoked again (refused on its first call, or removed at once): nothing to tell.
+      if (!row.live) {
+        await markTold(row.approval_id);
+        continue;
+      }
+      if (row.owners.length === 0)
+        config.log?.warn(
+          { approvalId: row.approval_id },
+          "AI connection upkeep: no active owner to email about a new AI app",
+        );
       const { subject, text } = ownerEmailText({
         accountName: row.account_name,
         personName: row.person_name,
@@ -187,12 +237,7 @@ export function createAiConnectionUpkeep(config: {
           allSent = false;
         }
       }
-      if (allSent)
-        await pool.query(
-          `UPDATE platform.ai_connect_approvals SET owner_notified_at = now()
-            WHERE id = $1::uuid AND owner_notified_at IS NULL`,
-          [row.approval_id],
-        );
+      if (allSent) await markTold(row.approval_id);
     }
     if (failure) throw failure;
     return sent;

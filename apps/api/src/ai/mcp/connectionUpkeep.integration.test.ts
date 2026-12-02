@@ -158,7 +158,12 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
     const suspended = await connect(staff[1]!, hotelA);
     const noPms = await connect(staff[2]!, hotelA);
     const kept = await connect(staff[3]!, hotelA);
+    const expired = await connect(staff[3]!, hotelA, CHATGPT);
     const closed = await connect(staffB, hotelB);
+    await admin.query(
+      `UPDATE platform.ai_connections SET created_at = now() - interval '91 days' WHERE id = $1`,
+      [expired.id],
+    );
     await admin.query(
       `UPDATE identity.organization_memberships SET status = 'inactive'
         WHERE organization_id = $1 AND user_id = $2`,
@@ -180,7 +185,7 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
 
     const result = await createAiConnectionUpkeep({ pool: runtime })();
     // Other suites in the same database may leave rows; these five are the ones that count.
-    expect(result.offboarded).toBeGreaterThanOrEqual(4);
+    expect(result.offboarded).toBeGreaterThanOrEqual(5);
     expect(result.failed).toEqual([]);
     for (const gone of [left, suspended, noPms, closed])
       expect(await statusOf(gone.id)).toMatchObject({
@@ -188,6 +193,11 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
         revoked_reason: "offboarded",
       });
     expect(await statusOf(kept.id)).toMatchObject({ status: "active" });
+    // Past 90 days: ended by vayada, so its WorkOS grant gets cleared too.
+    expect(await statusOf(expired.id)).toMatchObject({
+      status: "revoked",
+      revoked_reason: "vayada",
+    });
 
     // Re-added: the old AI app stays refused; only a new Yes on the connect page brings it back.
     await admin.query(
@@ -217,6 +227,19 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
     expect(revoke).not.toHaveBeenCalled();
 
     await revokeOne(second.id);
+    // A Yes on the connect page that WorkOS hasn't turned into a grant yet holds the clean-up.
+    await store.approve({
+      organizationId: hotelA,
+      userId: staff[3]!.id,
+      workosUserId: staff[3]!.workos,
+    });
+    expect((await upkeep()).workosCleared).toBe(0);
+    expect(revoke).not.toHaveBeenCalled();
+    await admin.query(
+      `UPDATE platform.ai_connect_approvals SET expires_at = now()
+        WHERE workos_user_id = $1 AND consumed_at IS NULL`,
+      [staff[3]!.workos],
+    );
     expect(await upkeep()).toMatchObject({ workosCleared: 1, failed: [] });
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(revoke).toHaveBeenCalledWith({ workosUserId: staff[3]!.workos, clientId: CLAUDE });
@@ -257,6 +280,9 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
     });
     expect(sends[0]!.text).toContain(`${staff[3]!.email} connected ChatGPT to Hotel ${prefix} a`);
     expect(sends[0]!.text).toContain("https://pms.vayada.test");
+    expect(sends[0]!.text).toContain(
+      "It can't change anything, and it never sees guest names, contact details or payments.",
+    );
     expect(new Set(sends.map((send) => send.idempotencyKey)).size).toBe(2);
     expect((await upkeep()).ownerEmails).toBe(0);
 
@@ -269,6 +295,18 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
     expect((await failing()).failed).toEqual(["owner_email"]);
     sends.length = 0;
     expect((await upkeep()).ownerEmails).toBe(2);
+
+    // Revoked again before the email went out: nobody is told, and it isn't tried again.
+    const quick = await connect(staff[3]!, hotelA, CHATGPT);
+    await store.revoke({
+      organizationId: hotelA,
+      target: { connectionId: quick.id },
+      actorUserId: owner.id,
+      reason: "owner",
+    });
+    sends.length = 0;
+    expect((await upkeep()).ownerEmails).toBe(0);
+    expect(sends).toEqual([]);
 
     // A connection made over a day ago is not announced late.
     await connect(staff[3]!, hotelA, CHATGPT);
