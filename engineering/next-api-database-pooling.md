@@ -46,48 +46,77 @@ The AI share is bounded by the call limits in `apps/api/src/ai/limits`:
   dashboard stats read, which runs up to four queries together.
 - **Calls a minute:** 30 per MCP connection or person, 120 per account and 600
   for all MCP traffic per task, and 120 requests of any kind per AI app grant.
-  A call over a limit is refused from memory, but on `/mcp` only after the
-  work below: today a refused tool call still costs that work.
-- **Outside the cap of 3.** The work of a `/mcp` request before a call takes
+  `/mcp` asks `limits.precheck` (memory only) for each tool call right after
+  the connection check, so a call over these limits costs only that check: no
+  access resolution and no action log row (the refusals are summed in memory
+  for the app log).
+- **Outside the cap of 3.** The work of an admitted `/mcp` call before it takes
   its slot is not bounded by that cap: the connection check (one or two
   queries, plus a `last_used_at` update now and then), resolving the person's
   access (about 7 queries) for the request's tool list and again for the call,
   the first call's day count of the connection, and the action log row.
-  VAY-2515 adds `limits.precheck` at the start of each `/mcp` request, so a
-  call over its limits is refused before any of it.
+- **Requests the call limits don't count.** `tools/list`, `initialize` and a
+  call of a tool name vayada doesn't have each cost the connection check and
+  the person's access, but no call limit counts or refuses them. Only the 120
+  requests a minute per grant (and the per-address limit) bound them, so an AI
+  app looping on a wrong tool name costs about 9 queries a request, 120 times
+  a minute. The load test includes such an app in the "ignoring the limits"
+  run.
 
 Measured with the load test (`apps/api/src/ai/loadTest`, run on the cloud worker
 on 2026-12-02 against a local PostgreSQL 16 test database). Setup: 40 hotels,
-300 bookings each, the PMS bookings list, calendar and Prices tab at 15 requests
-a second, Inbox AI buttons at 0.5 a second, 180 s per scenario.
+300 bookings each; the PMS bookings list, calendar and Prices tab at 15 requests
+a second, Channex booking webhooks at 2 a second and Inbox AI buttons at 0.5 a
+second; 180 s per run (the burst 30 s), each starting on a fresh minute.
 
-| Scenario                                                     | Task pool peak         | Callers waited | DB connections peak | Normal pages p95 (bookings, calendar, prices) |
-| ------------------------------------------------------------ | ---------------------- | -------------- | ------------------- | --------------------------------------------- |
-| No AI (baseline)                                             | 4 of 8, none waiting   | 0 of 195 s     | 5                   | 8, 17, 11 ms                                  |
-| 60 MCP connections at their limits (the 600 a minute cap)    | 8 of 8, 4 waiting      | 1 of 195 s     | 9                   | 11, 16, 13 ms                                 |
-| 10 MCP connections ignoring the limits                       | 8 of 8, 16 waiting     | 1 of 194 s     | 9                   | 13, 17, 15 ms                                 |
-| AI price reads while one hotel publishes prices back to back | 7 of 8, none waiting   | 0 of 182 s     | 8                   | 9, 12, 10 ms                                  |
-| Two tasks at once (rolling deploy), AI at its limits in both | 8 of 8 each, 5 waiting | 3 of 195 s     | 18                  | 28, 45, 35 ms (second task 26, 41, 35 ms)     |
+| Run                                                                    | Task pool peak        | Callers waited | AI reads at once | DB transactions a second | Normal pages p95 (bookings, calendar, prices) | Webhook p95 |
+| ---------------------------------------------------------------------- | --------------------- | -------------- | ---------------- | ------------------------ | --------------------------------------------- | ----------- |
+| No AI (baseline)                                                       | 5 of 8, none waiting  | 0 of 195 s     | 0                | 127                      | 12, 14, 18 ms                                 | 5 ms        |
+| 60 MCP connections at their limits (over the 600 a minute)             | 8 of 8, 4 waiting     | 3 of 194 s     | 3                | 365                      | 15, 25, 19 ms                                 | 9 ms        |
+| 10 AI apps ignoring the limits, and 10 looping on tool lists and names | 8 of 8, 55 waiting    | 25 of 194 s    | 3                | 419                      | **127, 121, 153 ms**                          | **43 ms**   |
+| AI price reads while one hotel publishes prices back to back           | 8 of 8, none waiting  | 0 of 195 s     | 1                | 231                      | 11, 14, 15 ms                                 | 6 ms        |
+| Two tasks (rolling deploy), no AI                                      | 5 and 4 of 8          | 0 s            | 0                | 127                      | 11, 14, 17 ms (second task 12, 14, 19)        | 6 ms        |
+| Two tasks (rolling deploy), AI at its limits in both                   | 8 of 8 each, 4/6 wait | 1 and 2 s      | 3                | 548                      | **35, 51, 44 ms (second task 39, 48, 48)**    | 15, 18 ms   |
+| 60 AI apps' first calls at the same moment (30 s)                      | 8 of 8, 80 waiting    | 2 of 43 s      | 3                | 398                      | **81, 109, 46 ms**                            | **59 ms**   |
 
-No normal page failed in any scenario. AI calls over the limits got only
-`rate_limited` or `busy`, never an error. In the price scenario, 3,333 price saves
-ran with none failing (p95 62 ms), and one lock wait was seen at the peak. An AI
-call at the cap costs about 12 database transactions: 124 transactions a second
-without AI, 237 with it, at about 10 AI calls a second.
+No normal page or webhook failed in any run (all HTTP 200, no 503). AI calls got
+answers or the limits' refusals (`rate_limited`, `busy`, HTTP 429), never an
+error; the limits refused in every run where AI went over them, and the cap of 3
+AI reads at once was reached. In the price run, 2,439 price saves ran with none
+failing (p95 100 ms): price reads stay one at a time in their lane (decision 206
+point 1).
 
-Read these numbers with three differences from production in mind:
+Within 25% or 20 ms of the baseline: AI apps at their limits, and AI price reads.
+Not within it (bold):
+
+- **Requests no call limit counts.** The same 10 AI apps ignoring the limits,
+  without the 10 apps looping on `tools/list` and a wrong tool name, left normal
+  pages at 21, 29 and 31 ms. The looping apps get 120 requests a minute each
+  through to the access resolution, all at the start of each minute.
+- **Rolling deploy.** Two tasks without AI are as fast as one, so the rise is
+  the AI's: each task lets through its own 600 calls a minute, twice the AI
+  work of one task on the same database.
+- **Bursts.** 60 first calls at the same moment all pass the limits; their
+  connection checks and access resolution queue up before the cap of 3 applies.
+
+Before `/mcp` refused calls from memory, 10 AI apps ignoring the limits (no
+looping apps; a 20 s run) slowed normal pages to 99, 77 and 130 ms.
+
+Read these numbers with these differences from production in mind:
 
 - **CPU:** the worker has 4 vCPUs and the database on the same machine, where
   production runs a 0.5 vCPU task against RDS. Waits that depend on CPU or on
   the network will be longer there.
-- **Rolling deploy:** every limit except the day count is kept in memory per
-  task. During a rolling deploy each of the two tasks has its own 3 in-flight
-  calls, 600 MCP calls a minute, and per-connection, per-account and per-grant
-  minutes, so together they let through twice as much. The day count comes
-  from the action log and stays shared.
-- **Bursts:** no limit holds back many first calls at the same moment: each
-  one is under its limits when it arrives. Only the cap of 3 bounds the reads
-  themselves; the work before the slot runs for every call at once.
+- **Rolling deploy:** every limit is kept in memory per task. During a rolling
+  deploy each of the two tasks has its own 3 in-flight calls, 600 MCP calls a
+  minute, and per-connection, per-account and per-grant minutes, so together
+  they let through twice as much. The day count starts from the action log on
+  a connection's first call of the day in each task and is then counted in
+  memory, so each task may let through what was left of the day's 1,000.
+- **Tokens:** the test's tokens name the vayada user, so the connection check
+  skips the WorkOS user lookup that production makes (one query a request),
+  and no token signature is checked. The traffic itself runs in the same
+  process as the app.
 
 ### When AI needs its own service (VAY-2534)
 
