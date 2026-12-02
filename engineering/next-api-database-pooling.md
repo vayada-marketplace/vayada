@@ -28,3 +28,75 @@ for a connection. Acquisition exhaustion is returned as HTTP 503
 
 Recheck this budget whenever the RDS class, ECS deployment maximum, database
 URLs, or any key-distinguishing pool configuration changes.
+
+## AI share (VAY-2510)
+
+AI reads (MCP apps and the in-app assistant) run inside next-api. They use the
+same general target pool as the PMS pages, the booking pages and the webhooks.
+There is no separate AI pool, so the totals above do not change: 19 connections
+per task, 38 during a rolling deploy. What AI changes is who waits inside a
+pool's eight connections.
+
+The AI share is bounded by the call limits in `apps/api/src/ai/limits`:
+
+- **At most 3 AI calls run their reads at once per task**, plus 1 price read
+  in its own lane. A combined read (such as `performance_compare`) runs its
+  base reads one after another, so one AI call holds one connection at a time.
+  The exception is the dashboard stats read, which runs up to four queries
+  together.
+- **Calls a minute:** 30 per MCP connection or person, 120 per account and 600
+  for all MCP traffic per task. A call over a limit is refused from memory.
+  When the caller runs `limits.precheck` before it resolves the person's
+  access, the refused call costs no query at all.
+- **Outside the cap of 3.** The work before a call takes its slot is not
+  bounded by that cap: about one query each to resolve the person's access,
+  seed the connection's day count once, and write the action log row.
+
+Measured with the load test (`apps/api/src/ai/loadTest`, run on the cloud worker
+on 2026-12-02 against a local PostgreSQL 16 test database). Setup: 40 hotels,
+300 bookings each, the PMS bookings list, calendar and Prices tab at 15 requests
+a second, Inbox AI buttons at 0.5 a second, 180 s per scenario.
+
+| Scenario                                                     | Task pool peak         | Callers waited | DB connections peak | Normal pages p95 (bookings, calendar, prices) |
+| ------------------------------------------------------------ | ---------------------- | -------------- | ------------------- | --------------------------------------------- |
+| No AI (baseline)                                             | 4 of 8, none waiting   | 0 of 195 s     | 5                   | 8, 17, 11 ms                                  |
+| 60 MCP connections at their limits (the 600 a minute cap)    | 8 of 8, 4 waiting      | 1 of 195 s     | 9                   | 11, 16, 13 ms                                 |
+| 10 MCP connections ignoring the limits                       | 8 of 8, 16 waiting     | 1 of 194 s     | 9                   | 13, 17, 15 ms                                 |
+| AI price reads while one hotel publishes prices back to back | 7 of 8, none waiting   | 0 of 182 s     | 8                   | 9, 12, 10 ms                                  |
+| Two tasks at once (rolling deploy), AI at its limits in both | 8 of 8 each, 5 waiting | 3 of 195 s     | 18                  | 28, 45, 35 ms (second task 26, 41, 35 ms)     |
+
+No normal page failed in any scenario. AI calls over the limits got only
+`rate_limited` or `busy`, never an error. In the price scenario, 3,333 price saves
+ran with none failing (p95 62 ms), and one lock wait was seen at the peak. An AI
+call at the cap costs about 12 database transactions: 124 transactions a second
+without AI, 237 with it, at about 10 AI calls a second.
+
+Read these numbers with three differences from production in mind:
+
+- **CPU:** the worker has 4 vCPUs and the database on the same machine, where
+  production runs a 0.5 vCPU task against RDS. Waits that depend on CPU or on
+  the network will be longer there.
+- **Rolling deploy:** the limits are kept in memory per task. During a rolling
+  deploy, the 600 a minute MCP cap and the 3 in-flight calls apply to each of
+  the two tasks, so they double. The two-task row above measures that case: 18
+  database connections, normal pages about 3 times slower at p95, still well
+  under 100 ms.
+- **Bursts:** if every connection fires its first call in the same moment,
+  the work before the slot is unbounded. A 30 s run with 60 connections
+  starting together queued 61 callers for the task's pool and tripled the
+  normal pages' p95 (31 to 42 ms). No page failed. `/mcp` should run
+  `limits.precheck` before it resolves the person's access, so calls over the
+  limits never reach the database.
+
+### When AI needs its own service (VAY-2534)
+
+Move AI traffic to its own service and pool when any of these is true:
+
+- next-api answers a normal route with 503 `database_unavailable`, or logs a
+  pool saturation warning outside a boot, while AI calls are running.
+- A limit has to go up: more than 600 MCP calls a minute, or more than 3 AI
+  calls in flight per task.
+- next-api runs more than one task outside deploys. The limits are per task
+  and would multiply with each task.
+- In production, normal pages' p95 rises by more than 25% (or 20 ms) at times
+  when AI traffic is near its limits.
