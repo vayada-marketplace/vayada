@@ -87,7 +87,8 @@ CREATE TABLE pms.channex_room_availability_delivery_receipts (
 
 -- The per-night check after the batch's tasks finished: what one GET over the batch's dates showed
 -- for this night. "confirmed" only with the count the night was sent with; "mismatched" nights are
--- sent again. Written before the delivery is settled, never changed.
+-- sent again. A partly accepted batch (Channex drops a bad value with a 200 and a warning) is
+-- checked night by night the same way. Written before the delivery is settled, never changed.
 CREATE TABLE pms.channex_room_availability_delivery_night_checks (
   delivery_id UUID NOT NULL,
   external_room_type_id TEXT NOT NULL,
@@ -251,12 +252,13 @@ BEGIN
   IF TG_OP <> 'INSERT' THEN
     RAISE EXCEPTION 'Room availability night checks retained' USING ERRCODE = '23514';
   END IF;
-  -- Checked only while the delivery is open, and only after Channex accepted the POST whole.
+  -- Checked only while the delivery is open, and only after Channex answered the POST with tasks
+  -- (with or without warnings: each night is read back on its own).
   IF NOT EXISTS (SELECT 1 FROM pms.channex_room_availability_deliveries delivery
     JOIN pms.channex_room_availability_delivery_receipts receipt ON receipt.delivery_id = delivery.id
     WHERE delivery.id = NEW.delivery_id AND delivery.state = 'unresolved'
       AND receipt.outcome = 'complete_json' AND receipt.http_status = 200
-      AND NOT receipt.has_warnings AND cardinality(receipt.task_ids) >= 1) THEN
+      AND cardinality(receipt.task_ids) >= 1) THEN
     RAISE EXCEPTION 'An open delivery with an accepted receipt required' USING ERRCODE = '23514';
   END IF;
   -- "confirmed" only with the count the night was sent with.

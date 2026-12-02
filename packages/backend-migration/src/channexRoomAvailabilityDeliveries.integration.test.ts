@@ -103,7 +103,7 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
          RETURNING *`,
         [deliveryId, mapping, externalRoomTypeId, date, availableCount, "0".repeat(64)],
       );
-    const receipt = (deliveryId: string, accepted = true) =>
+    const receipt = (deliveryId: string, accepted: boolean | "with a warning" = true) =>
       pool.query(
         `INSERT INTO pms.channex_room_availability_delivery_receipts
            (id,delivery_id,job_attempt_id,worker_id,outcome,http_status,task_ids,has_warnings,
@@ -111,7 +111,15 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
          VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6::uuid[],$7,'2000-01-01')
          RETURNING *`,
         accepted
-          ? [deliveryId, jobAttemptId, workerId, "complete_json", 200, [randomUUID()], false]
+          ? [
+              deliveryId,
+              jobAttemptId,
+              workerId,
+              "complete_json",
+              200,
+              [randomUUID()],
+              accepted === "with a warning",
+            ]
           : [deliveryId, jobAttemptId, workerId, "transport_error", null, [], true],
       );
     const check = (deliveryId: string, date: string, outcome: string, observed: number | null) =>
@@ -284,6 +292,17 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
     );
     // Settled: no more receipts or checks.
     await expect(f.receipt(delivery.id)).rejects.toMatchObject({ code: "23514" });
+  });
+
+  // Channex drops a bad value with a 200 and a warning: the nights it took are still confirmed.
+  it("checks a partly accepted batch night by night", async () => {
+    const f = await fixture(),
+      delivery = (await f.deliver()).rows[0];
+    await f.night(delivery.id, "2030-06-14");
+    await f.night(delivery.id, "2030-06-15");
+    await f.receipt(delivery.id, "with a warning");
+    await f.check(delivery.id, "2030-06-14", "confirmed", 2);
+    await f.check(delivery.id, "2030-06-15", "mismatched", 0);
   });
 
   it("keeps a lost answer open until it is settled", async () => {
