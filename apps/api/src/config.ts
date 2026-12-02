@@ -510,12 +510,6 @@ export type McpConfig = {
   authorizationServer: string;
   /** MCP_PER_IP_LIMIT_PER_MINUTE, default 300. */
   perIpLimitPerMinute: number;
-  /**
-   * MCP_OPEN_ACCOUNT_IDS: the hotel accounts AI apps may connect to (account ids, or "all").
-   * Unset: none. The test week lists our own test accounts (decision of 2026-12-01). VAY-2510's
-   * staff switch takes this over once it lands.
-   */
-  openAccountIds: readonly string[] | "all";
 };
 
 function loadMcpConfig(env: NodeJS.ProcessEnv): McpConfig | undefined {
@@ -533,15 +527,7 @@ function loadMcpConfig(env: NodeJS.ProcessEnv): McpConfig | undefined {
   const limit = Number(readOptionalEnv(env, "MCP_PER_IP_LIMIT_PER_MINUTE") ?? "300");
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new Error("MCP_PER_IP_LIMIT_PER_MINUTE must be a positive whole number");
-  const open = readOptionalEnv(env, "MCP_OPEN_ACCOUNT_IDS") ?? "";
-  const openAccountIds =
-    open.trim().toLowerCase() === "all"
-      ? ("all" as const)
-      : [...new Set(readOptionalCsvEnv(env, "MCP_OPEN_ACCOUNT_IDS").map((id) => id.toLowerCase()))];
-  if (openAccountIds !== "all" && openAccountIds.some((id) => !z.uuid().safeParse(id).success))
-    throw new Error('MCP_OPEN_ACCOUNT_IDS must be account ids (UUIDs) or "all"');
   return {
-    openAccountIds,
     resource: resourceUrl.toString(),
     // The tokens' `iss` is the bare origin, with no trailing slash.
     authorizationServer: serverUrl.origin,

@@ -2785,19 +2785,19 @@ const app = buildApp({
   aiConnections: {
     store: aiConnectionStore,
     allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
-    // VAY-2512: the connect page, only with MCP set up; open only for the listed accounts.
+    // VAY-2512: the connect page, only with MCP set up; open where staff's MCP switch is on for
+    // the account (VAY-2510), the same switch /mcp answers by. The test week switches it on for
+    // our test accounts only.
     ...(config.mcp && config.authSession
       ? {
           connect: (() => {
-            const open = config.mcp.openAccountIds;
             const workos = new WorkOS(config.authSession.workosApiKey, {
               clientId: config.authSession.workosClientId,
               maxRetries: 0,
               timeout: 10_000,
             });
             return {
-              available: async (organizationId: string) =>
-                open === "all" || open.includes(organizationId.toLowerCase()),
+              available: (organizationId: string) => aiLimits.isOn("mcp", organizationId),
               complete: (input: { externalAuthId: string; user: { id: string; email: string } }) =>
                 workos.connect.completeOAuth2({
                   externalAuthId: input.externalAuthId,
