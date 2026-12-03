@@ -86,11 +86,27 @@ export function summarize(samples: readonly Sample[]) {
 
 export type LoadApp = Awaited<ReturnType<typeof buildLoadApp>>;
 
+/**
+ * Settings other than production's, to try them under the same load: AI_LOAD_MCP_PER_MINUTE (the
+ * MCP calls a minute per task) and AI_LOAD_GRANT_PER_MINUTE (/mcp requests a minute per AI app
+ * grant). Both tasks of a rolling deploy read them. Unset, the run uses production's defaults.
+ */
+export function loadSettingsFromEnv(env: NodeJS.ProcessEnv = process.env) {
+  const mcpPerMinute = Number(env["AI_LOAD_MCP_PER_MINUTE"] ?? 0);
+  const requestsPerMinute = Number(env["AI_LOAD_GRANT_PER_MINUTE"] ?? 0);
+  return {
+    limits: mcpPerMinute > 0 ? { mcpPerMinute } : {},
+    ...(requestsPerMinute > 0 ? { requestsPerMinute } : {}),
+  };
+}
+
 /** The app as one next-api task builds it, for the routes the load test uses. */
 export async function buildLoadApp(options: {
   connectionString: string;
   hotels: readonly LoadHotel[];
   limits?: Partial<AiLimitSettings>;
+  /** /mcp requests of one AI app grant a minute (mcpTools' own default when not given). */
+  requestsPerMinute?: number;
 }) {
   const { connectionString } = options;
   const sessions = new Map<string, VerifiedSession>(
@@ -130,22 +146,27 @@ export async function buildLoadApp(options: {
     settings: options.limits ?? {},
     log: { warn: (_fields, message) => warnings.push(message) },
   });
-  // The AI reads holding a slot, and the most at once: shows whether the cap of 3 was reached.
+  // The AI reads holding a slot and the /mcp requests working, and the most of each at once:
+  // shows whether the caps (3 and 4) were reached.
   const slots = { inUse: 0, peak: 0 };
-  const aiLimits: AiCallLimits = {
-    ...limits,
-    async slot(lane) {
-      const release = await limits.slot(lane);
+  const requests = { inUse: 0, peak: 0 };
+  const counted =
+    (held: { inUse: number; peak: number }) =>
+    (release: (() => void) | null): (() => void) | null => {
       if (!release) return null;
-      slots.inUse += 1;
-      slots.peak = Math.max(slots.peak, slots.inUse);
+      held.inUse += 1;
+      held.peak = Math.max(held.peak, held.inUse);
       let released = false;
       return () => {
-        if (!released) slots.inUse -= 1;
+        if (!released) held.inUse -= 1;
         released = true;
         release();
       };
-    },
+    };
+  const aiLimits: AiCallLimits = {
+    ...limits,
+    slot: async (lane) => counted(slots)(await limits.slot(lane)),
+    mcpRequest: async () => counted(requests)(await limits.mcpRequest()),
   };
   const app = buildApp({
     logger: false,
@@ -175,6 +196,7 @@ export async function buildLoadApp(options: {
       verify: verifyLoadMcpToken,
       // Every injected request comes from 127.0.0.1: the per-address limit would count them all.
       perIpLimitPerMinute: 1_000_000_000,
+      ...(options.requestsPerMinute ? { requestsPerMinute: options.requestsPerMinute } : {}),
       connections: createPgAiConnectionStore({ connectionString }),
       actionLog,
     },
@@ -213,8 +235,11 @@ export async function buildLoadApp(options: {
     warnings,
     /** The most AI reads that held a slot at once since the last `startAiSlotPeak`. */
     aiSlotPeak: () => slots.peak,
+    /** The most /mcp requests working at once since the last `startAiSlotPeak`. */
+    mcpRequestPeak: () => requests.peak,
     startAiSlotPeak: () => {
       slots.peak = slots.inUse;
+      requests.peak = requests.inUse;
     },
     mcpRequest,
     /** One tools/call of an AI app; its outcome. */
@@ -274,12 +299,14 @@ const MCP_ERA = "2025-11-25";
 const CHANNEX_TOKEN = "load-test-channex";
 
 /**
- * What an AI app got: "ok", a refusal of the AI limits ("rate_limited", "busy"), the per-grant
- * request limit ("grant_limited", HTTP 429), a refusal of /mcp ("refused:<reason>"), or a failure
+ * What an AI app got: "ok", a refusal of the AI limits ("rate_limited", "busy", also HTTP 429 when
+ * no /mcp place came free), the per-grant request limit ("grant_limited", HTTP 429), a refusal of
+ * /mcp ("refused:<reason>"), or a failure
  * ("unavailable", "error", "http_<status>", "rpc_<code>"). The texts are runRouteAction's.
  */
 export function mcpOutcome(status: number, body: string): string {
-  if (status === 429) return "grant_limited";
+  // HTTP 429: the per-grant limit, or every place for /mcp requests taken ("busy").
+  if (status === 429) return body.includes('"busy"') ? "busy" : "grant_limited";
   let message: {
     error?: { code?: number; data?: { reason?: string } };
     result?: { isError?: boolean; content?: { text?: string }[] };

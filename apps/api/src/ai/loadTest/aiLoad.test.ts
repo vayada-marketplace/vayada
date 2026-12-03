@@ -13,10 +13,10 @@
 //
 // The checks (VAY-2510 acceptance: with the cap reached, booking and webhook routes keep
 // answering normally): the PMS pages and the Channex webhook never fail in any run, and their p95
-// stays within max(+25%, +20 ms) of S0 in S1-S3, and of S4a in both tasks of S4 (two processes
-// on one machine are slower without AI too); AI calls get answers or the limits' refusals, never
-// an error, and the limits both serve and refuse; price saves never fail; each task stays within
-// its pool budget. S5's latency is reported, not checked: no limit holds a burst back. The guest
+// stays within max(+25%, +20 ms) of S0 in S1-S3 and S5, and of S4a in both tasks of S4 (two
+// processes on one machine are slower without AI too); AI calls get answers or the limits'
+// refusals, never an error, and the limits both serve and refuse; price saves never fail; each
+// task stays within its pool budget. The guest
 // booking page's checkout is not in this test (it needs a published booking page): it uses the
 // same general pool. The report goes to AI_LOAD_REPORT (Markdown and JSON) and stdout.
 import { spawn } from "node:child_process";
@@ -35,6 +35,7 @@ import {
   aiProbe,
   buildLoadApp,
   CONNECTIONS_AT_LIMIT,
+  loadSettingsFromEnv,
   closedLoop,
   openLoop,
   Recorder,
@@ -83,6 +84,8 @@ type Scenario = {
   peaks: Peaks;
   /** The most AI reads that held a slot at once (the cap is DEFAULT_AI_LIMITS.inFlight). */
   aiSlotsPeak: number;
+  /** The most /mcp requests working at once (the cap is DEFAULT_AI_LIMITS.mcpInFlight). */
+  mcpRequestsPeak: number;
   second?: SecondTask;
 };
 
@@ -118,7 +121,11 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     // Planner statistics for the seeded rows, as a production database has them.
     await admin.query("ANALYZE");
     runtime = installPostgresPoolRuntime(pg);
-    load = await buildLoadApp({ connectionString: url!, hotels: world.hotels });
+    load = await buildLoadApp({
+      connectionString: url!,
+      hotels: world.hotels,
+      ...loadSettingsFromEnv(),
+    });
   }, 900_000);
 
   afterAll(async () => {
@@ -139,6 +146,7 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     const result = await run(recorder);
     const peaks = await stop();
     const aiSlotsPeak = load.aiSlotPeak();
+    const mcpRequestsPeak = load.mcpRequestPeak();
     const second =
       result && typeof result === "object" && "exitCode" in result
         ? (result as SecondTask)
@@ -148,6 +156,7 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       routes: summarize(recorder.samples),
       peaks,
       aiSlotsPeak,
+      mcpRequestsPeak,
       ...(second ? { second } : {}),
     });
     process.stderr.write(
@@ -292,7 +301,14 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       join(REPORT, "ai-load-report.json"),
       JSON.stringify({ scenarios, checks }, null, 2),
     );
-    const markdown = toMarkdown(scenarios, checks);
+    const tried = loadSettingsFromEnv();
+    const markdown = toMarkdown(
+      scenarios,
+      checks,
+      Object.keys(tried.limits).length || tried.requestsPerMinute
+        ? `Tried instead of production's defaults: ${JSON.stringify(tried)}.`
+        : "Production's default limits.",
+    );
     await writeFile(join(REPORT, "ai-load-report.md"), markdown);
     process.stdout.write(`\n${markdown}\n`);
     expect(scenarios.map((s) => s.name.split(" ")[0])).toEqual([
@@ -313,7 +329,7 @@ const NORMAL = ["bookings_list", "calendar", "prices_tab"];
 const MUST_ANSWER = [...NORMAL, "channex_webhook"];
 const AI_ANSWERS = new Set(["ok", "busy", "rate_limited", "grant_limited"]);
 /** A tool list, the SDK's "not found" for an unknown tool (either era's form), or HTTP 429. */
-const PROBE_ANSWERS = new Set(["ok", "not_found", "rpc_-32602", "grant_limited"]);
+const PROBE_ANSWERS = new Set(["ok", "not_found", "rpc_-32602", "grant_limited", "busy"]);
 
 type Routes = ReturnType<typeof summarize>;
 type Check = { check: string; pass: boolean; detail: string };
@@ -392,7 +408,7 @@ function verdicts(scenarios: Scenario[]): Check[] {
       detail: `${s.peaks.poolConnections} at peak`,
     });
   }
-  for (const s of [s1, s2, s3]) fast(s.name, s.routes, s0.routes, checks);
+  for (const s of [s1, s2, s3, s5]) fast(s.name, s.routes, s0.routes, checks);
 
   // The limits must both serve and refuse: a run where nothing was refused proves nothing.
   const expectOutcome = (s: Scenario, outcome: string, what: string) => {
@@ -400,15 +416,20 @@ function verdicts(scenarios: Scenario[]): Check[] {
     checks.push({ check: `${s.name}: ${what}`, pass: count > 0, detail: `${count} ${outcome}` });
   };
   expectOutcome(s1, "ok", "AI calls within the limits are served");
-  expectOutcome(s1, "rate_limited", "the 600 a minute MCP limit refuses the calls over it");
+  expectOutcome(s1, "rate_limited", "the MCP calls-a-minute limit refuses the calls over it");
   expectOutcome(s2, "ok", "AI calls within the limits are served");
   expectOutcome(s2, "rate_limited", "calls over a connection's 30 a minute are refused");
-  expectOutcome(s2, "grant_limited", "requests over a grant's 120 a minute are refused (HTTP 429)");
+  expectOutcome(s2, "grant_limited", "requests over a grant's minute limit are refused (HTTP 429)");
   expectOutcome(s5, "ok", "first calls at once are served");
   checks.push({
     check: `S5: the cap of ${DEFAULT_AI_LIMITS.inFlight} AI reads at once is reached`,
     pass: s5.aiSlotsPeak === DEFAULT_AI_LIMITS.inFlight,
     detail: `${s5.aiSlotsPeak} at peak`,
+  });
+  checks.push({
+    check: `S5: the cap of ${DEFAULT_AI_LIMITS.mcpInFlight} /mcp requests working at once is reached, never passed`,
+    pass: s5.mcpRequestsPeak === DEFAULT_AI_LIMITS.mcpInFlight,
+    detail: `${s5.mcpRequestsPeak} at peak`,
   });
   const probes = Object.entries(s2.routes).filter(([route]) => route.startsWith("ai_probe:"));
   const badProbes = probes.flatMap(([route, r]) =>
@@ -473,12 +494,12 @@ function routeTable(routes: Routes) {
   ];
 }
 
-function toMarkdown(scenarios: Scenario[], checks: Check[]) {
+function toMarkdown(scenarios: Scenario[], checks: Check[], limitsNote: string) {
   const lines = [
     `# AI load test (VAY-2510), ${SECONDS} s per run (S5 ${BURST_SECONDS} s), ${HOTELS} hotels`,
     "",
     `Normal traffic: PMS pages ${NORMAL_RATE}/s, Channex webhooks ${WEBHOOK_RATE}/s, Inbox AI ` +
-      `buttons ${INBOX_RATE}/s. Latency counts from when a call was due.`,
+      `buttons ${INBOX_RATE}/s. Latency counts from when a call was due. ${limitsNote}`,
     "",
     "| Check | Result | Detail |",
     "| --- | --- | --- |",
@@ -494,7 +515,8 @@ function toMarkdown(scenarios: Scenario[], checks: Check[]) {
         `callers waited for a connection in ${s.peaks.waitingSeconds} of ${s.peaks.runSeconds} s; ` +
         `${s.peaks.dbTransactionsPerSecond} database transactions a second; ` +
         `event loop p99 ${s.peaks.eventLoopDelayP99Ms} ms, max ${s.peaks.eventLoopDelayMaxMs} ms; ` +
-        `AI reads at once at most ${s.aiSlotsPeak} of ${DEFAULT_AI_LIMITS.inFlight}.`,
+        `AI reads at once at most ${s.aiSlotsPeak} of ${DEFAULT_AI_LIMITS.inFlight}, /mcp requests ` +
+        `working at once at most ${s.mcpRequestsPeak} of ${DEFAULT_AI_LIMITS.mcpInFlight}.`,
       "",
       ...routeTable(s.routes),
       "",

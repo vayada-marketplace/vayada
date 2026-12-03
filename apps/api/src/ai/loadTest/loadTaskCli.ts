@@ -9,6 +9,7 @@ import pg from "pg";
 import { installPostgresPoolRuntime } from "../../platform/postgresRuntime.js";
 import {
   buildLoadApp,
+  loadSettingsFromEnv,
   Recorder,
   startPoolSampler,
   summarize,
@@ -29,7 +30,7 @@ async function main() {
   const runtime = installPostgresPoolRuntime(pg);
   const hotels = JSON.parse(await readFile(env("AI_LOAD_WORLD"), "utf8")) as LoadHotel[];
   const traffic = JSON.parse(env("AI_LOAD_TRAFFIC")) as Traffic;
-  const load = await buildLoadApp({ connectionString, hotels });
+  const load = await buildLoadApp({ connectionString, hotels, ...loadSettingsFromEnv() });
   const recorder = new Recorder();
   const stop = startPoolSampler(() => runtime.snapshot());
   await Promise.all(taskTraffic(load, recorder, hotels, traffic));
