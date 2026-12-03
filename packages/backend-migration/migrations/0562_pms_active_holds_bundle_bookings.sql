@@ -2,6 +2,8 @@
 -- inventoryReservation.receiptId or quote session. 0157 finds a hold's canceled, declined or expired
 -- booking only by those two keys, so a handed-off hold of such a booking stayed active and kept blocking
 -- its room type (delete, close, remove a room). Same view as 0157, plus the booking's hold list.
+-- The calendar, reconciler and room checks read this view: wait at most 5 s for them, never queue them.
+SET LOCAL lock_timeout = '5s';
 CREATE OR REPLACE VIEW pms.active_inventory_reservation_receipts AS
 SELECT receipt.* FROM pms.inventory_reservation_receipts receipt
 JOIN pms.inventory_reservation_statuses status USING (receipt_id)
