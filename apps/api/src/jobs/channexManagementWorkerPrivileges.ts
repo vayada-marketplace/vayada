@@ -68,6 +68,13 @@ export const channexManagementWorkerPrivileges: Record<string, Record<string, tr
   "pms.channex_room_availability_attempts": { SELECT: true, INSERT: ["mapping_id", "job_attempt_id", "worker_id", "service_date", "available_count", "inventory_evidence", "request_body", "inventory_evidence_sha256"], UPDATE: ["state", "reconciliation_evidence"] },
   "pms.channex_room_availability_receipts": { SELECT: true, INSERT: ["id", "attempt_id", "job_attempt_id", "worker_id", "outcome", "http_status", "provider_request_id", "task_ids", "has_warnings", "warning_reason"] },
   "pms.channex_room_availability_reconciliation_attestations": { SELECT: true, INSERT: ["attempt_id", "receipt_id", "inventory_evidence_sha256", "observations_sha256", "reconciliation_evidence"] },
+  // VAY-2565 (0560 tables): one batch per POST, its nights, the provider receipt and each night's
+  // check. Identity columns come from the insert guards. Grants and row security (0561) arrive
+  // after this image; until then the boundary tolerates their absence (optional batch relations).
+  "pms.channex_room_availability_deliveries": { SELECT: true, INSERT: ["job_attempt_id", "worker_id", "request_body"], UPDATE: ["state", "reconciliation_evidence"] },
+  "pms.channex_room_availability_delivery_nights": { SELECT: true, INSERT: ["delivery_id", "mapping_id", "service_date", "available_count", "inventory_evidence", "inventory_evidence_sha256"] },
+  "pms.channex_room_availability_delivery_receipts": { SELECT: true, INSERT: ["id", "delivery_id", "job_attempt_id", "worker_id", "outcome", "http_status", "provider_request_id", "task_ids", "has_warnings", "warning_reason"] },
+  "pms.channex_room_availability_delivery_night_checks": { SELECT: true, INSERT: ["delivery_id", "external_room_type_id", "service_date", "outcome", "observed_count", "observations_sha256"] },
 };
 
 /** VAY-2108 D3: relations whose grants and row security arrive after the image that lists them
@@ -77,4 +84,14 @@ export const optionalChannexDeliveryRelations: ReadonlySet<string> = new Set([
   "pms.channex_offer_ari_deliveries",
   "pms.channex_offer_ari_delivery_dates",
   "pms.channex_offer_ari_delivery_receipts",
+]);
+
+/** VAY-2565: the batched availability relations (0560). Their row security (0561) and the
+ * platform's grant arrive after the image that lists them; the boundary requires them only when
+ * batched availability is switched on for at least one hotel. */
+export const optionalChannexAvailabilityBatchRelations: ReadonlySet<string> = new Set([
+  "pms.channex_room_availability_deliveries",
+  "pms.channex_room_availability_delivery_nights",
+  "pms.channex_room_availability_delivery_receipts",
+  "pms.channex_room_availability_delivery_night_checks",
 ]);

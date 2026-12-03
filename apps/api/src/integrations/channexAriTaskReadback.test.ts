@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ChannexAriTaskPendingError,
+  observeChannexAvailabilityBatchTaskEnd,
   verifyChannexAriTaskFinish as verify,
   verifyChannexAvailabilityTaskFinish,
 } from "./channexAriTaskReadback.js";
@@ -251,5 +252,58 @@ describe("availability task finish observation", () => {
     await expect(
       verifyChannexAvailabilityTaskFinish(expectedAvailability, async () => body),
     ).rejects.toThrow("ari_task_observation_unavailable");
+  });
+});
+
+describe("batched availability task end (VAY-2565)", () => {
+  const value = (date: string, availability: number) => ({
+    property_id: externalPropertyId,
+    room_type_id: "55ed3514-378a-4467-ae77-164c1a6bd02e",
+    date_from: date,
+    date_to: date,
+    availability,
+  });
+  const batch = { values: [value("2026-09-14", 2), value("2026-09-15", 1)] };
+  const task = (payload: unknown, attributes: Record<string, unknown> = {}) => {
+    const body = response();
+    Object.assign(body.data.attributes, {
+      task: "Property.UpdateAvailability",
+      payload,
+      ...attributes,
+    });
+    return async () => body;
+  };
+  const expectedBatch = { taskId, externalPropertyId, request: batch };
+  it("accepts the whole request, or part of it (a split batch or a dropped value)", async () => {
+    for (const payload of [batch, { values: [value("2026-09-15", 1)] }])
+      await expect(
+        observeChannexAvailabilityBatchTaskEnd(expectedBatch, task(payload)),
+      ).resolves.toMatchObject({ kind: "task_finish_observed", success: true });
+    // An unsuccessful task has ended too; each night is checked on its own.
+    await expect(
+      observeChannexAvailabilityBatchTaskEnd(
+        expectedBatch,
+        task(batch, { success: false, errors: [{ code: "x" }] }),
+      ),
+    ).resolves.toMatchObject({ success: false });
+  });
+  it("refuses a task carrying a value the batch did not send, or none", async () => {
+    for (const payload of [
+      { values: [value("2026-09-15", 2)] },
+      { values: [...batch.values, value("2026-09-16", 1)] },
+      { values: [] },
+      { values: batch.values, extra: true },
+    ])
+      await expect(
+        observeChannexAvailabilityBatchTaskEnd(expectedBatch, task(payload)),
+      ).rejects.toThrow("ari_task_observation_unavailable");
+  });
+  it("waits for a task Channex has not finished", async () => {
+    await expect(
+      observeChannexAvailabilityBatchTaskEnd(
+        expectedBatch,
+        task(batch, { success: null, errors: null, executed_at: null, finished_at: null }),
+      ),
+    ).rejects.toBeInstanceOf(ChannexAriTaskPendingError);
   });
 });
