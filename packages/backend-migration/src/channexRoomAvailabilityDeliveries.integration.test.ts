@@ -130,6 +130,25 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
          VALUES($1,$2,$3,$4,$5,$6,'2000-01-01') RETURNING *`,
         [deliveryId, externalRoomTypeId, date, outcome, observed, "a".repeat(64)],
       );
+    // A single-night send (0320), with the same lease.
+    const send = (client: pg.Pool | pg.PoolClient = pool) =>
+      client.query(
+        `INSERT INTO pms.channex_room_availability_attempts
+           (property_id,connection_id,mapping_id,room_type_id,binding_generation,
+            external_property_id,external_room_type_id,job_attempt_id,worker_id,
+            service_date,available_count,inventory_evidence,request_body,inventory_evidence_sha256)
+         VALUES(gen_random_uuid(),gen_random_uuid(),$1,gen_random_uuid(),gen_random_uuid(),
+           'caller-property','caller-room',$2,$3,'2030-06-14',2,'{"materializedRevision":7}',
+           $4::jsonb,$5)
+         RETURNING *`,
+        [
+          mappingId,
+          jobAttemptId,
+          workerId,
+          JSON.stringify({ values: [value("2030-06-14", "2030-06-14", 2)] }),
+          "0".repeat(64),
+        ],
+      );
     return {
       propertyId,
       connectionId,
@@ -145,6 +164,7 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
       night,
       receipt,
       check,
+      send,
     };
   }
 
@@ -200,23 +220,140 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
 
   it("waits for a single-night send still open for the hotel", async () => {
     const f = await fixture();
-    await pool.query(
-      `INSERT INTO pms.channex_room_availability_attempts
-         (property_id,connection_id,mapping_id,room_type_id,binding_generation,
-          external_property_id,external_room_type_id,job_attempt_id,worker_id,
-          service_date,available_count,inventory_evidence,request_body,inventory_evidence_sha256)
-       VALUES(gen_random_uuid(),gen_random_uuid(),$1,gen_random_uuid(),gen_random_uuid(),
-         'caller-property','caller-room',$2,$3,'2030-06-14',2,'{"materializedRevision":7}',
-         $4::jsonb,$5)`,
-      [
-        f.mappingId,
-        f.jobAttemptId,
-        f.workerId,
-        JSON.stringify({ values: [f.value("2030-06-14", "2030-06-14", 2)] }),
-        "0".repeat(64),
-      ],
-    );
+    await f.send();
     await expect(f.deliver()).rejects.toMatchObject({ code: "23514" });
+  });
+
+  // 0561: the reverse of the check above, so neither kind of send can overtake the other. It
+  // fires after the attempt guard, which sets the send's Channex property from its lease.
+  it("holds a single-night send while a batch of the hotel is open", async () => {
+    const f = await fixture(),
+      other = await fixture(),
+      delivery = (await f.deliver()).rows[0];
+    const triggers = (
+      await pool.query<{ name: string }>(
+        `SELECT tgname AS name FROM pg_trigger
+         WHERE tgrelid='pms.channex_room_availability_attempts'::regclass AND NOT tgisinternal
+           AND tgname IN ('channex_room_availability_attempt_guard',
+                          'channex_room_availability_attempt_waits_for_delivery')
+         ORDER BY tgname COLLATE "C"`,
+      )
+    ).rows.map((row) => row.name);
+    expect(triggers).toEqual([
+      "channex_room_availability_attempt_guard",
+      "channex_room_availability_attempt_waits_for_delivery",
+    ]);
+    await expect(f.send()).rejects.toMatchObject({
+      code: "23514",
+      message: "A batched availability send is still unresolved",
+    });
+    // Another hotel's open batch holds nothing here.
+    expect((await other.send()).rows[0].state).toBe("unresolved");
+    // Never answered, so released: the hotel's single-night sends go again.
+    await pool.query(
+      "UPDATE pms.channex_room_availability_deliveries SET state='released' WHERE id=$1",
+      [delivery.id],
+    );
+    expect((await f.send()).rows[0].state).toBe("unresolved");
+  });
+
+  // 0561: until the platform grants the worker the batch tables it cannot read them, nor can it
+  // have written a batch. Its single-night sends must keep working without that read.
+  it("sends a single night for a login that may not read the batch tables", async () => {
+    const f = await fixture(),
+      role = `vay2565_pre_grant_${randomUUID().replace(/-/g, "")}`;
+    await pool.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    const client = await pool.connect();
+    try {
+      await pool.query(`GRANT USAGE ON SCHEMA pms,platform TO ${role}`);
+      // The attempt guard reads and share-locks these (FOR SHARE needs UPDATE).
+      await pool.query(
+        `GRANT SELECT,UPDATE ON pms.channel_room_type_mappings,pms.channel_connections,
+           pms.room_types,platform.jobs,platform.job_attempts TO ${role}`,
+      );
+      await pool.query(`GRANT SELECT,INSERT ON pms.channex_room_availability_attempts TO ${role}`);
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL ROLE ${role}`);
+      const readable = await client.query<{ ok: boolean }>(
+        "SELECT has_table_privilege('pms.channex_room_availability_deliveries','SELECT') AS ok",
+      );
+      expect(readable.rows[0]!.ok).toBe(false);
+      const sent = (await f.send(client)).rows[0];
+      expect(sent).toMatchObject({
+        state: "unresolved",
+        external_property_id: f.externalPropertyId,
+      });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+      await pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+    }
+  });
+
+  // 0561: the worker's row security on the batch tables, as 0521 does for offer deliveries. A
+  // batch and its nights follow the hotel's connection; receipts and checks follow their batch.
+  it("secures the batch tables for the worker through the connection and the delivery", async () => {
+    assertSafeTestDatabase(url!);
+    const policies = (
+      await pool.query<{ relation: string; name: string; permissive: string; qual: string }>(
+        `SELECT schemaname||'.'||tablename AS relation,policyname AS name,permissive,qual
+         FROM pg_policies WHERE tablename LIKE 'channex_room_availability_deliver%'
+         ORDER BY 1 COLLATE "C",2 COLLATE "C"`,
+      )
+    ).rows;
+    const tables = [
+      "pms.channex_room_availability_deliveries",
+      "pms.channex_room_availability_delivery_night_checks",
+      "pms.channex_room_availability_delivery_nights",
+      "pms.channex_room_availability_delivery_receipts",
+    ];
+    expect(policies.map((row) => [row.relation, row.name, row.permissive])).toEqual(
+      tables.flatMap((relation) => [
+        [relation, "channex_management_worker_compat", "PERMISSIVE"],
+        [relation, "channex_management_worker_scope", "RESTRICTIVE"],
+      ]),
+    );
+    const scopes = Object.fromEntries(
+      policies.filter((row) => row.name.endsWith("_scope")).map((row) => [row.relation, row.qual]),
+    );
+    for (const relation of [tables[0]!, tables[2]!])
+      expect(scopes[relation]).toContain(
+        "channex_management_worker_source('connection'::text, (connection_id)::text, property_id)",
+      );
+    for (const relation of [tables[1]!, tables[3]!])
+      expect(scopes[relation]).toContain(
+        "channex_management_worker_availability_source('delivery'::text, (delivery_id)::text)",
+      );
+    for (const qual of Object.values(scopes))
+      expect(qual).toContain("CURRENT_USER <> 'vayada_next_channex_management_worker'::name");
+    const rls = (
+      await pool.query<{ relation: string; enabled: boolean }>(
+        `SELECT n.nspname||'.'||c.relname AS relation,c.relrowsecurity AS enabled FROM pg_class c
+         JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE c.relkind='r' AND c.relname LIKE 'channex_room_availability_deliver%'`,
+      )
+    ).rows;
+    expect(rls).toHaveLength(4);
+    expect(rls.every((row) => row.enabled)).toBe(true);
+    // Any other login passes the helper without reading worker tables.
+    const helper = (kind: string, resource: string | null) =>
+      pool
+        .query<{ ok: boolean }>(
+          "SELECT platform.channex_management_worker_availability_source($1,$2) AS ok",
+          [kind, resource],
+        )
+        .then((result) => result.rows[0]!.ok);
+    expect(await helper("delivery", randomUUID())).toBe(true);
+    expect(await helper("other", null)).toBe(true);
+    const definition = (
+      await pool.query<{ src: string }>(
+        "SELECT prosrc AS src FROM pg_proc WHERE proname='channex_management_worker_availability_source'",
+      )
+    ).rows[0]!.src;
+    expect(definition).toContain("current_user <> 'vayada_next_channex_management_worker'");
+    expect(definition).toContain(
+      "FROM pms.channex_room_availability_deliveries WHERE id = resource::uuid",
+    );
   });
 
   it("records only nights the request sends, before its receipt, and never changes them", async () => {
