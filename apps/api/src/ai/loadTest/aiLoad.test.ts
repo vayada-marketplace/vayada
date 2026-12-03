@@ -4,7 +4,7 @@
 // the AI limits, the action log); only the token check is the test's own.
 //
 //   S0 the normal traffic alone (the baseline): PMS pages, Channex webhooks, Inbox AI buttons
-//   S1 plus 60 AI apps in 20 accounts, each at its 30 calls a minute (over the 600 MCP cap)
+//   S1 plus 60 AI apps in 20 accounts, each at its 30 calls a minute (over the MCP cap)
 //   S2 plus 10 AI apps that ignore the limits, 4 calls at a time each
 //   S3 price reads and why_not_bookable on one hotel while it publishes new prices back to back
 //   S4a the normal traffic split over this task and a second next-api process (a rolling deploy)
@@ -13,12 +13,14 @@
 //
 // The checks (VAY-2510 acceptance: with the cap reached, booking and webhook routes keep
 // answering normally): the PMS pages and the Channex webhook never fail in any run, and their p95
-// stays within max(+25%, +20 ms) of S0 in S1-S3 and S5, and of S4a in both tasks of S4 (two
-// processes on one machine are slower without AI too); AI calls get answers or the limits'
-// refusals, never an error, and the limits both serve and refuse; price saves never fail; each
-// task stays within its pool budget. The guest
-// booking page's checkout is not in this test (it needs a published booking page): it uses the
-// same general pool. The report goes to AI_LOAD_REPORT (Markdown and JSON) and stdout.
+// stays within max(+25%, +20 ms) of S0 in S1, S3 and S5, and of S4a in both tasks of S4 (two
+// processes on one machine are slower without AI too). S2's p95 is reported only (decision 226):
+// it measures a flood of requests the limits already refuse in about 1 ms, which costs CPU rather
+// than database work; a rate limit in front of mcp.vayada.com stops that. AI calls get answers or
+// the limits' refusals, never an error, and the limits both serve and refuse; price saves never
+// fail; each task stays within its pool budget. The guest booking page's checkout is not in this
+// test (it needs a published booking page): it uses the same general pool. The report goes to
+// AI_LOAD_REPORT (Markdown and JSON) and stdout.
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -320,7 +322,9 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
       "S4",
       "S5",
     ]);
-    expect(checks.filter((c) => !c.pass).map((c) => `${c.check}: ${c.detail}`)).toEqual([]);
+    expect(
+      checks.filter((c) => !c.pass && !c.reportOnly).map((c) => `${c.check}: ${c.detail}`),
+    ).toEqual([]);
   }, 3_600_000);
 });
 
@@ -332,7 +336,8 @@ const AI_ANSWERS = new Set(["ok", "busy", "rate_limited", "grant_limited"]);
 const PROBE_ANSWERS = new Set(["ok", "not_found", "rpc_-32602", "grant_limited", "busy"]);
 
 type Routes = ReturnType<typeof summarize>;
-type Check = { check: string; pass: boolean; detail: string };
+/** `reportOnly`: shown in the report, never fails the run (S2's p95, decision 226). */
+type Check = { check: string; pass: boolean; detail: string; reportOnly?: boolean };
 
 const failures = (route: Routes[string] | undefined, good: string) =>
   Object.entries(route?.outcomes ?? {})
@@ -369,6 +374,7 @@ function fast(
   baseline: Routes,
   checks: Check[],
   baselineName = "S0",
+  reportOnly = false,
 ) {
   for (const route of MUST_ANSWER) {
     const base = baseline[route]?.p95 ?? 0;
@@ -378,6 +384,7 @@ function fast(
       check: `${name}: ${route} p95 at most max(${b} +25%, ${b} +20 ms)`,
       pass: now <= Math.max(base * 1.25, base + 20),
       detail: `${now} ms vs ${base} ms`,
+      ...(reportOnly ? { reportOnly } : {}),
     });
   }
 }
@@ -408,7 +415,9 @@ function verdicts(scenarios: Scenario[]): Check[] {
       detail: `${s.peaks.poolConnections} at peak`,
     });
   }
-  for (const s of [s1, s2, s3, s5]) fast(s.name, s.routes, s0.routes, checks);
+  for (const s of [s1, s3, s5]) fast(s.name, s.routes, s0.routes, checks);
+  // Reported only (decision 226): the pages must still always answer 200 (checked above).
+  fast(s2.name, s2.routes, s0.routes, checks, "S0", true);
 
   // The limits must both serve and refuse: a run where nothing was refused proves nothing.
   const expectOutcome = (s: Scenario, outcome: string, what: string) => {
@@ -503,7 +512,10 @@ function toMarkdown(scenarios: Scenario[], checks: Check[], limitsNote: string) 
     "",
     "| Check | Result | Detail |",
     "| --- | --- | --- |",
-    ...checks.map((c) => `| ${c.check} | ${c.pass ? "pass" : "FAIL"} | ${c.detail} |`),
+    ...checks.map(
+      (c) =>
+        `| ${c.check} | ${c.pass ? "pass" : c.reportOnly ? "over (reported only)" : "FAIL"} | ${c.detail} |`,
+    ),
     "",
   ];
   for (const s of scenarios) {

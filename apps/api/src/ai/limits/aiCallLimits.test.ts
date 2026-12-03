@@ -70,7 +70,7 @@ describe("AI call limits (VAY-2510)", () => {
       perConnectionPerMinute: 30,
       perConnectionPerDay: 1_000,
       perAccountPerMinute: 120,
-      mcpPerMinute: 600,
+      mcpPerMinute: 300,
       inFlight: 3,
       pricingInFlight: 1,
       mcpInFlight: 4,
@@ -103,7 +103,7 @@ describe("AI call limits (VAY-2510)", () => {
     expect(await limits.admit(connection(6, OTHER_ORG))).toEqual({ ok: true });
   });
 
-  it("hold all AI apps together to 600 calls a minute; the app's assistant doesn't count there", async () => {
+  it("hold all AI apps together to 300 calls a minute; the app's assistant doesn't count there", async () => {
     const { limits } = limitsAt({ settings: { mcpPerMinute: 3 } });
     await admitMany(limits, connection(1), 2);
     expect(await limits.admit(connection(2, OTHER_ORG))).toEqual({ ok: true });

@@ -4,8 +4,9 @@
  * here before it touches the database:
  *
  * 1. Staff's switches (aiSwitches.ts): off -> `switched_off`.
- * 2. Calls a minute: 30 per connection, 120 per hotel account, 600 for all AI apps over MCP
- *    together -> `rate_limited`, with the seconds until the minute ends.
+ * 2. Calls a minute: 30 per connection, 120 per hotel account, 300 for all AI apps over MCP
+ *    together -> `rate_limited`, with the seconds until the minute ends. The MCP count is per task,
+ *    so during a rolling deploy two tasks let through 600 together (decision 226, 2026-12-03).
  * 3. Calls a day: 1,000 per connection (UTC day). The count starts from the AI action log on the
  *    connection's first call of the day in this task, then runs in memory: no query per call.
  * 4. A slot: at most 3 AI reads run at once in this task, the price reads one at a time in their
@@ -44,12 +45,12 @@ export type AiLimitSettings = {
   maxAnswerBytes: number;
 };
 
-/** The starting limits (decision 206); the load test may lower `inFlight` to 2. */
+/** The starting limits (decision 206; MCP 300 a minute per task, decision 226). */
 export const DEFAULT_AI_LIMITS: AiLimitSettings = Object.freeze({
   perConnectionPerMinute: 30,
   perConnectionPerDay: 1_000,
   perAccountPerMinute: 120,
-  mcpPerMinute: 600,
+  mcpPerMinute: 300,
   inFlight: 3,
   pricingInFlight: 1,
   mcpInFlight: 4,
