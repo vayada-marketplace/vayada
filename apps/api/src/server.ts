@@ -15,7 +15,6 @@ import {
 } from "./domains/channexOfferAriDelivery.js";
 import { prepareNextChannexRoomAvailabilityDispatch } from "./domains/channexRoomAvailabilityCoordinator.js";
 import { reconcilePendingChannexRoomAvailability } from "./domains/channexPendingRoomAvailabilityReconciliation.js";
-import { reconcilePendingChannexRoomAvailabilityBatch } from "./domains/channexRoomAvailabilityBatch.js";
 import { readChannexOfferPreview } from "./domains/channexOfferPreviewReader.js";
 import { createReplacementPricingCommands } from "./domains/replacementPricingCommands.js";
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
@@ -1647,27 +1646,16 @@ const channexManagementProvider =
           ? (lease, get) =>
               reconcilePendingChannexUploads(channexUploadReconciliationPool, lease, get)
           : undefined,
-        // VAY-2565: the hotel's open batch, if any, is settled first (a batch and a single-night
-        // send of a hotel are never open together); without the batch grant nothing is read.
         reconcileRoomAvailability:
           channexUploadReconciliationPool && channexAvailabilityInventory
-            ? async (lease, get) => {
-                const batch = await reconcilePendingChannexRoomAvailabilityBatch(
+            ? (lease, get) =>
+                reconcilePendingChannexRoomAvailability(
                   channexUploadReconciliationPool,
+                  channexAvailabilityInventory.inventory,
                   lease,
                   get,
-                );
-                return batch.kind === "pending_availability_reconciled"
-                  ? reconcilePendingChannexRoomAvailability(
-                      channexUploadReconciliationPool,
-                      channexAvailabilityInventory.inventory,
-                      lease,
-                      get,
-                    )
-                  : batch;
-              }
+                )
             : undefined,
-        // VAY-2565: listed hotels send up to 100 values per POST (PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS).
         prepareRoomAvailability:
           channexUploadReconciliationPool && channexAvailabilityInventory
             ? (lease, get) =>
@@ -1676,10 +1664,6 @@ const channexManagementProvider =
                   channexAvailabilityInventory.inventory,
                   lease,
                   get,
-                  undefined,
-                  {
-                    batchPropertyIds: config.channexManagement.availabilityBatchPropertyIds ?? [],
-                  },
                 )
             : undefined,
         activatePublishedOffers:

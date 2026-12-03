@@ -82,35 +82,11 @@ export async function observeChannexAvailabilityTaskEnd(
   return verifyTaskFinish(expected, "Property.UpdateAvailability", get, true);
 }
 
-/**
- * VAY-2565: a batched availability task that ended, successfully or not. Its payload must carry a
- * non-empty subset of the batch request's values (each one exactly): Channex may split a batch over
- * several tasks, or leave out a value it dropped with a warning. Each night is then checked on its
- * own, so which values a task carried decides nothing else.
- */
-export async function observeChannexAvailabilityBatchTaskEnd(
-  expected: Readonly<{ taskId: string; externalPropertyId: string; request: unknown }>,
-  get: (method: "GET", path: string) => Promise<unknown>,
-) {
-  const request = structuredClone(expected.request);
-  const values = pricingObject(request) && Array.isArray(request.values) ? request.values : [];
-  return verifyTaskFinish(expected, "Property.UpdateAvailability", get, true, (payload) => {
-    if (!pricingObject(payload) || Object.keys(payload).join() !== "values") return false;
-    const sent = payload.values;
-    return (
-      Array.isArray(sent) &&
-      sent.length > 0 &&
-      sent.every((value) => values.some((requested) => isDeepStrictEqual(value, requested)))
-    );
-  });
-}
-
 async function verifyTaskFinish(
   expected: Readonly<{ taskId: string; externalPropertyId: string; request: unknown }>,
   expectedTask: "Property.UpdateRestrictions" | "Property.UpdateAvailability",
   get: (method: "GET", path: string) => Promise<unknown>,
   acceptUnsuccessful = false,
-  payloadMatches: (payload: unknown, request: unknown) => boolean = isDeepStrictEqual,
 ) {
   const { taskId, externalPropertyId } = expected;
   if (![taskId, externalPropertyId].every((id) => typeof id === "string" && uuid.test(id)))
@@ -157,7 +133,7 @@ async function verifyTaskFinish(
       (Array.isArray(value.errors) && value.errors.length === 0)) &&
     value.id === taskId &&
     value.task === expectedTask &&
-    payloadMatches(value.payload, request)
+    isDeepStrictEqual(value.payload, request)
   )
     throw new ChannexAriTaskPendingError(received ? (value.received_at as string) : null);
   if (
@@ -165,7 +141,7 @@ async function verifyTaskFinish(
     value.task !== expectedTask ||
     (!acceptUnsuccessful &&
       (value.success !== true || !Array.isArray(value.errors) || value.errors.length !== 0)) ||
-    !payloadMatches(value.payload, request) ||
+    !isDeepStrictEqual(value.payload, request) ||
     !received ||
     !executed ||
     !finished ||

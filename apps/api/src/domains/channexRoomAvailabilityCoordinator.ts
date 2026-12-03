@@ -13,11 +13,6 @@ import {
 } from "../integrations/channexPropertyCutOff.js";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { prepareChannexRoomAvailabilityDispatch } from "./channexRoomAvailabilityDispatch.js";
-import {
-  channexAvailabilityBatchesReadable,
-  prepareChannexRoomAvailabilityBatchDispatch,
-  type ChannexAvailabilityBatchNight,
-} from "./channexRoomAvailabilityBatch.js";
 import { boundedProviderCall } from "./channexRoomAvailabilityEvidence.js";
 import { parseResendNights } from "../jobs/channexAvailabilityDrift.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
@@ -199,11 +194,9 @@ export async function lockCurrentChannexRoomAvailability(
   const from = localToday ? windowStart(localToday, input.from) : null;
   if (!coverage || !localToday || !horizon || !from)
     return unavailable("room_availability_coverage_unavailable");
-  // VAY-2565: once this login reads the batch tables, a batched send is a send too.
-  const batches = await channexAvailabilityBatchesReadable(client);
   const candidate = (
     await withSelectionTimeout(client, () =>
-      client.query<{ valid: boolean | null }>(availabilitySelectionSql(batches, "first"), [
+      client.query<{ valid: boolean | null }>(selectionSql, [
         input.propertyId,
         input.connectionId,
         input.externalPropertyId,
@@ -240,8 +233,6 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
   input: ChannexPricingJobLeaseInput,
   get: ChannexRead,
   now: () => Date = () => new Date(),
-  /** VAY-2565: hotels whose full sync sends availability in batches (empty: none). */
-  options: Readonly<{ batchPropertyIds?: readonly string[] }> = {},
 ) {
   const lease = { ...input };
   const before = await readScope(pool, lease, false);
@@ -254,32 +245,26 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
     if (!readiness?.ready)
       return { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" };
   }
-  const mode = options.batchPropertyIds?.includes(before.value.propertyId) ? "batch" : "night";
-  let selected = await readScope(pool, lease, mode, before.value);
+  let selected = await readScope(pool, lease, true, before.value);
   if (selected.kind !== "selected") return selected;
   // VAY-2108: nights Channex's cut-off closed are skipped; Channex shows them as 0 until they pass.
   // Sent anyway, they would never read back and would stop every sync of the hotel that day.
-  const firstDate = selected.batch
-    ? selected.batch.reduce<string | null>(
-        (first, night) => (first === null || night.date < first ? night.date : first),
-        null,
-      )
-    : (selected.selection?.date ?? null);
-  if (firstDate && firstDate <= addDays(selected.scope.localToday, CUT_OFF_REACH_DAYS)) {
-    const openFrom = await channexCutOffOpenFrom(selected.scope, firstDate, get, now, lease);
+  if (
+    selected.selection &&
+    selected.selection.date <= addDays(selected.scope.localToday, CUT_OFF_REACH_DAYS)
+  ) {
+    const openFrom = await channexCutOffOpenFrom(
+      selected.scope,
+      selected.selection.date,
+      get,
+      now,
+      lease,
+    );
     if (openFrom) {
-      selected = await readScope(pool, lease, mode, before.value, openFrom);
+      selected = await readScope(pool, lease, true, before.value, openFrom);
       if (selected.kind !== "selected") return selected;
     }
   }
-  // VAY-2565: a listed hotel's full sync sends up to 100 values per POST.
-  if (selected.batch?.length)
-    return prepareChannexRoomAvailabilityBatchDispatch(
-      pool,
-      lease,
-      selected.scope.externalPropertyId,
-      selected.batch,
-    );
   if (!selected.selection)
     return {
       kind: "room_availability_current" as const,
@@ -300,7 +285,7 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
 async function readScope(
   pool: Pool,
   lease: ChannexPricingJobLeaseInput,
-  select: false | "night" | "batch",
+  select: boolean,
   expected?: Scope,
   openFrom?: string,
 ) {
@@ -439,17 +424,13 @@ async function readScope(
       committed = true;
       return { kind: "scope" as const, value: scope };
     }
-    // VAY-2565: once this login reads the batch tables (the worker after the platform's grant), a
-    // batched send is a send too; only a full sync job sends batches (the 0560 guard).
-    const batches = await channexAvailabilityBatchesReadable(client);
-    const batch = select === "batch" && batches && authority.lease.operationType === "sync_ari";
-    const candidates = (
+    const candidate = (
       await withSelectionTimeout(client, () =>
-        client.query<
-          ChannexAvailabilityBatchNight & {
-            valid: boolean | null;
-          }
-        >(availabilitySelectionSql(batches, batch ? "all" : "first"), [
+        client.query<{
+          roomTypeId: string;
+          date: string;
+          valid: boolean | null;
+        }>(selectionSql, [
           scope.propertyId,
           scope.connectionId,
           scope.externalPropertyId,
@@ -464,30 +445,19 @@ async function readScope(
           resendNights.length ? unrestricted.queuedAt : null,
         ]),
       )
-    ).rows;
+    ).rows[0];
     const finalAuthority = await lockChannexPricingPropertyAuthority(client, lease);
     if (!isDeepStrictEqual(authority, finalAuthority))
       return unavailable("room_availability_authority_unavailable");
     await client.query("COMMIT");
     committed = true;
-    if (candidates.some((candidate) => candidate.valid !== true))
+    if (candidate && candidate.valid !== true)
       return { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" };
-    const candidate = candidates[0];
     return {
       kind: "selected" as const,
       scope,
       from,
-      selection:
-        candidate && !batch ? { roomTypeId: candidate.roomTypeId, date: candidate.date } : null,
-      batch: batch
-        ? candidates.map(({ mappingId, roomTypeId, externalRoomTypeId, date, count }) => ({
-            mappingId,
-            roomTypeId,
-            externalRoomTypeId,
-            date,
-            count,
-          }))
-        : null,
+      selection: candidate ? { roomTypeId: candidate.roomTypeId, date: candidate.date } : null,
     };
   } finally {
     if (!committed)
@@ -614,13 +584,7 @@ async function withSelectionTimeout<T>(
   return result;
 }
 
-/**
- * The uncovered nights of the window: the first one (one-night sends), or all of them (VAY-2565:
- * a batch). With `batches`, a night's latest send may be a batched one (0560); it covers the night
- * once Channex showed the count it was sent with after the batch's task ended.
- */
-function availabilitySelectionSql(batches: boolean, select: "first" | "all") {
-  return `
+const selectionSql = `
 WITH mapped AS (
   SELECT m.id,m.room_type_id AS mapped_room_type_id,m.external_room_type_id,
     binding.physical_capacity_count
@@ -677,38 +641,20 @@ WITH mapped AS (
   -- confirmed with the count the PMS has now. Any older send says nothing about what Channex
   -- holds: a later one may have changed it, or been lost on the way. created_at orders them: the
   -- insert trigger sets it, it never changes, and a room's next send can only be claimed once its
-  -- previous one is resolved (one unresolved send per Channex room). VAY-2565: a batched night is
-  -- a send of its night too; a batch and a single-night send of a hotel are never open together
-  -- (0560 and 0561), so created_at orders them as well. A released batch provably never left.
-  SELECT DISTINCT ON (send.external_room_type_id,send.service_date) send.*
-  FROM (
-    SELECT 'single' AS kind,attempt.id,attempt.state,attempt.mapping_id,attempt.room_type_id,
-      attempt.external_room_type_id,attempt.service_date,attempt.available_count,
-      attempt.request_body,attempt.inventory_evidence_sha256,attempt.reconciliation_evidence,
-      attempt.created_at
-    FROM pms.channex_room_availability_attempts attempt
-    WHERE attempt.state<>'not_sent' AND attempt.property_id=$1
-      AND attempt.connection_id=$2 AND attempt.binding_generation=$4
-      AND attempt.external_property_id=$3
-      AND attempt.service_date BETWEEN $5::date AND $6::date
-      AND ($9::text[] IS NULL OR attempt.external_room_type_id=ANY($9::text[]))${
-        batches
-          ? `
-    UNION ALL
-    SELECT 'batch',night.delivery_id,delivery.state,night.mapping_id,night.room_type_id,
-      night.external_room_type_id,night.service_date,night.available_count,NULL::jsonb,
-      night.inventory_evidence_sha256,delivery.reconciliation_evidence,night.created_at
-    FROM pms.channex_room_availability_delivery_nights night
-    JOIN pms.channex_room_availability_deliveries delivery ON delivery.id=night.delivery_id
-    WHERE delivery.state<>'released' AND night.property_id=$1
-      AND night.connection_id=$2 AND night.binding_generation=$4
-      AND night.external_property_id=$3
-      AND night.service_date BETWEEN $5::date AND $6::date
-      AND ($9::text[] IS NULL OR night.external_room_type_id=ANY($9::text[]))`
-          : ""
-      }
-  ) send
-  ORDER BY send.external_room_type_id,send.service_date,send.created_at DESC,send.id DESC
+  -- previous one is resolved (one unresolved send per Channex room).
+  SELECT DISTINCT ON (attempt.external_room_type_id,attempt.service_date)
+    attempt.id,attempt.state,attempt.mapping_id,attempt.room_type_id,
+    attempt.external_room_type_id,attempt.service_date,attempt.available_count,
+    attempt.request_body,attempt.inventory_evidence_sha256,attempt.reconciliation_evidence,
+    attempt.created_at
+  FROM pms.channex_room_availability_attempts attempt
+  WHERE attempt.state<>'not_sent' AND attempt.property_id=$1
+    AND attempt.connection_id=$2 AND attempt.binding_generation=$4
+    AND attempt.external_property_id=$3
+    AND attempt.service_date BETWEEN $5::date AND $6::date
+    AND ($9::text[] IS NULL OR attempt.external_room_type_id=ANY($9::text[]))
+  ORDER BY attempt.external_room_type_id,attempt.service_date,attempt.created_at DESC,
+    attempt.id DESC
 ), resend AS MATERIALIZED (
   -- VAY-2623 (decision of 2026-12-01): nights the drift check found Channex showing more free
   -- rooms than this send confirmed. They are unsent until a send made after the job was queued.
@@ -726,7 +672,7 @@ WITH mapped AS (
   JOIN pms.channex_room_availability_receipts receipt ON receipt.attempt_id=attempt.id
   JOIN pms.channex_room_availability_reconciliation_attestations attestation
     ON attestation.attempt_id=attempt.id AND attestation.receipt_id=receipt.id
-  WHERE attempt.kind='single' AND attempt.state='reconciled'
+  WHERE attempt.state='reconciled'
     AND attempt.reconciliation_evidence->>'schemaVersion'='1'
     AND attempt.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
     AND attempt.reconciliation_evidence->>'observationsSha256' ~ '^[a-f0-9]{64}$'
@@ -748,35 +694,7 @@ WITH mapped AS (
       WHERE other.attempt_id=attempt.id)=1
     AND ($11::timestamptz IS NULL OR attempt.created_at>=$11::timestamptz OR NOT EXISTS (
       SELECT 1 FROM resend WHERE resend.external_room_type_id=attempt.external_room_type_id
-        AND resend.service_date=attempt.service_date))${
-          batches
-            ? `
-  UNION ALL
-  -- VAY-2565: a batched night, checked after its batch's task ended, showing the count it was
-  -- sent with. Shaped like a single-night send's request and observation for the match below.
-  SELECT night.mapping_id,night.room_type_id,night.external_room_type_id,night.service_date,
-    night.available_count,
-    jsonb_build_object('values',jsonb_build_array(jsonb_build_object(
-      'property_id',$3::text,'room_type_id',night.external_room_type_id,
-      'date_from',night.service_date::text,'date_to',night.service_date::text,
-      'availability',night.available_count))),
-    jsonb_build_object('kind','availability_observed','externalPropertyId',$3::text,
-      'externalRoomTypeId',night.external_room_type_id,'date',night.service_date::text,
-      'availableCount',night_check.observed_count)
-  FROM latest night
-  JOIN pms.channex_room_availability_delivery_night_checks night_check
-    ON night_check.delivery_id=night.id
-   AND night_check.external_room_type_id=night.external_room_type_id
-   AND night_check.service_date=night.service_date
-  WHERE night.kind='batch' AND night.state='reconciled'
-    AND night.reconciliation_evidence->>'schemaVersion'='1'
-    AND night.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
-    AND night_check.outcome='confirmed' AND night_check.observed_count=night.available_count
-    AND ($11::timestamptz IS NULL OR night.created_at>=$11::timestamptz OR NOT EXISTS (
-      SELECT 1 FROM resend WHERE resend.external_room_type_id=night.external_room_type_id
-        AND resend.service_date=night.service_date))`
-            : ""
-        }
+        AND resend.service_date=attempt.service_date))
 ), uncovered AS (
   -- A join, not NOT EXISTS under the OR, so the match can hash; duplicates are harmless here.
   SELECT evidence.* FROM evidence
@@ -792,14 +710,5 @@ WITH mapped AS (
      'date',evidence.service_date::text,'availableCount',evidence.available_count)
   WHERE evidence.valid IS DISTINCT FROM TRUE OR covered.mapping_id IS NULL
 )
-${
-  select === "first"
-    ? `SELECT mapped_room_type_id::text AS "roomTypeId",service_date::text AS date,valid
-FROM uncovered ORDER BY mapped_room_type_id::text COLLATE "C",service_date LIMIT 1`
-    : `SELECT DISTINCT ON (mapped_room_type_id::text COLLATE "C",service_date)
-  id::text AS "mappingId",mapped_room_type_id::text AS "roomTypeId",
-  external_room_type_id AS "externalRoomTypeId",service_date::text AS date,
-  available_count AS count,valid
-FROM uncovered ORDER BY mapped_room_type_id::text COLLATE "C",service_date`
-}`;
-}
+SELECT mapped_room_type_id::text AS "roomTypeId",service_date::text AS date,valid
+FROM uncovered ORDER BY mapped_room_type_id::text COLLATE "C",service_date LIMIT 1`;
