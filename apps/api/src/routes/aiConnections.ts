@@ -32,6 +32,8 @@ export type AiConnectionRoutesOptions = {
       user: { id: string; email: string };
     }): Promise<{ redirectUri: string }>;
   };
+  /** The address AI apps add as a connector (MCP_RESOURCE_URL), shown on "Connected AI apps". */
+  mcpAddress?: string;
 };
 
 /** WorkOS's external_auth_id: opaque, short, URL-safe. */
@@ -62,7 +64,9 @@ export async function registerAiConnectionRoutes(
   app: FastifyInstance,
   options: FastifyPluginOptions & AiConnectionRoutesOptions,
 ): Promise<void> {
-  const { store, allowedOrigins, connect } = options;
+  const { store, allowedOrigins, connect, mcpAddress } = options;
+  const availableFor = async (organizationId: string) =>
+    connect ? connect.available(organizationId) : false;
 
   /** The signed-in person in a hotel account, or null once the refusal is sent. */
   function personOf(request: FastifyRequest, reply: FastifyReply, changing: boolean) {
@@ -172,13 +176,15 @@ export async function registerAiConnectionRoutes(
   app.get("/connections", async (request, reply) => {
     const person = personOf(request, reply, false);
     if (!person) return reply;
-    const [connections, connectionsEnabled] = await Promise.all([
+    const [connections, settings, available] = await Promise.all([
       store.list({
         organizationId: person.organizationId,
         ...(person.owner ? {} : { userId: person.userId }),
       }),
-      store.connectionsEnabled(person.organizationId),
+      store.accountSettings(person.organizationId),
+      availableFor(person.organizationId),
     ]);
+    const connectionsEnabled = settings?.connectionsEnabled ?? true;
     return reply.header("cache-control", "private, no-store").send({
       connections: connections.map((connection) => ({
         ...connection,
@@ -186,6 +192,19 @@ export async function registerAiConnectionRoutes(
       })),
       owner: person.owner,
       connectionsEnabled,
+      accountName: settings?.accountName ?? "",
+      // "Switched off by you on 16 Dec": when, and by whom.
+      switchedOff:
+        settings && !connectionsEnabled
+          ? {
+              at: settings.updatedAt,
+              byMe: settings.updatedByUserId === person.userId,
+              byName: settings.updatedByName,
+            }
+          : null,
+      // Whether AI apps may connect to this account now (the test-week gate), and where to.
+      available,
+      mcpAddress: available ? (mcpAddress ?? null) : null,
     });
   });
 
@@ -241,8 +260,14 @@ export async function registerAiConnectionRoutes(
   app.get("/settings", async (request, reply) => {
     const person = personOf(request, reply, false);
     if (!person) return reply;
+    const [connectionsEnabled, available] = await Promise.all([
+      store.connectionsEnabled(person.organizationId),
+      availableFor(person.organizationId),
+    ]);
+    // `available` decides whether Settings shows the "Connected AI apps" card at all.
     return reply.header("cache-control", "private, no-store").send({
-      connectionsEnabled: await store.connectionsEnabled(person.organizationId),
+      connectionsEnabled,
+      available,
     });
   });
 

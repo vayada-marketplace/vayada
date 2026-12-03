@@ -60,6 +60,22 @@ export type AiConnectionItem = {
   appName: string;
   createdAt: string;
   lastUsedAt: string;
+  /** Who connected it, for "Connected AI apps" (VAY-2514). */
+  personName: string | null;
+  personEmail: string;
+  /** The person's role in the account: a custom role's name, or null and the built-in key. */
+  roleName: string | null;
+  roleKey: string;
+};
+
+/** The account's AI settings, as "Connected AI apps" shows them (VAY-2514). */
+export type AiAccountSettings = {
+  accountName: string;
+  connectionsEnabled: boolean;
+  /** The owner's last switch, if any. */
+  updatedAt: string | null;
+  updatedByUserId: string | null;
+  updatedByName: string | null;
 };
 
 /** Which connections a revoke ends, always inside one account. */
@@ -118,6 +134,7 @@ export type AiConnectionStore = {
     reason: "self" | "owner";
   }): Promise<number>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
+  accountSettings(organizationId: string): Promise<AiAccountSettings | null>;
   /** Switching off also closes the account's open Yeses. */
   setConnectionsEnabled(input: {
     organizationId: string;
@@ -339,14 +356,17 @@ export function createPgAiConnectionStore(config: {
       const result = await db.query<Omit<AiConnectionItem, "appName">>(
         `SELECT c.id::text, c.user_id::text AS "userId", c.client_id AS "clientId",
                 to_json(c.created_at) #>> '{}' AS "createdAt",
-                to_json(c.last_used_at) #>> '{}' AS "lastUsedAt"
+                to_json(c.last_used_at) #>> '{}' AS "lastUsedAt",
+                NULLIF(btrim(p.name), '') AS "personName", p.email AS "personEmail",
+                r.name AS "roleName", m.role_key AS "roleKey"
            FROM platform.ai_connections c
+           JOIN identity.users p ON p.id = c.user_id
+           JOIN identity.organization_memberships m
+             ON m.user_id = c.user_id AND m.organization_id = c.organization_id
+            AND m.status = 'active'
+           LEFT JOIN identity.organization_roles r ON r.id = m.role_definition_id
           WHERE c.organization_id = $1::uuid AND NOT ${DEAD("c")}
             AND ($2::uuid IS NULL OR c.user_id = $2::uuid)
-            AND EXISTS (
-              SELECT 1 FROM identity.organization_memberships m
-               WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
-                 AND m.status = 'active')
           ORDER BY c.created_at DESC, c.id DESC
           LIMIT 500`,
         [query.organizationId, query.userId ?? null],
@@ -384,6 +404,22 @@ export function createPgAiConnectionStore(config: {
         [organizationId],
       );
       return result.rows[0]?.enabled ?? true;
+    },
+
+    async accountSettings(organizationId) {
+      const result = await db.query<AiAccountSettings>(
+        `SELECT o.name AS "accountName",
+                COALESCE(s.connections_enabled, true) AS "connectionsEnabled",
+                to_json(s.updated_at) #>> '{}' AS "updatedAt",
+                s.updated_by_user_id::text AS "updatedByUserId",
+                NULLIF(btrim(u.name), '') AS "updatedByName"
+           FROM identity.organizations o
+           LEFT JOIN platform.ai_account_settings s ON s.organization_id = o.id
+           LEFT JOIN identity.users u ON u.id = s.updated_by_user_id
+          WHERE o.id = $1::uuid`,
+        [organizationId],
+      );
+      return result.rows[0] ?? null;
     },
 
     async setConnectionsEnabled(input) {
