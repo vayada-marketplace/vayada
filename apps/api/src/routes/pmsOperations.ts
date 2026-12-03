@@ -1714,7 +1714,28 @@ export async function registerPmsOperationsRoutes(
 
       try {
         const result = await repository.listCalendarDaysByPropertyId(propertyId, range.value);
-        if (!result.items.every(hasBalancedCalendarCounts)) {
+        const unbalanced = result.items.filter((day) => !hasBalancedCalendarCounts(day));
+        const first = unbalanced[0];
+        if (first) {
+          // Counts only: a day's blocks and assignments can carry text the hotel typed.
+          request.log.error(
+            {
+              propertyId,
+              ...range.value,
+              unbalancedDays: unbalanced.length,
+              day: {
+                stayDate: first.stayDate,
+                roomTypeId: first.roomTypeId,
+                status: first.status,
+                totalCount: first.totalCount,
+                assignedCount: first.assignedCount,
+                occupiedCount: first.occupiedCount,
+                blockedCount: first.blockedCount,
+                availableCount: first.availableCount,
+              },
+            },
+            "PMS calendar counts don't add up",
+          );
           return sendPmsOperationsError(
             reply,
             readModelUnavailable("PMS calendar read model is unavailable."),
@@ -1727,7 +1748,8 @@ export async function registerPmsOperationsRoutes(
           days: result.items,
           sourceFreshness: result.sourceFreshness ?? {},
         } satisfies PmsCalendarResponse;
-      } catch {
+      } catch (error) {
+        request.log.error({ err: error, propertyId, ...range.value }, "PMS calendar read failed");
         return sendPmsOperationsError(
           reply,
           readModelUnavailable("PMS calendar read model is unavailable."),
