@@ -21,10 +21,7 @@ export async function preflightChannexManagementWorker(
   const claimedAri = channexClaimedAriScope(config);
   if (claimed && !claimedAri && config.capabilityModes.connection !== "mutating") return;
   const connectionOnly = channexConnectionOnlyScope(config) || (claimed && !claimedAri);
-  if (
-    !config.workerDatabaseUrl ||
-    !(connectionOnly || claimedAri || stagingCanaryScope(config))
-  )
+  if (!config.workerDatabaseUrl || !(connectionOnly || claimedAri || stagingCanaryScope(config)))
     throw new Error("channex_worker_scope_unsupported");
   const client = new pg.Client({
     connectionString: config.workerDatabaseUrl,
@@ -50,6 +47,7 @@ export async function preflightChannexManagementWorker(
           ? { connectionScope: true }
           : { propertyId: config.stagingRestrictionsPropertyId }),
       ...(config.offerAriDeliveryEnabled ? { offerDelivery: true } : {}),
+      ...(config.availabilityBatchPropertyIds?.length ? { availabilityBatch: true } : {}),
     });
   } finally {
     await client.end();
