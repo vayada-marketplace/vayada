@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import { PMS_INVENTORY_HORIZON_MAX_DAYS, pricingObject } from "@vayada/domain-pms";
 import { channexPropertyLocalDate } from "../domains/channexInitialAriDate.js";
+import { channexAvailabilityBatchesReadable } from "../domains/channexRoomAvailabilityBatch.js";
 import {
   raiseChannexAvailabilityDriftAlert,
   resolveChannexAvailabilityDriftAlerts,
@@ -199,19 +200,47 @@ export async function checkChannexAvailabilityDrift(
   const horizon = addDays(localToday, PMS_INVENTORY_HORIZON_MAX_DAYS - 1);
   const through = coverage.through < horizon ? coverage.through : horizon;
   // Each Channex room and night's latest send that may have reached Channex, kept when it was
-  // confirmed with the count the PMS has now (the rule the sync uses, VAY-2623).
+  // confirmed with the count the PMS has now (the rule the sync uses, VAY-2623). VAY-2565: a
+  // batched night is a send too, confirmed by its own check after the batch's task ended.
+  const batches = await channexAvailabilityBatchesReadable(pool);
   const nights = (
     await pool.query<ResendNight & { count: number }>(
       `SELECT latest.external_room_type_id AS "externalRoomTypeId",latest.service_date::text AS date,
          latest.available_count AS count
-       FROM (SELECT DISTINCT ON (attempt.external_room_type_id,attempt.service_date) attempt.*
-         FROM pms.channex_room_availability_attempts attempt
-         WHERE attempt.state<>'not_sent' AND attempt.property_id=$1::uuid
-           AND attempt.connection_id=$2::uuid AND attempt.binding_generation=$3::uuid
-           AND attempt.external_property_id=$4
-           AND attempt.service_date BETWEEN $5::date AND $6::date
-         ORDER BY attempt.external_room_type_id,attempt.service_date,attempt.created_at DESC,
-           attempt.id DESC) latest
+       FROM (SELECT DISTINCT ON (send.external_room_type_id,send.service_date) send.*
+         FROM (SELECT attempt.id,attempt.state,attempt.mapping_id,attempt.property_id,
+             attempt.connection_id,attempt.room_type_id,attempt.external_room_type_id,
+             attempt.service_date,attempt.available_count,attempt.created_at,
+             EXISTS (SELECT 1 FROM pms.channex_room_availability_reconciliation_attestations attestation
+               WHERE attestation.attempt_id=attempt.id) AS confirmed
+           FROM pms.channex_room_availability_attempts attempt
+           WHERE attempt.state<>'not_sent' AND attempt.property_id=$1::uuid
+             AND attempt.connection_id=$2::uuid AND attempt.binding_generation=$3::uuid
+             AND attempt.external_property_id=$4
+             AND attempt.service_date BETWEEN $5::date AND $6::date${
+               batches
+                 ? `
+           UNION ALL
+           SELECT night.delivery_id,delivery.state,night.mapping_id,night.property_id,
+             night.connection_id,night.room_type_id,night.external_room_type_id,
+             night.service_date,night.available_count,night.created_at,
+             delivery.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
+               AND EXISTS (SELECT 1 FROM pms.channex_room_availability_delivery_night_checks night_check
+                 WHERE night_check.delivery_id=night.delivery_id
+                   AND night_check.external_room_type_id=night.external_room_type_id
+                   AND night_check.service_date=night.service_date
+                   AND night_check.outcome='confirmed'
+                   AND night_check.observed_count=night.available_count)
+           FROM pms.channex_room_availability_delivery_nights night
+           JOIN pms.channex_room_availability_deliveries delivery ON delivery.id=night.delivery_id
+           WHERE delivery.state<>'released' AND night.property_id=$1::uuid
+             AND night.connection_id=$2::uuid AND night.binding_generation=$3::uuid
+             AND night.external_property_id=$4
+             AND night.service_date BETWEEN $5::date AND $6::date`
+                 : ""
+             }) send
+         ORDER BY send.external_room_type_id,send.service_date,send.created_at DESC,
+           send.id DESC) latest
        JOIN pms.channel_room_type_mappings mapping ON mapping.id=latest.mapping_id
          AND mapping.property_id=latest.property_id AND mapping.connection_id=latest.connection_id
          AND mapping.room_type_id=latest.room_type_id
@@ -221,11 +250,10 @@ export async function checkChannexAvailabilityDrift(
          AND room.property_id=mapping.property_id AND room.active
        JOIN pms.inventory_days inventory ON inventory.property_id=latest.property_id
          AND inventory.room_type_id=latest.room_type_id AND inventory.stay_date=latest.service_date
-       WHERE latest.state='reconciled' AND inventory.available_count=latest.available_count
+       WHERE latest.state='reconciled' AND latest.confirmed
+         AND inventory.available_count=latest.available_count
          AND NOT EXISTS (SELECT 1 FROM pms.room_type_closures closed
            WHERE closed.property_id=room.property_id AND closed.room_type_id=room.id)
-         AND EXISTS (SELECT 1 FROM pms.channex_room_availability_reconciliation_attestations attestation
-           WHERE attestation.attempt_id=latest.id)
        ORDER BY 1,2`,
       [
         job.propertyId,
