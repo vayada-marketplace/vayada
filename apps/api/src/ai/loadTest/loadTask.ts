@@ -89,11 +89,18 @@ export type LoadApp = Awaited<ReturnType<typeof buildLoadApp>>;
 /**
  * Settings other than production's, to try them under the same load: AI_LOAD_MCP_PER_MINUTE (the
  * MCP calls a minute per task) and AI_LOAD_GRANT_PER_MINUTE (/mcp requests a minute per AI app
- * grant). Both tasks of a rolling deploy read them. Unset, the run uses production's defaults.
+ * grant). Both tasks of a rolling deploy read them. Unset or 0, the run uses production's
+ * defaults; anything else that isn't a whole number stops the run rather than quietly using them.
  */
 export function loadSettingsFromEnv(env: NodeJS.ProcessEnv = process.env) {
-  const mcpPerMinute = Number(env["AI_LOAD_MCP_PER_MINUTE"] ?? 0);
-  const requestsPerMinute = Number(env["AI_LOAD_GRANT_PER_MINUTE"] ?? 0);
+  const read = (name: string) => {
+    const value = Number(env[name] ?? 0);
+    if (!Number.isInteger(value) || value < 0)
+      throw new Error(`${name} must be a whole number, not "${env[name]}"`);
+    return value;
+  };
+  const mcpPerMinute = read("AI_LOAD_MCP_PER_MINUTE");
+  const requestsPerMinute = read("AI_LOAD_GRANT_PER_MINUTE");
   return {
     limits: mcpPerMinute > 0 ? { mcpPerMinute } : {},
     ...(requestsPerMinute > 0 ? { requestsPerMinute } : {}),

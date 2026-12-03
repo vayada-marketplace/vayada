@@ -287,13 +287,18 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       error: { code: -32001, message: REFUSED[reason], data: { reason } },
     });
 
-  /** One /mcp request after the per-grant limit, holding its place among the 4 at once. */
+  /**
+   * One /mcp request after the per-grant limit, holding its place among the 4 at once. `track`
+   * gets each tool call: the answer can go out before the call is done (the AI app hung up, or
+   * the 55 s cut-off), and the call keeps the place until it is.
+   */
   async function served(
     request: FastifyRequest,
     reply: FastifyReply,
     body: unknown,
     token: McpTokenClaims,
     signInAgain: () => FastifyReply,
+    track: (call: Promise<ActionResult>) => Promise<ActionResult>,
   ): Promise<FastifyReply> {
     const checked = await options.connections.check({
       subject: token.subject,
@@ -323,28 +328,27 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
         return refuse(reply, body, 403, "no_access");
       throw error;
     }
+    // A fresh context for every tool call: a role changed meanwhile counts at once.
+    const call: McpSession["call"] = async (action, input, jsonRpcId) => {
+      let callContext: RequestContext;
+      try {
+        callContext = await delegate(connection, `mcp-${randomUUID()}`);
+      } catch (error) {
+        if (error instanceof AuthError || error instanceof DelegationRefusedError)
+          return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
+        throw error;
+      }
+      return runRouteAction(app, callContext, action, input, {
+        log: options.log,
+        limits: options.limits,
+        client: connection.clientId,
+        externalCallId:
+          typeof jsonRpcId === "string" || typeof jsonRpcId === "number" ? String(jsonRpcId) : null,
+      });
+    };
     const session: McpSession = {
       actions: await offeredActions(context, options.limits),
-      // A fresh context for every tool call: a role changed meanwhile counts at once.
-      async call(action, input, jsonRpcId) {
-        let callContext: RequestContext;
-        try {
-          callContext = await delegate(connection, `mcp-${randomUUID()}`);
-        } catch (error) {
-          if (error instanceof AuthError || error instanceof DelegationRefusedError)
-            return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
-          throw error;
-        }
-        return runRouteAction(app, callContext, action, input, {
-          log: options.log,
-          limits: options.limits,
-          client: connection.clientId,
-          externalCallId:
-            typeof jsonRpcId === "string" || typeof jsonRpcId === "number"
-              ? String(jsonRpcId)
-              : null,
-        });
-      },
+      call: (action, input, jsonRpcId) => track(call(action, input, jsonRpcId)),
     };
     return answer(request, reply, body, token, connection, session);
   }
@@ -381,12 +385,23 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       if (release === null)
         return reply
           .code(429)
-          .header("retry-after", String(Math.ceil(options.limits.settings.slotWaitMs / 1000)))
+          .header(
+            "retry-after",
+            String(Math.max(1, Math.ceil(options.limits.settings.slotWaitMs / 1000))),
+          )
           .send({ error: "busy" });
+      const calls: Promise<ActionResult>[] = [];
+      const track = (call: Promise<ActionResult>) => {
+        calls.push(call);
+        return call;
+      };
       try {
-        return await served(request, reply, body, token, signInAgain);
+        return await served(request, reply, body, token, signInAgain, track);
       } finally {
-        release();
+        // A tool call that outlived its answer gives the place back when it is done (or after
+        // 60 s, see mcpRequest), so it can't run outside the 4.
+        if (calls.length === 0) release();
+        else void Promise.allSettled(calls).then(release);
       }
     },
   };

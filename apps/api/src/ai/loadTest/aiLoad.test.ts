@@ -298,12 +298,12 @@ describe.skipIf(!enabled)("AI load test (VAY-2510)", () => {
     );
 
     const checks = verdicts(scenarios);
+    const tried = loadSettingsFromEnv();
     await mkdir(REPORT, { recursive: true });
     await writeFile(
       join(REPORT, "ai-load-report.json"),
-      JSON.stringify({ scenarios, checks }, null, 2),
+      JSON.stringify({ tried, scenarios, checks }, null, 2),
     );
-    const tried = loadSettingsFromEnv();
     const markdown = toMarkdown(
       scenarios,
       checks,
@@ -436,7 +436,7 @@ function verdicts(scenarios: Scenario[]): Check[] {
     detail: `${s5.aiSlotsPeak} at peak`,
   });
   checks.push({
-    check: `S5: the cap of ${DEFAULT_AI_LIMITS.mcpInFlight} /mcp requests working at once is reached, never passed`,
+    check: `S5: the cap of ${DEFAULT_AI_LIMITS.mcpInFlight} /mcp requests working at once is reached`,
     pass: s5.mcpRequestsPeak === DEFAULT_AI_LIMITS.mcpInFlight,
     detail: `${s5.mcpRequestsPeak} at peak`,
   });

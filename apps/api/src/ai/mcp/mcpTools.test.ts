@@ -1,6 +1,9 @@
 // VAY-2515: the MCP endpoint's tools, through the whole app: the sign-in gate, the connection
 // check, staff's MCP switch, the registry's read actions on the real route and its log row, in
 // both protocol eras (2025 initialize and stateless 2026-07-28), always plain JSON.
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
@@ -86,7 +89,7 @@ function mcpApp(
       },
       payload: body,
     });
-  return { post, log, check, rights };
+  return { app, post, log, check, rights };
 }
 
 /** A 2026-07-28 request: the envelope in `_meta` and the method in the headers. */
@@ -424,5 +427,51 @@ describe("MCP tools (VAY-2515)", () => {
     expect((await list()).statusCode).toBe(403);
     // Neither kept the only place.
     expect((await list()).statusCode).toBe(200);
+  });
+
+  it("keeps the place while a tool call runs on after the AI app hung up (VAY-2510)", async () => {
+    let letThrough = () => {};
+    const base = testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } });
+    const admit = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<AiCallLimits["admit"]>>>(
+          (resolve) => (letThrough = () => resolve({ ok: true })),
+        ),
+    );
+    const { app, post } = mcpApp({ limits: { ...base, admit } });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    // A real socket, so the AI app can hang up in the middle of the call.
+    const hungUp = httpRequest({
+      host: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        host: "localhost:8787",
+        authorization: "Bearer token",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": LEGACY,
+      },
+    });
+    hungUp.on("error", () => undefined);
+    hungUp.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+      }),
+    );
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    hungUp.destroy();
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    // The call still runs: its place is not free yet.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await list()).statusCode).toBe(429);
+    letThrough();
+    await vi.waitFor(async () => expect((await list()).statusCode).toBe(200));
   });
 });
