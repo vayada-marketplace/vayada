@@ -287,6 +287,68 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       error: { code: -32001, message: REFUSED[reason], data: { reason } },
     });
 
+  /** One /mcp request after the per-grant limit, holding its place among the 4 at once. */
+  async function served(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: unknown,
+    token: McpTokenClaims,
+    signInAgain: () => FastifyReply,
+  ): Promise<FastifyReply> {
+    const checked = await options.connections.check({
+      subject: token.subject,
+      workosOrgId: token.workosOrgId,
+      clientId: token.clientId,
+      consentId: token.consentId,
+    });
+    if (!checked.ok) {
+      if (SIGN_IN_AGAIN.has(checked.reason)) return signInAgain();
+      return refuse(reply, body, 403, checked.reason as "no_access" | "switched_off");
+    }
+    const connection = checked.connection;
+    // Staff's MCP switch for the account (VAY-2510); during the test week only the test
+    // accounts have it on. A switch that can't be read counts as off.
+    if (!(await options.limits.isOn("mcp", connection.organizationId)))
+      return refuse(reply, body, 403, "not_open");
+    // VAY-2510: a tool call over the AI limits ends here, decided from memory before the
+    // person's rights are resolved (about 7 queries, twice). The AI app gets the same answer
+    // the call itself would give; runRouteAction admits a call that passes.
+    const refusal = await refusedFromMemory(body, connection);
+    if (refusal) return answer(request, reply, body, token, connection, refusal);
+    let context: RequestContext;
+    try {
+      context = await delegate(connection, `mcp-${randomUUID()}`);
+    } catch (error) {
+      if (error instanceof AuthError || error instanceof DelegationRefusedError)
+        return refuse(reply, body, 403, "no_access");
+      throw error;
+    }
+    const session: McpSession = {
+      actions: await offeredActions(context, options.limits),
+      // A fresh context for every tool call: a role changed meanwhile counts at once.
+      async call(action, input, jsonRpcId) {
+        let callContext: RequestContext;
+        try {
+          callContext = await delegate(connection, `mcp-${randomUUID()}`);
+        } catch (error) {
+          if (error instanceof AuthError || error instanceof DelegationRefusedError)
+            return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
+          throw error;
+        }
+        return runRouteAction(app, callContext, action, input, {
+          log: options.log,
+          limits: options.limits,
+          client: connection.clientId,
+          externalCallId:
+            typeof jsonRpcId === "string" || typeof jsonRpcId === "number"
+              ? String(jsonRpcId)
+              : null,
+        });
+      },
+    };
+    return answer(request, reply, body, token, connection, session);
+  }
+
   return {
     async serve(request, reply, signInAgain) {
       const body = request.body;
@@ -312,58 +374,20 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           .code(429)
           .header("retry-after", String(retryAfter))
           .send({ error: "rate_limited" });
-      const checked = await options.connections.check({
-        subject: token.subject,
-        workosOrgId: token.workosOrgId,
-        clientId: token.clientId,
-        consentId: token.consentId,
-      });
-      if (!checked.ok) {
-        if (SIGN_IN_AGAIN.has(checked.reason)) return signInAgain();
-        return refuse(reply, body, 403, checked.reason as "no_access" | "switched_off");
-      }
-      const connection = checked.connection;
-      // Staff's MCP switch for the account (VAY-2510); during the test week only the test
-      // accounts have it on. A switch that can't be read counts as off.
-      if (!(await options.limits.isOn("mcp", connection.organizationId)))
-        return refuse(reply, body, 403, "not_open");
-      // VAY-2510: a tool call over the AI limits ends here, decided from memory before the
-      // person's rights are resolved (about 7 queries, twice). The AI app gets the same answer
-      // the call itself would give; runRouteAction admits a call that passes.
-      const refusal = await refusedFromMemory(body, connection);
-      if (refusal) return answer(request, reply, body, token, connection, refusal);
-      let context: RequestContext;
+      // VAY-2510: at most 4 requests work at once in this task, from the connection check to the
+      // answer, so a flood of AI requests (tool lists, wrong tool names, many first calls at once)
+      // waits here and not in the database pool ahead of the PMS pages and webhooks.
+      const release = await options.limits.mcpRequest();
+      if (release === null)
+        return reply
+          .code(429)
+          .header("retry-after", String(Math.ceil(options.limits.settings.slotWaitMs / 1000)))
+          .send({ error: "busy" });
       try {
-        context = await delegate(connection, `mcp-${randomUUID()}`);
-      } catch (error) {
-        if (error instanceof AuthError || error instanceof DelegationRefusedError)
-          return refuse(reply, body, 403, "no_access");
-        throw error;
+        return await served(request, reply, body, token, signInAgain);
+      } finally {
+        release();
       }
-      const session: McpSession = {
-        actions: await offeredActions(context, options.limits),
-        // A fresh context for every tool call: a role changed meanwhile counts at once.
-        async call(action, input, jsonRpcId) {
-          let callContext: RequestContext;
-          try {
-            callContext = await delegate(connection, `mcp-${randomUUID()}`);
-          } catch (error) {
-            if (error instanceof AuthError || error instanceof DelegationRefusedError)
-              return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
-            throw error;
-          }
-          return runRouteAction(app, callContext, action, input, {
-            log: options.log,
-            limits: options.limits,
-            client: connection.clientId,
-            externalCallId:
-              typeof jsonRpcId === "string" || typeof jsonRpcId === "number"
-                ? String(jsonRpcId)
-                : null,
-          });
-        },
-      };
-      return answer(request, reply, body, token, connection, session);
     },
   };
 }

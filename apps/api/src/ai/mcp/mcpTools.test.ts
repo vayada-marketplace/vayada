@@ -387,4 +387,42 @@ describe("MCP tools (VAY-2515)", () => {
     expect(third.statusCode).toBe(429);
     expect(Number(third.headers["retry-after"])).toBeGreaterThan(0);
   });
+
+  it("lets only so many requests work at once; one more waits, then gets 429 before any read (VAY-2510)", async () => {
+    const { post, check } = mcpApp({
+      limits: testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } }),
+    });
+    let letThrough = () => {};
+    check.mockImplementationOnce(
+      () => new Promise((resolve) => (letThrough = () => resolve(connected))),
+    );
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    const working = list();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    const turnedAway = await list();
+    expect(turnedAway.statusCode).toBe(429);
+    expect(turnedAway.headers["retry-after"]).toBe("1");
+    expect(turnedAway.json()).toEqual({ error: "busy" });
+    expect(check).toHaveBeenCalledTimes(1);
+    letThrough();
+    const tools = (await working).json().result.tools as { name: string }[];
+    expect(tools.map((tool) => tool.name)).toContain(action.name);
+    // Each request gives its place back, whatever its answer.
+    expect((await list()).statusCode).toBe(200);
+  });
+
+  it("gives the place back when a request fails or is refused (VAY-2510)", async () => {
+    const { post, check } = mcpApp({
+      limits: testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } }),
+    });
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    check.mockRejectedValueOnce(new Error("connection store down"));
+    expect((await list()).statusCode).toBeGreaterThanOrEqual(500);
+    check.mockResolvedValueOnce({ ok: false, reason: "no_access" });
+    expect((await list()).statusCode).toBe(403);
+    // Neither kept the only place.
+    expect((await list()).statusCode).toBe(200);
+  });
 });

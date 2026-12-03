@@ -10,6 +10,10 @@
  *    connection's first call of the day in this task, then runs in memory: no query per call.
  * 4. A slot: at most 3 AI reads run at once in this task, the price reads one at a time in their
  *    own lane (they take the property's inventory lock), each waiting at most 2 s -> `busy`.
+ * 5. Around all of it on /mcp: at most 4 requests of AI apps work at once in this task (the
+ *    connection check, the person's rights, the call), each waiting at most 2 s -> HTTP 429. The
+ *    load test showed why: tool lists, wrong tool names and many first calls at once pass every
+ *    count above, and their reads queued in the pool ahead of the PMS pages.
  *
  * Refused calls write no AI action log row (a flood must not become database writes): they are
  * summed per connection and written as one app-log line a minute.
@@ -32,6 +36,8 @@ export type AiLimitSettings = {
   inFlight: number;
   /** Price reads running at once (they also need one of the `inFlight` slots). */
   pricingInFlight: number;
+  /** /mcp requests working at once (they hold their place through a call's slot). */
+  mcpInFlight: number;
   /** How long a call waits for a slot before it gets `busy`. */
   slotWaitMs: number;
   /** The largest answer handed to the AI, as JSON bytes. */
@@ -46,6 +52,7 @@ export const DEFAULT_AI_LIMITS: AiLimitSettings = Object.freeze({
   mcpPerMinute: 600,
   inFlight: 3,
   pricingInFlight: 1,
+  mcpInFlight: 4,
   slotWaitMs: 2_000,
   maxAnswerBytes: 64 * 1024,
 });
@@ -79,6 +86,12 @@ export type AiCallLimits = {
   precheck(caller: AiCaller): Promise<Admission>;
   /** Step 4: a release function, or null when no slot came free in time. */
   slot(lane: AiLane): Promise<(() => void) | null>;
+  /**
+   * Step 5, for one /mcp request from before its connection check to its answer: a release
+   * function (safe to call twice), or null when no place came free in time. A place not given
+   * back within MCP_REQUEST_HOLD_MS is given back then.
+   */
+  mcpRequest(): Promise<(() => void) | null>;
   /** The switches alone, for listing tools and starting assistant turns. */
   isOn(surface: AiSurface, organizationId: string): Promise<boolean>;
   /** Writes the last refusal summaries and stops the minute timer. */
@@ -89,6 +102,8 @@ export type AiCallLimits = {
 export type DailyCallCount = (caller: AiCaller, since: Date) => Promise<number>;
 
 const MINUTE_MS = 60_000;
+/** The longest a /mcp request keeps its place (AI apps wait about 60 s for an answer). */
+export const MCP_REQUEST_HOLD_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
 type Window = { start: number; count: number };
@@ -113,6 +128,7 @@ export function createAiCallLimits(config: {
   const now = config.now ?? Date.now;
   const general = createCallLimit(settings.inFlight, settings.slotWaitMs);
   const pricing = createCallLimit(settings.pricingInFlight, settings.slotWaitMs);
+  const mcpRequests = createCallLimit(settings.mcpInFlight, settings.slotWaitMs);
   const minutes = new Map<string, Window>();
   const days = new Map<string, Day>();
   const refused = new Map<string, RefusedSummary>();
@@ -268,6 +284,19 @@ export function createAiCallLimits(config: {
       return () => {
         releaseSlot();
         releaseLane();
+      };
+    },
+
+    async mcpRequest() {
+      const release = await mcpRequests.acquire();
+      if (!release) return null;
+      // A request that never ends gives its place back after the longest an AI app waits for an
+      // answer, so a few stuck requests can't close /mcp until the task restarts.
+      const stuck = setTimeout(release, MCP_REQUEST_HOLD_MS);
+      stuck.unref?.();
+      return () => {
+        clearTimeout(stuck);
+        release();
       };
     },
 

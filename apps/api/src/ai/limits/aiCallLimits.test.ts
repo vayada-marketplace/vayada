@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createAiCallLimits, DEFAULT_AI_LIMITS, type AiCaller } from "./aiCallLimits.js";
+import {
+  createAiCallLimits,
+  DEFAULT_AI_LIMITS,
+  MCP_REQUEST_HOLD_MS,
+  type AiCaller,
+} from "./aiCallLimits.js";
 import { createCachedAiSwitches, type AiSwitchRow } from "./aiSwitches.js";
 import { ALL_ON } from "./limits.fixtures.js";
 
@@ -68,6 +73,7 @@ describe("AI call limits (VAY-2510)", () => {
       mcpPerMinute: 600,
       inFlight: 3,
       pricingInFlight: 1,
+      mcpInFlight: 4,
       slotWaitMs: 2_000,
       maxAnswerBytes: 65_536,
     });
@@ -223,6 +229,47 @@ describe("AI call slots (VAY-2510)", () => {
       const fifth = limits.slot("general");
       held[0]!();
       expect(await fifth).toEqual(expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("let 4 /mcp requests work at once; the 5th waits, then gets none", async () => {
+    vi.useFakeTimers();
+    try {
+      const { limits } = limitsAt();
+      const held = await Promise.all([1, 2, 3, 4].map(() => limits.mcpRequest()));
+      expect(held.every(Boolean)).toBe(true);
+      const fifth = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await fifth).toBeNull();
+      // Apart from the AI reads' slots: a request holding its place can still take one.
+      expect(await limits.slot("general")).toEqual(expect.any(Function));
+      const sixth = limits.mcpRequest();
+      held[0]!();
+      expect(await sixth).toEqual(expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("give a stuck /mcp request's place back after 60 s, and only once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { limits } = limitsAt({ settings: { mcpInFlight: 1 } });
+      const stuck = await limits.mcpRequest();
+      const next = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await next).toBeNull();
+      await vi.advanceTimersByTimeAsync(MCP_REQUEST_HOLD_MS - 2_000);
+      const after = await limits.mcpRequest();
+      expect(after).toEqual(expect.any(Function));
+      // The stuck request ending late frees nothing more: the place stays taken.
+      stuck!();
+      const extra = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await extra).toBeNull();
+      after!();
     } finally {
       vi.useRealTimers();
     }
