@@ -660,11 +660,14 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
     ).toEqual({ total_count: 1, available_count: 1 });
   });
   it.each([
-    [-2, -1, true],
-    [1, 2, false],
+    [-2, -1, true, "no booking"],
+    [1, 2, false, "no booking"],
+    // VAY-2627: a booking engine booking lists its holds in inventoryReservation.receipts.
+    [1, 2, false, "confirmed"],
+    [1, 2, true, "canceled"],
   ] as const)(
-    "historical versus future handed-off receipt (%i, %i)",
-    async (arrival, departure, canRetire) => {
+    "historical versus future handed-off receipt (%i, %i), booking engine booking: %s",
+    async (arrival, departure, canRetire, booking) => {
       expect(await repository.managePhysicalRoom(command(1))).toMatchObject({ ok: true });
       const ids = await seedCalendar();
       const spare = await repository.managePhysicalRoom({
@@ -714,6 +717,31 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
       VALUES($1,$2,$3,$4,CURRENT_DATE+$5::int,1,1,1,0,0,0,1)`,
         [receiptId, organizationId, propertyId, roomTypeId, arrival],
       );
+      if (booking !== "no booking") {
+        const bookingId = randomUUID();
+        await admin.query(
+          `INSERT INTO booking.guest_bookings(id,property_id,public_reference,booking_channel,lifecycle_status,check_in,check_out,currency,total_amount,adults,children,booking_metadata)
+          VALUES($1::uuid,$2,$1::text,'direct','confirmed',CURRENT_DATE+$3::int,CURRENT_DATE+$4::int,'EUR',100,2,0,$5)`,
+          [
+            bookingId,
+            propertyId,
+            arrival,
+            departure,
+            {
+              inventoryReservation: {
+                contractVersion: "pms-inventory-reservation-bundle.v1",
+                owner: "pms",
+                receipts: [{ receiptId }],
+              },
+            },
+          ],
+        );
+        if (booking === "canceled")
+          await admin.query(
+            "UPDATE booking.guest_bookings SET lifecycle_status='canceled' WHERE id=$1",
+            [bookingId],
+          );
+      }
       await admin.query("COMMIT");
       const result = await repository.managePhysicalRoom({
         ...command(3),

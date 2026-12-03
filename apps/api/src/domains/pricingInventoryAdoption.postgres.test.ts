@@ -2594,12 +2594,21 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           ["2026-10-01", "2026-10-02"]
             .flatMap((date) => types.map((type, i) => `${type} ${date} ${rooms[i]}`))
             .sort();
+        // VAY-2627: the holds the active-holds view (0157, 0562) still counts for this hotel.
+        const activeHolds = async () =>
+          (
+            await db.query<{ count: number }>(
+              "SELECT count(*)::int AS count FROM pms.active_inventory_reservation_receipts WHERE property_id=$1",
+              [propertyId],
+            )
+          ).rows[0]!.count;
         if (scenario.endsWith("after-adoption")) {
           expect(await adopt()).toMatchObject({ outcome: "adopted" });
           expect(await calendarOccupancy(db, organizationId, propertyId)).toEqual({
             status: 200,
             occupied: occupancy([2, 1]),
           });
+          expect(await activeHolds()).toBe(2);
           // In a status outside both lists (as a no-show would be), the adopted rooms still count
           // against the handed-off holds.
           await db.query(
@@ -2610,6 +2619,7 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
             status: 200,
             occupied: occupancy([2, 1]),
           });
+          expect(await activeHolds()).toBe(2);
           await db.query(
             "UPDATE booking.guest_bookings SET lifecycle_status='confirmed' WHERE id=$1",
             [bookingId],
@@ -2649,6 +2659,22 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
             status: 200,
             occupied: occupancy([0, 0]),
           });
+          // The view finds the cancelled booking through its hold list, so the handed-off holds
+          // no longer block the room types (delete, close, remove a room).
+          expect(await activeHolds()).toBe(0);
+          // Declined and expired bookings free their holds the same way; a confirmed one keeps them.
+          for (const [status, held] of [
+            ["declined", 0],
+            ["expired", 0],
+            ["confirmed", 2],
+            ["canceled", 0],
+          ] as const) {
+            await db.query("UPDATE booking.guest_bookings SET lifecycle_status=$2 WHERE id=$1", [
+              bookingId,
+              status,
+            ]);
+            expect([status, await activeHolds()]).toEqual([status, held]);
+          }
         } else {
           expect(await free()).toEqual({ released: 2, canceledAssignments: 0 });
           await db.query("SET CONSTRAINTS ALL IMMEDIATE");
