@@ -16,7 +16,7 @@ const context = (channel: "mcp" | "in_app" | undefined) =>
 describe("the tools an AI app is offered (VAY-2510, for VAY-2515's tool list)", () => {
   it("offers the user's actions while AI is on there", async () => {
     const names = (await offeredActions(context("mcp"), testLimits())).map((a) => a.name);
-    expect(names).toEqual(["rooms_list", "calendar_days"]);
+    expect(names).toEqual(["rooms_list", "calendar_days", "why_not_bookable"]);
   });
 
   it("offers none while staff have AI apps switched off, or to a context that isn't delegated", async () => {

@@ -25,9 +25,9 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AiActionLog } from "../actionLog/actionLog.js";
-import type { RouteAction } from "../actions/defineRouteAction.js";
-import { toolDefinition } from "../actions/registry.js";
-import { runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
+import type { AiAction } from "../actions/defineComposedAction.js";
+import { AI_ACTIONS, toolDefinition } from "../actions/registry.js";
+import { admissionError, runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import { offeredActions } from "../limits/index.js";
 import type { AiConnectionStore, CheckedConnection, ConnectionRefusal } from "./connections.js";
@@ -76,8 +76,8 @@ export type McpTools = {
 
 /** One request's connection and what it may offer, handed to the SDK's server factory. */
 type McpSession = {
-  actions: readonly RouteAction[];
-  call(action: RouteAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  actions: readonly AiAction[];
+  call(action: AiAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
 };
 
 /** Why a connection may not call at all: the person reads this in their AI app. */
@@ -103,7 +103,7 @@ const SIGN_IN_AGAIN: ReadonlySet<ConnectionRefusal> = new Set([
  * own check in runRouteAction answers "invalid input" with a log row and counts against the
  * limits, as every other call does.
  */
-function listedInput(action: RouteAction): StandardSchemaWithJSON {
+function listedInput(action: AiAction): StandardSchemaWithJSON {
   const schema = toolDefinition(action).inputSchema;
   return {
     "~standard": {
@@ -233,12 +233,125 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
     }
   }
 
+  /** A tools/call of an MCP tool that the AI limits refuse now, from memory alone. */
+  async function refusedFromMemory(
+    body: unknown,
+    connection: CheckedConnection,
+  ): Promise<McpSession | null> {
+    const message = body as { method?: unknown; params?: { name?: unknown } } | null;
+    if (message?.method !== "tools/call") return null;
+    const action = AI_ACTIONS.find(
+      (candidate) => candidate.name === message.params?.name && candidate.surfaces.includes("mcp"),
+    );
+    if (!action) return null;
+    const admission = await options.limits.precheck({
+      surface: "mcp",
+      organizationId: connection.organizationId,
+      userId: connection.userId,
+      connectionId: connection.id,
+    });
+    if (admission.ok || admission.code !== "rate_limited") return null;
+    return {
+      actions: [action],
+      call: async () => ({ ok: false, error: admissionError(admission) }),
+    };
+  }
+
+  async function answer(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: unknown,
+    token: McpTokenClaims,
+    connection: CheckedConnection,
+    session: McpSession,
+  ) {
+    // Built here, never from the request: the SDK reads the session from `extra`.
+    const authInfo: AuthInfo = {
+      token: "",
+      clientId: connection.clientId,
+      scopes: [],
+      expiresAt: token.expiresAt,
+      extra: { vayada: session },
+    };
+    const webRequest = toWebRequest(request, reply, options.resource);
+    const response = (await isLegacyRequest(webRequest, body))
+      ? await serveLegacy(webRequest, authInfo, body)
+      : await modern.fetch(webRequest, { authInfo, parsedBody: body });
+    return reply.send(response);
+  }
+
   const refuse = (reply: FastifyReply, body: unknown, status: 403, reason: keyof typeof REFUSED) =>
     reply.code(status).send({
       jsonrpc: "2.0",
       id: jsonRpcIdOf(body),
       error: { code: -32001, message: REFUSED[reason], data: { reason } },
     });
+
+  /**
+   * One /mcp request after the per-grant limit, holding its place among the 4 at once. `track`
+   * starts each tool call: the answer can go out before the call is done (the AI app hung up, or
+   * the 55 s cut-off), and the call keeps the place until it is.
+   */
+  async function served(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    body: unknown,
+    token: McpTokenClaims,
+    signInAgain: () => FastifyReply,
+    track: (start: () => Promise<ActionResult>) => Promise<ActionResult>,
+  ): Promise<FastifyReply> {
+    const checked = await options.connections.check({
+      subject: token.subject,
+      workosOrgId: token.workosOrgId,
+      clientId: token.clientId,
+      consentId: token.consentId,
+    });
+    if (!checked.ok) {
+      if (SIGN_IN_AGAIN.has(checked.reason)) return signInAgain();
+      return refuse(reply, body, 403, checked.reason as "no_access" | "switched_off");
+    }
+    const connection = checked.connection;
+    // Staff's MCP switch for the account (VAY-2510); during the test week only the test
+    // accounts have it on. A switch that can't be read counts as off.
+    if (!(await options.limits.isOn("mcp", connection.organizationId)))
+      return refuse(reply, body, 403, "not_open");
+    // VAY-2510: a tool call over the AI limits ends here, decided from memory before the
+    // person's rights are resolved (about 7 queries, twice). The AI app gets the same answer
+    // the call itself would give; runRouteAction admits a call that passes.
+    const refusal = await refusedFromMemory(body, connection);
+    if (refusal) return answer(request, reply, body, token, connection, refusal);
+    let context: RequestContext;
+    try {
+      context = await delegate(connection, `mcp-${randomUUID()}`);
+    } catch (error) {
+      if (error instanceof AuthError || error instanceof DelegationRefusedError)
+        return refuse(reply, body, 403, "no_access");
+      throw error;
+    }
+    // A fresh context for every tool call: a role changed meanwhile counts at once.
+    const call: McpSession["call"] = async (action, input, jsonRpcId) => {
+      let callContext: RequestContext;
+      try {
+        callContext = await delegate(connection, `mcp-${randomUUID()}`);
+      } catch (error) {
+        if (error instanceof AuthError || error instanceof DelegationRefusedError)
+          return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
+        throw error;
+      }
+      return runRouteAction(app, callContext, action, input, {
+        log: options.log,
+        limits: options.limits,
+        client: connection.clientId,
+        externalCallId:
+          typeof jsonRpcId === "string" || typeof jsonRpcId === "number" ? String(jsonRpcId) : null,
+      });
+    };
+    const session: McpSession = {
+      actions: await offeredActions(context, options.limits),
+      call: (action, input, jsonRpcId) => track(() => call(action, input, jsonRpcId)),
+    };
+    return answer(request, reply, body, token, connection, session);
+  }
 
   return {
     async serve(request, reply, signInAgain) {
@@ -265,65 +378,41 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           .code(429)
           .header("retry-after", String(retryAfter))
           .send({ error: "rate_limited" });
-      const checked = await options.connections.check({
-        subject: token.subject,
-        workosOrgId: token.workosOrgId,
-        clientId: token.clientId,
-        consentId: token.consentId,
-      });
-      if (!checked.ok) {
-        if (SIGN_IN_AGAIN.has(checked.reason)) return signInAgain();
-        return refuse(reply, body, 403, checked.reason as "no_access" | "switched_off");
-      }
-      const connection = checked.connection;
-      // Staff's MCP switch for the account (VAY-2510); during the test week only the test
-      // accounts have it on. A switch that can't be read counts as off.
-      if (!(await options.limits.isOn("mcp", connection.organizationId)))
-        return refuse(reply, body, 403, "not_open");
-      let context: RequestContext;
-      try {
-        context = await delegate(connection, `mcp-${randomUUID()}`);
-      } catch (error) {
-        if (error instanceof AuthError || error instanceof DelegationRefusedError)
-          return refuse(reply, body, 403, "no_access");
-        throw error;
-      }
-      const session: McpSession = {
-        actions: await offeredActions(context, options.limits),
-        // A fresh context for every tool call: a role changed meanwhile counts at once.
-        async call(action, input, jsonRpcId) {
-          let callContext: RequestContext;
-          try {
-            callContext = await delegate(connection, `mcp-${randomUUID()}`);
-          } catch (error) {
-            if (error instanceof AuthError || error instanceof DelegationRefusedError)
-              return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
-            throw error;
-          }
-          return runRouteAction(app, callContext, action, input, {
-            log: options.log,
-            limits: options.limits,
-            client: connection.clientId,
-            externalCallId:
-              typeof jsonRpcId === "string" || typeof jsonRpcId === "number"
-                ? String(jsonRpcId)
-                : null,
+      // VAY-2510: at most 4 requests work at once in this task, from the connection check to the
+      // answer, so a flood of AI requests (tool lists, wrong tool names, many first calls at once)
+      // waits here and not in the database pool ahead of the PMS pages and webhooks.
+      const release = await options.limits.mcpRequest();
+      if (release === null)
+        return reply
+          .code(429)
+          .header(
+            "retry-after",
+            String(Math.max(1, Math.ceil(options.limits.settings.slotWaitMs / 1000))),
+          )
+          .send({ error: "busy" });
+      const calls: Promise<ActionResult>[] = [];
+      let answered = false;
+      const track = (start: () => Promise<ActionResult>): Promise<ActionResult> => {
+        // The AI app hung up before the SDK reached the tool: the call never starts, so it
+        // can't run outside the 4.
+        if (answered)
+          return Promise.resolve<ActionResult>({
+            ok: false,
+            error: { code: "unavailable", message: UNAVAILABLE },
           });
-        },
+        const call = start();
+        calls.push(call);
+        return call;
       };
-      // Built here, never from the request: the SDK reads the session from `extra`.
-      const authInfo: AuthInfo = {
-        token: "",
-        clientId: connection.clientId,
-        scopes: [],
-        expiresAt: token.expiresAt,
-        extra: { vayada: session },
-      };
-      const webRequest = toWebRequest(request, reply, options.resource);
-      const response = (await isLegacyRequest(webRequest, body))
-        ? await serveLegacy(webRequest, authInfo, body)
-        : await modern.fetch(webRequest, { authInfo, parsedBody: body });
-      return reply.send(response);
+      try {
+        return await served(request, reply, body, token, signInAgain, track);
+      } finally {
+        answered = true;
+        // A tool call that outlived its answer gives the place back when it is done (or after
+        // 60 s, see mcpRequest), so it can't run outside the 4.
+        if (calls.length === 0) release();
+        else void Promise.allSettled(calls).then(release);
+      }
     },
   };
 }

@@ -9,6 +9,7 @@ import {
   injectAsDelegate,
   resolveDelegatedChangeContext,
   type PermissionKey,
+  type RequestContext,
 } from "@vayada/backend-auth";
 import type { LightMyRequestResponse } from "fastify";
 import { afterAll, describe, expect, it } from "vitest";
@@ -25,9 +26,10 @@ import {
   worldContext,
   worldIdentity,
 } from "./actionTestWorld.fixtures.js";
+import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import { allowListPaths, type RouteAction } from "./defineRouteAction.js";
-import { AI_ACTIONS } from "./registry.js";
-import { runRouteAction } from "./runRouteAction.js";
+import { AI_ACTIONS, INTERNAL_ACTIONS } from "./registry.js";
+import { runBaseRead, runRouteAction } from "./runRouteAction.js";
 
 const apps: ReturnType<typeof buildApp>[] = [];
 /** Every runner call writes its log row (VAY-2508); actionLogging.test.ts checks the rows. */
@@ -98,9 +100,9 @@ function urlFor(action: RouteAction, fixture: ActionFixture, propertyId: string)
 }
 
 describe("every registered AI action has a fixture (VAY-2507)", () => {
-  it("adding an action without its safety tests fails", () => {
+  it("adding an action or an internal read without its safety tests fails", () => {
     expect(ACTION_FIXTURES.map((f) => f.action).sort()).toEqual(
-      AI_ACTIONS.map((a) => a.key).sort(),
+      [...AI_ACTIONS, ...INTERNAL_ACTIONS].map((a) => a.key).sort(),
     );
   });
 });
@@ -108,7 +110,13 @@ describe("every registered AI action has a fixture (VAY-2507)", () => {
 describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as const))(
   "AI action %s",
   (key, fixture: ActionFixture) => {
-    const action = AI_ACTIONS.find((candidate) => candidate.key === key)!;
+    const action: AiAction = [...AI_ACTIONS, ...INTERNAL_ACTIONS].find(
+      (candidate) => candidate.key === key,
+    )!;
+    // A combined action (VAY-2509) has no route of its own: its reads are tested as actions or
+    // internal reads, and it is tested through the runner. An internal read runs only inside one.
+    const route: RouteAction | null = isComposedAction(action) ? null : action;
+    const internal = route?.internal === true;
     const granted: PermissionKey[] = [action.permission, ...(fixture.alsoNeeds ?? [])];
     // No `delegation` option: the app's own default gate (the registry) is what is tested.
     const withPermissions = (permissions: readonly PermissionKey[]) => {
@@ -123,103 +131,115 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
     const app = withPermissions(granted);
     const as = (userId: string, orgId: string, permissions = granted) =>
       worldContext(userId, orgId, permissions);
-    const hasProperty = action.pathParamNames.some((n) => n === "propertyId" || n === "hotelId");
+    /** The action as an AI runs it: an internal read only as a combined action's part. */
+    const run = (target: typeof app, context: RequestContext, input: Record<string, unknown>) =>
+      internal
+        ? runBaseRead(target, context, route!, input)
+        : runRouteAction(target, context, action, input, LOGGED);
+    const hasProperty =
+      route === null || route.pathParamNames.some((n) => n === "propertyId" || n === "hotelId");
     const raw = async (userId: string, orgId: string, propertyId: string) =>
       injectAsDelegate(app, {
         context: await as(userId, orgId),
         method: "GET",
-        routeUrl: action.routeUrl,
-        url: urlFor(action, fixture, propertyId),
+        routeUrl: route!.routeUrl,
+        url: urlFor(route!, fixture, propertyId),
       });
 
     it("answers the owner, exercises every allow-listed field, and nothing planted leaves", async () => {
-      const result = await runRouteAction(
-        app,
-        await as(WORLD.OWNER, WORLD.ORG_A),
-        action,
-        fixture.input(WORLD.P1),
-        LOGGED,
-      );
+      const result = await run(app, await as(WORLD.OWNER, WORLD.ORG_A), fixture.input(WORLD.P1));
       expect(result).toMatchObject({ ok: true });
       expect(JSON.stringify(result)).not.toContain(FORBIDDEN);
       const present = presentPaths((result as { data: unknown }).data);
       expect(allowListPaths(action.output).filter((path) => !present.has(path))).toEqual([]);
     });
 
-    it.each(action.surfaces)("runs on its %s surface", async (surface) => {
-      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
-      const result = await runRouteAction(app, context, action, fixture.input(WORLD.P1), LOGGED);
-      expect(result).toMatchObject({ ok: true });
-    });
-
-    it("drops guest, contact and money keys planted anywhere in the route's answer", async () => {
-      const response = await runDelegatedRead(app, {
-        context: await as(WORLD.OWNER, WORLD.ORG_A),
-        routeUrl: action.routeUrl,
-        ...split(action, fixture.input(WORLD.P1)),
+    if (action.surfaces.length > 0) {
+      it.each(action.surfaces)("runs on its %s surface", async (surface) => {
+        const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
+        const result = await runRouteAction(app, context, action, fixture.input(WORLD.P1), LOGGED);
+        expect(result).toMatchObject({ ok: true });
       });
-      expect(response.statusCode).toBe(200);
-      const projected = action.output.parse(plantEverywhere(response.body));
-      expect(JSON.stringify(projected)).not.toContain(FORBIDDEN);
-    });
+    } else {
+      it("is offered on no surface: an AI can't run it on its own", async () => {
+        const result = await runRouteAction(
+          app,
+          await as(WORLD.OWNER, WORLD.ORG_A),
+          action,
+          fixture.input(WORLD.P1),
+          LOGGED,
+        );
+        expect(result).toMatchObject({ ok: false, error: { code: "not_allowed" } });
+      });
+    }
 
-    it("is written against the route's current contract", async () => {
-      if (!action.contractVersion) return;
+    it.skipIf(route === null)(
+      "drops guest, contact and money keys planted anywhere in the route's answer",
+      async () => {
+        const response = await runDelegatedRead(app, {
+          context: await as(WORLD.OWNER, WORLD.ORG_A),
+          routeUrl: route!.routeUrl,
+          ...split(route!, fixture.input(WORLD.P1)),
+        });
+        expect(response.statusCode).toBe(200);
+        const projected = route!.output.parse(plantEverywhere(response.body));
+        expect(JSON.stringify(projected)).not.toContain(FORBIDDEN);
+      },
+    );
+
+    it.skipIf(route === null)("is written against the route's current contract", async () => {
+      if (!route!.contractVersion) return;
       const response = await runDelegatedRead(app, {
         context: await as(WORLD.OWNER, WORLD.ORG_A),
-        routeUrl: action.routeUrl,
-        ...split(action, fixture.input(WORLD.P1)),
+        routeUrl: route!.routeUrl,
+        ...split(route!, fixture.input(WORLD.P1)),
       });
       expect((response.body as { contractVersion?: string }).contractVersion).toBe(
-        action.contractVersion,
+        route!.contractVersion,
       );
     });
 
-    it(`the route itself refuses a user without ${action.permission}`, async () => {
+    it(`${route ? "the route itself refuses" : "it refuses"} a user without ${action.permission}`, async () => {
       const without = granted.filter((permission) => permission !== action.permission);
       const appWithout = withPermissions(without);
       const context = await as(WORLD.OWNER, WORLD.ORG_A, without);
-      expectRouteRefusal(
-        await injectAsDelegate(appWithout, {
-          context,
-          method: "GET",
-          routeUrl: action.routeUrl,
-          url: urlFor(action, fixture, WORLD.P1),
-        }),
-      );
-      const result = await runRouteAction(
-        appWithout,
-        context,
-        action,
-        fixture.input(WORLD.P1),
-        LOGGED,
-      );
+      if (route) {
+        expectRouteRefusal(
+          await injectAsDelegate(appWithout, {
+            context,
+            method: "GET",
+            routeUrl: route.routeUrl,
+            url: urlFor(route, fixture, WORLD.P1),
+          }),
+        );
+      }
+      const result = await run(appWithout, context, fixture.input(WORLD.P1));
       expect(result).toMatchObject({ ok: false, error: { code: "not_allowed" } });
     });
 
     it("answers an assigned-only member for their property only", async () => {
       const member = await as(WORLD.MEMBER, WORLD.ORG_A);
-      const own = await runRouteAction(app, member, action, fixture.input(WORLD.P1), LOGGED);
+      const own = await run(app, member, fixture.input(WORLD.P1));
       expect(own).toMatchObject({ ok: true });
       if (!hasProperty) {
         expect(fixture.propertyIdsIn!((own as { data: unknown }).data)).toEqual([WORLD.P1]);
         return;
       }
-      const other = await runRouteAction(app, member, action, fixture.input(WORLD.P2), LOGGED);
+      const other = await run(app, member, fixture.input(WORLD.P2));
       expect(other).toMatchObject({ ok: false, error: { code: "not_allowed" } });
-      expectRouteRefusal(await raw(WORLD.MEMBER, WORLD.ORG_A, WORLD.P2));
+      if (route) expectRouteRefusal(await raw(WORLD.MEMBER, WORLD.ORG_A, WORLD.P2));
     });
 
     it("never answers for another hotel account", async () => {
       const outsider = await as(WORLD.OTHER, WORLD.ORG_B);
-      const result = await runRouteAction(app, outsider, action, fixture.input(WORLD.P1), LOGGED);
+      const result = await run(app, outsider, fixture.input(WORLD.P1));
       if (!hasProperty) {
         expect(result).toMatchObject({ ok: true });
         expect(fixture.propertyIdsIn!((result as { data: unknown }).data)).toEqual([WORLD.P3]);
         return;
       }
       expect(result).toMatchObject({ ok: false, error: { code: "not_allowed" } });
-      expectRouteRefusal(await raw(WORLD.OTHER, WORLD.ORG_B, WORLD.P1));
+      if (route) expectRouteRefusal(await raw(WORLD.OTHER, WORLD.ORG_B, WORLD.P1));
     });
   },
 );

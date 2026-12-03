@@ -11,7 +11,7 @@ import { runDelegatedRead } from "../delegatedRead.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
 import { schemaSource, startingAllowList } from "./allowListStart.js";
-import { AI_ACTIONS } from "./registry.js";
+import { INTERNAL_ACTIONS, ROUTE_ACTIONS } from "./registry.js";
 
 describe("the allow-list starting file (VAY-2509)", () => {
   it("writes every field of an answer, dropped until the author keeps it", () => {
@@ -61,7 +61,10 @@ describe("the allow-list starting file (VAY-2509)", () => {
 
   const key = process.env["AI_ALLOWLIST_START"];
   it.runIf(key)(`prints the starting file for ${key} from its route's test data`, async () => {
-    const action = AI_ACTIONS.find((candidate) => candidate.key === key);
+    // A route action or an internal read: a combined action has no route of its own.
+    const action = [...ROUTE_ACTIONS, ...INTERNAL_ACTIONS].find(
+      (candidate) => candidate.key === key,
+    );
     const fixture = ACTION_FIXTURES.find((candidate) => candidate.action === key);
     expect(action && fixture, `${key} needs a registered action and a fixture`).toBeTruthy();
     const permissions = [action!.permission, ...(fixture!.alsoNeeds ?? [])];

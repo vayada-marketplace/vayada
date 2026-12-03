@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createAiCallLimits, DEFAULT_AI_LIMITS, type AiCaller } from "./aiCallLimits.js";
+import {
+  createAiCallLimits,
+  DEFAULT_AI_LIMITS,
+  MCP_REQUEST_HOLD_MS,
+  type AiCaller,
+} from "./aiCallLimits.js";
 import { createCachedAiSwitches, type AiSwitchRow } from "./aiSwitches.js";
 import { ALL_ON } from "./limits.fixtures.js";
 
@@ -65,9 +70,10 @@ describe("AI call limits (VAY-2510)", () => {
       perConnectionPerMinute: 30,
       perConnectionPerDay: 1_000,
       perAccountPerMinute: 120,
-      mcpPerMinute: 600,
+      mcpPerMinute: 300,
       inFlight: 3,
       pricingInFlight: 1,
+      mcpInFlight: 4,
       slotWaitMs: 2_000,
       maxAnswerBytes: 65_536,
     });
@@ -97,7 +103,7 @@ describe("AI call limits (VAY-2510)", () => {
     expect(await limits.admit(connection(6, OTHER_ORG))).toEqual({ ok: true });
   });
 
-  it("hold all AI apps together to 600 calls a minute; the app's assistant doesn't count there", async () => {
+  it("hold all AI apps together to 300 calls a minute; the app's assistant doesn't count there", async () => {
     const { limits } = limitsAt({ settings: { mcpPerMinute: 3 } });
     await admitMany(limits, connection(1), 2);
     expect(await limits.admit(connection(2, OTHER_ORG))).toEqual({ ok: true });
@@ -180,6 +186,19 @@ describe("AI call limits (VAY-2510)", () => {
     expect(await limits.admit(connection(1))).toEqual({ ok: true });
   });
 
+  it("precheck from memory alone: no day count read, nothing counted, the same refusals", async () => {
+    const dailyCount = vi.fn(async () => 0);
+    const { limits } = limitsAt({ dailyCount, settings: { perConnectionPerMinute: 2 } });
+    expect(await limits.precheck(connection(1))).toEqual({ ok: true });
+    expect(await limits.precheck(connection(1))).toEqual({ ok: true });
+    expect(dailyCount).not.toHaveBeenCalled();
+    expect(await admitMany(limits, connection(1), 2)).toEqual([{ ok: true }, { ok: true }]);
+    expect(await limits.precheck(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
+    expect(await limits.admit(connection(1))).toMatchObject({ ok: false, code: "rate_limited" });
+    const off = limitsAt({ rows: [{ surface: "all", organizationId: null, state: "on" }] });
+    expect(await off.limits.precheck(connection(2))).toEqual({ ok: false, code: "switched_off" });
+  });
+
   it("write refused calls as one app-log line per connection, never a row each", async () => {
     const { limits, warn } = limitsAt({ settings: { perConnectionPerMinute: 1 } });
     await admitMany(limits, connection(1), 4);
@@ -210,6 +229,47 @@ describe("AI call slots (VAY-2510)", () => {
       const fifth = limits.slot("general");
       held[0]!();
       expect(await fifth).toEqual(expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("let 4 /mcp requests work at once; the 5th waits, then gets none", async () => {
+    vi.useFakeTimers();
+    try {
+      const { limits } = limitsAt();
+      const held = await Promise.all([1, 2, 3, 4].map(() => limits.mcpRequest()));
+      expect(held.every(Boolean)).toBe(true);
+      const fifth = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await fifth).toBeNull();
+      // Apart from the AI reads' slots: a request holding its place can still take one.
+      expect(await limits.slot("general")).toEqual(expect.any(Function));
+      const sixth = limits.mcpRequest();
+      held[0]!();
+      expect(await sixth).toEqual(expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("give a stuck /mcp request's place back after 60 s, and only once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { limits } = limitsAt({ settings: { mcpInFlight: 1 } });
+      const stuck = await limits.mcpRequest();
+      const next = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await next).toBeNull();
+      await vi.advanceTimersByTimeAsync(MCP_REQUEST_HOLD_MS - 2_000);
+      const after = await limits.mcpRequest();
+      expect(after).toEqual(expect.any(Function));
+      // The stuck request ending late frees nothing more: the place stays taken.
+      stuck!();
+      const extra = limits.mcpRequest();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await extra).toBeNull();
+      after!();
     } finally {
       vi.useRealTimers();
     }

@@ -12,11 +12,11 @@ import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
 import { CALENDAR_MAX_ANSWER_BYTES, CALENDAR_MAX_DAYS, calendarDays } from "./calendarDays.js";
 import { defineRouteAction, MAX_LIST_ROWS } from "./defineRouteAction.js";
-import { AI_ACTIONS } from "./registry.js";
+import { ROUTE_ACTIONS } from "./registry.js";
 import { runRouteAction } from "./runRouteAction.js";
 
 const fixture = ACTION_FIXTURES.find((candidate) => candidate.action.startsWith("rooms_list@"))!;
-const action = AI_ACTIONS.find((candidate) => candidate.key === fixture.action)!;
+const action = ROUTE_ACTIONS.find((candidate) => candidate.key === fixture.action)!;
 const granted = [action.permission, ...(fixture.alsoNeeds ?? [])];
 const app = buildApp({
   logger: false,

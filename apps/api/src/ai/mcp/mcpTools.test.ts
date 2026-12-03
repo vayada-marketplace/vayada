@@ -1,6 +1,9 @@
 // VAY-2515: the MCP endpoint's tools, through the whole app: the sign-in gate, the connection
 // check, staff's MCP switch, the registry's read actions on the real route and its log row, in
 // both protocol eras (2025 initialize and stateless 2026-07-28), always plain JSON.
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
@@ -54,10 +57,13 @@ function mcpApp(
 ) {
   const log = memoryAiActionLog();
   const check = vi.fn(async () => options.check ?? connected);
+  const auth = worldAuthorization((options.permissions ?? granted) as typeof granted).auth;
+  // Resolving the person's rights reads their role's permissions.
+  const rights = vi.spyOn(auth.rolePermissionRepository, "findPermissionsForRole");
   const app = buildApp({
     logger: false,
     ...fixture.appOptions(),
-    auth: worldAuthorization((options.permissions ?? granted) as typeof granted).auth,
+    auth,
     aiLimits: options.limits ?? testLimits(),
     mcp: {
       resource: RESOURCE,
@@ -83,7 +89,7 @@ function mcpApp(
       },
       payload: body,
     });
-  return { post, log, check };
+  return { app, post, log, check, rights };
 }
 
 /** A 2026-07-28 request: the envelope in `_meta` and the method in the headers. */
@@ -245,6 +251,47 @@ describe("MCP tools (VAY-2515)", () => {
     expect(refused.content[0].text).toMatch(/^Too many requests\. Try again in \d+ seconds\.$/);
   });
 
+  it("refuses a call over the limits from memory, before the person's rights are read (VAY-2510)", async () => {
+    const { post, log, rights } = mcpApp({
+      limits: testLimits({ settings: { perConnectionPerMinute: 1 } }),
+    });
+    const params = { name: action.name, arguments: fixture.input(WORLD.P1) };
+    const first = await post(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(first.json().result.isError).toBeFalsy();
+    expect(log.rows).toHaveLength(1);
+    rights.mockClear();
+    const legacy = await post(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params },
+      { "mcp-protocol-version": LEGACY },
+    );
+    const current = modern(3, "tools/call", params);
+    const answers = [legacy.json(), (await post(current.body, current.headers)).json()];
+    for (const answer of answers) {
+      expect(answer.result.isError).toBe(true);
+      expect(answer.result.content[0].text).toMatch(
+        /^Too many requests\. Try again in \d+ seconds\.$/,
+      );
+    }
+    expect(answers.map((answer) => answer.id)).toEqual([2, 3]);
+    expect(rights).not.toHaveBeenCalled();
+    expect(log.rows).toHaveLength(1);
+    // A name /mcp has no tool for isn't decided from memory: the normal path answers it.
+    const unknown = await post(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "no_such_tool", arguments: {} },
+      },
+      { "mcp-protocol-version": LEGACY },
+    );
+    expect(JSON.stringify(unknown.json())).not.toContain("Too many requests");
+    expect(rights).toHaveBeenCalled();
+  });
+
   it("takes one message per request: a batch or a subscription is refused before anything is read", async () => {
     const { post, check } = mcpApp();
     const batch = await post([
@@ -342,5 +389,89 @@ describe("MCP tools (VAY-2515)", () => {
     const third = await ping();
     expect(third.statusCode).toBe(429);
     expect(Number(third.headers["retry-after"])).toBeGreaterThan(0);
+  });
+
+  it("lets only so many requests work at once; one more waits, then gets 429 before any read (VAY-2510)", async () => {
+    const { post, check } = mcpApp({
+      limits: testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } }),
+    });
+    let letThrough = () => {};
+    check.mockImplementationOnce(
+      () => new Promise((resolve) => (letThrough = () => resolve(connected))),
+    );
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    const working = list();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    const turnedAway = await list();
+    expect(turnedAway.statusCode).toBe(429);
+    expect(turnedAway.headers["retry-after"]).toBe("1");
+    expect(turnedAway.json()).toEqual({ error: "busy" });
+    expect(check).toHaveBeenCalledTimes(1);
+    letThrough();
+    const tools = (await working).json().result.tools as { name: string }[];
+    expect(tools.map((tool) => tool.name)).toContain(action.name);
+    // Each request gives its place back, whatever its answer.
+    expect((await list()).statusCode).toBe(200);
+  });
+
+  it("gives the place back when a request fails or is refused (VAY-2510)", async () => {
+    const { post, check } = mcpApp({
+      limits: testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } }),
+    });
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    check.mockRejectedValueOnce(new Error("connection store down"));
+    expect((await list()).statusCode).toBeGreaterThanOrEqual(500);
+    check.mockResolvedValueOnce({ ok: false, reason: "no_access" });
+    expect((await list()).statusCode).toBe(403);
+    // Neither kept the only place.
+    expect((await list()).statusCode).toBe(200);
+  });
+
+  it("keeps the place while a tool call runs on after the AI app hung up (VAY-2510)", async () => {
+    let letThrough = () => {};
+    const base = testLimits({ settings: { mcpInFlight: 1, slotWaitMs: 50 } });
+    const admit = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<AiCallLimits["admit"]>>>(
+          (resolve) => (letThrough = () => resolve({ ok: true })),
+        ),
+    );
+    const { app, post } = mcpApp({ limits: { ...base, admit } });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    // A real socket, so the AI app can hang up in the middle of the call.
+    const hungUp = httpRequest({
+      host: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        host: "localhost:8787",
+        authorization: "Bearer token",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": LEGACY,
+      },
+    });
+    hungUp.on("error", () => undefined);
+    hungUp.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: action.name, arguments: fixture.input(WORLD.P1) },
+      }),
+    );
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    hungUp.destroy();
+    const list = () =>
+      post({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-protocol-version": LEGACY });
+    // The call still runs: its place is not free yet.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await list()).statusCode).toBe(429);
+    letThrough();
+    await vi.waitFor(async () => expect((await list()).statusCode).toBe(200));
   });
 });

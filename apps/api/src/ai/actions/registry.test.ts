@@ -11,7 +11,9 @@ import {
   AI_ACTIONS,
   aiActionRouteGate,
   assertRegistry,
+  INTERNAL_ACTIONS,
   listActionsFor,
+  ROUTE_ACTIONS,
   toolDefinition,
 } from "./registry.js";
 import { runRouteAction } from "./runRouteAction.js";
@@ -69,6 +71,7 @@ describe("defineRouteAction (VAY-2507)", () => {
     ["guest names", z.object({ items: z.array(z.object({ primaryGuest: z.string() })) })],
     ["contact details", z.object({ email: z.string() })],
     ["money", z.object({ totalAmount: z.string() })],
+    ["amounts in minor units", z.object({ offers: z.array(z.object({ unitMinor: z.string() })) })],
     ["payouts", z.object({ payout: z.object({ id: z.string() }) })],
     ["staff names", z.object({ items: z.array(z.object({ assignedToName: z.string() })) })],
     ["booking prices", z.object({ pricing: z.object({ currency: z.string() }) })],
@@ -131,7 +134,7 @@ describe("the registry", () => {
   });
 
   it("lets the AI run exactly the routes of registered actions", () => {
-    for (const action of AI_ACTIONS) {
+    for (const action of [...ROUTE_ACTIONS, ...INTERNAL_ACTIONS]) {
       expect(aiActionRouteGate.allowsRoute("GET", action.routeUrl)).toBe(true);
       expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(false);
     }
@@ -155,7 +158,9 @@ describe("the registry", () => {
     const names = (permissions: string[], channel?: "mcp" | "in_app") =>
       listActionsFor(context(permissions, channel)).map((action) => action.name);
     expect(names([], "mcp")).toEqual([]);
-    expect(names(["pms.calendar.read"], "mcp")).toEqual(["calendar_days"]);
+    // why_not_bookable (VAY-2509) is offered under the calendar's permission; its price part
+    // comes back unchecked for a person who may not read prices.
+    expect(names(["pms.calendar.read"], "mcp")).toEqual(["calendar_days", "why_not_bookable"]);
     expect(names(["pms.calendar.read"])).toEqual([]);
   });
 

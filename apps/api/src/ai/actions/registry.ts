@@ -12,17 +12,26 @@ import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
+import { briefingToday } from "./briefingToday.js";
 import { calendarDays } from "./calendarDays.js";
 import { channelAlertsList } from "./channelAlertsList.js";
 import { isDefinedChangeAction, type ChangeAction } from "./defineChangeAction.js";
+import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
+import { INTERNAL_READS } from "./internalReads.js";
+import { performanceCompare } from "./performanceCompare.js";
+import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { roomBlockCreate, roomBlockRelease } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
+import { whyNotBookable } from "./whyNotBookable.js";
 
-export const AI_ACTIONS: readonly RouteAction[] = assertRegistry([
+/** Reads only combined actions use: past the delegation gate, never offered (VAY-2509). */
+export const INTERNAL_ACTIONS: readonly RouteAction[] = assertInternalReads(INTERNAL_READS);
+
+export const AI_ACTIONS: readonly AiAction[] = assertRegistry([
   propertiesList,
   roomsList,
   calendarDays,
@@ -30,7 +39,16 @@ export const AI_ACTIONS: readonly RouteAction[] = assertRegistry([
   bookingsSearch,
   bookingsGet,
   channelAlertsList,
+  pricingGet,
+  briefingToday,
+  whyNotBookable,
+  performanceCompare,
 ]);
+
+/** The registered actions that run one route each (the combined ones call these and the internal reads). */
+export const ROUTE_ACTIONS: readonly RouteAction[] = AI_ACTIONS.filter(
+  (action): action is RouteAction => !isComposedAction(action),
+);
 
 /** The first change batch (plan row 50). */
 export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
@@ -47,7 +65,7 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
 );
 
 const ACTION_ROUTES = new Set<string>([
-  ...[...AI_ACTIONS, ...CHANGE_ACTIONS].map((action) => action.route),
+  ...[...ROUTE_ACTIONS, ...INTERNAL_ACTIONS, ...CHANGE_ACTIONS].map((action) => action.route),
   // vayada reads a change's expected versions as the person when the AI asks (VAY-2524).
   ...CHANGE_ACTIONS.flatMap((action) => (action.currentState ? [action.currentState.route] : [])),
 ]);
@@ -66,7 +84,7 @@ export const aiActionRouteGate: DelegatedRouteGate = {
   allowsRoute: (method, routeUrl) => ACTION_ROUTES.has(`${method} ${routeUrl}`),
 };
 
-export function findAction(key: string): RouteAction | undefined {
+export function findAction(key: string): AiAction | undefined {
   return BY_KEY.get(key);
 }
 
@@ -136,7 +154,7 @@ export function surfaceOf(context: RequestContext): AiSurface | undefined {
 }
 
 /** The actions to offer this user here: only those whose route would let them in. */
-export function listActionsFor(context: RequestContext): RouteAction[] {
+export function listActionsFor(context: RequestContext): AiAction[] {
   const surface = surfaceOf(context);
   if (!surface) return [];
   return AI_ACTIONS.filter(
@@ -154,7 +172,7 @@ export type ToolDefinition = {
 };
 
 /** One tool definition for every surface, so MCP and the in-app assistant list identical schemas. */
-export function toolDefinition(action: RouteAction): ToolDefinition {
+export function toolDefinition(action: AiAction): ToolDefinition {
   return {
     name: action.name,
     description: action.description,
@@ -167,9 +185,35 @@ export function toolDefinition(action: RouteAction): ToolDefinition {
 }
 
 /** Throws at module load for a registry that breaks a rule the actions alone can not check. */
-export function assertRegistry(actions: readonly RouteAction[]): readonly RouteAction[] {
+export function assertRegistry(actions: readonly AiAction[]): readonly AiAction[] {
   assertActionList(actions);
+  // A combined action calls only registered reads (VAY-2509), so the gate already covers them.
+  const reads = new Set<RouteAction>([
+    ...actions.filter((action): action is RouteAction => !isComposedAction(action)),
+    ...INTERNAL_ACTIONS,
+  ]);
+  for (const action of actions) {
+    if (!isComposedAction(action)) continue;
+    for (const base of action.uses) {
+      if (!reads.has(base)) {
+        throw new Error(`AI action ${action.key}: ${base.key} is not a registered read`);
+      }
+    }
+  }
   return Object.freeze([...actions]);
+}
+
+/** Internal reads pass the rules of an action's route, and are offered nowhere. */
+function assertInternalReads(reads: readonly RouteAction[]): readonly RouteAction[] {
+  assertActionList(reads);
+  for (const read of reads) {
+    if (!read.internal || read.surfaces.length > 0) {
+      throw new Error(
+        `AI action ${read.key}: an internal read is marked internal, with no surface`,
+      );
+    }
+  }
+  return Object.freeze([...reads]);
 }
 
 /**
@@ -178,7 +222,7 @@ export function assertRegistry(actions: readonly RouteAction[]): readonly RouteA
  */
 export function assertChangeRegistry(
   actions: readonly ChangeAction[],
-  readActions: readonly RouteAction[],
+  readActions: readonly AiAction[],
 ): readonly ChangeAction[] {
   assertActionList([...readActions, ...actions]);
   const routes = new Set<string>();
@@ -218,7 +262,7 @@ function assertCurrentStateRoute(key: string, route: string) {
   }
 }
 
-function assertActionList(actions: readonly { key: string; name: string; route: string }[]) {
+function assertActionList(actions: readonly (AiAction | ChangeAction)[]) {
   const keys = new Set<string>();
   const names = new Set<string>();
   const manifest = new Set<string>(ROUTE_MANIFEST);
@@ -228,6 +272,8 @@ function assertActionList(actions: readonly { key: string; name: string; route: 
     if (names.has(action.name)) throw new Error(`AI action ${action.name} has two versions`);
     keys.add(action.key);
     names.add(action.name);
+    // A combined action has no route of its own: its reads are checked as registered reads.
+    if (isComposedAction(action)) continue;
     if (!manifest.has(action.route)) {
       throw new Error(`AI action ${action.key}: ${action.route} is not in the route list`);
     }

@@ -30,6 +30,7 @@ export function testLimits(
       mcpPerMinute: 1_000_000,
       inFlight: 1_000,
       pricingInFlight: 1_000,
+      mcpInFlight: 1_000,
       ...options.settings,
     },
     summaryEveryMs: 0,

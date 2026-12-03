@@ -4,7 +4,7 @@
  */
 import type { RequestContext } from "@vayada/backend-auth";
 
-import type { RouteAction } from "../actions/defineRouteAction.js";
+import type { AiAction } from "../actions/defineComposedAction.js";
 import { listActionsFor, surfaceOf } from "../actions/registry.js";
 import type { AiCallLimits } from "./aiCallLimits.js";
 
@@ -62,7 +62,7 @@ export const AI_LIMIT_ERROR_CODES = ["switched_off", "rate_limited", "too_large"
 export async function offeredActions(
   context: RequestContext,
   limits: Pick<AiCallLimits, "isOn">,
-): Promise<RouteAction[]> {
+): Promise<AiAction[]> {
   const surface = surfaceOf(context);
   if (!surface) return [];
   if (!(await limits.isOn(surface, context.selectedOrganization.organizationId))) return [];
