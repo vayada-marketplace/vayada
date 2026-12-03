@@ -298,7 +298,7 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
       await pool.query<{ relation: string; name: string; permissive: string; qual: string }>(
         `SELECT schemaname||'.'||tablename AS relation,policyname AS name,permissive,qual
          FROM pg_policies WHERE tablename LIKE 'channex_room_availability_deliver%'
-         ORDER BY 1 COLLATE "C",2 COLLATE "C"`,
+         ORDER BY (schemaname||'.'||tablename) COLLATE "C",policyname::text COLLATE "C"`,
       )
     ).rows;
     const tables = [
@@ -338,10 +338,9 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
     // Any other login passes the helper without reading worker tables.
     const helper = (kind: string, resource: string | null) =>
       pool
-        .query<{ ok: boolean }>(
-          "SELECT platform.channex_management_worker_availability_source($1,$2) AS ok",
-          [kind, resource],
-        )
+        .query<{
+          ok: boolean;
+        }>("SELECT platform.channex_management_worker_availability_source($1,$2) AS ok", [kind, resource])
         .then((result) => result.rows[0]!.ok);
     expect(await helper("delivery", randomUUID())).toBe(true);
     expect(await helper("other", null)).toBe(true);
