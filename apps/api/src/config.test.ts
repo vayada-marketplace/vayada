@@ -190,31 +190,7 @@ describe("api config", () => {
       scope: "claimed",
       workerEnabled: true,
       offerAriDeliveryEnabled: true,
-      // VAY-2565: batched availability is off unless hotels are listed.
-      availabilityBatchPropertyIds: [],
     });
-    const aether = "0f0e0d0c-0b0a-4909-8807-060504030201";
-    expect(
-      loadConfig({
-        ...production,
-        PMS_CHANNEX_ARI_SYNC_MODE: "mutating",
-        PMS_CHANNEX_PROVISIONING_MODE: "mutating",
-        PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS: aether,
-      }).channexManagement.availabilityBatchPropertyIds,
-    ).toEqual([aether]);
-    for (const value of [aether.toUpperCase(), `${aether},`, `${aether},${aether}`, "aether"])
-      expect(() =>
-        loadConfig({
-          ...production,
-          PMS_CHANNEX_ARI_SYNC_MODE: "mutating",
-          PMS_CHANNEX_PROVISIONING_MODE: "mutating",
-          PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS: value,
-        }),
-      ).toThrow(/distinct lowercase UUIDs/);
-    // Without the claimed ARI bundle the list would be inert while the boundary demanded grants.
-    expect(() =>
-      loadConfig({ ...production, PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS: aether }),
-    ).toThrow(/requires a mutating ARI sync with the availability bundle/);
     expect(channexClaimedScope(ari)).toBe(true);
     expect(channexClaimedAriScope(ari)).toBe(true);
     expect(channexClaimedAriScope(config)).toBe(false);

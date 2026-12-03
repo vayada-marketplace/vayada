@@ -79,9 +79,6 @@ export type ChannexManagementConfig = {
   stagingNoShowEnabled?: boolean;
   /** VAY-2108 D3: ongoing offer ARI deliveries after activation (needs the delivery grants). */
   offerAriDeliveryEnabled?: boolean;
-  /** VAY-2565: hotels whose room availability goes out in batches (up to 100 values per POST).
-   * Empty: none (the default); every hotel sends one room-night per POST. */
-  availabilityBatchPropertyIds?: readonly string[];
   /** VAY-2108: the per-hotel claimed scope (engineering/channex-per-hotel-ownership.md). */
   scope?: "claimed";
   /** Target properties the claimed scope may own, on top of their active claims. */
@@ -117,7 +114,6 @@ export function channexConnectionOnlyScope(config: ChannexManagementConfig): boo
     !config.stagingInventoryEnabled &&
     !config.stagingNoShowEnabled &&
     !config.offerAriDeliveryEnabled &&
-    !config.availabilityBatchPropertyIds?.length &&
     ["https://app.channex.io", "https://staging.channex.io"].includes(config.apiBaseUrl ?? "")
   );
 }
@@ -1208,27 +1204,6 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
       "PMS_CHANNEX_OFFER_ARI_DELIVERY_ENABLED requires the published-offer activation bundle",
     );
   }
-  // VAY-2565 (decision 210): batched availability, per hotel, off by default (Aether first, then
-  // Tiga). It only has an effect inside a mutating full ARI sync, and the worker boundary then
-  // requires the batch table grants and row security (0561 plus the platform's grant).
-  const batchRaw = readOptionalEnv(env, "PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS");
-  const availabilityBatchPropertyIds = batchRaw ? batchRaw.split(",") : [];
-  if (
-    availabilityBatchPropertyIds.some(
-      (id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id),
-    ) ||
-    new Set(availabilityBatchPropertyIds).size !== availabilityBatchPropertyIds.length
-  )
-    throw new Error(
-      "PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS must be distinct lowercase UUIDs, comma-separated",
-    );
-  if (
-    availabilityBatchPropertyIds.length &&
-    (capabilityModes.ariSync !== "mutating" || (!claimedAri && !stagingInventoryEnabled))
-  )
-    throw new Error(
-      "PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS requires a mutating ARI sync with the availability bundle",
-    );
   const legacyBookingMode = (
     readOptionalEnv(env, "CHANNEX_ADMIN_MANUAL_BOOKING_SYNC_MODE") ?? "legacy-owned"
   )
@@ -1312,7 +1287,6 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     stagingInventoryEnabled,
     stagingNoShowEnabled,
     offerAriDeliveryEnabled,
-    availabilityBatchPropertyIds,
     workerEnabled,
     capabilityModes,
     ...(scope === "claimed" ? { scope, ownedPropertyIds } : {}),

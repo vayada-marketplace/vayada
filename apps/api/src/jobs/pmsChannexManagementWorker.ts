@@ -57,8 +57,6 @@ export type ChannexManagementProviderProgress =
   | { ok: false; code: "offer_creation_retained"; attemptId: string }
   | { ok: false; code: "initial_upload_retained"; attemptId: string }
   | { ok: false; code: "availability_upload_retained"; attemptId: string }
-  /** VAY-2565: the turn's last send was a batch (attemptId is its delivery). */
-  | { ok: false; code: "availability_batch_retained"; attemptId: string }
   | { ok: false; code: "offer_delivery_retained"; attemptId: string };
 
 export type ChannexManagementProvider = {
@@ -151,7 +149,6 @@ export async function runPmsChannexManagementWorkerOnce(input: {
     result.code === "offer_creation_retained" ||
     result.code === "initial_upload_retained" ||
     result.code === "availability_upload_retained" ||
-    result.code === "availability_batch_retained" ||
     result.code === "offer_delivery_retained"
   ) {
     await input.store.continueUpload(job, result, { workerId: input.workerId, now: clock() });
