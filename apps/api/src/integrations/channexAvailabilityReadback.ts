@@ -30,15 +30,27 @@ export async function observeChannexAvailabilityDate(
   date: string,
   get: (method: "GET", path: string) => Promise<unknown>,
 ) {
-  if (!uuid.test(externalPropertyId) || !validDate(date))
+  const count = await observeChannexAvailabilityRange(externalPropertyId, date, date, get);
+  return (externalRoomTypeId: string) => count(externalRoomTypeId, date);
+}
+
+/** VAY-2565: every room's count Channex shows for each date of a range, from one read (null when
+ * unreadable). Read-only. */
+export async function observeChannexAvailabilityRange(
+  externalPropertyId: string,
+  from: string,
+  through: string,
+  get: (method: "GET", path: string) => Promise<unknown>,
+) {
+  if (!uuid.test(externalPropertyId) || !validDate(from) || !validDate(through) || from > through)
     throw new Error("availability_request_unavailable");
   const query = new URLSearchParams({
     "filter[property_id]": externalPropertyId,
-    "filter[date][gte]": date,
-    "filter[date][lte]": date,
+    "filter[date][gte]": from,
+    "filter[date][lte]": through,
   });
   const data = availabilityData(await get("GET", `/api/v1/availability?${query}`));
-  return (externalRoomTypeId: string) => {
+  return (externalRoomTypeId: string, date: string) => {
     const dates = Object.hasOwn(data, externalRoomTypeId) ? data[externalRoomTypeId] : undefined;
     return exactCount(pricingObject(dates) && Object.hasOwn(dates, date) ? dates[date] : undefined);
   };

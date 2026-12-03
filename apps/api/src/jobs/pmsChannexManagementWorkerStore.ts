@@ -4,6 +4,7 @@ import { CHANNEX_JOB_LEASE_MS as LEASE_MS } from "./pmsChannexPricingJobLease.js
 
 import type { PmsChannexManagementCommandInput } from "../domains/pmsChannexManagementCommands.js";
 import { PMS_CHANNEX_MANAGEMENT_QUEUE } from "../domains/pmsChannexManagementReadModel.js";
+import { channexAvailabilityBatchesReadable } from "../domains/channexRoomAvailabilityBatch.js";
 import type {
   ChannexManagementJob,
   ChannexManagementProviderFailure,
@@ -292,7 +293,24 @@ async function retainedUpload(
      LIMIT 1`,
     [jobId, attemptNumber, attemptId, PMS_CHANNEX_MANAGEMENT_QUEUE, progressCode],
   );
-  return result.rows.length === 1;
+  if (result.rows.length === 1) return true;
+  if (progressCode !== null && progressCode !== "availability_batch_retained") return false;
+  // VAY-2565: a batch with its receipt. A separate read, made only once this login may read the
+  // batch tables (the worker after the platform's grant); before that no batch can exist.
+  if (!(await channexAvailabilityBatchesReadable(client))) return false;
+  const batch = await client.query(
+    `SELECT d.id FROM pms.channex_room_availability_deliveries d
+     JOIN platform.job_attempts ja ON ja.id=d.job_attempt_id AND ja.worker_id=d.worker_id
+     JOIN platform.jobs j ON j.id=ja.job_id AND j.property_id=d.property_id
+     WHERE j.id=$1::uuid AND ja.attempt_number=$2 AND ($3::uuid IS NULL OR d.id=$3::uuid)
+       AND j.queue_name=$4 AND j.payload->>'operationType'='sync_ari'
+       AND COALESCE(j.payload->'restrictionsOnly','false'::jsonb)='false'::jsonb
+       AND (SELECT count(*) FROM pms.channex_room_availability_delivery_receipts r
+         WHERE r.delivery_id=d.id)=1
+     LIMIT 1`,
+    [jobId, attemptNumber, attemptId, PMS_CHANNEX_MANAGEMENT_QUEUE],
+  );
+  return batch.rows.length === 1;
 }
 
 async function continueUpload(
