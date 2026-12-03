@@ -660,14 +660,14 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
     ).toEqual({ total_count: 1, available_count: 1 });
   });
   it.each([
-    [-2, -1, true, "no booking"],
-    [1, 2, false, "no booking"],
+    [-2, -1, "no booking", true],
+    [1, 2, "no booking", false],
     // VAY-2627: a booking engine booking lists its holds in inventoryReservation.receipts.
-    [1, 2, false, "confirmed"],
-    [1, 2, true, "canceled"],
+    [1, 2, "confirmed", false],
+    [1, 2, "canceled", true],
   ] as const)(
     "historical versus future handed-off receipt (%i, %i), booking engine booking: %s",
-    async (arrival, departure, canRetire, booking) => {
+    async (arrival, departure, booking, canRetire) => {
       expect(await repository.managePhysicalRoom(command(1))).toMatchObject({ ok: true });
       const ids = await seedCalendar();
       const spare = await repository.managePhysicalRoom({
@@ -720,8 +720,8 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
       if (booking !== "no booking") {
         const bookingId = randomUUID();
         await admin.query(
-          `INSERT INTO booking.guest_bookings(id,property_id,public_reference,booking_channel,lifecycle_status,check_in,check_out,currency,total_amount,adults,children,booking_metadata)
-          VALUES($1::uuid,$2,$1::text,'direct','confirmed',CURRENT_DATE+$3::int,CURRENT_DATE+$4::int,'EUR',100,2,0,$5)`,
+          `INSERT INTO booking.guest_bookings(id,property_id,public_reference,booking_channel,direct_booking_source,lifecycle_status,check_in,check_out,currency,total_amount,adults,children,booking_metadata)
+          VALUES($1::uuid,$2,$1::text,'direct','booking_engine','confirmed',CURRENT_DATE+$3::int,CURRENT_DATE+$4::int,'EUR',100,2,0,$5)`,
           [
             bookingId,
             propertyId,
