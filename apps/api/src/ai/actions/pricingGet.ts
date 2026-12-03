@@ -102,7 +102,7 @@ export const pricingGet = defineComposedAction({
   surfaces: ["mcp", "in_app"],
   lane: "pricing",
   maxAnswerBytes: 256 * 1024,
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     ...sellPriceReviewedFields("rooms[].offers[]"),
     ...capacityReviewedFields("rooms[]"),

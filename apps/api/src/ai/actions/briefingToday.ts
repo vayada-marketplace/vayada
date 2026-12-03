@@ -56,7 +56,7 @@ export const briefingToday = defineComposedAction({
   }),
   tier: "R1",
   surfaces: ["mcp", "in_app"],
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   async run(input, read) {
     const { propertyId, date } = input as Record<string, string>;
     // Every stay touching the night before and the night of `date`: arrivals, stays, departures.

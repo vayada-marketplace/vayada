@@ -49,7 +49,7 @@ export const channelAlertsList = defineRouteAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   contractVersion: "pms-channel-manager-view.v1",
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "problems[].roomTypeName": "the hotel's own room type name, not a person's",
   },

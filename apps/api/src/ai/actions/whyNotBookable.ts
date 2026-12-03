@@ -135,7 +135,7 @@ export const whyNotBookable = defineComposedAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   lane: "pricing",
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     paymentChecked:
       "a yes or no: whether the rates guests can't pay for could be read, not a payment",

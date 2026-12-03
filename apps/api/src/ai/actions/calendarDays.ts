@@ -61,5 +61,5 @@ export const calendarDays = defineRouteAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   contractVersion: "pms-operations.v1",
-  reviewedBy: "VAY-2507",
+  reviewedBy: "Flamur Maliqi",
 });
