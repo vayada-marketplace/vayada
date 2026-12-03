@@ -289,7 +289,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
 
   /**
    * One /mcp request after the per-grant limit, holding its place among the 4 at once. `track`
-   * gets each tool call: the answer can go out before the call is done (the AI app hung up, or
+   * starts each tool call: the answer can go out before the call is done (the AI app hung up, or
    * the 55 s cut-off), and the call keeps the place until it is.
    */
   async function served(
@@ -298,7 +298,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
     body: unknown,
     token: McpTokenClaims,
     signInAgain: () => FastifyReply,
-    track: (call: Promise<ActionResult>) => Promise<ActionResult>,
+    track: (start: () => Promise<ActionResult>) => Promise<ActionResult>,
   ): Promise<FastifyReply> {
     const checked = await options.connections.check({
       subject: token.subject,
@@ -348,7 +348,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
     };
     const session: McpSession = {
       actions: await offeredActions(context, options.limits),
-      call: (action, input, jsonRpcId) => track(call(action, input, jsonRpcId)),
+      call: (action, input, jsonRpcId) => track(() => call(action, input, jsonRpcId)),
     };
     return answer(request, reply, body, token, connection, session);
   }
@@ -391,13 +391,23 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           )
           .send({ error: "busy" });
       const calls: Promise<ActionResult>[] = [];
-      const track = (call: Promise<ActionResult>) => {
+      let answered = false;
+      const track = (start: () => Promise<ActionResult>): Promise<ActionResult> => {
+        // The AI app hung up before the SDK reached the tool: the call never starts, so it
+        // can't run outside the 4.
+        if (answered)
+          return Promise.resolve<ActionResult>({
+            ok: false,
+            error: { code: "unavailable", message: UNAVAILABLE },
+          });
+        const call = start();
         calls.push(call);
         return call;
       };
       try {
         return await served(request, reply, body, token, signInAgain, track);
       } finally {
+        answered = true;
         // A tool call that outlived its answer gives the place back when it is done (or after
         // 60 s, see mcpRequest), so it can't run outside the 4.
         if (calls.length === 0) release();
