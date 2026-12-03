@@ -336,12 +336,9 @@ describe.skipIf(!url)("Channex room availability delivery storage (VAY-2565)", (
     expect(rls).toHaveLength(4);
     expect(rls.every((row) => row.enabled)).toBe(true);
     // Any other login passes the helper without reading worker tables.
+    const helperSql = "SELECT platform.channex_management_worker_availability_source($1,$2) AS ok";
     const helper = (kind: string, resource: string | null) =>
-      pool
-        .query<{
-          ok: boolean;
-        }>("SELECT platform.channex_management_worker_availability_source($1,$2) AS ok", [kind, resource])
-        .then((result) => result.rows[0]!.ok);
+      pool.query<{ ok: boolean }>(helperSql, [kind, resource]).then((result) => result.rows[0]!.ok);
     expect(await helper("delivery", randomUUID())).toBe(true);
     expect(await helper("other", null)).toBe(true);
     const definition = (
