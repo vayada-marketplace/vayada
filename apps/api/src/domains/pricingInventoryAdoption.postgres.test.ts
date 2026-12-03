@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { RequestContext } from "@vayada/backend-auth";
+import Fastify from "fastify";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { replacementStayKey, type StoredPricingQuote } from "@vayada/domain-booking";
@@ -13,6 +15,11 @@ import { externalBookingChanges } from "../integrations/externalBookingChanges.j
 import { loadBookingNotificationSnapshot } from "../jobs/bookingEmails.js";
 import { createTargetBookingReservationsReadRepository } from "../platform/bookingReservations.js";
 import { createTargetBookingWebCheckoutAdapter } from "../routes/bookingWebPublic.js";
+import {
+  registerPmsOperationsRoutes,
+  type PmsOperationsReadRepository,
+} from "../routes/pmsOperations.js";
+import { agencyPropertyAccessRepository } from "../testAuthorization.js";
 import { createBookingHostActions } from "./bookingHostActions.js";
 import { targetBookingHostActionGuards } from "./bookingHostActionGuards.js";
 import { createFinanceHostBookingPayments } from "./financeHostBookingPayments.js";
@@ -48,6 +55,77 @@ const hostContact = (db: pg.PoolClient, propertyId: string) =>
      VALUES($1,'email','host@example.test','platform','operations')`,
     [propertyId],
   );
+
+/** cal500: the PMS calendar route over this transaction: each night's occupied rooms by room type. */
+async function calendarOccupancy(db: pg.PoolClient, organizationId: string, propertyId: string) {
+  const app = Fastify({ logger: false });
+  app.decorateRequest("authContext", null);
+  app.addHook("onRequest", async (request) => {
+    request.authContext = {
+      actor: { internalUserId: randomUUID(), status: "active" },
+      selectedOrganization: { organizationId, kind: "hotel_group", status: "active" },
+      membership: {
+        status: "active",
+        roleKey: "hotel_owner",
+        permissions: ["pms.calendar.read"],
+      },
+      entitlements: [
+        {
+          product: "pms",
+          key: "property-management",
+          status: "active",
+          resource: { product: "pms", resourceType: "pms_property", resourceId: propertyId },
+        },
+      ],
+      linkedResources: [
+        {
+          product: "hotel_catalog",
+          resourceType: "property",
+          resourceId: propertyId,
+          relationship: "operator",
+          status: "active",
+        },
+        {
+          product: "pms",
+          resourceType: "pms_property",
+          resourceId: propertyId,
+          relationship: "operator",
+          status: "active",
+        },
+      ],
+      audit: { requestId: "calendar-read", source: "api" },
+    } as RequestContext;
+  });
+  const read = createTargetPmsOperationsReadRepository({ connectionString: url!, pool: db });
+  // Calendar reads only, so closing the app never ends this test's connection.
+  await app.register(registerPmsOperationsRoutes, {
+    repository: {
+      listCalendarDaysByPropertyId: (id, range) => read.listCalendarDaysByPropertyId(id, range),
+    } as PmsOperationsReadRepository,
+    propertyAccessRepository: agencyPropertyAccessRepository,
+  });
+  try {
+    const response = await app.inject({
+      method: "GET",
+      url: `/properties/${propertyId}/calendar?from=2026-10-01&to=2026-10-02`,
+    });
+    const days =
+      response.statusCode === 200
+        ? (
+            response.json() as {
+              days: { roomTypeId: string; stayDate: string; occupiedCount: number }[];
+            }
+          ).days
+        : [];
+    return {
+      status: response.statusCode,
+      ...(response.statusCode !== 200 && { code: (response.json() as { code?: string }).code }),
+      occupied: days.map((day) => `${day.roomTypeId} ${day.stayDate} ${day.occupiedCount}`).sort(),
+    };
+  } finally {
+    await app.close();
+  }
+}
 
 /** The same rooms at the same nightly prices on new dates: a stored quote that decodes like
  * a real repricing (one priced night per date, matching request key, lines and totals). */
@@ -2510,8 +2588,32 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
             fingerprint: hash(scenario),
             occurredAt: new Date("2026-09-21T08:00:00Z"),
           });
+        // cal500: the calendar shows each night's booked rooms as occupied (2 of the first room
+        // type, 1 of the second), and still answers once the booking is cancelled.
+        const occupancy = (rooms: [number, number]) =>
+          ["2026-10-01", "2026-10-02"]
+            .flatMap((date) => types.map((type, i) => `${type} ${date} ${rooms[i]}`))
+            .sort();
         if (scenario.endsWith("after-adoption")) {
           expect(await adopt()).toMatchObject({ outcome: "adopted" });
+          expect(await calendarOccupancy(db, organizationId, propertyId)).toEqual({
+            status: 200,
+            occupied: occupancy([2, 1]),
+          });
+          // In a status outside both lists (as a no-show would be), the adopted rooms still count
+          // against the handed-off holds.
+          await db.query(
+            "UPDATE booking.guest_bookings SET lifecycle_status='pending_payment' WHERE id=$1",
+            [bookingId],
+          );
+          expect(await calendarOccupancy(db, organizationId, propertyId)).toEqual({
+            status: 200,
+            occupied: occupancy([2, 1]),
+          });
+          await db.query(
+            "UPDATE booking.guest_bookings SET lifecycle_status='confirmed' WHERE id=$1",
+            [bookingId],
+          );
           // Booking Detail reads the booked terms from the acceptance, and the recorded outcome.
           const readReservation = () =>
             createTargetPmsOperationsReadRepository({
@@ -2538,6 +2640,15 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
             [bookingId],
           );
           expect(assignments.rows).toEqual([1, 2, 3].map(() => ({ status: "canceled" })));
+          // Its holds stay handed off; the calendar must not count them once the booking is cancelled.
+          await db.query(
+            "UPDATE booking.guest_bookings SET lifecycle_status='canceled' WHERE id=$1",
+            [bookingId],
+          );
+          expect(await calendarOccupancy(db, organizationId, propertyId)).toEqual({
+            status: 200,
+            occupied: occupancy([0, 0]),
+          });
         } else {
           expect(await free()).toEqual({ released: 2, canceledAssignments: 0 });
           await db.query("SET CONSTRAINTS ALL IMMEDIATE");

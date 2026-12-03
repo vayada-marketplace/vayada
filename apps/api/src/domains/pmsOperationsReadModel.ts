@@ -551,14 +551,31 @@ export function createTargetPmsOperationsReadRepository(config: {
                  ON adopted.guest_booking_id = booking.id
                 AND adopted.property_id = booking.property_id
                 AND adopted.source = 'direct_booking'
-                AND adopted.room_type_id = receipt.room_type_id
                WHERE booking.property_id = receipt.property_id
                  AND (
-                   booking.booking_metadata #>> '{inventoryReservation,receiptId}' =
-                     receipt.receipt_id::text
-                   OR booking.quote_session_id::text = receipt.quote_session_id
-                   OR booking.booking_metadata #>> '{inventoryReservation,quoteSessionId}' =
-                     receipt.quote_session_id
+                   (
+                     adopted.room_type_id = receipt.room_type_id
+                     AND (
+                       booking.booking_metadata #>> '{inventoryReservation,receiptId}' =
+                         receipt.receipt_id::text
+                       OR booking.quote_session_id::text = receipt.quote_session_id
+                       OR booking.booking_metadata #>> '{inventoryReservation,quoteSessionId}' =
+                         receipt.quote_session_id
+                     )
+                   )
+                   -- A booking engine booking's rooms, matched as pmsOccupiedInventory.ts does.
+                   OR (
+                     booking.booking_metadata #> '{inventoryReservation,receipts}' @>
+                       jsonb_build_array(jsonb_build_object('receiptId', receipt.receipt_id::text))
+                     AND adopted.assignment_payload #>> '{inventoryReservation,receiptId}' =
+                       receipt.receipt_id::text
+                     AND (
+                       reservation_status.lifecycle_state = 'handed_off'
+                       OR adopted.room_type_id = receipt.room_type_id
+                     )
+                     AND COALESCE(adopted.check_in, booking.check_in) = receipt.check_in
+                     AND COALESCE(adopted.check_out, booking.check_out) = receipt.check_out
+                   )
                  )
              ), 0)) AS units
              FROM pms.active_inventory_reservation_receipts receipt
@@ -582,7 +599,22 @@ export function createTargetPmsOperationsReadRepository(config: {
                      OR booking.quote_session_id::text = receipt.quote_session_id
                      OR booking.booking_metadata #>> '{inventoryReservation,quoteSessionId}' =
                        receipt.quote_session_id
+                     OR booking.booking_metadata #> '{inventoryReservation,receipts}' @>
+                       jsonb_build_array(jsonb_build_object('receiptId', receipt.receipt_id::text))
                    )
+               )
+               -- A booking engine booking lists its holds in inventoryReservation.receipts. Once
+               -- handed off, a hold stays so when the booking is cancelled; only its rooms are freed.
+               AND NOT (
+                 reservation_status.lifecycle_state = 'handed_off'
+                 AND EXISTS (
+                   SELECT 1
+                   FROM booking.guest_bookings booking
+                   WHERE booking.property_id = receipt.property_id
+                     AND booking.lifecycle_status IN ('canceled', 'declined', 'expired')
+                     AND booking.booking_metadata #> '{inventoryReservation,receipts}' @>
+                       jsonb_build_array(jsonb_build_object('receiptId', receipt.receipt_id::text))
+                 )
                )
              UNION ALL
              SELECT GREATEST(0, booking.room_count - COALESCE((
