@@ -138,6 +138,58 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     });
   });
 
+  it("records a Yes only for an active member with PMS access, whose WorkOS user it is", async () => {
+    expect(await store.preview({ organizationId: hotelA, userId: person })).toEqual({
+      accountName: `${prefix}-a`,
+      roleName: null,
+      roleKey: "hotel_owner",
+      mayConnect: true,
+    });
+    // Another person's WorkOS user, or a stranger to the account: no Yes.
+    expect(
+      await store.approve({
+        organizationId: hotelA,
+        userId: person,
+        workosUserId: colleagueWorkos,
+      }),
+    ).toBeNull();
+    const stranger = randomUUID();
+    expect(
+      await store.approve({
+        organizationId: hotelB,
+        userId: colleague,
+        workosUserId: colleagueWorkos,
+      }),
+    ).toBeNull();
+    expect(await store.preview({ organizationId: hotelB, userId: colleague })).toMatchObject({
+      mayConnect: false,
+    });
+    expect(await store.preview({ organizationId: stranger, userId: person })).toBeNull();
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = false
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelB, person],
+    );
+    expect(
+      await store.approve({ organizationId: hotelB, userId: person, workosUserId: personWorkos }),
+    ).toBeNull();
+    await admin.query(
+      `UPDATE identity.organization_memberships SET pms_access_enabled = true
+        WHERE organization_id = $1 AND user_id = $2`,
+      [hotelB, person],
+    );
+    const yesInB = await store.approve({
+      organizationId: hotelB,
+      userId: person,
+      workosUserId: personWorkos,
+    });
+    expect(yesInB).toEqual({ id: expect.any(String) });
+    // WorkOS didn't complete the sign-in: the withdrawn Yes connects nothing.
+    await store.withdrawApproval({ id: yesInB!.id, userId: person });
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
+  });
+
   it("turns the connect page's Yes into one connection on the first call, used once", async () => {
     const connection = await connect(hotelA);
     expect(connection).toMatchObject({
@@ -235,6 +287,12 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       actorUserId: person,
     });
     expect(await store.connectionsEnabled(hotelA)).toBe(false);
+    expect(await store.accountSettings(hotelA)).toMatchObject({
+      accountName: `${prefix}-a`,
+      connectionsEnabled: false,
+      updatedAt: expect.any(String),
+      updatedByUserId: person,
+    });
     expect(await store.check(token())).toEqual({ ok: false, reason: "switched_off" });
     await store.setConnectionsEnabled({
       organizationId: hotelA,
@@ -364,8 +422,24 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       "ChatGPT",
       "Claude",
     ]);
+    // The owner's view names a colleague's app by the colleague, with their role there.
+    expect(await store.list({ organizationId: hotelA })).toContainEqual(
+      expect.objectContaining({
+        userId: colleague,
+        appName: "ChatGPT",
+        personEmail: `${prefix}-2@example.test`,
+        roleKey: "front_desk",
+      }),
+    );
     expect(await store.list({ organizationId: hotelA, userId: person })).toEqual([
-      expect.objectContaining({ id: mine.id, appName: "Claude", userId: person }),
+      expect.objectContaining({
+        id: mine.id,
+        appName: "Claude",
+        userId: person,
+        personEmail: `${prefix}@example.test`,
+        roleKey: "hotel_owner",
+        roleName: null,
+      }),
     ]);
     // Revoking by id in the wrong account does nothing.
     expect(

@@ -353,6 +353,13 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
     .route("**/api/finance/properties/*/financials/access**", (route) =>
       route.fulfill({ status: 200, json: { available: true } }),
     );
+  // Settings asks whether AI apps are open for the account (VAY-2514): not open, so no card. A context
+  // route, so a spec's own page.route wins.
+  await page
+    .context()
+    .route("**/api/ai/settings", (route) =>
+      route.fulfill({ json: { connectionsEnabled: true, available: false } }),
+    );
   // The booking page's guest rules (Settings edits them) and their check-in and check-out times, which the
   // dashboard, the booking, the calendar and the check-in show (VAY-2455): none yet, so no time. Context routes, so
   // a spec's own page.route wins.

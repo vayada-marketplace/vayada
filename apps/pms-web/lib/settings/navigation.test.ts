@@ -29,6 +29,13 @@ it("shows only Team and Account to a manager without general settings access", (
   ).toEqual(["team", "account"]);
 });
 
+it("shows Connected AI apps only while AI apps are open, to every role (VAY-2514)", () => {
+  const access = { membershipId: "desk", roleKey: "front_desk", permissions: [] };
+  expect(getPmsSettingsCards(t, access).cards.map((card) => card.id)).not.toContain("aiApps");
+  const cards = getPmsSettingsCards(t, access, { aiApps: true }).cards;
+  expect(cards.map((card) => [card.id, card.href])).toContainEqual(["aiApps", "/settings/ai-apps"]);
+});
+
 it("keeps billing exclusive to the account administrator", () => {
   const permissions = ["pms.settings.read"];
   const ids = (roleKey: string) =>

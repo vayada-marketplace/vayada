@@ -60,6 +60,22 @@ export type AiConnectionItem = {
   appName: string;
   createdAt: string;
   lastUsedAt: string;
+  /** Who connected it, for "Connected AI apps" (VAY-2514). */
+  personName: string | null;
+  personEmail: string;
+  /** The person's role in the account: a custom role's name, or null and the built-in key. */
+  roleName: string | null;
+  roleKey: string;
+};
+
+/** The account's AI settings, as "Connected AI apps" shows them (VAY-2514). */
+export type AiAccountSettings = {
+  accountName: string;
+  connectionsEnabled: boolean;
+  /** The owner's last switch, if any. */
+  updatedAt: string | null;
+  updatedByUserId: string | null;
+  updatedByName: string | null;
 };
 
 /** Which connections a revoke ends, always inside one account. */
@@ -68,17 +84,42 @@ export type RevokeTarget =
   | { userId: string }
   | { wholeAccount: true };
 
+export type ConnectPreview = {
+  accountName: string;
+  /** The custom role's name, or null for a built-in role (the page names it from roleKey). */
+  roleName: string | null;
+  roleKey: string;
+  /** Active member with PMS access in an active hotel account. */
+  mayConnect: boolean;
+};
+
+/** Who may say Yes on the connect page: the same rule the per-call check applies later. */
+const MAY_CONNECT = (org: string, user: string) => `
+  EXISTS (
+    SELECT 1 FROM identity.organizations o
+      JOIN identity.users u ON u.id = ${user}
+      JOIN identity.organization_memberships m
+        ON m.organization_id = o.id AND m.user_id = u.id
+     WHERE o.id = ${org} AND o.kind = 'hotel_group' AND o.status = 'active'
+       AND u.status = 'active' AND m.status = 'active' AND m.pms_access_enabled)`;
+
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
   /**
-   * The person's Yes on the connect page, for the account they picked there. One open Yes per
-   * person: a new one closes the older ones, since the AI app's token names no account.
+   * The person's Yes on the connect page, for the account they picked there. Recorded only for
+   * an active member with PMS access in an active hotel account, whose WorkOS user it is; null
+   * otherwise. One open Yes per person: a new one closes the older ones, since the AI app's token
+   * names no account.
    */
   approve(input: {
     organizationId: string;
     userId: string;
     workosUserId: string;
-  }): Promise<{ id: string }>;
+  }): Promise<{ id: string } | null>;
+  /** Closes an unused Yes (WorkOS did not complete the AI app's sign-in). */
+  withdrawApproval(input: { id: string; userId: string }): Promise<void>;
+  /** What the connect page shows: the account, the person's role there, and whether they may. */
+  preview(input: { organizationId: string; userId: string }): Promise<ConnectPreview | null>;
   /** Live connections of the account, or only this person's. */
   list(query: { organizationId: string; userId?: string }): Promise<AiConnectionItem[]>;
   /**
@@ -93,6 +134,7 @@ export type AiConnectionStore = {
     reason: "self" | "owner";
   }): Promise<number>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
+  accountSettings(organizationId: string): Promise<AiAccountSettings | null>;
   /** Switching off also closes the account's open Yeses. */
   setConnectionsEnabled(input: {
     organizationId: string;
@@ -262,25 +304,69 @@ export function createPgAiConnectionStore(config: {
          )
          INSERT INTO platform.ai_connect_approvals
            (organization_id, user_id, workos_user_id, expires_at)
-         VALUES ($1::uuid, $2::uuid, $3, now() + interval '${CONNECT_APPROVAL_LIFETIME}')
+         SELECT $1::uuid, $2::uuid, $3, now() + interval '${CONNECT_APPROVAL_LIFETIME}'
+          WHERE ${MAY_CONNECT("$1::uuid", "$2::uuid")}
+            AND EXISTS (
+              SELECT 1 FROM identity.external_identities e
+               WHERE e.user_id = $2::uuid AND e.provider = 'workos'
+                 AND e.provider_user_id = $3)
          RETURNING id::text`,
         [input.organizationId, input.userId, input.workosUserId],
       );
-      return { id: result.rows[0]!.id };
+      return result.rows[0] ? { id: result.rows[0].id } : null;
+    },
+
+    async withdrawApproval(input) {
+      await db.query(
+        `UPDATE platform.ai_connect_approvals
+            SET expires_at = GREATEST(now(), created_at + interval '1 microsecond')
+          WHERE id = $1::uuid AND user_id = $2::uuid AND consumed_at IS NULL`,
+        [input.id, input.userId],
+      );
+    },
+
+    async preview(input) {
+      const result = await db.query<{
+        account_name: string;
+        role_name: string | null;
+        role_key: string | null;
+        may_connect: boolean;
+      }>(
+        `SELECT o.name AS account_name, r.name AS role_name, m.role_key,
+                ${MAY_CONNECT("$1::uuid", "$2::uuid")} AS may_connect
+           FROM identity.organizations o
+           LEFT JOIN identity.organization_memberships m
+             ON m.organization_id = o.id AND m.user_id = $2::uuid
+           LEFT JOIN identity.organization_roles r ON r.id = m.role_definition_id
+          WHERE o.id = $1::uuid`,
+        [input.organizationId, input.userId],
+      );
+      const row = result.rows[0];
+      return row
+        ? {
+            accountName: row.account_name,
+            roleName: row.role_name,
+            roleKey: row.role_key ?? "",
+            mayConnect: row.may_connect,
+          }
+        : null;
     },
 
     async list(query) {
       const result = await db.query<Omit<AiConnectionItem, "appName">>(
         `SELECT c.id::text, c.user_id::text AS "userId", c.client_id AS "clientId",
                 to_json(c.created_at) #>> '{}' AS "createdAt",
-                to_json(c.last_used_at) #>> '{}' AS "lastUsedAt"
+                to_json(c.last_used_at) #>> '{}' AS "lastUsedAt",
+                NULLIF(btrim(p.name), '') AS "personName", p.email AS "personEmail",
+                r.name AS "roleName", m.role_key AS "roleKey"
            FROM platform.ai_connections c
+           JOIN identity.users p ON p.id = c.user_id
+           JOIN identity.organization_memberships m
+             ON m.user_id = c.user_id AND m.organization_id = c.organization_id
+            AND m.status = 'active'
+           LEFT JOIN identity.organization_roles r ON r.id = m.role_definition_id
           WHERE c.organization_id = $1::uuid AND NOT ${DEAD("c")}
             AND ($2::uuid IS NULL OR c.user_id = $2::uuid)
-            AND EXISTS (
-              SELECT 1 FROM identity.organization_memberships m
-               WHERE m.user_id = c.user_id AND m.organization_id = c.organization_id
-                 AND m.status = 'active')
           ORDER BY c.created_at DESC, c.id DESC
           LIMIT 500`,
         [query.organizationId, query.userId ?? null],
@@ -318,6 +404,22 @@ export function createPgAiConnectionStore(config: {
         [organizationId],
       );
       return result.rows[0]?.enabled ?? true;
+    },
+
+    async accountSettings(organizationId) {
+      const result = await db.query<AiAccountSettings>(
+        `SELECT o.name AS "accountName",
+                COALESCE(s.connections_enabled, true) AS "connectionsEnabled",
+                to_json(s.updated_at) #>> '{}' AS "updatedAt",
+                s.updated_by_user_id::text AS "updatedByUserId",
+                NULLIF(btrim(u.name), '') AS "updatedByName"
+           FROM identity.organizations o
+           LEFT JOIN platform.ai_account_settings s ON s.organization_id = o.id
+           LEFT JOIN identity.users u ON u.id = s.updated_by_user_id
+          WHERE o.id = $1::uuid`,
+        [organizationId],
+      );
+      return result.rows[0] ?? null;
     },
 
     async setConnectionsEnabled(input) {

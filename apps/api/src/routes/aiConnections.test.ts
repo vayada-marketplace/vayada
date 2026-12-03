@@ -3,7 +3,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AiConnectionItem, AiConnectionStore } from "../ai/mcp/connections.js";
-import { registerAiConnectionRoutes } from "./aiConnections.js";
+import { registerAiConnectionRoutes, type AiConnectionRoutesOptions } from "./aiConnections.js";
 
 const ORG = "25130000-0000-4000-8000-000000000001";
 const OWNER = "25130000-0000-4000-8000-000000000002";
@@ -18,6 +18,10 @@ const item: AiConnectionItem = {
   appName: "ChatGPT",
   createdAt: "2026-12-14T09:00:00+00:00",
   lastUsedAt: "2026-12-14T09:05:00+00:00",
+  personName: "Lukas Brandt",
+  personEmail: "lukas@example.test",
+  roleName: null,
+  roleKey: "front_desk",
 };
 
 async function routeApp(
@@ -27,6 +31,11 @@ async function routeApp(
     kind?: "hotel_group" | "platform";
     source?: RequestSource;
     revoked?: number[];
+    connect?: AiConnectionRoutesOptions["connect"];
+    preview?: Awaited<ReturnType<AiConnectionStore["preview"]>>;
+    connectionsEnabled?: boolean;
+    switchedBy?: string;
+    mcpAddress?: string;
     sessionId?: string | null;
     impersonated?: boolean;
     delegated?: boolean;
@@ -35,10 +44,28 @@ async function routeApp(
   const revokeAnswers = [...(options.revoked ?? [1])];
   const store = {
     check: vi.fn(),
-    approve: vi.fn(),
+    approve: vi.fn(async () => ({ id: "approval" })),
+    withdrawApproval: vi.fn(async () => undefined),
+    preview: vi.fn(async () =>
+      options.preview === undefined
+        ? {
+            accountName: "Hotel Alpenrose",
+            roleName: null,
+            roleKey: "front_desk",
+            mayConnect: true,
+          }
+        : options.preview,
+    ),
     list: vi.fn(async () => [item]),
     revoke: vi.fn(async () => revokeAnswers.shift() ?? 0),
-    connectionsEnabled: vi.fn(async () => true),
+    connectionsEnabled: vi.fn(async () => options.connectionsEnabled ?? true),
+    accountSettings: vi.fn(async () => ({
+      accountName: "Hotel Alpenrose",
+      connectionsEnabled: options.connectionsEnabled ?? true,
+      updatedAt: options.switchedBy ? "2026-12-16T08:00:00+00:00" : null,
+      updatedByUserId: options.switchedBy ?? null,
+      updatedByName: options.switchedBy ? "Anna Weber" : null,
+    })),
     setConnectionsEnabled: vi.fn(async () => undefined),
   } satisfies AiConnectionStore;
   const app = Fastify({ logger: false });
@@ -84,6 +111,8 @@ async function routeApp(
     prefix: "/api/ai",
     store,
     allowedOrigins: [ORIGIN],
+    ...(options.connect ? { connect: options.connect } : {}),
+    ...(options.mcpAddress ? { mcpAddress: options.mcpAddress } : {}),
   });
   // Every request comes from a vayada app unless a test says otherwise.
   const inject = (request: {
@@ -105,6 +134,11 @@ describe("Connected AI apps (VAY-2513)", () => {
       connections: [{ ...item, mine: true }],
       owner: false,
       connectionsEnabled: true,
+      accountName: "Hotel Alpenrose",
+      switchedOff: null,
+      // Without MCP set up nothing is open, and no address is shown.
+      available: false,
+      mcpAddress: null,
     });
     expect(staff.store.list).toHaveBeenCalledWith({ organizationId: ORG, userId: STAFF });
 
@@ -115,6 +149,42 @@ describe("Connected AI apps (VAY-2513)", () => {
       owner: true,
     });
     expect(owner.store.list).toHaveBeenCalledWith({ organizationId: ORG });
+  });
+
+  it("says whether AI apps are open, where to connect, and who switched them off (VAY-2514)", async () => {
+    const connect = {
+      available: vi.fn(async () => true),
+      complete: vi.fn(async () => ({ redirectUri: "https://auth.example.test/next" })),
+    };
+    const mcpAddress = "https://mcp.vayada.test/mcp";
+    const open = await routeApp({ connect, mcpAddress });
+    expect(
+      (await open.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+    ).toMatchObject({ available: true, mcpAddress, switchedOff: null });
+    expect((await open.app.inject({ method: "GET", url: "/api/ai/settings" })).json()).toEqual({
+      connectionsEnabled: true,
+      available: true,
+    });
+
+    for (const [switchedBy, byMe] of [
+      [OWNER, true],
+      [STAFF, false],
+    ] as const) {
+      const off = await routeApp({
+        userId: OWNER,
+        roleKey: "hotel_owner",
+        connect,
+        mcpAddress,
+        connectionsEnabled: false,
+        switchedBy,
+      });
+      expect(
+        (await off.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+      ).toMatchObject({
+        connectionsEnabled: false,
+        switchedOff: { at: "2026-12-16T08:00:00+00:00", byMe, byName: "Anna Weber" },
+      });
+    }
   });
 
   it("revokes your own connection; the owner may revoke anyone's in the account", async () => {
@@ -198,6 +268,7 @@ describe("Connected AI apps (VAY-2513)", () => {
     const staff = await routeApp();
     expect((await staff.app.inject({ method: "GET", url: "/api/ai/settings" })).json()).toEqual({
       connectionsEnabled: true,
+      available: false,
     });
     const refused = await staff.app.inject({
       method: "PUT",
@@ -284,5 +355,127 @@ describe("Connected AI apps (VAY-2513)", () => {
       expect(store.revoke).not.toHaveBeenCalled();
       expect(store.setConnectionsEnabled).not.toHaveBeenCalled();
     }
+  });
+
+  describe("connect page (VAY-2512)", () => {
+    const open = () => ({
+      available: vi.fn(async () => true),
+      complete: vi.fn(async () => ({ redirectUri: "https://auth.example/oauth2/continue" })),
+    });
+
+    it("shows the account and role, then records the Yes and hands over to WorkOS", async () => {
+      const connect = open();
+      const { app, store } = await routeApp({ connect });
+      const preview = await app.inject({ method: "GET", url: "/api/ai/connect/preview" });
+      expect(preview.json()).toEqual({
+        accountName: "Hotel Alpenrose",
+        roleName: null,
+        roleKey: "front_desk",
+        email: "user@example.com",
+        blocked: null,
+      });
+      const yes = await app.inject({
+        method: "POST",
+        url: "/api/ai/connect",
+        payload: { externalAuthId: "ext_auth_01ABC" },
+      });
+      expect([yes.statusCode, yes.json()]).toEqual([
+        200,
+        { redirectUri: "https://auth.example/oauth2/continue" },
+      ]);
+      expect(store.approve).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: ORG, userId: STAFF, workosUserId: "user_1" }),
+      );
+      expect(connect.complete).toHaveBeenCalledWith({
+        externalAuthId: "ext_auth_01ABC",
+        user: { id: STAFF, email: "user@example.com" },
+      });
+      // The Yes is recorded before WorkOS finishes, so the AI app's first call finds it.
+      expect(store.approve.mock.invocationCallOrder[0]).toBeLessThan(
+        connect.complete.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("says why it can't connect: not open yet, switched off, no access", async () => {
+      const closed = { ...open(), available: vi.fn(async () => false) };
+      for (const [options, blocked] of [
+        [{}, "not_open"],
+        [{ connect: closed }, "not_open"],
+        [{ connect: open(), connectionsEnabled: false }, "switched_off"],
+        [
+          {
+            connect: open(),
+            preview: { accountName: "A", roleName: null, roleKey: "front_desk", mayConnect: false },
+          },
+          "no_access",
+        ],
+        // No PMS access comes before "switched off": switching on would not help this login.
+        [
+          {
+            connect: open(),
+            connectionsEnabled: false,
+            preview: { accountName: "A", roleName: null, roleKey: "front_desk", mayConnect: false },
+          },
+          "no_access",
+        ],
+      ] as const) {
+        const { app, store } = await routeApp(options);
+        const preview = await app.inject({ method: "GET", url: "/api/ai/connect/preview" });
+        expect(preview.json().blocked).toBe(blocked);
+        const yes = await app.inject({
+          method: "POST",
+          url: "/api/ai/connect",
+          payload: { externalAuthId: "ext_auth_01ABC" },
+        });
+        expect([yes.statusCode, yes.json().code]).toEqual([403, blocked]);
+        expect(store.approve).not.toHaveBeenCalled();
+      }
+    });
+
+    it("refuses a bad link, an expired WorkOS link, and says when WorkOS is down", async () => {
+      const connect = open();
+      const { app, store } = await routeApp({ connect });
+      const bad = await app.inject({
+        method: "POST",
+        url: "/api/ai/connect",
+        payload: { externalAuthId: "not a link/../x" },
+      });
+      expect([bad.statusCode, bad.json().code]).toEqual([422, "link_expired"]);
+      connect.complete.mockRejectedValueOnce(Object.assign(new Error("gone"), { status: 400 }));
+      const expired = await app.inject({
+        method: "POST",
+        url: "/api/ai/connect",
+        payload: { externalAuthId: "ext_auth_01ABC" },
+      });
+      expect([expired.statusCode, expired.json().code]).toEqual([422, "link_expired"]);
+      // Our key refused, a rate limit or WorkOS down: starting again wouldn't help, so "try later".
+      for (const status of [401, 429, 503]) {
+        connect.complete.mockRejectedValueOnce(Object.assign(new Error("no"), { status }));
+        const down = await app.inject({
+          method: "POST",
+          url: "/api/ai/connect",
+          payload: { externalAuthId: "ext_auth_01ABC" },
+        });
+        expect([down.statusCode, down.json().code]).toEqual([503, "unavailable"]);
+      }
+      // Every failed completion withdraws its Yes, so no other grant can use it.
+      expect(store.withdrawApproval).toHaveBeenCalledTimes(4);
+      expect(store.withdrawApproval).toHaveBeenCalledWith({ id: "approval", userId: STAFF });
+    });
+
+    it("never lets staff signed in as the person, or an AI, say Yes", async () => {
+      for (const options of [{ impersonated: true }, { source: "agent" as const }]) {
+        const connect = open();
+        const { app, store } = await routeApp({ ...options, connect });
+        const yes = await app.inject({
+          method: "POST",
+          url: "/api/ai/connect",
+          payload: { externalAuthId: "ext_auth_01ABC" },
+        });
+        expect(yes.statusCode).toBe(403);
+        expect(store.approve).not.toHaveBeenCalled();
+        expect(connect.complete).not.toHaveBeenCalled();
+      }
+    });
   });
 });
