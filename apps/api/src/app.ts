@@ -38,6 +38,7 @@ import {
 import {
   registerConciergeConnectRoutes,
   registerMetaDeauthorizeRoute,
+  registerMetaMessageWebhookRoutes,
   type ConciergeConnectRoutesOptions,
 } from "./routes/concierge.js";
 import type { PmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
@@ -533,10 +534,14 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   airbnbImports?: Omit<AirbnbImportRoutesOptions, "propertyAccessRepository" | "review"> & {
     applications: NonNullable<AirbnbImportRoutesOptions["review"]>["applications"];
   };
-  /** VAY-2539: Concierge's Instagram connection and Meta's "app removed" callback. */
+  /**
+   * VAY-2539/2540: Concierge's Instagram connection, Meta's "app removed" callback and its
+   * messages webhook.
+   */
   concierge?: {
     connect: Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">;
     deauthorize: Parameters<typeof registerMetaDeauthorizeRoute>[1];
+    webhooks: Parameters<typeof registerMetaMessageWebhookRoutes>[1];
   };
   preparedImportRepository?: PreparedImportRepository;
   sharedHotelSetupStatusRepository?: SharedHotelSetupStatusRepository;
@@ -923,6 +928,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       propertyAccessRepository: options.auth.propertyAccessRepository,
     });
     app.register(registerMetaDeauthorizeRoute, options.concierge.deauthorize);
+    app.register(registerMetaMessageWebhookRoutes, options.concierge.webhooks);
   }
   if (options.preparedImportRepository && options.sharedHotelSetupStatusRepository) {
     app.register(registerPreparedHotelImportRoutes, {

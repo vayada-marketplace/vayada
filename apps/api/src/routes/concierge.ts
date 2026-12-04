@@ -1,8 +1,11 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { PropertyAccessRepository } from "@vayada/backend-authorization";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import { z } from "zod";
 
+import type { ChannelEvent, ConciergeChannelAdapter } from "../concierge/channel.js";
 import type { ConciergeConnections } from "../concierge/connections.js";
 import type { createConnectStateSigner } from "../concierge/connectState.js";
 import { MetaGraphError, verifyMetaSignedRequest, type MetaGraph } from "../concierge/metaGraph.js";
@@ -210,6 +213,73 @@ export async function registerMetaDeauthorizeRoute(
     if (!payload) return reply.code(400).send({ code: "invalid_signed_request" });
     const ended = await options.connections.revokeForUser(payload.userId);
     request.log.info({ ended }, "Meta app removed: Concierge connections ended");
+    return {};
+  });
+}
+
+/**
+ * The token Meta's webhook settings ask for, derived from the app secret so there is no extra
+ * secret to keep: `printf %s vayada-concierge-webhook-verify-v1 | openssl dgst -sha256 -hmac
+ * "$APP_SECRET"`, first 32 characters.
+ */
+export function metaWebhookVerifyToken(appSecret: string): string {
+  return createHmac("sha256", appSecret)
+    .update("vayada-concierge-webhook-verify-v1")
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/**
+ * Meta's Instagram messages webhook (VAY-2540): GET answers Meta's subscription check, POST takes
+ * the events. Only bodies with the app secret's signature are read. Guest messages are in the
+ * Inbox before Meta gets its 200; if that fails Meta gets 503 and delivers them again.
+ */
+export async function registerMetaMessageWebhookRoutes(
+  app: FastifyInstance,
+  options: {
+    appSecret: string;
+    adapter: Pick<ConciergeChannelAdapter, "verifySignature" | "parseEvents">;
+    intake: { accept(events: readonly ChannelEvent[]): Promise<void> };
+  },
+) {
+  // The signature covers the exact bytes Meta sent.
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "buffer", bodyLimit: 1024 * 1024 },
+    (_request, body, done) => done(null, body),
+  );
+
+  app.get("/webhooks/meta", async (request, reply) => {
+    const query = request.query as Record<string, unknown>;
+    const verifyToken = Buffer.from(metaWebhookVerifyToken(options.appSecret));
+    const token = Buffer.from(String(query["hub.verify_token"] ?? ""));
+    const challenge = query["hub.challenge"];
+    if (
+      query["hub.mode"] !== "subscribe" ||
+      token.length !== verifyToken.length ||
+      !timingSafeEqual(token, verifyToken) ||
+      typeof challenge !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(challenge)
+    )
+      return reply.code(403).send({ code: "invalid_verification" });
+    return reply.type("text/plain").send(challenge);
+  });
+
+  app.post("/webhooks/meta", { bodyLimit: 1024 * 1024 }, async (request, reply) => {
+    const body = request.body;
+    if (!Buffer.isBuffer(body) || !options.adapter.verifySignature(body, request.headers))
+      return reply.code(401).send({ code: "invalid_signature" });
+    try {
+      await options.intake.accept(options.adapter.parseEvents(body));
+    } catch (error) {
+      // Only the error's kind: database errors can quote a row with guest text.
+      request.log.warn(
+        { errorName: (error as Error).name, errorCode: (error as { code?: unknown }).code },
+        "Concierge could not take Meta's events; Meta will deliver them again",
+      );
+      return reply.code(503).send({ code: "try_again" });
+    }
     return {};
   });
 }

@@ -8,9 +8,12 @@ import type { ConciergeConnections, ConnectOutcome } from "../concierge/connecti
 import { createConnectStateSigner } from "../concierge/connectState.js";
 import { MetaGraphError, type MetaPage } from "../concierge/metaGraph.js";
 import { agencyPropertyAccessRepository } from "../testAuthorization.js";
+import { createInstagramChannel } from "../concierge/instagram.js";
 import {
+  metaWebhookVerifyToken,
   registerConciergeConnectRoutes,
   registerMetaDeauthorizeRoute,
+  registerMetaMessageWebhookRoutes,
   type ConciergeConnectRoutesOptions,
 } from "./concierge.js";
 
@@ -454,6 +457,76 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     expect(f.connections.revokeForUser).not.toHaveBeenCalled();
     expect((await post(sign(SECRET))).statusCode).toBe(200);
     expect(f.connections.revokeForUser).toHaveBeenCalledWith("900000000000001");
+    await app.close();
+  });
+});
+
+describe("Meta messages webhook (VAY-2540)", () => {
+  async function webhookApp(accept = vi.fn(async () => undefined)) {
+    const app = Fastify({ logger: false });
+    await app.register(registerMetaMessageWebhookRoutes, {
+      appSecret: SECRET,
+      adapter: createInstagramChannel({ appSecret: SECRET, graph: { call: vi.fn() } }),
+      intake: { accept },
+    });
+    return { app, accept };
+  }
+
+  it("answers Meta's subscription check only with the verify token", async () => {
+    const { app } = await webhookApp();
+    const check = (token: string, challenge = "1158201444") =>
+      app.inject({
+        method: "GET",
+        url: `/webhooks/meta?hub.mode=subscribe&hub.verify_token=${token}&hub.challenge=${challenge}`,
+      });
+
+    const ok = await check(metaWebhookVerifyToken(SECRET));
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toBe("1158201444");
+    expect(metaWebhookVerifyToken(SECRET)).toMatch(/^[a-f0-9]{32}$/);
+    expect((await check("wrong")).statusCode).toBe(403);
+    expect((await check(metaWebhookVerifyToken(SECRET), "<script>")).statusCode).toBe(403);
+    await app.close();
+  });
+
+  it("takes signed events, refuses unsigned ones, and asks Meta to retry when the Inbox write fails", async () => {
+    const { app, accept } = await webhookApp();
+    const body = JSON.stringify({
+      object: "instagram",
+      entry: [
+        {
+          id: "17841400000000001",
+          time: 1,
+          messaging: [
+            {
+              sender: { id: "9000000000000001" },
+              recipient: { id: "17841400000000001" },
+              timestamp: 1_796_000_000_000,
+              message: { mid: "m1", text: "Free in May?" },
+            },
+          ],
+        },
+      ],
+    });
+    const post = (signature: string) =>
+      app.inject({
+        method: "POST",
+        url: "/webhooks/meta",
+        headers: { "content-type": "application/json", "x-hub-signature-256": signature },
+        payload: body,
+      });
+    const signed = `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`;
+
+    expect((await post("sha256=00")).statusCode).toBe(401);
+    expect(accept).not.toHaveBeenCalled();
+    expect((await post(signed)).statusCode).toBe(200);
+    expect(accept).toHaveBeenCalledWith([
+      expect.objectContaining({ kind: "guest_message", messageId: "m1", text: "Free in May?" }),
+    ]);
+    accept.mockRejectedValueOnce(new Error("database down"));
+    const retry = await post(signed);
+    expect(retry.statusCode).toBe(503);
+    expect(retry.json()).toEqual({ code: "try_again" });
     await app.close();
   });
 });

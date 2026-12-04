@@ -119,6 +119,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/booking/hotels/:hotelId/addon-items": later(),
   "DELETE /api/booking/hotels/:hotelId/addon-items/:addonItemId": later(),
   "PATCH /api/booking/hotels/:hotelId/addon-items/:addonItemId": later(),
+  // VAY-2540: Meta checks its webhook subscription with a GET (the POSTs are provider webhooks).
+  "GET /webhooks/meta": notForAi("infrastructure", "Meta's webhook subscription check"),
   // VAY-2539: Concierge's Instagram connection goes through Facebook Login in the browser.
   "GET /api/booking/hotels/:hotelId/concierge/instagram": askLater(
     "channel_connection",
