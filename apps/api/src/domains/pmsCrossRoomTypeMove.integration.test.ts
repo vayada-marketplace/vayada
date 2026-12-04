@@ -317,6 +317,59 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL cross-room-type assignment moves", ()
     await expect(state()).resolves.toEqual(before);
   });
 
+  it("checks out a room line the PMS checked in, as the old system did", async () => {
+    const audit = {
+      actor: { kind: "system" as const, service: "apps/api" as const },
+      requestId: "check-in-out",
+      reason: "Check in, then out",
+      requestedAt: acceptedAt,
+    };
+    // The real booking read, which the check-out answer is built from.
+    const pms = createTargetPmsOperationsCommandRepository({
+      connectionString: DATABASE_URL!,
+      pool,
+      now: () => new Date(acceptedAt),
+      readRepository,
+    });
+    await fixture(`UPDATE pms.operational_booking_assignments SET assignment_status='assigned'
+      WHERE id='${I.assignment}'`);
+    await expect(
+      pms.executeCheckInCommand({
+        propertyId: I.property,
+        guestBookingId: I.booking,
+        commandId: "check-in",
+        idempotencyKey: "check-in",
+        assignmentId: I.assignment,
+        stepResults: [],
+        pendingFlags: [],
+        audit,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    const status = async () =>
+      (
+        await pool.query<{ status: string }>(
+          `SELECT assignment_status AS status FROM pms.operational_booking_assignments
+           WHERE id='${I.assignment}'`,
+        )
+      ).rows[0]?.status;
+    expect(await status()).toBe("checked_in");
+    await expect(
+      pms.executeCheckOutCommand({
+        propertyId: I.property,
+        guestBookingId: I.booking,
+        commandId: "check-out",
+        idempotencyKey: "check-out",
+        assignmentId: I.assignment,
+        inspectionResults: [],
+        fulfilledAddonSelectionIds: [],
+        chargesSettled: [],
+        pendingFlags: [],
+        audit,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(await status()).toBe("checked_out");
+  });
+
   it("uses another assignment's exact stay instead of its overlapping booking summary", async () => {
     await fixture(`INSERT INTO booking.guest_bookings
       (id,property_id,public_reference,source_system,source_booking_id,lifecycle_status,

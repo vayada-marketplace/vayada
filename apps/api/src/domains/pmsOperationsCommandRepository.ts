@@ -308,6 +308,8 @@ const ALLOWED_OPERATIONAL_STATUS_TRANSITIONS: ReadonlyMap<
   ["checked_in", new Set<PmsOperationalStatus>(["in_house"])],
   ["in_house", new Set<PmsOperationalStatus>(["checked_out"])],
 ]);
+/** The room line states check-out takes. */
+const CHECK_OUT_SOURCES = new Set<string>(["checked_in", "in_house"]);
 
 type PmsPrivateNoteReplay = {
   commandMeta: PmsCommandMeta;
@@ -1857,7 +1859,9 @@ async function executeCheckOutCommand(
       await client.query("ROLLBACK");
       return checkOutVersionConflict("Reservation check-out version is stale.");
     }
-    const invalidSource = sources.find((source) => source.assignmentStatus !== "in_house");
+    // The PMS check-in leaves a room line checked_in; check-out takes it from there or in_house,
+    // as the old system did.
+    const invalidSource = sources.find((source) => !CHECK_OUT_SOURCES.has(source.assignmentStatus));
     if (invalidSource) {
       await client.query("ROLLBACK");
       return checkOutInvalidTransition(invalidSource.assignmentStatus, "checked_out");
