@@ -46,6 +46,26 @@ test.describe("landing smoke", () => {
     await assertHealthy();
   });
 
+  // VAY-2541: the Meta app's "Data deletion instructions URL" points at this section.
+  test("/privacy#instagram-data-deletion opens the Instagram data section", async ({
+    page,
+  }, testInfo) => {
+    const assertHealthy = watchPageHealth(page, testInfo);
+
+    await page.goto("/privacy#instagram-data-deletion");
+
+    const heading = page.getByRole("heading", {
+      name: "10. Deleting Your Instagram Data (Concierge)",
+    });
+    await expect(heading).toBeInViewport();
+    const nav = (await page.locator("nav").first().boundingBox())!;
+    await expect
+      .poll(async () => (await heading.boundingBox())!.y)
+      .toBeGreaterThanOrEqual(nav.y + nav.height);
+
+    await assertHealthy();
+  });
+
   // VAY-2286: the effective date must be a real date; a "[go-live date]" placeholder waiting for
   // the release day must never go live.
   test("/privacy shows a real effective date", async ({ page }) => {
