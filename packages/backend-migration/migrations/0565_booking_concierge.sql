@@ -20,6 +20,12 @@
 --   until when the hotel's team has taken over. The guest's name and username are cleared when the
 --   conversation is made anonymous.
 --
+-- The PMS Inbox learns Instagram (shared channel model, coordinator 2026-12-04): threads from Meta
+-- (`source = 'meta'`, `delivery_channel = 'instagram'`), Concierge's own replies as their own sender
+-- (`sender_type = 'concierge'`, shown as "Concierge", not as a team reply), and per thread the time
+-- until which the channel still accepts a reply (Instagram: 24 hours after the guest's last
+-- message; null = no limit known). Each CHECK is only widened: every existing row still passes.
+--
 -- New product tables: the API login gets its DML from the default privileges (no GRANT here).
 
 SET LOCAL lock_timeout = '5s';
@@ -126,6 +132,26 @@ CREATE TABLE booking.concierge_message_ids (
 
 CREATE INDEX idx_booking_concierge_message_ids_seen_at
   ON booking.concierge_message_ids (seen_at);
+
+ALTER TABLE pms.message_threads
+  DROP CONSTRAINT message_threads_source_check,
+  ADD CONSTRAINT message_threads_source_check
+    CHECK (source IN ('channex', 'manual', 'migration', 'meta')),
+  DROP CONSTRAINT chk_pms_message_threads_delivery_channel,
+  ADD CONSTRAINT chk_pms_message_threads_delivery_channel
+    CHECK (delivery_channel IN ('ota', 'email', 'instagram')),
+  ADD COLUMN reply_window_ends_at TIMESTAMPTZ;
+
+ALTER TABLE pms.messages
+  DROP CONSTRAINT messages_sender_type_check,
+  ADD CONSTRAINT messages_sender_type_check
+    CHECK (sender_type IN ('guest', 'property_user', 'channel', 'system', 'concierge')),
+  DROP CONSTRAINT messages_delivery_channel_check,
+  ADD CONSTRAINT messages_delivery_channel_check
+    CHECK (delivery_channel IS NULL OR delivery_channel IN ('ota', 'email', 'instagram'));
+
+COMMENT ON COLUMN pms.message_threads.reply_window_ends_at IS
+  'VAY-2537: until when the channel still accepts a reply in this thread (Instagram: 24 h after the guest''s last message); null when no limit is known.';
 
 COMMENT ON TABLE booking.concierge_connections IS
   'VAY-2537: a hotel''s connected Concierge channel account (Instagram). The token is KMS-encrypted by next-api; ended connections keep no token.';

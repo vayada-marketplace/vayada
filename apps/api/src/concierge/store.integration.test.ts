@@ -72,10 +72,14 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
   afterAll(async () => {
     await pool?.end();
     await fixture?.drop();
-    if (properties.length)
+    if (properties.length) {
+      await admin.query("DELETE FROM pms.message_threads WHERE property_id = ANY($1::uuid[])", [
+        properties,
+      ]);
       await admin.query("DELETE FROM hotel_catalog.properties WHERE id = ANY($1::uuid[])", [
         properties,
       ]);
+    }
     await admin?.end();
   });
 
@@ -249,5 +253,41 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
       isNew: false,
       sentBy: "concierge",
     });
+  });
+
+  it("lets the PMS Inbox hold an Instagram thread with Concierge's own replies", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    const { rows: threads } = await pool.query<{ id: string }>(
+      `INSERT INTO pms.message_threads
+         (property_id, source, source_thread_id, delivery_channel, conversation_context_state,
+          reply_window_ends_at)
+       VALUES ($1, 'meta', $2, 'instagram', 'inquiry', now() + interval '24 hours')
+       RETURNING id`,
+      [property, `instagram:${connection.externalAccountId}:9000000000000006`],
+    );
+    await pool.query(
+      `INSERT INTO pms.messages
+         (property_id, thread_id, source_message_id, direction, sender_type, body, sent_at,
+          delivery_channel)
+       VALUES ($1, $2, 'mid.guest', 'inbound', 'guest', 'Free 5-8 Dec?', now(), NULL),
+              ($1, $2, 'mid.concierge', 'outbound', 'concierge', 'Hi! For how many guests?', now(),
+               'instagram')`,
+      [property, threads[0]!.id],
+    );
+    const conversation = await store.recordGuestMessage(connection, "9000000000000006", new Date());
+    await pool.query(
+      "UPDATE booking.concierge_conversations SET inbox_thread_id = $2 WHERE id = $1",
+      [conversation.id, threads[0]!.id],
+    );
+
+    await expect(
+      pool.query(
+        `INSERT INTO pms.message_threads
+           (property_id, source, source_thread_id, delivery_channel, conversation_context_state)
+         VALUES ($1, 'meta', 'x', 'whatsapp', 'inquiry')`,
+        [property],
+      ),
+    ).rejects.toThrow(/chk_pms_message_threads_delivery_channel/);
   });
 });
