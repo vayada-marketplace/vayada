@@ -137,6 +137,7 @@ import type {
   PmsAssignmentCommandResult,
   PmsBookingLifecycleCommand,
   PmsCheckInCommand,
+  PmsCheckInReverseCommand,
   PmsNoShowCommand,
   PmsOperationalCommandResult,
   PmsOperationalStatusCommand,
@@ -17559,6 +17560,59 @@ describe("vayada-api", () => {
         expectedEditedAt,
       ]);
     }
+  });
+
+  it("takes a check-in back only with the version the check-in left (VAY-2559)", async () => {
+    const checkInCase = pmsOperationalCommandCases["checkin-command"]!;
+    const path = checkInCase.request.path.replace(/\/check-in$/, "/reverse-check-in");
+    const reversals: PmsCheckInReverseCommand[] = [];
+    app = buildAuthenticatedApp({
+      permissions: PMS_OWNER_PERMISSIONS,
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      pmsOperationsCommandRepository: {
+        ...createPmsOperationsCommandRepository(),
+        async reverseCheckIn(command: PmsCheckInReverseCommand) {
+          reversals.push(command);
+          return {
+            ok: true as const,
+            reservation: structuredClone(pmsReservations[0]!),
+            commandMeta: {
+              contractVersion: "pms-operations.v1" as const,
+              commandId: command.commandId,
+              idempotencyKey: command.idempotencyKey,
+              acceptedAt: "2026-08-15T16:00:00.000Z",
+              sideEffects: ["audit_event" as const],
+            },
+          };
+        },
+      },
+    });
+    const send = (payload: Record<string, unknown>) =>
+      injectJson(app!, {
+        method: "POST",
+        url: path,
+        payload: { commandId: "cmd-reverse", idempotencyKey: "reverse-1", ...payload },
+        headers: { authorization: "Bearer valid-token" },
+      });
+    for (const payload of [
+      {},
+      { expectedVersion: " " },
+      { expectedVersion: "reservation-v2", assignmentId: "not-a-stay" },
+      { expectedVersion: "reservation-v2", assignmentId: "" },
+    ]) {
+      expect((await send(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(reversals).toEqual([]);
+    const reversed = await send({ expectedVersion: "reservation-v2" });
+    expect(reversed.statusCode).toBe(200);
+    expect(reversals).toEqual([
+      expect.objectContaining({
+        expectedVersion: "reservation-v2",
+        reverse: "check_in",
+        audit: expect.objectContaining({ actor: expect.objectContaining({ kind: "user" }) }),
+      }),
+    ]);
+    expect(reversals[0]).not.toHaveProperty("assignmentId");
   });
 
   it("maps PMS private note not-found and manage authorization errors", async () => {
