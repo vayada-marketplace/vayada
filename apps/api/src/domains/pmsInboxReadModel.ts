@@ -13,6 +13,7 @@ import type {
   PmsInboxThreadSummary,
   PmsInboxTimelineItem,
 } from "./pmsInbox.js";
+import { pmsInboxOtaRepliesAllowed } from "./pmsInbox.js";
 import { resolvePmsInboxEmailReplyRoutes } from "./pmsInboxEmailReplyRoutes.js";
 import {
   decodePmsInboxListCursor,
@@ -69,6 +70,8 @@ type ThreadRow = {
   lastMessageAt: Date | string | null;
   lastMessageHasAttachments: boolean;
   otaConnectionReady: boolean;
+  /** A Channex conversation with a provider thread id, so a reply has somewhere to go. */
+  otaThreadReplyable: boolean;
   providerActionAvailable: boolean;
   providerActions?: PmsInboxProviderActionOutcome[];
 };
@@ -132,6 +135,8 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
                 WHERE connection.property_id = thread.property_id AND connection.provider = 'channex'
                   AND connection.connection_status IN ('connected', 'degraded')
                   AND connection.messaging_app_installed) AS "otaConnectionReady",
+        COALESCE((thread.source = 'channex' AND BTRIM(thread.source_thread_id) <> ''), FALSE)
+          AS "otaThreadReplyable",
         COALESCE((thread.source = 'channex' AND thread.delivery_channel = 'ota'
           AND lower(BTRIM(thread.provider_channel)) IN
             ('booking.com', 'booking_com', 'bookingcom', 'airbnb', 'expedia')
@@ -202,6 +207,8 @@ export function createPgPmsInboxReadPort(config: {
   emailReplyRoutes: PmsInboxEmailReplyRouteReadPort;
   attachmentMediaAccessEnabled: boolean;
   providerMutationEnabled?: boolean;
+  /** VAY-2605: hotels that answer Booking.com and Airbnb guests from the Inbox (unset: all). */
+  otaReplyPropertyIds?: readonly string[];
   pool?: PmsInboxReadPool;
   max?: number;
 }): PmsInboxReadPort {
@@ -210,6 +217,8 @@ export function createPgPmsInboxReadPort(config: {
   const ownsPool = !config.pool;
   const pool =
     config.pool ?? new pg.Pool({ connectionString: config.connectionString, max: config.max });
+  const otaReplies = (propertyId: string) =>
+    pmsInboxOtaRepliesAllowed(config.otaReplyPropertyIds, propertyId);
 
   return {
     async listThreads(input) {
@@ -282,7 +291,7 @@ export function createPgPmsInboxReadPort(config: {
           propertyId: input.propertyId,
           items: rows.map((row) => ({
             propertyId: input.propertyId,
-            thread: toSummary(row, emailRoutes.get(row.id)),
+            thread: toSummary(row, emailRoutes.get(row.id), otaReplies(input.propertyId)),
           })),
           nextCursor:
             result.rows.length > input.limit && rows.at(-1)
@@ -415,7 +424,7 @@ export function createPgPmsInboxReadPort(config: {
         ok: true,
         value: {
           propertyId: input.propertyId,
-          thread: toSummary(threadRow, emailRoutes.get(threadRow.id)),
+          thread: toSummary(threadRow, emailRoutes.get(threadRow.id), otaReplies(input.propertyId)),
           providerActions: threadRow.providerActions ?? [],
           inquiryPreapproval: canPreapprove
             ? {
@@ -631,7 +640,11 @@ function toTimelineItem(row: TimelineRow, attachments: PmsInboxAttachment[]): Pm
   };
 }
 
-function toSummary(row: ThreadRow, emailRoute?: PmsInboxEmailReplyRoute): PmsInboxThreadSummary {
+function toSummary(
+  row: ThreadRow,
+  emailRoute: PmsInboxEmailReplyRoute | undefined,
+  otaRepliesAllowed: boolean,
+): PmsInboxThreadSummary {
   const version = Number(row.version);
   if (!Number.isSafeInteger(version) || version < 1)
     throw new Error("Invalid Inbox thread version");
@@ -689,26 +702,43 @@ function toSummary(row: ThreadRow, emailRoute?: PmsInboxEmailReplyRoute): PmsInb
       at: instant(row.lastMessageAt),
       hasAttachments: row.lastMessageHasAttachments,
     },
-    replyRoute: replyRoute(row, emailRoute),
+    replyRoute: replyRoute(row, emailRoute, otaRepliesAllowed),
   };
 }
 
-function replyRoute(row: ThreadRow, emailRoute?: PmsInboxEmailReplyRoute): PmsInboxReplyRoute {
+function replyRoute(
+  row: ThreadRow,
+  emailRoute: PmsInboxEmailReplyRoute | undefined,
+  otaRepliesAllowed: boolean,
+): PmsInboxReplyRoute {
   if (row.deliveryChannel === "ota") {
-    if (!row.providerChannel)
+    // The same checks as the reply command's route: an Airbnb inquiry, or a conversation without a
+    // Channex thread, cannot take a reply, so the box must not look ready.
+    if (
+      !row.providerChannel?.trim() ||
+      !row.otaThreadReplyable ||
+      row.conversationContextState === "inquiry"
+    )
       return {
         state: "held",
         channel: null,
-        providerChannel: null,
+        providerChannel: row.providerChannel?.trim() || null,
         reasonCode: "provider_conversation_unavailable",
       };
-    return row.otaConnectionReady
+    if (!row.otaConnectionReady)
+      return {
+        state: "held",
+        channel: null,
+        providerChannel: row.providerChannel,
+        reasonCode: "channel_connection_inactive",
+      };
+    return otaRepliesAllowed
       ? { state: "ready", channel: "ota", providerChannel: row.providerChannel, reasonCode: null }
       : {
           state: "held",
           channel: null,
           providerChannel: row.providerChannel,
-          reasonCode: "channel_connection_inactive",
+          reasonCode: "ota_replies_disabled",
         };
   }
   if (!emailRoute) throw new Error("PMS Inbox email reply route is unavailable");

@@ -1203,6 +1203,7 @@
   "inbox.deliveryReasonProviderAccessUnavailable": "Zugriff auf den Anbieter ist nicht verfügbar",
   "inbox.deliveryReasonProviderConfigurationUnavailable": "Anbieterkonfiguration ist nicht verfügbar",
   "inbox.deliveryReasonProviderRejected": "Der Anbieter hat die Nachricht abgelehnt",
+  "inbox.deliveryReasonOtaRepliesDisabled": "Vorerst in Booking.com oder Airbnb antworten",
   "inbox.deliveryReasonRetriesExhausted": "Alle automatischen Zustellversuche sind fehlgeschlagen",
   "inbox.deliveryReasonTemporaryProviderFailure": "Vorübergehender Anbieterfehler",
   "inbox.deliveryReasonUnknownProviderOutcome": "Das Ergebnis beim Anbieter ist unbekannt",

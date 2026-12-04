@@ -21,6 +21,7 @@ export type InboxReplyRoute =
       reasonCode:
         | "channel_connection_inactive"
         | "provider_conversation_unavailable"
+        | "ota_replies_disabled"
         | "guest_email_unavailable"
         | "approved_sender_unavailable"
         | "email_policy_disallowed";

@@ -665,6 +665,67 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
     );
   });
 
+  it("holds an OTA reply for a hotel off the claimed reply list (VAY-2605)", async () => {
+    const offList = createPgPmsInboxReplyPort({
+      connectionString: URL!,
+      max: 1,
+      now: () => new Date(NOW),
+      emailReplyRoutes: approvedEmailRoutes,
+      otaReplyPropertyIds: [OTHER_PROPERTY],
+    });
+    try {
+      const accepted = await offList.reply(command("off-reply-list", { attachmentMediaIds: [] }));
+      expect(accepted).toMatchObject({
+        ok: true,
+        value: { delivery: { state: "held", channel: null, reasonCode: "ota_replies_disabled" } },
+      });
+      const messageId = accepted.ok ? accepted.value.messageId : "";
+      const persisted = await state(messageId);
+      expect(persisted.counts.outbox).toBe(0);
+      expect(persisted.message).toMatchObject({
+        deliveryState: "held",
+        deliveryReasonCode: "ota_replies_disabled",
+      });
+    } finally {
+      await offList.close();
+    }
+  });
+
+  it("does not send an accepted OTA reply once its hotel leaves the reply list (VAY-2605)", async () => {
+    const accepted = await reply.reply(command("left-reply-list"));
+    const send = vi.fn<PmsInboxDeliveryProvider["send"]>();
+
+    await expect(
+      deliver(send, approvedEmailRoutes, approvedDeliveryEmailRoutes, undefined, undefined, [
+        OTHER_PROPERTY,
+      ]),
+    ).resolves.toMatchObject({ processed: 1, held: 1 });
+    expect(send).not.toHaveBeenCalled();
+    const messageId = accepted.ok ? accepted.value.messageId : "";
+    expect((await state(messageId)).message).toMatchObject({
+      deliveryState: "held",
+      deliveryReasonCode: "provider_configuration_unavailable",
+    });
+  });
+
+  it("sends an OTA reply for a hotel on the claimed reply list (VAY-2605)", async () => {
+    const accepted = await reply.reply(command("on-reply-list", { attachmentMediaIds: [] }));
+    const send = vi.fn<PmsInboxDeliveryProvider["send"]>(async () => ({
+      ok: true,
+      providerReference: "ota-listed-1",
+    }));
+
+    await expect(
+      deliver(send, approvedEmailRoutes, approvedDeliveryEmailRoutes, undefined, undefined, [
+        PROPERTY,
+      ]),
+    ).resolves.toMatchObject({ processed: 1, sent: 1 });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ channel: "ota" });
+    const messageId = accepted.ok ? accepted.value.messageId : "";
+    expect((await state(messageId)).message).toMatchObject({ deliveryState: "sent" });
+  });
+
   it("holds an inquiry reply at acceptance because inquiry sending is out of scope", async () => {
     await admin.query(
       `UPDATE pms.message_threads SET conversation_context_state = 'inquiry',
@@ -897,6 +958,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       read: async ({ expectedSizeBytes }) => new Uint8Array(expectedSizeBytes),
     },
     providers: PmsInboxDeliveryProviders = { channex: { send }, resend: { send } },
+    otaReplyPropertyIds?: readonly string[],
   ) {
     await relayPmsInboxDeliveryOutbox(URL!, { now: new Date(NOW) });
     const store = createPgPmsInboxDeliveryStore({
@@ -904,6 +966,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       emailReplyRoutes,
       emailDeliveryRoutes,
       media,
+      otaReplyPropertyIds,
     });
     try {
       return await runPmsInboxDeliveryJobs(store, providers);

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import pg, { type QueryResult, type QueryResultRow } from "pg";
 
 import {
+  pmsInboxOtaRepliesAllowed,
   type PmsInboxEmailReplyRouteReadPort,
   type PmsInboxMessage,
   type PmsInboxReplyError,
@@ -94,6 +95,8 @@ const ALLOWED_ATTACHMENT_TYPES = new Set([
 export function createPgPmsInboxReplyPort(config: {
   connectionString: string;
   emailReplyRoutes: PmsInboxEmailReplyRouteReadPort;
+  /** VAY-2605: hotels that answer Booking.com and Airbnb guests from the Inbox (unset: all). */
+  otaReplyPropertyIds?: readonly string[];
   pool?: PmsInboxReplyCommandPool;
   max?: number;
   now?: () => Date;
@@ -164,7 +167,13 @@ export function createPgPmsInboxReplyPort(config: {
             acceptedAt,
           );
 
-        const route = await resolveRoute(client, config.emailReplyRoutes, input, thread);
+        const route = await resolveRoute(
+          client,
+          config.emailReplyRoutes,
+          input,
+          thread,
+          config.otaReplyPropertyIds,
+        );
         const attachments = await lockAttachments(client, input);
         const attachmentError = validateAttachments(attachments, input, route, acceptedAt);
         if (attachmentError)
@@ -463,6 +472,7 @@ async function resolveRoute(
   emailReplyRoutes: PmsInboxEmailReplyRouteReadPort,
   input: ReplyInput,
   thread: ThreadRow,
+  otaReplyPropertyIds: readonly string[] | undefined,
 ): Promise<PmsInboxReplyRoute> {
   if (thread.deliveryChannel === "ota") {
     const providerChannel = trimmed(thread.providerChannel);
@@ -486,14 +496,16 @@ async function resolveRoute(
        FOR SHARE`,
       [input.propertyId],
     );
-    return (connection.rowCount ?? 0) > 0
+    if (!connection.rowCount)
+      return {
+        state: "held",
+        channel: null,
+        providerChannel,
+        reasonCode: "channel_connection_inactive",
+      };
+    return pmsInboxOtaRepliesAllowed(otaReplyPropertyIds, input.propertyId)
       ? { state: "ready", channel: "ota", providerChannel, reasonCode: null }
-      : {
-          state: "held",
-          channel: null,
-          providerChannel,
-          reasonCode: "channel_connection_inactive",
-        };
+      : { state: "held", channel: null, providerChannel, reasonCode: "ota_replies_disabled" };
   }
   const routes = await resolvePmsInboxEmailReplyRoutes(emailReplyRoutes, input.propertyId, [
     { threadId: input.threadId, guestEmail: trimmed(thread.guestEmail) },

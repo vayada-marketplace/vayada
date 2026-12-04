@@ -11,10 +11,22 @@ export type PmsInboxReplyRoute =
       reasonCode:
         | "channel_connection_inactive"
         | "provider_conversation_unavailable"
+        | "ota_replies_disabled"
         | "guest_email_unavailable"
         | "approved_sender_unavailable"
         | "email_policy_disallowed";
     };
+
+/** VAY-2605: under the claimed Channex scope only hotels on the reply list answer Booking.com and
+ * Airbnb guests from the Inbox; unset (outside that scope), every connected hotel may. */
+export function pmsInboxOtaRepliesAllowed(
+  otaReplyPropertyIds: readonly string[] | undefined,
+  propertyId: string,
+): boolean {
+  return (
+    otaReplyPropertyIds === undefined || otaReplyPropertyIds.includes(propertyId.toLowerCase())
+  );
+}
 
 export type PmsInboxEmailReplyRoute =
   | { state: "ready"; channel: "email"; providerChannel: null; reasonCode: null }

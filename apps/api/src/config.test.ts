@@ -272,6 +272,77 @@ describe("api config", () => {
     ).toThrow();
   });
 
+  it("loads the VAY-2605 per-hotel message lists only for owned hotels under the claimed scope", () => {
+    const [tiga, aether] = [
+      "29f39aae-0000-4000-8000-000000000001",
+      "7d3f6dcc-0000-4000-8000-000000000002",
+    ];
+    const production = {
+      TARGET_DATABASE_URL: "postgresql://api_runtime@target-db/app",
+      PMS_OPERATIONS_SOURCE: "target",
+      CHANNEX_API_BASE_URL: "https://app.channex.io",
+      CHANNEX_API_KEY: "secret",
+      CHANNEX_ADMIN_MANUAL_BOOKING_SYNC_MODE: "target-owned",
+      PMS_CHANNEX_SCOPE: "claimed",
+      PMS_CHANNEX_OWNED_PROPERTY_IDS: `${tiga},${aether}`,
+      PMS_CHANNEX_CONNECTION_MODE: "mutating",
+      PMS_CHANNEX_BOOKING_SYNC_MODE: "mutating",
+      PMS_CHANNEX_WORKER_ENABLED: "true",
+      PMS_CHANNEX_MANAGEMENT_DATABASE_URL: "postgresql://channex_worker@target-db/app",
+    };
+    // Off by default: empty lists under the claimed scope, none outside it.
+    expect(loadConfig(production).channexManagement).toMatchObject({
+      messagePropertyIds: [],
+      messageReplyPropertyIds: [],
+    });
+    const outside = loadConfig({
+      TARGET_DATABASE_URL: "postgresql://api_runtime@target-db/app",
+      PMS_OPERATIONS_SOURCE: "target",
+    }).channexManagement;
+    expect(outside.messagePropertyIds).toBeUndefined();
+    expect(outside.messageReplyPropertyIds).toBeUndefined();
+    const listed = loadConfig({
+      ...production,
+      PMS_CHANNEX_MESSAGE_PROPERTY_IDS: `${tiga},${aether}`,
+      PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS: tiga,
+    }).channexManagement;
+    expect(listed).toMatchObject({
+      messagePropertyIds: [tiga, aether],
+      messageReplyPropertyIds: [tiga],
+      // The messaging capability (install_messaging, OTA actions) stays observe_only.
+      capabilityModes: { messaging: "observe_only" },
+    });
+    expect(channexClaimedScope(listed)).toBe(true);
+    for (const [invalid, message] of [
+      [{ PMS_CHANNEX_MESSAGE_PROPERTY_IDS: "tiga" }, /up to 100 property UUIDs/],
+      [
+        { PMS_CHANNEX_MESSAGE_PROPERTY_IDS: "0f0e0d0c-0b0a-4909-8807-060504030201" },
+        /only owned hotels/,
+      ],
+      [{ PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS: tiga }, /only hotels on PMS_CHANNEX_MESSAGE/],
+      [
+        { PMS_CHANNEX_MESSAGE_PROPERTY_IDS: tiga, PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS: aether },
+        /only hotels on PMS_CHANNEX_MESSAGE/,
+      ],
+      [
+        { PMS_CHANNEX_MESSAGE_PROPERTY_IDS: tiga, CHANNEX_API_KEY: undefined },
+        /requires the claimed Channex scope and Channex API credentials/,
+      ],
+    ] as const)
+      expect(() => loadConfig({ ...production, ...invalid }), JSON.stringify(invalid)).toThrow(
+        message,
+      );
+    expect(() =>
+      loadConfig({
+        TARGET_DATABASE_URL: "postgresql://api_runtime@target-db/app",
+        PMS_OPERATIONS_SOURCE: "target",
+        CHANNEX_API_BASE_URL: "https://app.channex.io",
+        CHANNEX_API_KEY: "secret",
+        PMS_CHANNEX_MESSAGE_PROPERTY_IDS: tiga,
+      }),
+    ).toThrow(/requires the claimed Channex scope/);
+  });
+
   it("allows only isolated staging restrictions with the background workers disabled", () => {
     const base = {
       TARGET_DATABASE_URL: "postgresql://api_runtime@target-db/app",

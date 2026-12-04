@@ -235,6 +235,7 @@ type ReplyRoute =
       reasonCode:
         | "channel_connection_inactive"
         | "provider_conversation_unavailable"
+        | "ota_replies_disabled"
         | "guest_email_unavailable"
         | "approved_sender_unavailable"
         | "email_policy_disallowed";
@@ -603,6 +604,19 @@ conversation and an active messaging-capable channel connection. If that route
 is unavailable, the message is `held` with an explicit reason such as
 `channel_connection_inactive` or `provider_conversation_unavailable`. The
 system must not fall back to email.
+
+Under the claimed Channex scope (VAY-2605) two next-api lists of owned hotels
+decide who takes part. `PMS_CHANNEX_MESSAGE_PROPERTY_IDS` imports a listed
+hotel's message webhooks while Channex webhook intake otherwise stays
+`observe_only`; the message worker claims only those hotels' jobs.
+`PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS` (a subset) lets staff reply: any other
+hotel's OTA conversation shows `held` with `ota_replies_disabled` ("answer in
+Booking.com or Airbnb for now"), the reply command stores such a reply as held,
+and delivery refuses a Channex send for it. The messaging capability mode stays
+`observe_only`, so install_messaging and the OTA actions (close, no reply
+needed, Airbnb pre-approve) stay off. Each hotel also needs its own Channex
+webhook with event mask `message`; switching that webhook off stops new
+messages at once.
 
 Inbound Channex message handling uses these stable idempotency keys:
 

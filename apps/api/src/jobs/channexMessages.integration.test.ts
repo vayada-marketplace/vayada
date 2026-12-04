@@ -1,7 +1,9 @@
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { PlatformMediaInboundAttachmentWriter } from "../platform/platformMediaS3.js";
+import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import { createPgProviderWebhookStore } from "../platform/providerWebhooks.js";
 import { runChannexMessageJobs } from "./channexMessages.js";
 
@@ -1120,6 +1122,239 @@ describe.skipIf(!URL)("Channex message worker (PostgreSQL)", () => {
     expect(leaked).toBe(false);
   }, 20_000);
 
+  it("imports only listed hotels' messages on the runtime login with a caller-owned pool (VAY-2605)", async () => {
+    const runtime = await createHotelSetupOrdinaryLoginFixture(db, URL!);
+    const pool = new pg.Pool({ connectionString: runtime.connectionString, max: 2 });
+    try {
+      const listedJob = await job(
+        message({ threadId: "thread-listed", messageId: "message-listed", body: "Listed" }),
+      );
+      const unlistedJob = await job(
+        message({
+          threadId: "thread-unlisted",
+          messageId: "message-unlisted",
+          body: "Unlisted",
+          providerPropertyId: "chx-vay-1372-other",
+        }),
+        5,
+        OTHER_P,
+      );
+      // Jobs the first test left behind may also run; this test checks its own two jobs.
+      await runChannexMessageJobs(URL!, {
+        apiBaseUrl: "https://app.channex.io",
+        apiKey: "secret",
+        ownsMutation: () => true,
+        fetch: fetchProviderThread,
+        attachmentMedia,
+        workerId: "vay-2605",
+        limit: 10,
+        pool,
+        propertyIds: [P],
+      });
+      expect(await jobState(listedJob)).toEqual({ status: "succeeded", attempts: 1 });
+      expect(await messageCount("thread-listed")).toBe(1);
+      // The other hotel's job waits untouched, and its thread is not created.
+      expect(await jobState(unlistedJob)).toEqual({ status: "pending", attempts: 0 });
+      expect(
+        (
+          await db.query(
+            `SELECT count(*)::int AS count FROM pms.message_threads
+             WHERE property_id = $1::uuid AND source_thread_id = 'thread-unlisted'`,
+            [OTHER_P],
+          )
+        ).rows[0].count,
+      ).toBe(0);
+      // The worker leaves a caller's pool open for the next run.
+      expect((await pool.query("SELECT 1 AS one")).rows[0]).toEqual({ one: 1 });
+    } finally {
+      await pool.end();
+      await runtime.drop();
+    }
+  }, 20_000);
+
+  it("records, promotes and imports a message webhook, and dead-letters a bad message job, on the runtime login (VAY-2605)", async () => {
+    const runtime = await createHotelSetupOrdinaryLoginFixture(db, URL!);
+    const pool = new pg.Pool({ connectionString: runtime.connectionString, max: 2 });
+    const webhookStore = createPgProviderWebhookStore({
+      connectionString: runtime.connectionString,
+    });
+    try {
+      // What the webhook route does for a listed hotel: resolve the property, store, promote.
+      await expect(webhookStore.resolveChannexPropertyId?.("chx-vay-1372")).resolves.toBe(P);
+      const threadId = "vay-2605-runtime-thread";
+      const messageId = "vay-2605-runtime-message";
+      const rawPayload = message({ threadId, messageId, body: "Runtime login" });
+      providerThreads.set(threadId, {
+        data: {
+          id: threadId,
+          attributes: { property_id: "chx-vay-1372", provider: "booking_com", title: "Ada Guest" },
+          relationships: { booking: { data: null } },
+        },
+      });
+      const preview = {
+        domainEventKey: `channex.message.ingest:${P}:${threadId}:${messageId}:v1`,
+        domainEventType: "channex.message.ingest",
+        resourceProduct: "pms" as const,
+        resourceType: "channel_message",
+        resourceId: messageId,
+        jobKey: `channex.ingest-message:channel_message:${P}:${messageId}:v1`,
+        queueName: "pms.channex.webhooks",
+        jobType: "channex.ingest-message",
+        payload: {
+          provider: "channex",
+          propertyId: P,
+          providerPropertyId: "chx-vay-1372",
+          propertyOwnerResolved: true,
+          threadId,
+          sourceMessageId: messageId,
+          rawPayload,
+        },
+      };
+      const receiptKey = `webhook:channex:message:${P}:${threadId}:${messageId}`;
+      const receipt = await webhookStore.recordReceipt({
+        provider: "channex",
+        providerEventId: "vay-2605:runtime",
+        receiptKey,
+        receiptKeyHash: "sha256:vay-2605-runtime-receipt-key",
+        eventType: "message",
+        payloadHash: "sha256:vay-2605-runtime",
+        rawHeaders: {},
+        rawPayload,
+        mode: "mutating",
+        normalizedPreview: preview,
+      });
+      expect(receipt).toMatchObject({ status: "inserted", lifecycleStatus: "observed" });
+      await expect(
+        webhookStore.promoteReceipt({
+          provider: "channex",
+          receiptId: receipt.receiptId,
+          receiptKey,
+          receiptKeyHash: "sha256:vay-2605-runtime-receipt-key",
+          payloadHash: "sha256:vay-2605-runtime",
+          rawPayload,
+          normalizedPreview: preview,
+        }),
+      ).resolves.toMatchObject({ status: "promoted" });
+      const promotedJob = (
+        await db.query<{ id: string }>(
+          `SELECT id::text FROM platform.jobs WHERE queue_name = 'pms.channex.webhooks' AND job_key = $1`,
+          [preview.jobKey],
+        )
+      ).rows[0]!.id;
+      // A message from another hotel's Channex property dead-letters on the same login.
+      const foreignJob = await job(
+        message({
+          threadId: "vay-2605-runtime-foreign-thread",
+          messageId: "vay-2605-runtime-foreign-message",
+          body: "Wrong property",
+          providerPropertyId: "chx-vay-1372-other",
+        }),
+        1,
+      );
+
+      // Jobs earlier tests left behind may also run; this test checks its own two jobs.
+      await runChannexMessageJobs(URL!, {
+        apiBaseUrl: "https://app.channex.io",
+        apiKey: "secret",
+        ownsMutation: () => true,
+        fetch: fetchProviderThread,
+        attachmentMedia,
+        workerId: "vay-2605-runtime",
+        limit: 20,
+        pool,
+        propertyIds: [P],
+      });
+      expect(await jobState(promotedJob)).toEqual({ status: "succeeded", attempts: 1 });
+      expect(await messageCount(threadId)).toBe(1);
+      expect(await jobState(foreignJob)).toEqual({ status: "dead_lettered", attempts: 1 });
+      expect(
+        (
+          await db.query(
+            `SELECT (SELECT count(*)::int FROM platform.dead_letter_events WHERE job_id = $1::uuid)
+                      AS "deadLetters",
+                    (SELECT receipt.payload_purged_at IS NOT NULL
+                     FROM platform.external_webhook_events receipt
+                     WHERE receipt.id = (job.payload->>'receiptId')::uuid) AS "receiptPurged"
+             FROM platform.jobs job WHERE job.id = $1::uuid`,
+            [foreignJob],
+          )
+        ).rows[0],
+      ).toEqual({ deadLetters: 1, receiptPurged: true });
+    } finally {
+      await webhookStore.close?.();
+      await pool.end();
+      await runtime.drop();
+    }
+  }, 30_000);
+
+  // VAY-2605: 0564 marks the Messages app installed only on Tiga's and Aether's live connections.
+  it("sets the Messages app flag only on Tiga's and Aether's connected Channex connections (0564)", async () => {
+    const [tiga, aether] = [
+      "e69e1898-67ce-4d5f-95b8-ede41a44e336",
+      "66693053-997e-47d8-81e6-9297357cc58e",
+    ];
+    const sql = await readFile(
+      new globalThis.URL(
+        "../../../../packages/backend-migration/migrations/0564_pms_channex_messaging_app_tiga_aether.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const flags = async () =>
+      (
+        await db.query<{ propertyId: string; installed: boolean }>(
+          `SELECT property_id::text AS "propertyId", messaging_app_installed AS installed
+           FROM pms.channel_connections WHERE property_id = ANY($1::uuid[]) ORDER BY 1`,
+          [[tiga, aether, OTHER_P]],
+        )
+      ).rows;
+    const otherBefore = (await flags()).find((row) => row.propertyId === OTHER_P);
+    const remove = () =>
+      db.query(
+        `BEGIN;
+         DELETE FROM pms.channel_connections WHERE property_id IN ('${tiga}', '${aether}');
+         DELETE FROM pms.channel_binding_claims WHERE property_id IN ('${tiga}', '${aether}');
+         DELETE FROM hotel_catalog.properties WHERE id IN ('${tiga}', '${aether}');
+         COMMIT`,
+      );
+    await remove();
+    try {
+      await db.query(
+        `INSERT INTO hotel_catalog.properties(id, public_id, display_name, lifecycle_status)
+         VALUES($1::uuid, 'vay-2605-tiga', 'Tiga', 'active'),
+               ($2::uuid, 'vay-2605-aether', 'Aether', 'active')`,
+        [tiga, aether],
+      );
+      await db.query(
+        `INSERT INTO pms.channel_binding_claims
+           (property_id, provider, external_property_id, claim_state, claim_source)
+         VALUES($1::uuid, 'channex', 'chx-vay-2605-tiga', 'active', 'repair')`,
+        [tiga],
+      );
+      await db.query(
+        `INSERT INTO pms.channel_connections
+           (property_id, provider, connection_status, external_property_id, capabilities,
+            messaging_app_installed)
+         VALUES($1::uuid, 'channex', 'connected', 'chx-vay-2605-tiga', ARRAY['message'], FALSE),
+               ($2::uuid, 'channex', 'disconnected', NULL, ARRAY['message'], FALSE)`,
+        [tiga, aether],
+      );
+      for (let run = 0; run < 2; run += 1) {
+        await db.query(`BEGIN;\n${sql}\nCOMMIT`);
+        expect(await flags()).toEqual(
+          expect.arrayContaining([
+            { propertyId: tiga, installed: true },
+            // A connection that is down stays as it is.
+            { propertyId: aether, installed: false },
+            otherBefore,
+          ]),
+        );
+      }
+    } finally {
+      await remove();
+    }
+  });
+
   const attachmentMedia = {
     async preparePrivateAttachment(input: {
       mediaId: string;
@@ -1327,6 +1562,15 @@ describe.skipIf(!URL)("Channex message worker (PostgreSQL)", () => {
         [P, sourceThreadId],
       )
     ).rows[0].count;
+  }
+
+  async function jobState(jobId: string) {
+    return (
+      await db.query(
+        `SELECT status, attempts_count::int AS attempts FROM platform.jobs WHERE id = $1::uuid`,
+        [jobId],
+      )
+    ).rows[0];
   }
 
   async function auditCount(action: string): Promise<number> {

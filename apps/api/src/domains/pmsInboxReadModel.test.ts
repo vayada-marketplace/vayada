@@ -43,6 +43,7 @@ const row = {
   lastMessageAt: new Date("2026-09-02T08:00:00.000Z"),
   lastMessageHasAttachments: true,
   otaConnectionReady: true,
+  otaThreadReplyable: true,
 } as const;
 
 function input(overrides: Record<string, unknown> = {}) {
@@ -158,6 +159,71 @@ describe("PostgreSQL PMS Inbox list read model", () => {
       ok: true,
       value: { items: [{ thread: { replyRoute: emailRoute } }] },
     });
+  });
+
+  it("holds OTA replies for a hotel off the claimed reply list (VAY-2605)", async () => {
+    const { pool } = recordingPool(() => ({ rows: [row], rowCount: 1 }));
+    const emailReplyRoutes = {
+      async resolveReplyRoutes() {
+        return [];
+      },
+    };
+    const route = async (otaReplyPropertyIds?: readonly string[]) => {
+      const read = createPgPmsInboxReadPort({
+        connectionString: "",
+        attachmentMediaAccessEnabled: true,
+        pool,
+        emailReplyRoutes,
+        ...(otaReplyPropertyIds ? { otaReplyPropertyIds } : {}),
+      });
+      const result = await read.listThreads(input());
+      return result.ok ? result.value.items[0]?.thread.replyRoute : undefined;
+    };
+
+    await expect(route([PROPERTY])).resolves.toEqual({
+      state: "ready",
+      channel: "ota",
+      providerChannel: "booking.com",
+      reasonCode: null,
+    });
+    await expect(route()).resolves.toMatchObject({ state: "ready", channel: "ota" });
+    await expect(route([])).resolves.toEqual({
+      state: "held",
+      channel: null,
+      providerChannel: "booking.com",
+      reasonCode: "ota_replies_disabled",
+    });
+  });
+
+  it("holds the reply box on an Airbnb inquiry or a conversation without a Channex thread, as the reply command does (VAY-2605)", async () => {
+    const route = async (overrides: Record<string, unknown>) => {
+      const { pool } = recordingPool(() => ({ rows: [{ ...row, ...overrides }], rowCount: 1 }));
+      const read = createPgPmsInboxReadPort({
+        connectionString: "",
+        attachmentMediaAccessEnabled: true,
+        pool,
+        emailReplyRoutes: {
+          async resolveReplyRoutes() {
+            return [];
+          },
+        },
+        otaReplyPropertyIds: [PROPERTY],
+      });
+      const result = await read.listThreads(input());
+      return result.ok ? result.value.items[0]?.thread.replyRoute : undefined;
+    };
+    const held = (providerChannel: string | null) => ({
+      state: "held",
+      channel: null,
+      providerChannel,
+      reasonCode: "provider_conversation_unavailable",
+    });
+
+    await expect(
+      route({ providerChannel: "airbnb", conversationContextState: "inquiry" }),
+    ).resolves.toEqual(held("airbnb"));
+    await expect(route({ otaThreadReplyable: false })).resolves.toEqual(held("booking.com"));
+    await expect(route({ providerChannel: "  " })).resolves.toEqual(held(null));
   });
 
   it("lists only property-scoped direct bookings eligible for a new Inbox thread", async () => {
