@@ -1,0 +1,149 @@
+import type {
+  ChannelEvent,
+  ConciergeChannelAdapter,
+  OutboundMessage,
+  SendResult,
+} from "./channel.js";
+import type {
+  ActiveConnection,
+  ConciergeStore,
+  ConversationState,
+  ConversationUpdate,
+} from "./store.js";
+
+/**
+ * Concierge's channel-neutral core (VAY-2537): one channel event in, at most one reply out. It
+ * decides only whether Concierge may answer at all; what to answer comes from the responder (code
+ * templates first, the AI tasks behind the provider layer later: VAY-2542, VAY-2544).
+ */
+
+type GuestTurnEvent = Extract<ChannelEvent, { kind: "guest_message" | "button_tap" }>;
+
+/** What Concierge says now and the conversation state that goes with it. */
+export type ConciergeTurn = { messages: readonly OutboundMessage[]; update: ConversationUpdate };
+
+export type ConciergeResponder = {
+  /** Null: Concierge stays silent (not a booking request, or nothing it may say). */
+  respond(input: {
+    conversation: ConversationState;
+    event: GuestTurnEvent;
+  }): Promise<ConciergeTurn | null>;
+};
+
+export type SilentReason =
+  | "unsupported_channel"
+  | "unknown_account"
+  | "duplicate"
+  | "own_echo"
+  | "not_live"
+  | "team_active"
+  | "no_text"
+  | "not_answered"
+  | "superseded";
+
+export type EventOutcome =
+  | { outcome: "replied"; conversationId: string }
+  | { outcome: "team_took_over"; conversationId: string }
+  | { outcome: "silent"; reason: SilentReason }
+  | {
+      outcome: "send_failed";
+      conversationId: string;
+      reason: Extract<SendResult, { ok: false }>["reason"];
+    };
+
+export type ConciergeCoreDeps = {
+  store: ConciergeStore;
+  channels: readonly ConciergeChannelAdapter[];
+  /** Decrypts the connection's token for one send (tokenCodec). */
+  openToken(connection: ActiveConnection): Promise<string>;
+  responder: ConciergeResponder;
+  now?: () => Date;
+};
+
+export function createConciergeCore(deps: ConciergeCoreDeps) {
+  const now = deps.now ?? (() => new Date());
+  const silent = (reason: SilentReason): EventOutcome => ({ outcome: "silent", reason });
+
+  async function handle(event: ChannelEvent): Promise<EventOutcome> {
+    const adapter = deps.channels.find((channel) => channel.channel === event.channel);
+    if (!adapter) return silent("unsupported_channel");
+    const connection = await deps.store.findActiveConnection(
+      event.channel,
+      event.externalAccountId,
+    );
+    if (!connection) return silent("unknown_account");
+
+    if (event.kind === "team_reply") {
+      // Meta echoes every message the account sends, Concierge's own included. Its own are
+      // recorded when sent; the caller handles team replies a little later than guest messages
+      // (VAY-2540), so an echo that beat the send's answer is still recognised.
+      const seen = await deps.store.claimMessage(connection.id, event.messageId, "team");
+      if (!seen.isNew) return silent(seen.sentBy === "concierge" ? "own_echo" : "duplicate");
+      const taken = await deps.store.recordTeamReply(
+        connection,
+        event.guestExternalId,
+        event.occurredAt,
+      );
+      return { outcome: "team_took_over", conversationId: taken.id };
+    }
+
+    // At most one answer per guest message: a message Meta delivers again is not answered again.
+    if (!(await deps.store.claimMessage(connection.id, event.messageId, "guest")).isNew)
+      return silent("duplicate");
+    const conversation = await deps.store.recordGuestMessage(
+      connection,
+      event.guestExternalId,
+      event.occurredAt,
+    );
+    if (!(await deps.store.isLive(connection.propertyId))) return silent("not_live");
+    if (conversation.teamActiveUntil && conversation.teamActiveUntil > now())
+      return silent("team_active");
+    // An older message that arrives late is not answered after a newer one.
+    if (conversation.lastGuestMessageAt && conversation.lastGuestMessageAt > event.occurredAt)
+      return silent("superseded");
+    if (event.kind === "guest_message" && !event.text?.trim()) return silent("no_text");
+
+    const turn = await deps.responder.respond({ conversation, event });
+    if (!turn) return silent("not_answered");
+    let accessToken: string;
+    try {
+      accessToken = await deps.openToken(connection);
+    } catch {
+      return { outcome: "send_failed", conversationId: conversation.id, reason: "failed" };
+    }
+    // Claim the turn before sending: if the conversation moved on, or the hotel switched
+    // Concierge off or changed the connection meanwhile, nothing is sent.
+    if (
+      !(await deps.store.updateConversation(
+        conversation.id,
+        conversation.version,
+        connection.tokenRevision,
+        turn.update,
+      ))
+    )
+      return silent("superseded");
+
+    const account = {
+      channel: connection.channel,
+      externalAccountId: connection.externalAccountId,
+      externalPageId: connection.externalPageId,
+      accessToken,
+    };
+    for (const message of turn.messages) {
+      let sent: SendResult;
+      try {
+        sent = await adapter.send(account, event.guestExternalId, message);
+      } catch {
+        sent = { ok: false, reason: "failed" };
+      }
+      if (!sent.ok) {
+        await deps.store.noteSendFailed(conversation.id);
+        return { outcome: "send_failed", conversationId: conversation.id, reason: sent.reason };
+      }
+      if (sent.messageId) await deps.store.claimMessage(connection.id, sent.messageId, "concierge");
+    }
+    return { outcome: "replied", conversationId: conversation.id };
+  }
+
+  return { handle };
+}
