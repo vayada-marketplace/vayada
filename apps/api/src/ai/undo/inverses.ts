@@ -119,18 +119,27 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
-  // The block it made, released at the version it made (a block a person changed since stays).
+  // The blocks it made (one per room), released at the versions it made them with: all of them
+  // or none, so a block a person changed since stays, and so do the others.
   "room_block_create@1": {
     inverse(change, now) {
       const answer = blockItems.safeParse(change.result);
-      // One block per room: releasing several at once comes with a release of many (next PR).
-      const block = answer.success && answer.data.items.length === 1 ? answer.data.items[0] : null;
-      if (!block || block.status !== "active") return NOT_UNDOABLE;
-      if (block.endsOn < todayOf(now)) return TOO_LATE;
-      return run("room_block_release@1", {
+      const blocks = answer.success ? answer.data.items : [];
+      if (blocks.length === 0 || blocks.some((block) => block.status !== "active")) {
+        return NOT_UNDOABLE;
+      }
+      if (blocks.every((block) => block.endsOn < todayOf(now))) return TOO_LATE;
+      if (blocks.length === 1) {
+        return run("room_block_release@1", {
+          propertyId: change.arguments.propertyId,
+          blockId: blocks[0]!.blockId,
+          expectedVersion: blocks[0]!.version,
+        });
+      }
+      return run("room_block_release_many@1", {
         propertyId: change.arguments.propertyId,
-        blockId: block.blockId,
-        expectedVersion: block.version,
+        blockIds: blocks.map((block) => block.blockId),
+        expectedVersions: blocks.map((block) => block.version),
       });
     },
   },

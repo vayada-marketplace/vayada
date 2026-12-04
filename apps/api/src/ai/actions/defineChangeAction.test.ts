@@ -308,8 +308,9 @@ describe("the change registry (VAY-2522)", () => {
     // The rooms list is rooms_list's own; the blocks and one conversation are read for versions only.
     // VAY-2509 adds the reservations list and detail and the Channel manager page's read, and the
     // five internal reads of the combined actions (prices, rates not selling, unread count, stats,
-    // bookings by source). VAY-2559 adds the note delete and its notes list read (Undo only).
-    expect(reachable).toHaveLength(22);
+    // bookings by source). VAY-2559 adds the note delete and its notes list read, and the
+    // release of several blocks (Undo only).
+    expect(reachable).toHaveLength(23);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",

@@ -255,6 +255,14 @@ type PmsOperationalReservation = {
 | Create/update/release room block         | `POST/PATCH/DELETE` | `/api/pms/properties/:propertyId/room-blocks*`                              | enqueue `pms.inventory.ari_changed`                                            |
 | Assign/move/unassign/swap room           | `PATCH`             | `/api/pms/properties/:propertyId/reservations/:guestBookingId/assignments*` | enqueue calendar projection refresh; ARI only when availability changes        |
 
+`POST /api/pms/properties/:propertyId/room-blocks/release` releases several
+manual blocks of one room type in one transaction (VAY-2559, for Undo of a block
+made on several rooms): `{ commandId, idempotencyKey, blockIds, expectedVersions }`,
+1 to 100 blocks, `expectedVersions[i]` being `blockIds[i]`'s version. All of them
+or none: a block that is gone or not active answers `404 room_block_not_found`, a
+changed one `409 version_conflict`, and blocks of two room types
+`409 room_block_conflict`. The answer lists the released blocks in the order asked.
+
 Reorder rooms also saves the room-type order (VAY-2294). The calendar and Rooms
 & Rates group rooms by room type, so each room type takes the slot of its first
 room in `orderedRoomIds`. Room types without active rooms keep their slots.

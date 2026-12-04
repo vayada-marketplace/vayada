@@ -23,7 +23,7 @@ import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
-import { roomBlockCreate, roomBlockRelease } from "./roomBlocks.js";
+import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
@@ -61,8 +61,10 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     threadMarkDone,
     threadFollowUp,
     threadReopen,
-    // VAY-2559: only Undo makes it (the inverse of booking_note_add); no AI is offered it.
+    // VAY-2559: only Undo makes these (the inverses of booking_note_add and of a block made on
+    // several rooms); no AI is offered them.
     bookingNoteDelete,
+    roomBlockReleaseMany,
   ],
   AI_ACTIONS,
 );

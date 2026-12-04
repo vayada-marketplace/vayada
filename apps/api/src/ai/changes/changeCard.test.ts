@@ -257,6 +257,47 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("releases the blocks of a block made on several rooms (Undo), all or none", async () => {
+    const BLOCK_14 = "abababab-0000-4000-8000-000000000014";
+    const blocks = reader({
+      roomBlock: async (_property, blockId) => ({
+        version: blockId === BLOCK ? "3" : "5",
+        roomTypeId: DELUXE,
+        roomId: blockId === BLOCK ? R12 : R14,
+        startsOn: "2026-12-12",
+        endsOn: "2026-12-14",
+        blockedCount: 1,
+        status: "active",
+      }),
+    });
+    const args = { propertyId: P, blockIds: [BLOCK, BLOCK_14], expectedVersions: ["3", "5"] };
+    expect(await write("room_block_release_many@1", args, blocks)).toEqual({
+      question: "Release the blocks on rooms 12 and 14 for 3 nights?",
+      doneTitle: "Released the blocks on rooms 12 and 14 for 3 nights",
+      yesLabel: "Yes, release the blocks",
+      details: [
+        { label: "Rooms", value: "12 and 14 · Deluxe Double" },
+        { label: "Nights", value: "Sat 12, Sun 13 and Mon 14 Dec" },
+      ],
+      effects: [
+        "Guests can book rooms 12 and 14 on these nights again.",
+        "Only if nobody changed any of these blocks since.",
+        "If channels are connected, they get the new availability.",
+      ],
+    });
+    // One of them changed while it waits: not what Undo would release; afterwards it still reads.
+    const moved = { ...args, expectedVersions: ["3", "4"] };
+    await expect(write("room_block_release_many@1", moved, blocks)).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    expect(await write("room_block_release_many@1", moved, blocks, false)).toMatchObject({
+      doneTitle: "Released the blocks on rooms 12 and 14 for 3 nights",
+    });
+    await expect(
+      write("room_block_release_many@1", args, reader({ roomBlock: async () => null })),
+    ).rejects.toThrow(CardTargetMissingError);
+  });
+
   it("sets a room's state, saying what it is now", async () => {
     const args = {
       propertyId: P,

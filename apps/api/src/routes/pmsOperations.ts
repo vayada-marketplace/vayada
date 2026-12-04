@@ -578,6 +578,20 @@ export type PmsRoomBlockReleaseCommand = {
   audit: PmsOperationsCommandAudit;
 };
 
+/**
+ * Releases several manual blocks of one room type in one go, each only at its version: all of
+ * them or none (VAY-2559: Undo of a block made on several rooms at once).
+ */
+export type PmsRoomBlockReleaseManyCommand = {
+  propertyId: string;
+  blockIds: string[];
+  /** The version of the block at the same place in blockIds. */
+  expectedVersions: string[];
+  commandId: string;
+  idempotencyKey: string;
+  audit: PmsOperationsCommandAudit;
+};
+
 export type PmsPrivateNoteCreateCommand = PmsPrivateNoteCreateRequest & {
   propertyId: string;
   guestBookingId: string;
@@ -1022,6 +1036,7 @@ export type PmsOperationsCommandRepository = {
   createRoomBlocks?(command: PmsRoomBlockCreateCommand): Promise<PmsRoomBlockCommandResult>;
   updateRoomBlock?(command: PmsRoomBlockUpdateCommand): Promise<PmsRoomBlockCommandResult>;
   releaseRoomBlock?(command: PmsRoomBlockReleaseCommand): Promise<PmsRoomBlockCommandResult>;
+  releaseRoomBlocks?(command: PmsRoomBlockReleaseManyCommand): Promise<PmsRoomBlockCommandResult>;
   updateRoomTypeLocation(command: PmsRoomTypeUpdateCommand): Promise<PmsRoomTypeCommandResult>;
   duplicateRoomType(command: PmsRoomTypeDuplicateCommand): Promise<PmsRoomTypeCommandResult>;
   inspectRoomTypeRetirement(
@@ -1317,6 +1332,7 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/calendar",
     "/properties/:propertyId/room-blocks",
     "/properties/:propertyId/room-blocks/:blockId",
+    "/properties/:propertyId/room-blocks/release",
     "/properties/:propertyId/payment-settings",
     "/properties/:propertyId/profile",
     "/properties/:propertyId/calendar-settings",
@@ -1892,6 +1908,39 @@ export async function registerPmsOperationsRoutes(
         const command = toRoomBlockReleaseCommand(propertyId, blockId, request);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
         const result = await commandRepository.releaseRoomBlock!(command.value);
+        if (!result.ok) return sendPmsRoomBlockCommandError(reply, result);
+        return {
+          contractVersion: PMS_OPERATIONS_CONTRACT_VERSION,
+          propertyId,
+          items: result.items,
+          commandMeta: result.commandMeta,
+        } satisfies PmsRoomBlockCommandResponse;
+      },
+    );
+  }
+
+  if (commandRepository?.releaseRoomBlocks) {
+    // Several blocks of one room type, each at its version, in one transaction (VAY-2559).
+    app.post<{ Params: PmsPropertyParams; Body: unknown }>(
+      "/properties/:propertyId/room-blocks/release",
+      async (request, reply) => {
+        if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? [])) {
+          return sendPmsOperationsError(reply, originNotAllowed());
+        }
+        const { propertyId } = request.params;
+        if (
+          !(await enforcePmsPropertyAccessPolicy(
+            request,
+            reply,
+            propertyId,
+            "pms.calendar.manage",
+            options.propertyAccessRepository,
+          ))
+        )
+          return reply;
+        const command = toRoomBlockReleaseManyCommand(propertyId, request);
+        if ("error" in command) return sendPmsOperationsError(reply, command.error);
+        const result = await commandRepository.releaseRoomBlocks!(command.value);
         if (!result.ok) return sendPmsRoomBlockCommandError(reply, result);
         return {
           contractVersion: PMS_OPERATIONS_CONTRACT_VERSION,
@@ -5092,6 +5141,60 @@ function toRoomBlockUpdateCommand(
       endsOn,
       reason,
       audit: pmsOperationsCommandAudit(request, commandId, "Update room block"),
+    },
+  };
+}
+
+/** The most blocks one release takes: as many as one block create makes. */
+const MAX_RELEASED_BLOCKS = 100;
+
+function toRoomBlockReleaseManyCommand(
+  propertyId: string,
+  request: FastifyRequest<{ Body: unknown }>,
+): { value: PmsRoomBlockReleaseManyCommand } | { error: PmsOperationsError } {
+  const raw = objectBody(request.body);
+  if (!raw) return { error: invalidBody("Room block release body must be an object.") };
+  const commandId = stringField(raw.commandId);
+  const idempotencyKey = stringField(raw.idempotencyKey);
+  const blockIds = raw.blockIds;
+  const expectedVersions = raw.expectedVersions;
+  if (
+    !commandId ||
+    !idempotencyKey ||
+    !Array.isArray(blockIds) ||
+    !Array.isArray(expectedVersions)
+  ) {
+    return {
+      error: invalidBody(
+        "Room block release requires commandId, idempotencyKey, blockIds, and expectedVersions.",
+      ),
+    };
+  }
+  if (
+    blockIds.length === 0 ||
+    blockIds.length > MAX_RELEASED_BLOCKS ||
+    expectedVersions.length !== blockIds.length ||
+    blockIds.some((id) => typeof id !== "string" || !isUuid(id)) ||
+    expectedVersions.some((version) => !stringField(version))
+  ) {
+    return {
+      error: invalidBody(
+        `Room block release takes 1 to ${MAX_RELEASED_BLOCKS} block ids, each with its expected version.`,
+      ),
+    };
+  }
+  const ids = (blockIds as string[]).map((id) => id.toLowerCase());
+  if (new Set(ids).size !== ids.length) {
+    return { error: invalidBody("Room block release names a block twice.") };
+  }
+  return {
+    value: {
+      propertyId,
+      blockIds: ids,
+      expectedVersions: expectedVersions.map((version) => stringField(version)!),
+      commandId,
+      idempotencyKey,
+      audit: pmsOperationsCommandAudit(request, commandId, "Release room blocks"),
     },
   };
 }

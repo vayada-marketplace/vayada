@@ -49,6 +49,10 @@ export const roomBlockCreate = defineChangeAction({
   addsNew: true,
 });
 
+const blockList = z.object({
+  items: z.array(z.object({ blockId: z.string(), version: z.string(), status: z.string() })),
+});
+
 export const roomBlockRelease = defineChangeAction({
   ...shared,
   name: "room_block_release",
@@ -63,15 +67,42 @@ export const roomBlockRelease = defineChangeAction({
   currentState: {
     route: "GET /api/pms/properties/:propertyId/room-blocks",
     pick(answer, input) {
-      const block = z
-        .object({
-          items: z.array(
-            z.object({ blockId: z.string(), version: z.string(), status: z.string() }),
-          ),
-        })
+      const block = blockList
         .parse(answer)
         .items.find((item) => sameRecordId(item.blockId, input.blockId));
       return block?.status === "active" ? { expectedVersion: block.version } : null;
     },
   },
+});
+
+// Several blocks of one room type at once, all or none (VAY-2559). Only Undo makes this change:
+// the inverse of a block made on several rooms. No AI is offered it (no surface).
+export const roomBlockReleaseMany = defineChangeAction({
+  ...shared,
+  name: "room_block_release_many",
+  description:
+    "Releases several room blocks of one room type of a property at once, all or none. Only " +
+    "Undo releases blocks this way.",
+  route: "POST /api/pms/properties/:propertyId/room-blocks/release",
+  // expectedVersions[i] is blockIds[i]'s version.
+  body: z.strictObject({
+    blockIds: z.array(z.uuid()).min(1).max(100),
+    expectedVersions: z.array(z.string().min(1).max(100)).min(1).max(100),
+  }),
+  preconditions: ["expectedVersions"],
+  currentState: {
+    route: "GET /api/pms/properties/:propertyId/room-blocks",
+    pick(answer, input) {
+      const items = blockList.parse(answer).items;
+      const ids = Array.isArray(input.blockIds) ? input.blockIds : [];
+      const versions: string[] = [];
+      for (const id of ids) {
+        const block = items.find((item) => sameRecordId(item.blockId, id));
+        if (block?.status !== "active") return null;
+        versions.push(block.version);
+      }
+      return versions.length > 0 ? { expectedVersions: versions } : null;
+    },
+  },
+  reviewedBy: "VAY-2559",
 });

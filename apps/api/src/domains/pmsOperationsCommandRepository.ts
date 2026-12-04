@@ -66,6 +66,7 @@ import {
   type PmsRoomBlockCommandResult,
   type PmsRoomBlockCreateCommand,
   type PmsRoomBlockReleaseCommand,
+  type PmsRoomBlockReleaseManyCommand,
   type PmsRoomBlockSummary,
   type PmsRoomBlockUpdateCommand,
   type PmsRoomOrderCommand,
@@ -276,8 +277,13 @@ type PmsRoomTypeLifecycleRow = {
 type PmsRoomBlockCommand =
   | PmsRoomBlockCreateCommand
   | PmsRoomBlockUpdateCommand
-  | PmsRoomBlockReleaseCommand;
-type PmsRoomBlockOperation = "room_block_create" | "room_block_update" | "room_block_release";
+  | PmsRoomBlockReleaseCommand
+  | PmsRoomBlockReleaseManyCommand;
+type PmsRoomBlockOperation =
+  | "room_block_create"
+  | "room_block_update"
+  | "room_block_release"
+  | "room_block_release_many";
 
 type PmsRoomBlockRow = {
   blockId: string;
@@ -402,6 +408,9 @@ export function createTargetPmsOperationsCommandRepository(
     },
     releaseRoomBlock(command) {
       return executeRoomBlockCommand(pool, now, "room_block_release", command);
+    },
+    releaseRoomBlocks(command) {
+      return executeRoomBlockCommand(pool, now, "room_block_release_many", command);
     },
 
     async updateRoomTypeLocation(command) {
@@ -2624,6 +2633,10 @@ async function applyRoomBlockMutation(
     };
   }
 
+  if (operation === "room_block_release_many") {
+    return releaseManyRoomBlocks(client, command as PmsRoomBlockReleaseManyCommand, acceptedAt);
+  }
+
   const existingCommand = command as PmsRoomBlockUpdateCommand | PmsRoomBlockReleaseCommand;
   const initial = await findRoomBlock(client, existingCommand.propertyId, existingCommand.blockId);
   if (!initial) return roomBlockNotFound(existingCommand.blockId);
@@ -2747,6 +2760,92 @@ async function applyRoomBlockMutation(
     value: {
       items: released.rows.map(roomBlockSummary),
       roomTypeId: current.roomTypeId,
+      affectedFrom: from,
+      affectedTo: to,
+    },
+  };
+}
+
+/**
+ * Releases several manual blocks of one room type, each only at its version: all of them or none
+ * (VAY-2559). The same locks as one release, taken once for the room type.
+ */
+async function releaseManyRoomBlocks(
+  client: PmsOperationsCommandClient,
+  command: PmsRoomBlockReleaseManyCommand,
+  acceptedAt: string,
+): Promise<
+  { ok: true; value: PmsRoomBlockMutation } | Exclude<PmsRoomBlockCommandResult, { ok: true }>
+> {
+  const { propertyId, blockIds } = command;
+  const types = await client.query<{ roomTypeId: string }>(
+    `SELECT DISTINCT room_type_id::text AS "roomTypeId"
+     FROM pms.room_blocks
+     WHERE property_id = $1::uuid AND id = ANY($2::uuid[])`,
+    [propertyId, blockIds],
+  );
+  if (types.rows.length === 0) return roomBlockNotFound(blockIds[0]!);
+  if (types.rows.length > 1) {
+    return roomBlockConflict("room_block_conflict", "The blocks are of more than one room type.");
+  }
+  const roomTypeId = types.rows[0]!.roomTypeId;
+  await lockPmsPhysicalRoomUnitMutationScope(client, propertyId, roomTypeId);
+  await lockRoomTypeRooms(client, propertyId, roomTypeId);
+  const current = await client.query<PmsRoomBlockRow>(
+    `SELECT id::text AS "blockId", block_kind AS "blockKind",
+       room_type_id::text AS "roomTypeId",
+       room_id::text AS "roomId",
+       starts_on AS "startsOn", ends_on AS "endsOn", blocked_count AS "blockedCount",
+       reason, status, revision
+     FROM pms.room_blocks
+     WHERE property_id = $1::uuid AND id = ANY($2::uuid[])
+     FOR UPDATE`,
+    [propertyId, blockIds],
+  );
+  const byId = new Map(current.rows.map((row) => [row.blockId, row]));
+  for (const [index, blockId] of blockIds.entries()) {
+    const block = byId.get(blockId);
+    if (
+      !block ||
+      block.roomTypeId !== roomTypeId ||
+      block.status !== "active" ||
+      block.blockKind !== "manual"
+    ) {
+      return roomBlockNotFound(blockId);
+    }
+    if (command.expectedVersions[index] !== `room-block-v${block.revision}`) {
+      return roomBlockConflict("version_conflict", "A room block changed. Refresh and try again.");
+    }
+  }
+  const released = await client.query<PmsRoomBlockRow>(
+    `UPDATE pms.room_blocks
+     SET status = 'released', released_at = $3::timestamptz,
+         revision = revision + 1, updated_at = $3::timestamptz
+     WHERE property_id = $1::uuid AND id = ANY($2::uuid[])
+       AND status = 'active' AND block_kind = 'manual'
+     RETURNING id::text AS "blockId", room_type_id::text AS "roomTypeId",
+       room_id::text AS "roomId",
+       starts_on AS "startsOn", ends_on AS "endsOn", blocked_count AS "blockedCount",
+       reason, status, revision`,
+    [propertyId, blockIds, acceptedAt],
+  );
+  // Locked above: every block is still there to release.
+  if (released.rows.length !== blockIds.length) {
+    throw new Error("Room blocks changed under their row locks");
+  }
+  const blocks = blockIds.map((blockId) => byId.get(blockId)!);
+  const from = blocks.map((block) => dateOnly(block.startsOn)).sort()[0]!;
+  const to = blocks
+    .map((block) => dateOnly(block.endsOn))
+    .sort()
+    .at(-1)!;
+  await reconcileRoomBlockInventory(client, propertyId, roomTypeId, from, to, acceptedAt);
+  const releasedById = new Map(released.rows.map((row) => [row.blockId, row]));
+  return {
+    ok: true,
+    value: {
+      items: blockIds.map((blockId) => roomBlockSummary(releasedById.get(blockId)!)),
+      roomTypeId,
       affectedFrom: from,
       affectedTo: to,
     },
