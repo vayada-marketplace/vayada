@@ -310,6 +310,8 @@ const ALLOWED_OPERATIONAL_STATUS_TRANSITIONS: ReadonlyMap<
 ]);
 /** The room line states check-out takes. */
 const CHECK_OUT_SOURCES = new Set<string>(["checked_in", "in_house"]);
+/** Room lines that ended: room moves leave them alone. */
+const ENDED_ASSIGNMENT_STATUSES = new Set<string>(["checked_out", "canceled", "released"]);
 
 type PmsPrivateNoteReplay = {
   commandMeta: PmsCommandMeta;
@@ -6706,6 +6708,10 @@ async function applyAssignmentCommandMutation(
   if (command.expectedVersion && !assignmentVersionMatches(source, command.expectedVersion)) {
     return assignmentConflict("version_conflict", "Reservation assignment version is stale.");
   }
+  // A room line that ended keeps its room: a move would bring it back as assigned (VAY-2631).
+  if (ENDED_ASSIGNMENT_STATUSES.has(source.assignmentStatus)) {
+    return assignmentConflict("assignment_conflict", "Reservation assignment has ended.");
+  }
 
   if (command.action === "swap") {
     return applySwapAssignmentCommand(client, command, source);
@@ -6988,6 +6994,9 @@ async function applySwapAssignmentCommand(
       "assignment_conflict",
       "Target assignment does not belong to this reservation.",
     );
+  }
+  if (ENDED_ASSIGNMENT_STATUSES.has(target.assignmentStatus)) {
+    return assignmentConflict("assignment_conflict", "Target assignment has ended.");
   }
   if (target.roomTypeId !== source.roomTypeId) {
     return assignmentConflict(

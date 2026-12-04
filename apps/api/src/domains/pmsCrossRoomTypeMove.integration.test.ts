@@ -317,13 +317,7 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL cross-room-type assignment moves", ()
     await expect(state()).resolves.toEqual(before);
   });
 
-  it("checks out a room line the PMS checked in, as the old system did", async () => {
-    const audit = {
-      actor: { kind: "system" as const, service: "apps/api" as const },
-      requestId: "check-in-out",
-      reason: "Check in, then out",
-      requestedAt: acceptedAt,
-    };
+  it("checks out a room line the PMS checked in, as the old system did, and moves it no more", async () => {
     // The real booking read, which the check-out answer is built from.
     const pms = createTargetPmsOperationsCommandRepository({
       connectionString: DATABASE_URL!,
@@ -331,20 +325,16 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL cross-room-type assignment moves", ()
       now: () => new Date(acceptedAt),
       readRepository,
     });
+    const audit = {
+      actor: { kind: "system" as const, service: "apps/api" as const },
+      requestId: "check-in-out",
+      reason: "Check in, then out",
+      requestedAt: acceptedAt,
+    };
     await fixture(`UPDATE pms.operational_booking_assignments SET assignment_status='assigned'
-      WHERE id='${I.assignment}'`);
-    await expect(
-      pms.executeCheckInCommand({
-        propertyId: I.property,
-        guestBookingId: I.booking,
-        commandId: "check-in",
-        idempotencyKey: "check-in",
-        assignmentId: I.assignment,
-        stepResults: [],
-        pendingFlags: [],
-        audit,
-      }),
-    ).resolves.toMatchObject({ ok: true });
+      WHERE id='${I.assignment}';
+      INSERT INTO pms.rooms (id,property_id,room_type_id,room_number,operational_label_status)
+      VALUES ('${I.spareSourceRoom}','${I.property}','${I.sourceType}','102','verified')`);
     const status = async () =>
       (
         await pool.query<{ status: string }>(
@@ -352,21 +342,49 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL cross-room-type assignment moves", ()
            WHERE id='${I.assignment}'`,
         )
       ).rows[0]?.status;
-    expect(await status()).toBe("checked_in");
+    // As the PMS app sends them: the whole booking, no room line named.
     await expect(
-      pms.executeCheckOutCommand({
+      pms.executeCheckInCommand({
         propertyId: I.property,
         guestBookingId: I.booking,
-        commandId: "check-out",
-        idempotencyKey: "check-out",
-        assignmentId: I.assignment,
-        inspectionResults: [],
-        fulfilledAddonSelectionIds: [],
-        chargesSettled: [],
+        commandId: "check-in",
+        idempotencyKey: "check-in",
+        stepResults: [],
         pendingFlags: [],
         audit,
       }),
     ).resolves.toMatchObject({ ok: true });
+    expect(await status()).toBe("checked_in");
+    const checkOut = await pms.executeCheckOutCommand({
+      propertyId: I.property,
+      guestBookingId: I.booking,
+      commandId: "check-out",
+      idempotencyKey: "check-out",
+      inspectionResults: [],
+      fulfilledAddonSelectionIds: [],
+      chargesSettled: [],
+      pendingFlags: [],
+      audit,
+    });
+    expect(checkOut).toMatchObject({
+      ok: true,
+      reservation: {
+        assignments: [{ assignmentId: I.assignment, assignmentStatus: "checked_out" }],
+      },
+    });
+    expect(await status()).toBe("checked_out");
+    // A room move would bring the ended line back as assigned: refused.
+    await expect(
+      pms.executeAssignmentCommand({
+        propertyId: I.property,
+        guestBookingId: I.booking,
+        commandId: "move-after-check-out",
+        idempotencyKey: "move-after-check-out",
+        action: "assign",
+        assignmentId: I.assignment,
+        roomId: I.spareSourceRoom,
+      }),
+    ).resolves.toMatchObject({ ok: false, code: "assignment_conflict" });
     expect(await status()).toBe("checked_out");
   });
 
