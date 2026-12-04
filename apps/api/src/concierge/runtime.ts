@@ -12,7 +12,8 @@ import { createPgConciergeInbox } from "./inbox.js";
 import { createConciergeIntake } from "./intake.js";
 import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
-import { createPgConciergeStore, type ActiveConnection } from "./store.js";
+import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
+import { createTemplateResponder } from "./templates.js";
 import { createConciergeTokenCodec } from "./tokenCodec.js";
 
 /**
@@ -120,8 +121,10 @@ export function createConciergeRuntime(options: {
     store,
     channels: [instagram],
     openToken,
-    // Concierge's answers come in a later change; until then it records chats and stays silent.
-    responder: { respond: async () => null },
+    // Fixed texts until Concierge understands requests (VAY-2542); only while the hotel is live.
+    responder: createTemplateResponder({
+      hotelName: (propertyId) => readHotelName(pool, propertyId),
+    }),
     async onSent(sent) {
       try {
         await inbox.record({

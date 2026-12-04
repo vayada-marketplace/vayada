@@ -7,7 +7,7 @@ import {
   createHotelSetupOrdinaryLoginFixture,
   type HotelSetupOrdinaryLoginFixture,
 } from "../hotelSetupOrdinaryLogin.fixture.js";
-import { createPgConciergeStore, type ActiveConnection } from "./store.js";
+import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
 
 /**
  * VAY-2537: Concierge's tables (0565) on real PostgreSQL, written by the ordinary API login as in
@@ -141,6 +141,9 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
       [property],
     );
     expect(await store.isLive(property)).toBe(true);
+    // The first reply names the hotel (VAY-2546).
+    expect(await readHotelName(pool, property)).toBe("Concierge test villas");
+    expect(await readHotelName(pool, randomUUID())).toBeNull();
   });
 
   it("keeps one conversation per guest, and a late retry never moves the last message back", async () => {
