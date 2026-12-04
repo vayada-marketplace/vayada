@@ -725,6 +725,75 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
     expect(await store.find(retry.operation.id)).toBeNull();
   });
 
+  it("lists an account's changes newest first, each with its newest undo, page by page (VAY-2559)", async () => {
+    const org = randomUUID();
+    await admin.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI change list', $2, 'active')`,
+      [org, `ai-change-list-${org}`],
+    );
+    try {
+      const propose = async (ms: number) =>
+        (await store.propose(change({ organizationId: org }), at(ms))).operation;
+      const finish = async (id: string, ms: number) => {
+        const started = (await store.start(id, A, at(ms)))!.operation;
+        await store.finish(id, started.leaseOwner!, { status: "done", result: {} }, at(ms + 1));
+        return (await store.find(id))!;
+      };
+      const waiting = await propose(0);
+      const done = await finish((await propose(10)).id, 20);
+      const undone = await finish((await propose(30)).id, 40);
+      const undo = await store.startUndo(
+        {
+          undoes: undone,
+          userId: USER,
+          client: "vayada_app",
+          action: { name: "thread_reopen", version: 1 },
+          arguments: { propertyId: PROPERTY, threadId: randomUUID(), expectedThreadVersion: 3 },
+        },
+        A,
+        at(50),
+      );
+      const base = { organizationId: org, limit: 10 };
+
+      const all = await store.listChanges(base);
+      // The undo is no row of its own: it is its change's newest undo.
+      expect(all.map((row) => [row.change.id, row.latestUndo?.id ?? null])).toEqual([
+        [undone.id, undo.operation.id],
+        [done.id, null],
+        [waiting.id, null],
+      ]);
+      expect(all[1]!.change).toMatchObject({ status: "done", leaseOwner: null });
+      expect(Date.parse(all[1]!.cursor.createdAt)).toBe(at(10).getTime());
+
+      // Page by page, from the exact creation time of the last row.
+      const first = await store.listChanges({ ...base, limit: 2 });
+      const next = await store.listChanges({ ...base, before: first[1]!.cursor });
+      expect(next.map((row) => row.change.id)).toEqual([waiting.id]);
+
+      // Waiting for an answer at a time, or done after one.
+      const waitingNow = await store.listChanges({ ...base, only: { waitingAt: at(60_000) } });
+      expect(waitingNow.map((row) => row.change.id)).toEqual([waiting.id]);
+      expect(
+        await store.listChanges({ ...base, only: { waitingAt: at(PENDING_ANSWER_MS) } }),
+      ).toEqual([]);
+      const doneAfter = await store.listChanges({ ...base, only: { doneAfter: at(30) } });
+      expect(doneAfter.map((row) => row.change.id)).toEqual([undone.id]);
+
+      // One person's, one property's, another account's.
+      expect(await store.listChanges({ ...base, userId: USER })).toHaveLength(3);
+      expect(await store.listChanges({ ...base, userId: randomUUID() })).toEqual([]);
+      expect(await store.listChanges({ ...base, propertyId: randomUUID() })).toEqual([]);
+      expect(await store.listChanges({ organizationId: randomUUID(), limit: 10 })).toEqual([]);
+      await expect(store.listChanges({ ...base, limit: 0 })).rejects.toThrow(AiOperationStoreError);
+    } finally {
+      await admin.query(`DELETE FROM platform.ai_operations WHERE organization_id = $1::uuid`, [
+        org,
+      ]);
+      await admin.query(`DELETE FROM identity.organizations WHERE id = $1::uuid`, [org]);
+    }
+  });
+
   it("goes with its property", async () => {
     const property = randomUUID();
     await admin.query(

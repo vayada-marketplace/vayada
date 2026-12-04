@@ -143,6 +143,28 @@ export type ProposedUndo = {
   arguments: Record<string, unknown>;
 };
 
+export type AiChangeListQuery = {
+  organizationId: string;
+  /** Only this person's changes. */
+  userId?: string;
+  propertyId?: string;
+  /**
+   * Only changes that wait for an answer at this time, or that ended done after this time (the
+   * Undo window's start).
+   */
+  only?: { waitingAt: Date } | { doneAfter: Date };
+  /** The page after this change (the last one of the page before). */
+  before?: { createdAt: string; id: string };
+  limit: number;
+};
+
+export type AiChangeListRow = {
+  change: AiOperation;
+  latestUndo: AiOperation | null;
+  /** Where the next page starts: the exact creation time (microseconds), not createdAt's. */
+  cursor: { createdAt: string; id: string };
+};
+
 /** Who wants a run: a lease token is made from it at every start and take-over. */
 export type AiOperationHolder = { holder: string; ms: number };
 
@@ -201,6 +223,11 @@ export type AiOperationStore = {
   ): Promise<{ operation: AiOperation; won: boolean }>;
   /** The newest undo of a change, whatever its state; null if none. */
   findUndo(operationId: string): Promise<AiOperation | null>;
+  /**
+   * An account's AI changes, newest first, each with its newest undo (VAY-2559: the AI changes
+   * list). Undos are not listed on their own.
+   */
+  listChanges(query: AiChangeListQuery): Promise<AiChangeListRow[]>;
   find(id: string): Promise<AiOperation | null>;
   end(): Promise<void>;
 };
@@ -809,6 +836,48 @@ export function createPgAiOperationStore(config: {
         [operationId],
       );
       return result.rows[0] ? toOperation(result.rows[0]) : null;
+    },
+
+    async listChanges(query) {
+      const only = query.only;
+      const changes = await run<Row & { exactCreatedAt: string }>(
+        db,
+        `SELECT ${COLUMNS}, to_json(created_at) #>> '{}' AS "exactCreatedAt"
+           FROM platform.ai_operations
+          WHERE organization_id = $1::uuid
+            AND undoes_operation_id IS NULL
+            AND ($2::uuid IS NULL OR user_id = $2::uuid)
+            AND ($3::uuid IS NULL OR property_id = $3::uuid)
+            AND ($4::timestamptz IS NULL OR (created_at, id) < ($4::timestamptz, $5::uuid))
+            AND ($6::timestamptz IS NULL OR (status = 'pending' AND expires_at > $6::timestamptz))
+            AND ($7::timestamptz IS NULL OR (status = 'done' AND finished_at > $7::timestamptz))
+          ORDER BY created_at DESC, id DESC
+          LIMIT $8`,
+        [
+          query.organizationId,
+          query.userId ?? null,
+          query.propertyId ?? null,
+          query.before?.createdAt ?? null,
+          query.before?.id ?? null,
+          only && "waitingAt" in only ? only.waitingAt.toISOString() : null,
+          only && "doneAfter" in only ? only.doneAfter.toISOString() : null,
+          positive(query.limit),
+        ],
+      );
+      if (changes.rows.length === 0) return [];
+      const undos = await run<Row>(
+        db,
+        `SELECT DISTINCT ON (undoes_operation_id) ${COLUMNS} FROM platform.ai_operations
+          WHERE undoes_operation_id = ANY($1::uuid[])
+          ORDER BY undoes_operation_id, created_at DESC, id`,
+        [changes.rows.map((row) => row.id)],
+      );
+      const latest = new Map(undos.rows.map((row) => [row.undoesOperationId, toOperation(row)]));
+      return changes.rows.map(({ exactCreatedAt, ...row }) => ({
+        change: toOperation(row),
+        latestUndo: latest.get(row.id) ?? null,
+        cursor: { createdAt: exactCreatedAt, id: row.id },
+      }));
     },
 
     find,
