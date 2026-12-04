@@ -314,6 +314,10 @@ const ALLOWED_OPERATIONAL_STATUS_TRANSITIONS: ReadonlyMap<
   ["checked_in", new Set<PmsOperationalStatus>(["in_house"])],
   ["in_house", new Set<PmsOperationalStatus>(["checked_out"])],
 ]);
+/** The room line states check-out takes. */
+const CHECK_OUT_SOURCES = new Set<string>(["checked_in", "in_house"]);
+/** Room lines that ended: room moves leave them alone. */
+const ENDED_ASSIGNMENT_STATUSES = new Set<string>(["checked_out", "canceled", "released"]);
 
 type PmsPrivateNoteReplay = {
   commandMeta: PmsCommandMeta;
@@ -1892,7 +1896,9 @@ async function executeCheckOutCommand(
       await client.query("ROLLBACK");
       return checkOutVersionConflict("Reservation check-out version is stale.");
     }
-    const invalidSource = sources.find((source) => source.assignmentStatus !== "in_house");
+    // The PMS check-in leaves a room line checked_in; check-out takes it from there or in_house,
+    // as the old system did.
+    const invalidSource = sources.find((source) => !CHECK_OUT_SOURCES.has(source.assignmentStatus));
     if (invalidSource) {
       await client.query("ROLLBACK");
       return checkOutInvalidTransition(invalidSource.assignmentStatus, "checked_out");
@@ -6827,6 +6833,10 @@ async function applyAssignmentCommandMutation(
   if (command.expectedVersion && !assignmentVersionMatches(source, command.expectedVersion)) {
     return assignmentConflict("version_conflict", "Reservation assignment version is stale.");
   }
+  // A room line that ended keeps its room: a move would bring it back as assigned (VAY-2631).
+  if (ENDED_ASSIGNMENT_STATUSES.has(source.assignmentStatus)) {
+    return assignmentConflict("assignment_conflict", "Reservation assignment has ended.");
+  }
 
   if (command.action === "swap") {
     return applySwapAssignmentCommand(client, command, source);
@@ -7109,6 +7119,9 @@ async function applySwapAssignmentCommand(
       "assignment_conflict",
       "Target assignment does not belong to this reservation.",
     );
+  }
+  if (ENDED_ASSIGNMENT_STATUSES.has(target.assignmentStatus)) {
+    return assignmentConflict("assignment_conflict", "Target assignment has ended.");
   }
   if (target.roomTypeId !== source.roomTypeId) {
     return assignmentConflict(
