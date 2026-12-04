@@ -50,8 +50,20 @@ const thread = z.object({
 const booking = z.object({
   item: z.object({
     bookingReference: z.string(),
+    status: z.string(),
     stay: z.object({ checkIn: z.string(), checkOut: z.string() }),
     primaryGuest: z.object({ displayName: z.string() }),
+    assignments: z.array(
+      z.object({
+        assignmentId: z.string(),
+        roomTypeId: z.string(),
+        roomId: z.string().nullable(),
+        roomNumber: z.string().nullable(),
+        assignmentStatus: z.string(),
+        version: z.string().optional(),
+        stay: z.object({ checkIn: z.string(), checkOut: z.string() }).optional(),
+      }),
+    ),
   }),
 });
 
@@ -138,8 +150,18 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
         value && {
           guestName: value.item.primaryGuest.displayName,
           reference: value.item.bookingReference,
+          status: value.item.status,
           checkIn: value.item.stay.checkIn,
           checkOut: value.item.stay.checkOut,
+          rooms: value.item.assignments.map((room) => ({
+            assignmentId: room.assignmentId,
+            roomTypeId: room.roomTypeId,
+            roomId: room.roomId,
+            roomNumber: room.roomNumber,
+            status: room.assignmentStatus,
+            version: room.version ?? null,
+            stay: room.stay ? { checkIn: room.stay.checkIn, checkOut: room.stay.checkOut } : null,
+          })),
         }
       );
     },

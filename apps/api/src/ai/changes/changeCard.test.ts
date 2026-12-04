@@ -13,6 +13,7 @@ import {
   listText,
   nightsText,
   writeChangeCard,
+  type CardBookingRoom,
   type CardReader,
   type CardRoomBlock,
 } from "./changeCard.js";
@@ -25,6 +26,9 @@ const R14 = "ffffffff-0000-4000-8000-000000000014";
 const BLOCK = "abababab-0000-4000-8000-000000000001";
 const THREAD = "acacacac-0000-4000-8000-000000000001";
 const BOOKING = "adadadad-0000-4000-8000-000000000001";
+const LINE = "afafafaf-0000-4000-8000-000000000001";
+const LINE2 = "afafafaf-0000-4000-8000-000000000002";
+const LINE_VERSION = "2026-12-08T10:00:00.123Z";
 const NOW = new Date("2026-12-09T09:40:00Z");
 
 function reader(overrides: Partial<CardReader> = {}): CardReader {
@@ -81,13 +85,43 @@ function reader(overrides: Partial<CardReader> = {}): CardReader {
       return {
         guestName: "Anna Keller",
         reference: "VAY-1042",
+        status: "confirmed",
         checkIn: "2026-12-12",
         checkOut: "2026-12-15",
+        rooms: [
+          {
+            assignmentId: LINE,
+            roomTypeId: DELUXE,
+            roomId: R12,
+            roomNumber: "12",
+            status: "assigned",
+            version: LINE_VERSION,
+            stay: null,
+          },
+          {
+            assignmentId: LINE2,
+            roomTypeId: DELUXE,
+            roomId: null,
+            roomNumber: null,
+            status: "pending",
+            version: LINE_VERSION,
+            stay: null,
+          },
+        ],
       };
     },
     ...overrides,
   };
 }
+
+/** The test booking with each of its rooms changed. */
+const bookingRooms = (change: (room: CardBookingRoom) => CardBookingRoom) =>
+  reader({
+    booking: async () => {
+      const booking = (await reader().booking(P, BOOKING))!;
+      return { ...booking, rooms: booking.rooms.map(change) };
+    },
+  });
 
 const write = (action: string, args: Record<string, unknown>, read = reader(), waiting = true) =>
   writeChangeCard(action, { propertyId: P, arguments: args, reader: read, now: NOW, waiting });
@@ -423,6 +457,17 @@ describe("the Yes/No card (VAY-2524)", () => {
         { propertyId: P, threadId: THREAD, expectedThreadVersion: 4 },
         reader({ thread: async () => ({ ...(await reader().thread(P, THREAD))!, version: 5 }) }),
       ],
+      [
+        "booking_room_move@1",
+        {
+          propertyId: P,
+          guestBookingId: BOOKING,
+          assignmentId: LINE,
+          roomId: R14,
+          expectedVersion: LINE_VERSION,
+        },
+        bookingRooms((room) => ({ ...room, version: "2026-12-08T10:05:00.000Z" })),
+      ],
     ] as const;
     for (const [action, args, moved] of cases) {
       expect(await write(action, args), action).toMatchObject({ question: expect.any(String) });
@@ -449,8 +494,10 @@ describe("the Yes/No card (VAY-2524)", () => {
       booking: async () => ({
         guestName: "",
         reference: "VAY-1043",
+        status: "confirmed",
         checkIn: "2026-12-12",
         checkOut: "2026-12-12",
+        rooms: [],
       }),
     });
     expect(await write("booking_note_add@1", args, sameDay)).toMatchObject({
@@ -467,6 +514,115 @@ describe("the Yes/No card (VAY-2524)", () => {
       yesLabel: "Yes, delete the note",
       details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
       effects: ["Only if nobody edited the note since."],
+    });
+  });
+
+  it("moves a booking's room within its room type, saying what stays the same", async () => {
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      assignmentId: LINE,
+      roomId: R14,
+      expectedVersion: LINE_VERSION,
+    };
+    expect(await write("booking_room_move@1", args)).toEqual({
+      question: "Move Anna Keller's booking from room 12 to room 14?",
+      doneTitle: "Moved Anna Keller's booking from room 12 to room 14",
+      yesLabel: "Yes, move to room 14",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room type", value: "Deluxe Double" },
+        { label: "Now", value: "Room 12" },
+        { label: "New", value: "Room 14" },
+      ],
+      effects: [
+        "Room 12 is free for these nights again.",
+        "The price and the rate plan stay the same.",
+        "The guest is not told.",
+      ],
+    });
+    // A room of the booking that has none yet gets one; ids in any letter case.
+    expect(
+      await write("booking_room_move@1", {
+        ...args,
+        assignmentId: LINE2.toUpperCase(),
+        roomId: R12,
+      }),
+    ).toEqual({
+      question: "Put Anna Keller's booking in room 12?",
+      doneTitle: "Put Anna Keller's booking in room 12",
+      yesLabel: "Yes, put it in room 12",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room type", value: "Deluxe Double" },
+        { label: "Now", value: "No room yet" },
+        { label: "New", value: "Room 12" },
+      ],
+      effects: ["The price and the rate plan stay the same.", "The guest is not told."],
+    });
+    // A room with nights of its own shows those.
+    const ownNights = bookingRooms((room) => ({
+      ...room,
+      stay: { checkIn: "2026-12-13", checkOut: "2026-12-14" },
+    }));
+    expect((await write("booking_room_move@1", args, ownNights)).details[0]).toEqual({
+      label: "Booking",
+      value: "VAY-1042 · 1 night from Sun 13 Dec",
+    });
+    // Rooms that share a room type's rooms see it too.
+    const linked = reader({ linkedRoomTypeIds: async () => [SUITE] });
+    expect((await write("booking_room_move@1", args, linked)).effects.slice(-2)).toEqual([
+      "Linked room types share these rooms, so their availability changes too: Garden Suite.",
+      "If channels are connected, they get the new availability.",
+    ]);
+
+    // Never a room of another room type, the room it has, a guest already in the house, a room
+    // line that ended, one that is gone, one whose room can't be named, or a booking that ended
+    // without touching its rooms (an unpaid hold that expired).
+    const suiteRoom = "ffffffff-0000-4000-8000-000000000020";
+    const withSuite = reader({
+      rooms: async () => [
+        ...(await reader().rooms(P)),
+        {
+          roomId: suiteRoom,
+          roomTypeId: SUITE,
+          roomNumber: "20",
+          status: "available",
+          roomUnitsRevision: 2,
+        },
+      ],
+    });
+    const checkedOut = bookingRooms((room) => ({ ...room, status: "checked_out" }));
+    const inHouse = bookingRooms((room) => ({ ...room, status: "in_house" }));
+    const unnamed = bookingRooms((room) => ({ ...room, roomNumber: null }));
+    const expired = reader({
+      booking: async () => ({ ...(await reader().booking(P, BOOKING))!, status: "expired" }),
+    });
+    const refused = [
+      [{ ...args, roomId: suiteRoom }, withSuite],
+      [{ ...args, roomId: R12 }, reader()],
+      [args, inHouse],
+      [args, checkedOut],
+      [args, expired],
+      [{ ...args, assignmentId: "afafafaf-0000-4000-8000-000000000099" }, reader()],
+      [args, unnamed],
+    ] as const;
+    for (const [changed, read] of refused) {
+      await expect(write("booking_room_move@1", changed, read)).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // After the answer the line may be in the new room already: no old room is named then.
+    const moved = bookingRooms((room) => ({ ...room, roomId: R14, roomNumber: "14" }));
+    expect(await write("booking_room_move@1", args, moved, false)).toEqual({
+      question: "Move Anna Keller's booking to room 14?",
+      doneTitle: "Moved Anna Keller's booking to room 14",
+      yesLabel: "Yes, move to room 14",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "14 · Deluxe Double" },
+      ],
+      effects: ["The price and the rate plan stay the same.", "The guest is not told."],
     });
   });
 

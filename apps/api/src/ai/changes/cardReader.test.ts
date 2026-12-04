@@ -18,6 +18,7 @@ const R12 = "ffffffff-0000-4000-8000-000000000012";
 const BLOCK = "abababab-0000-4000-8000-000000000001";
 const THREAD = "acacacac-0000-4000-8000-000000000001";
 const BOOKING = "adadadad-0000-4000-8000-000000000001";
+const ASSIGNMENT = "afafafaf-0000-4000-8000-000000000001";
 const READS: PermissionKey[] = [
   "pms.room_status.read",
   "pms.rooms_rates.read",
@@ -87,7 +88,33 @@ const repository = {
         countryCodeReviewRequired: false,
       },
       addOns: [],
-      assignments: [],
+      assignments: [
+        {
+          assignmentId: ASSIGNMENT,
+          roomTypeId: DELUXE,
+          ratePlanId: null,
+          roomId: R12,
+          roomNumber: "12",
+          position: 1,
+          assignmentStatus: "assigned",
+          channel: "direct",
+          assignedAt: "2026-12-01T09:00:00.000Z",
+          version: "2026-12-02T10:00:00.123Z",
+          stay: { checkIn: "2026-12-12", checkOut: "2026-12-14", adults: 2, children: 0 },
+        },
+        // A line read before the version was in the answer.
+        {
+          assignmentId: "afafafaf-0000-4000-8000-000000000002",
+          roomTypeId: DELUXE,
+          ratePlanId: null,
+          roomId: null,
+          roomNumber: null,
+          position: 2,
+          assignmentStatus: "pending",
+          channel: "direct",
+          assignedAt: null,
+        },
+      ],
       checkin: { completedAt: null, pendingFlags: [] },
       checkout: { completedAt: null, pendingFlags: [] },
       privateNoteCount: 0,
@@ -186,8 +213,29 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     expect(await reader.booking(P1, BOOKING)).toEqual({
       guestName: "Anna Keller",
       reference: "VAY-1042",
+      status: "confirmed",
       checkIn: "2026-12-12",
       checkOut: "2026-12-15",
+      rooms: [
+        {
+          assignmentId: ASSIGNMENT,
+          roomTypeId: DELUXE,
+          roomId: R12,
+          roomNumber: "12",
+          status: "assigned",
+          version: "2026-12-02T10:00:00.123Z",
+          stay: { checkIn: "2026-12-12", checkOut: "2026-12-14" },
+        },
+        {
+          assignmentId: "afafafaf-0000-4000-8000-000000000002",
+          roomTypeId: DELUXE,
+          roomId: null,
+          roomNumber: null,
+          status: "pending",
+          version: null,
+          stay: null,
+        },
+      ],
     });
     // Gone: the card closes the question as "changed".
     expect(await reader.booking(P1, "adadadad-0000-4000-8000-000000000099")).toBeNull();

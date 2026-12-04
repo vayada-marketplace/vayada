@@ -39,6 +39,8 @@ const stay = z.object({
 });
 
 const assignment = z.object({
+  /** One room of the booking: booking_room_move names it (VAY-2525). */
+  assignmentId: z.string(),
   roomTypeId: z.string(),
   roomId: z.string().nullable(),
   roomNumber: z.string().nullable(),
@@ -71,6 +73,7 @@ const booking = {
 
 /** The booking's own id and the hotel's own add-on names are not guest data. */
 const REVIEWED_ID = "the booking's own id (a UUID), not guest data";
+const REVIEWED_ROOM_ID = "the id of one room of the booking (a UUID), not guest data";
 
 export const bookingsSearch = defineRouteAction({
   name: "bookings_search",
@@ -133,6 +136,7 @@ export const bookingsSearch = defineRouteAction({
   reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "items[].guestBookingId": REVIEWED_ID,
+    "items[].assignments[].assignmentId": REVIEWED_ROOM_ID,
     "pagination.total": "how many bookings matched, not an amount of money",
   },
 });
@@ -178,6 +182,7 @@ export const bookingsGet = defineRouteAction({
   reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "item.guestBookingId": REVIEWED_ID,
+    "item.assignments[].assignmentId": REVIEWED_ROOM_ID,
     "item.addOns[].name": "the hotel's own add-on name (its product list), not guest data",
   },
 });

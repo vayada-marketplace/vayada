@@ -20,7 +20,31 @@ const BLOCK = "abababab-0000-4000-8000-000000000001";
 const RELEASED = "abababab-0000-4000-8000-000000000002";
 const THREAD = "acacacac-0000-4000-8000-000000000001";
 const OTHER = "abababab-0000-4000-8000-000000000099";
-const READS: PermissionKey[] = ["pms.room_status.read", "pms.calendar.read", "pms.inbox.read"];
+const BOOKING = "adadadad-0000-4000-8000-000000000001";
+const LINE = "afafafaf-0000-4000-8000-000000000001";
+const ENDED = "afafafaf-0000-4000-8000-000000000002";
+/** A booking that expired unpaid: its room lines are untouched. */
+const EXPIRED = "adadadad-0000-4000-8000-000000000002";
+const READS: PermissionKey[] = [
+  "pms.room_status.read",
+  "pms.calendar.read",
+  "pms.inbox.read",
+  "pms.reservation.read",
+];
+
+/** A booking's room line as the read model answers it. */
+const line = (assignmentId: string, assignmentStatus: string, version?: string) => ({
+  assignmentId,
+  roomTypeId: DELUXE,
+  ratePlanId: null,
+  roomId: R12,
+  roomNumber: "12",
+  position: 1,
+  assignmentStatus,
+  channel: "direct",
+  assignedAt: "2026-12-01T09:00:00.000Z",
+  ...(version ? { version } : {}),
+});
 
 const block = (blockId: string, status: string) => ({
   blockId,
@@ -54,6 +78,34 @@ const repository = {
   },
   async listRoomBlocksByPropertyId() {
     return { items: [block(BLOCK, "active"), block(RELEASED, "released")] };
+  },
+  async findReservationByGuestBookingId(_propertyId: string, guestBookingId: string) {
+    if (guestBookingId !== BOOKING && guestBookingId !== EXPIRED) return null;
+    return {
+      guestBookingId,
+      bookingReference: "VAY-1042",
+      status: guestBookingId === EXPIRED ? "expired" : "confirmed",
+      source: "manual",
+      stay: { checkIn: "2026-12-12", checkOut: "2026-12-15", adults: 2, children: 0 },
+      primaryGuest: {
+        displayName: "Anna Keller",
+        email: null,
+        phone: null,
+        countryCode: null,
+        specialRequests: null,
+      },
+      addOns: [],
+      assignments: [
+        line(LINE, "assigned", "2026-12-08T10:00:00.123Z"),
+        line(ENDED, "checked_out", "2026-12-08T10:00:00.123Z"),
+        // Read without a version: nothing to compare, so nothing to ask.
+        line(OTHER, "assigned"),
+      ],
+      checkin: { completedAt: null, pendingFlags: [] },
+      checkout: { completedAt: null, pendingFlags: [] },
+      privateNoteCount: 0,
+      additionalGuestCount: 0,
+    };
   },
 } as unknown as PmsOperationsReadRepository;
 
@@ -138,6 +190,14 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         undoState: { attentionState: "needs_attention", followUpAt: null },
       });
     }
+    expect(
+      await read("booking_room_move@1", {
+        propertyId: P1,
+        guestBookingId: BOOKING,
+        assignmentId: LINE.toUpperCase(),
+        roomId: R12,
+      }),
+    ).toEqual({ ok: true, values: { expectedVersion: "2026-12-08T10:00:00.123Z" } });
     // A note is new: nothing to read.
     expect(
       await read("booking_note_add@1", { propertyId: P1, guestBookingId: R12, body: "x" }),
@@ -146,7 +206,12 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
     expect(
       CHANGE_ACTIONS.filter((action) => action.currentState).map((action) => action.key),
     ).toEqual(
-      expect.arrayContaining(["room_block_release@1", "room_status_set@1", "thread_mark_done@1"]),
+      expect.arrayContaining([
+        "booking_room_move@1",
+        "room_block_release@1",
+        "room_status_set@1",
+        "thread_mark_done@1",
+      ]),
     );
   });
 
@@ -184,6 +249,21 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       ok: false,
       reason: "missing",
     });
+    // A room line that is not there, has ended, or was read without its version; a booking
+    // that is not there, or that ended without touching its rooms.
+    const move = { propertyId: P1, guestBookingId: BOOKING, roomId: R12 };
+    for (const [assignmentId, guestBookingId] of [
+      [R12, BOOKING],
+      [ENDED, BOOKING],
+      [OTHER, BOOKING],
+      [LINE, OTHER],
+      [LINE, EXPIRED],
+    ]) {
+      expect(
+        await read("booking_room_move@1", { ...move, assignmentId, guestBookingId }),
+        `${assignmentId} on ${guestBookingId}`,
+      ).toEqual({ ok: false, reason: "missing" });
+    }
   });
 
   it("reads only what the person may read, on the delegation's properties", async () => {

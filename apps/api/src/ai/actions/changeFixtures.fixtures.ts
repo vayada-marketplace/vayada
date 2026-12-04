@@ -30,6 +30,8 @@ const THREAD = "eeeeeeee-0000-4000-8000-000000000004";
 const BOOKING = "eeeeeeee-0000-4000-8000-000000000005";
 const BLOCK = "eeeeeeee-0000-4000-8000-000000000006";
 const NOTE = "eeeeeeee-0000-4000-8000-000000000007";
+const ASSIGNMENT = "eeeeeeee-0000-4000-8000-000000000009";
+const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const NOW = "2026-12-01T09:00:00.000Z";
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
@@ -131,7 +133,50 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, items: [block("released")], commandMeta };
   },
+  async executeAssignmentCommand(command: { propertyId: string; guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: movedReservation(command.guestBookingId), commandMeta };
+  },
 } as unknown as PmsOperationsCommandRepository;
+
+/** A booking after a room move: guest data and amounts in every field the change drops. */
+const movedReservation = (guestBookingId: string) => ({
+  guestBookingId,
+  bookingReference: FORBIDDEN,
+  status: "confirmed",
+  source: "manual",
+  stay: { checkIn: "2026-12-10", checkOut: "2026-12-12", adults: 2, children: 0 },
+  primaryGuest: {
+    displayName: FORBIDDEN,
+    email: FORBIDDEN,
+    phone: FORBIDDEN,
+    countryCode: FORBIDDEN,
+    specialRequests: FORBIDDEN,
+  },
+  addOns: [],
+  assignments: [
+    {
+      assignmentId: ASSIGNMENT,
+      roomTypeId: ROOM_TYPE,
+      ratePlanId: FORBIDDEN,
+      roomId: OTHER_ROOM,
+      roomNumber: "14",
+      position: 1,
+      assignmentStatus: "assigned",
+      channel: "direct",
+      assignedAt: NOW,
+      version: FORBIDDEN,
+      nightly: [
+        { serviceDate: "2026-12-10", applied: { amountDecimal: FORBIDDEN, currency: "EUR" } },
+      ],
+    },
+  ],
+  checkin: { completedAt: null, pendingFlags: [] },
+  checkout: { completedAt: null, pendingFlags: [] },
+  privateNoteCount: 0,
+  additionalGuestCount: 0,
+  pricing: { totalDecimal: FORBIDDEN },
+});
 
 const threadFixture = (action: string, extra: Record<string, unknown> = {}): ChangeFixture => ({
   action,
@@ -196,6 +241,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => roomCommands,
     narrowing: () => roomCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "booking_room_move@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      assignmentId: ASSIGNMENT,
+      roomId: OTHER_ROOM,
+      expectedVersion: "2026-12-01T08:00:00.000Z",
+    }),
+    commands: () => opsCommands,
   },
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),
