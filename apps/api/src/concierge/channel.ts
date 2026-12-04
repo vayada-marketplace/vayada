@@ -40,7 +40,9 @@ export type ChannelEvent =
    * A message the hotel's own account sent that Concierge did not send: someone from the team
    * answered in the messaging app. Concierge then steps back in this chat.
    */
-  | (EventBase & { kind: "team_reply"; messageId: string; text: string | null });
+  | (EventBase & { kind: "team_reply"; messageId: string; text: string | null })
+  /** A message in the chat was unsent (by the guest or the hotel's account): its text leaves the Inbox. */
+  | (EventBase & { kind: "message_unsent"; messageId: string });
 
 export type OfferCard = {
   /** Up to 80 characters (Instagram's limit). */

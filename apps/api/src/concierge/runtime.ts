@@ -1,10 +1,19 @@
+import { randomUUID } from "node:crypto";
+
 import pg from "pg";
 
 import { createAwsFinanceFolioKms } from "../domains/financeFolioKms.js";
 import type { ConciergeConnectRoutesOptions } from "../routes/concierge.js";
+import type { OutboundMessage } from "./channel.js";
 import { createPgConciergeConnections } from "./connections.js";
 import { createConnectStateSigner } from "./connectState.js";
+import { createConciergeCore } from "./core.js";
+import { createPgConciergeInbox } from "./inbox.js";
+import { createConciergeIntake } from "./intake.js";
+import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
+import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
+import { createTemplateResponder } from "./templates.js";
 import { createConciergeTokenCodec } from "./tokenCodec.js";
 
 /**
@@ -61,11 +70,18 @@ export function loadConciergeConfig(env: NodeJS.ProcessEnv) {
   };
 }
 
+/** What Concierge sent, as Inbox text: an offer card is its title, details and link. */
+function inboxText(message: Exclude<OutboundMessage, { kind: "typing" }>): string {
+  if (message.kind === "text") return message.text;
+  return message.cards.map((card) => `${card.title}\n${card.subtitle}\n${card.url}`).join("\n\n");
+}
+
 export function createConciergeRuntime(options: {
   config: NonNullable<ReturnType<typeof loadConciergeConfig>>;
   connectionString: string;
   allowedOrigins: readonly string[];
   resolvePropertyId: ConciergeConnectRoutesOptions["resolvePropertyId"];
+  log: { warn(fields: object, message: string): void };
   fetcher?: typeof fetch;
 }) {
   const { config } = options;
@@ -79,20 +95,89 @@ export function createConciergeRuntime(options: {
   });
   const pool = new pg.Pool({ connectionString: options.connectionString, max: 4 });
   const connections = createPgConciergeConnections(pool, tokens);
+  const graph = createMetaGraph(config, options.fetcher);
+  const allowed = new Set(config.propertyIds);
+  const pgStore = createPgConciergeStore(pool);
+  const store: typeof pgStore = {
+    ...pgStore,
+    // A hotel taken off CONCIERGE_PROPERTY_IDS stops at once, even with its connection still on.
+    async findActiveConnection(channel, accountId) {
+      const connection = await pgStore.findActiveConnection(channel, accountId);
+      return connection && allowed.has(connection.propertyId) ? connection : null;
+    },
+  };
+  const inbox = createPgConciergeInbox(pool);
+  const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
+  const openToken = (connection: ActiveConnection) =>
+    tokens.open(
+      {
+        propertyId: connection.propertyId,
+        connectionId: connection.id,
+        revision: connection.tokenRevision,
+      },
+      connection.token,
+    );
+  const core = createConciergeCore({
+    store,
+    channels: [instagram],
+    openToken,
+    // Fixed texts until Concierge understands requests (VAY-2542); only while the hotel is live.
+    responder: createTemplateResponder({
+      hotelName: (propertyId) => readHotelName(pool, propertyId),
+    }),
+    async onSent(sent) {
+      try {
+        await inbox.record({
+          propertyId: sent.connection.propertyId,
+          accountId: sent.connection.externalAccountId,
+          guestId: sent.guestExternalId,
+          messageId: sent.messageId ?? `concierge-${randomUUID()}`,
+          sender: "concierge",
+          text: inboxText(sent.message),
+          sentAt: sent.at,
+        });
+      } catch (error) {
+        options.log.warn(
+          { errorName: (error as Error).name },
+          "Concierge's answer was sent but is missing from the Inbox",
+        );
+      }
+    },
+  });
+  const intake = createConciergeIntake({
+    connections: store,
+    inbox,
+    handle: core.handle,
+    async guestName(connection, guestId) {
+      const profile = await instagram.readGuestProfile(
+        {
+          channel: connection.channel,
+          externalAccountId: connection.externalAccountId,
+          externalPageId: connection.externalPageId,
+          accessToken: await openToken(connection),
+        },
+        guestId,
+      );
+      return profile?.name || (profile?.username ? `@${profile.username}` : null);
+    },
+    log: options.log,
+  });
   return {
     routes: {
-      graph: createMetaGraph(config, options.fetcher),
+      graph,
       state: createConnectStateSigner(config.appSecret),
       connections,
       tokens,
       resolvePropertyId: options.resolvePropertyId,
-      propertyIds: new Set(config.propertyIds),
+      propertyIds: allowed,
       allowedOrigins: [config.redirectOrigin],
     } satisfies Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">,
     deauthorize: { appSecret: config.appSecret, connections },
+    webhooks: { appSecret: config.appSecret, adapter: instagram, intake },
     tokens,
     pool,
     async close() {
+      await intake.idle();
       await pool.end();
       kms.close();
     },

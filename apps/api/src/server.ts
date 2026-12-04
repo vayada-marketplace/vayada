@@ -2073,6 +2073,7 @@ const conciergeRuntime = config.concierge
       allowedOrigins: config.authSession!.authAllowedOrigins,
       resolvePropertyId: (hotelId) =>
         bookingCustomDomainRepository.resolveCanonicalPropertyId(hotelId),
+      log: { warn: (fields, message) => app.log.warn(fields, message) },
     })
   : undefined;
 // VAY-2247: the server's first run for the new setup in Booking Admin, behind HOTEL_FIRST_RUN_ENABLED.
@@ -2175,7 +2176,13 @@ const app = buildApp({
     : {}),
   airbnbImports: airbnbImportRuntime?.routes,
   ...(conciergeRuntime
-    ? { concierge: { connect: conciergeRuntime.routes, deauthorize: conciergeRuntime.deauthorize } }
+    ? {
+        concierge: {
+          connect: conciergeRuntime.routes,
+          deauthorize: conciergeRuntime.deauthorize,
+          webhooks: conciergeRuntime.webhooks,
+        },
+      }
     : {}),
   databaseHealth: postgresRuntime.healthCheck(targetDatabaseUrl),
   trustProxy: PRODUCTION_TRUST_PROXY,

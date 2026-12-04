@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChannelEvent } from "./channel.js";
-import { createConciergeCore, type ConciergeResponder } from "./core.js";
+import { createConciergeCore, type ConciergeCoreDeps, type ConciergeResponder } from "./core.js";
 import { createFakeChannel } from "./fakeChannel.fixture.js";
 import type {
   ActiveConnection,
@@ -126,19 +126,21 @@ const guestMessage = (text: string | null, id = "e1"): ChannelEvent => ({
 function setup(options: { live?: boolean; responder?: ConciergeResponder } = {}) {
   const store = memoryStore(options.live);
   const channel = createFakeChannel();
+  const sentForInbox: Parameters<NonNullable<ConciergeCoreDeps["onSent"]>>[0][] = [];
   const core = createConciergeCore({
     store,
     channels: [channel],
     openToken: async () => "page-token-for-tests-only",
     responder: options.responder ?? askDates,
+    onSent: async (sent) => void sentForInbox.push(sent),
     now: () => NOW,
   });
-  return { store, channel, core };
+  return { store, channel, core, sentForInbox };
 }
 
 describe("Concierge core (VAY-2537)", () => {
   it("answers a guest through the fake channel and records the conversation", async () => {
-    const { store, channel, core } = setup();
+    const { store, channel, core, sentForInbox } = setup();
 
     const outcome = await core.handle(guestMessage("Is Villa Five free in December?"));
 
@@ -155,6 +157,16 @@ describe("Concierge core (VAY-2537)", () => {
         accessToken: "page-token-for-tests-only",
       },
     });
+    // What was sent goes to the Inbox under the id Meta gave it.
+    expect(sentForInbox).toEqual([
+      {
+        connection: CONNECTION,
+        guestExternalId: base.guestExternalId,
+        messageId: "fake-mid-1",
+        message: { kind: "text", text: "Hi! Which dates exactly, and how many guests?" },
+        at: NOW,
+      },
+    ]);
     expect(store.conversations.get(base.guestExternalId)).toMatchObject({
       status: "asking",
       questionsAsked: 1,
