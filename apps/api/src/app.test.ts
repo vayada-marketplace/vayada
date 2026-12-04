@@ -15378,6 +15378,98 @@ describe("vayada-api", () => {
     expect(release.body).toMatchObject({ items: [{ status: "released" }] });
   });
 
+  it("releases several room blocks in one command, and refuses a malformed one (VAY-2559)", async () => {
+    const releases: unknown[] = [];
+    const commandRepository = {
+      ...createPmsOperationsCommandRepository(),
+      async releaseRoomBlocks(command: { blockIds: string[] }) {
+        releases.push(command);
+        return {
+          ok: true as const,
+          items: command.blockIds.map((blockId) => ({
+            blockId,
+            version: "room-block-v2",
+            roomTypeId: pmsRoomTypes[0].roomTypeId,
+            roomId: null,
+            startsOn: "2026-08-20",
+            endsOn: "2026-08-22",
+            blockedCount: 1,
+            reason: "",
+            status: "released" as const,
+          })),
+          commandMeta: {
+            contractVersion: "pms-operations.v1" as const,
+            commandId: "cmd-room-blocks-release",
+            idempotencyKey: "room-blocks-release",
+            acceptedAt: "2026-08-19T10:00:00.000Z",
+            sideEffects: [
+              "calendar_refresh" as const,
+              "ari_changed" as const,
+              "audit_event" as const,
+            ],
+          },
+        };
+      },
+    };
+    app = buildAuthenticatedApp({
+      permissions: PMS_OWNER_PERMISSIONS,
+      entitlements: [
+        {
+          product: "pms",
+          key: "property-management",
+          status: "active",
+          resource: { product: "pms", resourceType: "pms_property", resourceId: pmsPropertyId },
+        },
+      ],
+      pmsOperationsCommandRepository: commandRepository,
+    });
+    const A = "11111111-0000-4000-8000-00000000000A";
+    const B = "11111111-0000-4000-8000-00000000000b";
+    const send = (payload: Record<string, unknown>) =>
+      injectJson(app!, {
+        method: "POST",
+        url: `/api/pms/properties/${pmsPropertyId}/room-blocks/release`,
+        headers: { authorization: "Bearer valid-token" },
+        payload: {
+          commandId: "cmd-room-blocks-release",
+          idempotencyKey: "room-blocks-release",
+          ...payload,
+        },
+      });
+    const released = await send({ blockIds: [A, B], expectedVersions: ["room-block-v1", "v7"] });
+    expect(released.statusCode).toBe(200);
+    expect(released.body).toMatchObject({
+      items: [{ blockId: A.toLowerCase() }, { blockId: B }],
+    });
+    expect(releases).toEqual([
+      expect.objectContaining({
+        propertyId: pmsPropertyId,
+        blockIds: [A.toLowerCase(), B],
+        expectedVersions: ["room-block-v1", "v7"],
+        audit: expect.objectContaining({ actor: expect.objectContaining({ kind: "user" }) }),
+      }),
+    ]);
+    for (const payload of [
+      {},
+      { blockIds: [], expectedVersions: [] },
+      { blockIds: [A], expectedVersions: [] },
+      { blockIds: [A, A.toLowerCase()], expectedVersions: ["v1", "v1"] },
+      { blockIds: ["not-a-block"], expectedVersions: ["v1"] },
+      { blockIds: [A], expectedVersions: [" "] },
+      {
+        blockIds: Array.from(
+          { length: 101 },
+          (_, n) => `11111111-0000-4000-8000-${String(n).padStart(12, "0")}`,
+        ),
+        expectedVersions: Array.from({ length: 101 }, () => "v1"),
+      },
+    ]) {
+      const refused = await send(payload);
+      expect(refused.statusCode, JSON.stringify(payload).slice(0, 80)).toBe(400);
+    }
+    expect(releases).toHaveLength(1);
+  });
+
   it("validates and routes a property-scoped room reorder command", async () => {
     const commandRepository = createPmsOperationsCommandRepository();
     app = buildAuthenticatedApp({

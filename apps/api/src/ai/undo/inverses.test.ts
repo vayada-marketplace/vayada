@@ -114,11 +114,22 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(made([block({ startsOn: "2026-12-08", endsOn: "2026-12-10" })]))).toMatchObject({
       action: "room_block_release@1",
     });
-    // Several rooms (one block each) wait for a release of many in one transaction.
-    expect(plan(made([block(), block({ blockId: NOTE })]))).toEqual({
+    // Several rooms (one block each): released together, each at its version, all or none.
+    const other = block({ blockId: NOTE, roomId: BOOKING, version: "room-block-v3" });
+    expect(plan(made([block(), other]))).toMatchObject({
+      action: "room_block_release_many@1",
+      arguments: {
+        propertyId: P,
+        blockIds: [BLOCK, NOTE],
+        expectedVersions: ["room-block-v1", "room-block-v3"],
+      },
+    });
+    // One of them no longer active in the change's own answer: no undo.
+    expect(plan(made([block(), { ...other, status: "released" }]))).toEqual({
       ok: false,
       reason: "not_undoable",
     });
+    expect(plan(made([]))).toEqual({ ok: false, reason: "not_undoable" });
   });
 
   it("blocks a released room again for the nights to come, with its reason", () => {

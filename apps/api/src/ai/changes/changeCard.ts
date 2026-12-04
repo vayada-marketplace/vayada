@@ -303,6 +303,49 @@ const roomBlockRelease: CardWriter = async (input) => {
   };
 };
 
+/** Undo of a block made on several rooms (VAY-2559): their blocks, released together. */
+const roomBlockReleaseMany: CardWriter = async (input) => {
+  const ids = Array.isArray(input.arguments.blockIds) ? input.arguments.blockIds.map(str) : [];
+  const versions = Array.isArray(input.arguments.expectedVersions)
+    ? input.arguments.expectedVersions
+    : [];
+  if (ids.length === 0) throw new CardTargetMissingError();
+  const blocks = await Promise.all(ids.map((id) => input.reader.roomBlock(input.propertyId, id)));
+  const roomTypeId = blocks[0]?.roomTypeId ?? "";
+  const roomIds: string[] = [];
+  for (const [index, block] of blocks.entries()) {
+    // Each one still as the change keeps it while it waits; a block of a room, of one room type.
+    if (!block?.roomId || !sameId(block.roomTypeId, roomTypeId)) throw new CardTargetMissingError();
+    if (input.waiting && (block.status !== "active" || block.version !== versions[index])) {
+      throw new CardTargetMissingError();
+    }
+    roomIds.push(block.roomId);
+  }
+  const { numbers, typeName } = await roomsOfType(input, roomTypeId, roomIds);
+  const rooms = roomsText(numbers);
+  const startsOn = blocks.map((block) => block!.startsOn).sort()[0]!;
+  const endsOn = blocks
+    .map((block) => block!.endsOn)
+    .sort()
+    .at(-1)!;
+  const nights = plural(nightSpan(startsOn, endsOn).count, "night");
+  return {
+    question: `Release the blocks on ${rooms} for ${nights}?`,
+    doneTitle: `Released the blocks on ${rooms} for ${nights}`,
+    yesLabel: "Yes, release the blocks",
+    details: [
+      { label: "Rooms", value: `${listText(numbers)} · ${typeName}` },
+      { label: "Nights", value: nightsText(startsOn, endsOn, input.now) },
+    ],
+    effects: [
+      `Guests can book ${rooms} on these nights again.`,
+      "Only if nobody changed any of these blocks since.",
+      ...(await linkedEffect(input, roomTypeId)),
+      CHANNELS,
+    ],
+  };
+};
+
 const roomStatusSet: CardWriter = async (input) => {
   const { numbers, typeName, rooms } = await roomsOfType(input, str(input.arguments.roomTypeId), [
     str(input.arguments.roomUnitId),
@@ -438,6 +481,7 @@ const bookingNoteDelete: CardWriter = async (input) => {
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
   "room_block_release@1": roomBlockRelease,
+  "room_block_release_many@1": roomBlockReleaseMany,
   "room_status_set@1": roomStatusSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

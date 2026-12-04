@@ -127,6 +127,10 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, items: [block("released")], commandMeta };
   },
+  async releaseRoomBlocks(command: unknown) {
+    opsCommands.push(command);
+    return { ok: true, items: [block("released")], commandMeta };
+  },
 } as unknown as PmsOperationsCommandRepository;
 
 const threadFixture = (action: string, extra: Record<string, unknown> = {}): ChangeFixture => ({
@@ -172,6 +176,12 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     action: "room_block_release@1",
     appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
     input: (propertyId) => ({ propertyId, blockId: BLOCK, expectedVersion: "1" }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "room_block_release_many@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({ propertyId, blockIds: [BLOCK], expectedVersions: ["1"] }),
     commands: () => opsCommands,
   },
   {
