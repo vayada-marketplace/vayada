@@ -97,7 +97,12 @@ function mcpApp(
 }
 
 /** A 2026-07-28 request: the envelope in `_meta` and the method in the headers. */
-const modern = (id: number, method: string, params: Record<string, unknown> = {}) => ({
+const modern = (
+  id: number,
+  method: string,
+  params: Record<string, unknown> = {},
+  clientCapabilities: Record<string, unknown> = {},
+) => ({
   body: {
     jsonrpc: "2.0",
     id,
@@ -107,7 +112,7 @@ const modern = (id: number, method: string, params: Record<string, unknown> = {}
       _meta: {
         "io.modelcontextprotocol/protocolVersion": MODERN,
         "io.modelcontextprotocol/clientInfo": { name: "test", version: "0" },
-        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
       },
     },
   },
@@ -645,6 +650,58 @@ describe("MCP change tools (VAY-2528)", () => {
       changes: changesFor("on", operation({ connectionId: WORLD.ORG_B })),
     });
     const refused = (await other.post(status.body, status.headers)).json().result;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toBe("This AI app asked for no change with this id.");
+  });
+
+  it("asks an AI app that can open links to open the page, then tells it how the change stands (URL elicitation)", async () => {
+    const opensLinks = { elicitation: { url: {} } };
+    const args = {
+      propertyId: WORLD.P1,
+      roomTypeId: ROOM_TYPE,
+      roomIds: [ROOM],
+      startsOn: "2027-01-12",
+      endsOn: "2027-01-14",
+    };
+    const changes = changesFor();
+    const { post } = mcpApp({ permissions: blocks, changes });
+    const ask = modern(7, "tools/call", { name: "room_block_create", arguments: args }, opensLinks);
+    const asked = (await post(ask.body, ask.headers)).json().result;
+    const link = `https://next-pms.vayada.com/ai/changes/${PENDING}?property=${WORLD.P1}`;
+    expect(asked).toMatchObject({
+      resultType: "input_required",
+      inputRequests: {
+        open_vayada: {
+          method: "elicitation/create",
+          params: { mode: "url", url: link, message: expect.stringContaining("tap Yes there") },
+        },
+      },
+      requestState: `vayada-change:${PENDING}`,
+    });
+
+    // The person opened the page and tapped Yes; the AI app calls again with the answer key.
+    const done = changesFor("on", operation({ status: "done", action: "room_block_create" }));
+    const after = mcpApp({ permissions: blocks, changes: done });
+    const again = modern(
+      8,
+      "tools/call",
+      {
+        name: "room_block_create",
+        arguments: args,
+        inputResponses: { open_vayada: { action: "accept" } },
+        requestState: `vayada-change:${PENDING}`,
+      },
+      opensLinks,
+    );
+    const resumed = (await after.post(again.body, again.headers)).json().result;
+    expect(resumed.structuredContent).toMatchObject({ pendingActionId: PENDING, state: "done" });
+    // Nothing asked again.
+    expect(done.propose).not.toHaveBeenCalled();
+
+    // A state naming a change of another tool tells nothing.
+    const other = changesFor("on", operation({ status: "done", action: "room_block_release" }));
+    const forged = mcpApp({ permissions: blocks, changes: other });
+    const refused = (await forged.post(again.body, again.headers)).json().result;
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toBe("This AI app asked for no change with this id.");
   });

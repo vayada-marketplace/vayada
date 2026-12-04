@@ -6,6 +6,11 @@
 // in as.
 import { randomUUID } from "node:crypto";
 
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  inputRequired,
+  type InputRequiredResult,
+} from "@modelcontextprotocol/server";
 import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
@@ -85,6 +90,51 @@ const MESSAGE: Record<PendingActionState, string> = {
   unsure:
     "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
 };
+
+/**
+ * URL elicitation (MCP 2026-07-28, decision 3): an AI app that says it can open a link for its
+ * person gets the one-tap page as a request to open it, not only as text. The AI app asks the
+ * person, opens the page outside the model, and calls the same tool again with the answer key and
+ * the requestState; that call reports how the change stands. Opening the page is not a Yes: only
+ * the tap in vayada is.
+ */
+export const OPEN_PAGE = "open_vayada";
+/** Shown by the AI app next to the link: no hotel data, the page says what the change is. */
+const OPEN_PAGE_MESSAGE =
+  "Open vayada to say Yes or No to the change this AI app asked for. Nothing changes until you tap Yes there.";
+const RESUME_STATE =
+  /^vayada-change:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** Whether the AI app declared URL elicitation on this request (2026-07-28 only). */
+export function opensLinks(envelope: unknown): boolean {
+  const capabilities = (envelope as Record<string, unknown> | undefined)?.[
+    CLIENT_CAPABILITIES_META_KEY
+  ] as { elicitation?: { url?: unknown } } | undefined;
+  return capabilities?.elicitation?.url !== undefined;
+}
+
+/** The request to open a waiting change's page, or null when nothing waits for an answer. */
+export function openPageRequest(answer: ChangeAnswer): InputRequiredResult | null {
+  if (!answer.answerUrl) return null;
+  return inputRequired({
+    inputRequests: {
+      [OPEN_PAGE]: inputRequired.elicitUrl({ message: OPEN_PAGE_MESSAGE, url: answer.answerUrl }),
+    },
+    // The change's id only. It comes back through the AI app, so it is checked like any id an AI
+    // app sends: only this AI app's own change of this tool is reported (status()).
+    requestState: `vayada-change:${answer.pendingActionId}`,
+  });
+}
+
+/**
+ * The change a call back after its page was offered asks about, or null for a new ask. The echoed
+ * state alone decides, whatever the AI app answered (opened, declined, or a shape it got wrong):
+ * a call back never asks again.
+ */
+export function resumedChange(requestState: unknown): string | null {
+  if (typeof requestState !== "string") return null;
+  return RESUME_STATE.exec(requestState.toLowerCase())?.[1] ?? null;
+}
 
 /** The proposer's refusals as the MCP tools' error codes. */
 const ERROR_CODE: Record<ProposeChangeError, ActionErrorCode> = {
@@ -217,11 +267,15 @@ export function createMcpChangeCalls(options: {
       return { ok: true, data: changeAnswer(operation, options.changes.pmsOrigin, now()) };
     },
 
-    /** change_status: how one of this AI app's changes stands. */
+    /**
+     * change_status: how one of this AI app's changes stands. Also a change tool's call that comes
+     * back after its page was offered (`tool`): then only a change of that tool counts.
+     */
     async status(
       connection: CheckedConnection,
       input: unknown,
       externalCallId: string | null,
+      tool?: string,
     ): Promise<ActionResult> {
       const refused = await admit(connection);
       if (refused) return refused;
@@ -235,7 +289,8 @@ export function createMcpChangeCalls(options: {
         operation.surface === "mcp" &&
         operation.connectionId === connection.id &&
         operation.userId === connection.userId &&
-        operation.organizationId === connection.organizationId
+        operation.organizationId === connection.organizationId &&
+        (tool === undefined || operation.action === tool)
           ? operation
           : null;
       const outcome = !parsed.success ? "invalid" : own ? "ok" : "invalid";
