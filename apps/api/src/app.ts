@@ -35,6 +35,11 @@ import {
   registerAirbnbImportRoutes,
   type AirbnbImportRoutesOptions,
 } from "./routes/airbnbImports.js";
+import {
+  registerConciergeConnectRoutes,
+  registerMetaDeauthorizeRoute,
+  type ConciergeConnectRoutesOptions,
+} from "./routes/concierge.js";
 import type { PmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
 import { registerPreparedHotelImportRoutes } from "./routes/preparedHotelImports.js";
 import type { PreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
@@ -528,6 +533,11 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   airbnbImports?: Omit<AirbnbImportRoutesOptions, "propertyAccessRepository" | "review"> & {
     applications: NonNullable<AirbnbImportRoutesOptions["review"]>["applications"];
   };
+  /** VAY-2539: Concierge's Instagram connection and Meta's "app removed" callback. */
+  concierge?: {
+    connect: Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">;
+    deauthorize: Parameters<typeof registerMetaDeauthorizeRoute>[1];
+  };
   preparedImportRepository?: PreparedImportRepository;
   sharedHotelSetupStatusRepository?: SharedHotelSetupStatusRepository;
   propertyNearbyRepository?: PropertyNearbyRepository;
@@ -903,6 +913,16 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         applications: options.airbnbImports.applications,
       },
     });
+  }
+  if (options.concierge) {
+    if (!options.auth?.propertyAccessRepository)
+      throw new Error("Concierge requires property access resolution");
+    app.register(registerConciergeConnectRoutes, {
+      prefix: "/api/booking",
+      ...options.concierge.connect,
+      propertyAccessRepository: options.auth.propertyAccessRepository,
+    });
+    app.register(registerMetaDeauthorizeRoute, options.concierge.deauthorize);
   }
   if (options.preparedImportRepository && options.sharedHotelSetupStatusRepository) {
     app.register(registerPreparedHotelImportRoutes, {

@@ -2511,5 +2511,15 @@
   "settings.connectedApps.disconnectError": "The app couldn't be disconnected. Try again.",
   "settings.connectedApps.noAccess": "Only members who manage promo codes can see connected apps.",
   "promos.managedBy": "Managed by {app}",
-  "promos.managedByHint": "Change it in {app}"
+  "promos.managedByHint": "Change it in {app}",
+  "concierge.connect.connecting": "Connecting your Instagram account…",
+  "concierge.connect.connected": "Instagram connected",
+  "concierge.connect.cancelled": "Facebook login was cancelled. Nothing was connected.",
+  "concierge.connect.expired": "This connection attempt expired. Please start again.",
+  "concierge.connect.noInstagram": "The Facebook Page you shared has no Instagram professional account. Link the account to the Page in Instagram, then try again.",
+  "concierge.connect.severalAccounts": "You shared more than one Facebook Page with an Instagram account. Start again and choose only this hotel's Page.",
+  "concierge.connect.messagingNotAllowed": "Your Facebook account can't manage messages for this Page. Ask a Page admin to connect it.",
+  "concierge.connect.elsewhere": "This Instagram account is already connected to another hotel.",
+  "concierge.connect.failed": "Connecting didn't work. Please try again in a few minutes.",
+  "concierge.connect.back": "Back to Concierge"
 }

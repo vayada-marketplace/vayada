@@ -2511,5 +2511,15 @@
   "settings.connectedApps.disconnectError": "アプリの連携を解除できませんでした。もう一度お試しください。",
   "settings.connectedApps.noAccess": "割引コードを管理するメンバーだけが連携アプリを確認できます。",
   "promos.managedBy": "{app} が管理",
-  "promos.managedByHint": "{app} で変更してください"
+  "promos.managedByHint": "{app} で変更してください",
+  "concierge.connect.connecting": "Instagramアカウントを接続しています…",
+  "concierge.connect.connected": "Instagramを接続しました",
+  "concierge.connect.cancelled": "Facebookログインがキャンセルされました。何も接続されていません。",
+  "concierge.connect.expired": "この接続の試みは期限切れです。もう一度やり直してください。",
+  "concierge.connect.noInstagram": "共有したFacebookページにInstagramプロアカウントがありません。Instagramでアカウントをページにリンクしてから、もう一度お試しください。",
+  "concierge.connect.severalAccounts": "Instagramアカウントを持つFacebookページを複数共有しました。もう一度やり直し、このホテルのページだけを選んでください。",
+  "concierge.connect.messagingNotAllowed": "お使いのFacebookアカウントはこのページのメッセージを管理できません。ページの管理者に接続を依頼してください。",
+  "concierge.connect.elsewhere": "このInstagramアカウントはすでに別のホテルに接続されています。",
+  "concierge.connect.failed": "接続できませんでした。数分後にもう一度お試しください。",
+  "concierge.connect.back": "Conciergeに戻る"
 }

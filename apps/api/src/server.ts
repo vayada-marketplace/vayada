@@ -21,6 +21,7 @@ import { createReplacementPricingCommands } from "./domains/replacementPricingCo
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
 import { createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
+import { createConciergeRuntime } from "./concierge/runtime.js";
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
 import { createPgPreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
 import {
@@ -2062,6 +2063,18 @@ const airbnbImportRuntime = config.airbnbImport
       allowedOrigins: config.authSession!.authAllowedOrigins,
     })
   : undefined;
+// VAY-2539: Concierge's Instagram connection, only with CONCIERGE_ENABLED=true and for the listed hotels.
+if (config.concierge && (!config.auth || !config.authSession))
+  throw new Error("Concierge requires authentication");
+const conciergeRuntime = config.concierge
+  ? createConciergeRuntime({
+      config: config.concierge,
+      connectionString: targetDatabaseUrl,
+      allowedOrigins: config.authSession!.authAllowedOrigins,
+      resolvePropertyId: (hotelId) =>
+        bookingCustomDomainRepository.resolveCanonicalPropertyId(hotelId),
+    })
+  : undefined;
 // VAY-2247: the server's first run for the new setup in Booking Admin, behind HOTEL_FIRST_RUN_ENABLED.
 // It only reuses runtimes built above; when one is missing the route stays unmounted (fail closed).
 const hotelFirstRun = (() => {
@@ -2161,6 +2174,9 @@ const app = buildApp({
       }
     : {}),
   airbnbImports: airbnbImportRuntime?.routes,
+  ...(conciergeRuntime
+    ? { concierge: { connect: conciergeRuntime.routes, deauthorize: conciergeRuntime.deauthorize } }
+    : {}),
   databaseHealth: postgresRuntime.healthCheck(targetDatabaseUrl),
   trustProxy: PRODUCTION_TRUST_PROXY,
   auth: apiAuth,
@@ -2924,6 +2940,7 @@ app.addHook("onReady", async () => {
 
 app.addHook("onClose", async () => {
   await airbnbImportRuntime?.close();
+  await conciergeRuntime?.close();
 });
 app.addHook("onClose", async () => {
   stopPostgresTelemetry();

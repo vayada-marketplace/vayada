@@ -1,5 +1,6 @@
 import { defaultMonthlyBudgetFromEnv, usdToMicroUsd } from "./ai/usage/budgetGate.js";
 import { loadAirbnbImportConfig } from "./airbnbImportRuntime.js";
+import { loadConciergeConfig } from "./concierge/runtime.js";
 import { parseWebhookSigningKey } from "./domains/partnerWebhooks.js";
 import { CHANNEX_RESERVED_TEST_IDS } from "./domains/channexOwnershipGate.js";
 import { loadServerConfig } from "@vayada/backend-config";
@@ -327,6 +328,8 @@ export type ApiConfig = {
   mcp?: McpConfig;
   providerWebhooks: ProviderWebhookConfig;
   airbnbImport?: ReturnType<typeof loadAirbnbImportConfig>;
+  /** VAY-2539: Concierge's Instagram connection; unset unless CONCIERGE_ENABLED=true. */
+  concierge?: ReturnType<typeof loadConciergeConfig>;
   airbnbAlterations?: { propertyIds: readonly string[] };
   channexManagement: ChannexManagementConfig;
   stripeSubscriptions: StripeSubscriptionConfig;
@@ -1781,6 +1784,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     providerWebhooks: prospectiveConfig.providerWebhooks,
     channexManagement,
     airbnbImport: loadAirbnbImportConfig(env),
+    concierge: loadConciergeConfig(env),
     airbnbAlterations,
     stripeSubscriptions: prospectiveConfig.stripeSubscriptions,
     bookingEmailDelivery,
