@@ -2172,6 +2172,19 @@ const app = buildApp({
           // VAY-2515: the tools, each call checked against its connection and logged.
           connections: aiConnectionStore,
           actionLog: mcpActionLog,
+          // VAY-2528: with AI changes on, the changes the person may ask for; the link in each
+          // answer opens the PMS's one-tap page.
+          ...(aiChanges && config.authSession?.authSurfaceOrigins["pms-web"]
+            ? {
+                changes: {
+                  propose: aiChanges.proposeChange,
+                  find: aiChanges.find,
+                  changesState: (organizationId: string) =>
+                    aiSwitches.changesState("mcp", organizationId),
+                  pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"],
+                },
+              }
+            : {}),
         },
       }
     : {}),

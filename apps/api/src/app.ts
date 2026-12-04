@@ -521,6 +521,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   mcp?: Omit<McpRoutesOptions, "tools"> & {
     connections?: McpToolsOptions["connections"];
     actionLog?: AiActionLog;
+    /** VAY-2528: the change tools, with AI changes on. */
+    changes?: McpToolsOptions["changes"];
     /** Signed-in requests per AI app grant and minute (default 120). */
     requestsPerMinute?: number;
   };
@@ -735,6 +737,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       verify,
       perIpLimitPerMinute,
       requestsPerMinute,
+      changes,
     } = options.mcp;
     const tools =
       connections && actionLog && options.auth && authorizationResolver && options.aiLimits
@@ -746,6 +749,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
             limits: options.aiLimits,
             resource,
             ...(typeof requestsPerMinute === "number" ? { requestsPerMinute } : {}),
+            ...(changes ? { changes } : {}),
             onError: (error) => app.log.warn({ err: error }, "MCP request failed"),
           })
         : undefined;

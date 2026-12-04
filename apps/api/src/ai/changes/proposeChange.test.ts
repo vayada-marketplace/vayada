@@ -10,6 +10,7 @@ import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS } from "../actions/registry.js";
 import { roomBlockCreate, roomBlockRelease } from "../actions/roomBlocks.js";
 import type { AiOperation, AiOperationStore, ProposedChange } from "../executor/operationStore.js";
+import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentState } from "./currentState.js";
 import { createAiChangeProposer } from "./proposeChange.js";
 
@@ -37,6 +38,7 @@ function setUp(
   storeFails = false,
   current: CurrentState | Error = { ok: true, values: { expectedVersion: "3" } },
   ran: AiOperation | null = null,
+  caps?: ChangeCaps,
 ) {
   const proposed: ProposedChange[] = [];
   const reads: unknown[][] = [];
@@ -72,6 +74,7 @@ function setUp(
     },
     findAction: (key) => offered.find((action) => action.key === key),
     now: () => NOW,
+    ...(caps ? { caps } : {}),
   });
   return { propose, proposed, log, failures, reads, runsLookedUp };
 }
@@ -305,7 +308,7 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
   });
 
-  it("offers no change anywhere yet: AI stays off", async () => {
+  it("offers no change in the app yet: the assistant stays off", async () => {
     const { propose, proposed, log } = setUp(CHANGE_ACTIONS);
     for (const action of CHANGE_ACTIONS) {
       const result = await propose(await worldContext(OWNER, ORG_A, CALENDAR), {
@@ -320,6 +323,33 @@ describe("an AI asking for a change (VAY-2524)", () => {
     }
     expect(proposed).toEqual([]);
     expect(log.rows.map((row) => row.outcome)).toEqual(CHANGE_ACTIONS.map(() => "invalid"));
+  });
+
+  it("refuses an AI app's change over its caps before reading anything, and records nothing (VAY-2528)", async () => {
+    const onMcp = { ...roomBlockRelease, surfaces: ["mcp"] } as ChangeAction;
+    const asked: unknown[][] = [];
+    const caps: ChangeCaps = async (change, action, askFirstActions) => {
+      asked.push([change.connectionId, action.name, askFirstActions]);
+      return { message: "10 changes from this AI app are still waiting for an answer in vayada." };
+    };
+    const { propose, proposed, log, reads } = setUp([onMcp], false, undefined, null, caps);
+    const result = await propose(await worldContext(OWNER, ORG_A, CALENDAR, "mcp"), {
+      action: "room_block_release@1",
+      arguments: { propertyId: P1, blockId: BLOCK },
+      client: "claude.ai",
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "limited",
+        message: "10 changes from this AI app are still waiting for an answer in vayada.",
+      },
+    });
+    // None of the first seven always asks first.
+    expect(asked).toEqual([[CONVERSATION, "room_block_release", []]]);
+    expect(reads).toEqual([]);
+    expect(proposed).toEqual([]);
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "limited" });
   });
 
   it("refuses an in-app change on MCP, and an unknown one", async () => {

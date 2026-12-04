@@ -23,6 +23,7 @@ const shared = {
   },
   authoritySites: ["pms_inbox_triage_scope"],
   group: "ask",
+  groupAfterUndo: "do",
   permission: "pms.inbox.reply",
   alsoNeeds: ["pms.inbox.read"],
   output: z.object({
@@ -32,7 +33,7 @@ const shared = {
     followUpAt: z.string().nullable(),
     threadVersion: z.number(),
   }),
-  surfaces: [],
+  surfaces: ["mcp"],
   contractVersion: "native-guest-inbox.v2",
   reviewedBy: "VAY-2522",
 } as const;
