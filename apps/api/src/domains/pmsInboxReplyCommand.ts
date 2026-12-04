@@ -461,6 +461,8 @@ async function lockThread(
        LIMIT 1
      ) current_guest ON TRUE
      WHERE thread.property_id = $1::uuid AND thread.id = $2::uuid
+       -- VAY-2540: Instagram chats are answered in Instagram until the Inbox can send there.
+       AND thread.delivery_channel IN ('ota', 'email')
      FOR UPDATE OF thread`,
     [propertyId, threadId],
   );

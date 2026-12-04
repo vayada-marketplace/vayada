@@ -152,6 +152,10 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
           ORDER BY job.payload->>'action', job.created_at DESC, job.id DESC
         ) result), '[]'::jsonb) AS "providerActions"`;
 
+// VAY-2540: Concierge's Instagram chats are written to the Inbox but stay out of it until the
+// Inbox can show and answer them (its Instagram view).
+const SHOWN_THREAD = "thread.delivery_channel IN ('ota', 'email')";
+
 const THREAD_FROM = `FROM pms.message_threads thread
   LEFT JOIN booking.guest_bookings booking
     ON booking.id = thread.guest_booking_id AND booking.property_id = thread.property_id
@@ -231,7 +235,7 @@ export function createPgPmsInboxReadPort(config: {
         };
 
       const values: unknown[] = [input.propertyId, input.canReadGuestContact];
-      const where = ["thread.property_id = $1::uuid"];
+      const where = ["thread.property_id = $1::uuid", SHOWN_THREAD];
       const add = (condition: string, value: unknown) => {
         values.push(value);
         where.push(condition.replaceAll("?", `$${values.length}`));
@@ -320,7 +324,7 @@ export function createPgPmsInboxReadPort(config: {
       const threadResult = await pool.query<ThreadRow>(
         `SELECT ${THREAD_COLUMNS}
          ${THREAD_FROM}
-         WHERE thread.property_id = $1::uuid AND thread.id = $3::uuid`,
+         WHERE thread.property_id = $1::uuid AND thread.id = $3::uuid AND ${SHOWN_THREAD}`,
         [input.propertyId, input.canReadGuestContact, input.threadId],
       );
       const threadRow = threadResult.rows[0];
@@ -480,7 +484,7 @@ export function createPgPmsInboxReadPort(config: {
       const result = await pool.query<{ threadCount: number; messageCount: number }>(
         `SELECT count(*) FILTER (WHERE unread_count > 0)::int AS "threadCount",
                 COALESCE(sum(unread_count), 0)::int AS "messageCount"
-         FROM pms.message_threads WHERE property_id = $1::uuid`,
+         FROM pms.message_threads thread WHERE property_id = $1::uuid AND ${SHOWN_THREAD}`,
         [propertyId],
       );
       const count = result.rows[0];

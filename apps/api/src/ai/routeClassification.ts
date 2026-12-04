@@ -119,6 +119,25 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/booking/hotels/:hotelId/addon-items": later(),
   "DELETE /api/booking/hotels/:hotelId/addon-items/:addonItemId": later(),
   "PATCH /api/booking/hotels/:hotelId/addon-items/:addonItemId": later(),
+  // VAY-2540: Meta checks its webhook subscription with a GET (the POSTs are provider webhooks).
+  "GET /webhooks/meta": notForAi("infrastructure", "Meta's webhook subscription check"),
+  // VAY-2539: Concierge's Instagram connection goes through Facebook Login in the browser.
+  "GET /api/booking/hotels/:hotelId/concierge/instagram": askLater(
+    "channel_connection",
+    "Concierge's Instagram connection",
+  ),
+  "POST /api/booking/hotels/:hotelId/concierge/instagram/connect/start": askLater(
+    "channel_connection",
+    "Concierge's Instagram connection",
+  ),
+  "POST /api/booking/hotels/:hotelId/concierge/instagram/connect": askLater(
+    "channel_connection",
+    "Concierge's Instagram connection",
+  ),
+  "DELETE /api/booking/hotels/:hotelId/concierge/instagram": askLater(
+    "channel_connection",
+    "Concierge's Instagram connection",
+  ),
   "DELETE /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "PUT /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
@@ -536,6 +555,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests/:guestId":
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/cancel": later(),
+  // VAY-2559: Undo of a check-in runs it, once the check-in is an AI change.
+  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/reverse-check-in": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges/:chargeId/mark-paid":

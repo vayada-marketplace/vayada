@@ -1,20 +1,65 @@
-import type { InboxReplyRoute, InboxThread } from "@/services/messaging";
+import type { InboxChannel, InboxReplyRoute, InboxThread } from "@/services/messaging";
 
 export function inboxGuestName(thread: Pick<InboxThread, "guest">): string {
   return thread.guest.displayName?.trim() || "Unknown guest";
 }
 
+export type InboxSourceBadge = { label: string; letter: string; className: string };
+
+type InboxChannelEntry = {
+  /** The channel filter's option label (translation key). */
+  filterLabelKey: string;
+  /** The badge a conversation on this channel shows. */
+  badge: InboxSourceBadge;
+  /** OTA only: the badge per provider, keyed by the lowercased provider name without underscores. */
+  providers?: Readonly<Record<string, InboxSourceBadge>>;
+};
+
+const BOOKING_COM: InboxSourceBadge = {
+  label: "Booking.com",
+  letter: "B",
+  className: "bg-[#003580]",
+};
+
+/** Every Inbox channel in one place: its filter option and its conversations' badge. A new channel
+ * (Concierge's Instagram, VAY-2496) adds one entry here and its value to InboxChannel. */
+export const INBOX_CHANNELS = {
+  ota: {
+    filterLabelKey: "inbox.channelOta",
+    badge: { label: "OTA", letter: "O", className: "bg-gray-500" },
+    providers: {
+      "booking.com": BOOKING_COM,
+      bookingcom: BOOKING_COM,
+      airbnb: { label: "Airbnb", letter: "A", className: "bg-rose-500" },
+    },
+  },
+  email: {
+    filterLabelKey: "inbox.channelEmail",
+    badge: { label: "Email", letter: "E", className: "bg-emerald-600" },
+  },
+} as const satisfies Record<InboxChannel, InboxChannelEntry>;
+
+export function inboxChannelFilterValue(value: string | null): InboxChannel | "" {
+  return value !== null && Object.hasOwn(INBOX_CHANNELS, value) ? (value as InboxChannel) : "";
+}
+
+export function inboxSourceBadge(
+  thread: Pick<InboxThread, "channel" | "providerChannel">,
+): InboxSourceBadge {
+  const entry: InboxChannelEntry | undefined = Object.hasOwn(INBOX_CHANNELS, thread.channel)
+    ? INBOX_CHANNELS[thread.channel]
+    : undefined;
+  const provider = thread.providerChannel?.trim();
+  if (entry && (!entry.providers || !provider)) return entry.badge;
+  const known = provider && entry?.providers?.[provider.toLowerCase().replaceAll("_", "")];
+  if (known) return known;
+  // An OTA provider (or a channel) this map does not know yet: its own name, on the neutral badge.
+  const label = provider || thread.channel || "OTA";
+  return { label, letter: label.charAt(0), className: "bg-gray-500" };
+}
+
 export function inboxSourceLabel(thread: Pick<InboxThread, "channel" | "providerChannel">): string {
-  if (thread.channel === "email") return "Email";
-  switch (thread.providerChannel?.toLowerCase().replaceAll("_", "")) {
-    case "booking.com":
-    case "bookingcom":
-      return "Booking.com";
-    case "airbnb":
-      return "Airbnb";
-    default:
-      return thread.providerChannel?.trim() || "OTA";
-  }
+  return inboxSourceBadge(thread).label;
 }
 
 export function inboxContextLabel(thread: Pick<InboxThread, "conversationContext">): string {

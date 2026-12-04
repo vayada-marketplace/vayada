@@ -1,0 +1,135 @@
+import { createHmac } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { createMetaGraph, MetaGraphError, verifyMetaSignedRequest } from "./metaGraph.js";
+
+const SECRET = "0123456789abcdef0123456789abcdef";
+const config = {
+  appId: "1887432625722338",
+  appSecret: SECRET,
+  loginConfigId: "123456789012345",
+  redirectUri: "https://next-booking-admin.vayada.com/concierge/connect/callback",
+};
+const USER_TOKEN = "EAAG-long-lived-user-token-test";
+
+function fakeFetch(answers: Record<string, { status?: number; body: unknown }>) {
+  const calls: { url: URL; init: RequestInit }[] = [];
+  const fetch = vi.fn(async (input: URL | string, init?: RequestInit) => {
+    const url = new URL(String(input));
+    calls.push({ url, init: init ?? {} });
+    const key = `${init?.method ?? "GET"} ${url.pathname}${url.searchParams.get("grant_type") ? "#long" : ""}`;
+    const answer = answers[key];
+    if (!answer) throw new Error(`unexpected ${key}`);
+    return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
+  });
+  return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
+}
+
+describe("Meta Graph client (VAY-2539)", () => {
+  it("builds the Facebook Login for Business link with the configuration, not scopes", () => {
+    const url = new URL(createMetaGraph(config).loginUrl("signed-state"));
+
+    expect(url.origin + url.pathname).toBe("https://www.facebook.com/v27.0/dialog/oauth");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: config.appId,
+      redirect_uri: config.redirectUri,
+      state: "signed-state",
+      config_id: config.loginConfigId,
+      response_type: "code",
+    });
+    expect(url.searchParams.has("scope")).toBe(false);
+  });
+
+  it("swaps the code for a long-lived token and reads the Pages with their Instagram accounts", async () => {
+    const { fetch, calls } = fakeFetch({
+      "GET /v27.0/oauth/access_token": { body: { access_token: "EAAG-short-lived-user-token" } },
+      "GET /v27.0/oauth/access_token#long": { body: { access_token: USER_TOKEN } },
+      "GET /v27.0/me/accounts": {
+        body: {
+          data: [
+            {
+              id: "100000000000001",
+              name: "Test Villas",
+              access_token: "EAAG-page-token-for-tests",
+              tasks: ["MANAGE", "MESSAGING"],
+              instagram_business_account: {
+                id: "17841400000000001",
+                username: "vayada.testvillas",
+              },
+            },
+            { id: "100000000000002", name: "No Instagram", access_token: "EAAG-other-page-token" },
+          ],
+        },
+      },
+    });
+    const graph = createMetaGraph(config, fetch);
+
+    expect(await graph.exchangeCode("meta-code")).toBe(USER_TOKEN);
+    const pages = await graph.listPages(USER_TOKEN);
+
+    expect(pages).toEqual([
+      {
+        id: "100000000000001",
+        name: "Test Villas",
+        accessToken: "EAAG-page-token-for-tests",
+        tasks: ["MANAGE", "MESSAGING"],
+        instagram: {
+          id: "17841400000000001",
+          username: "vayada.testvillas",
+          name: null,
+          pictureUrl: null,
+        },
+      },
+      expect.objectContaining({ id: "100000000000002", instagram: null }),
+    ]);
+    expect(calls[0]!.url.searchParams.get("code")).toBe("meta-code");
+    expect(calls[1]!.url.searchParams.get("fb_exchange_token")).toBe("EAAG-short-lived-user-token");
+    // User and Page tokens travel in the header, never in a URL.
+    expect(calls[2]!.url.toString()).not.toContain(USER_TOKEN);
+    expect(new Headers(calls[2]!.init.headers).get("authorization")).toBe(`Bearer ${USER_TOKEN}`);
+    expect(calls[2]!.url.searchParams.get("appsecret_proof")).toBe(
+      createHmac("sha256", SECRET).update(USER_TOKEN).digest("hex"),
+    );
+  });
+
+  it("reports Meta's error codes only, never its message", async () => {
+    const { fetch } = fakeFetch({
+      "POST /v27.0/100000000000001/subscribed_apps": {
+        status: 400,
+        body: { error: { message: "secret detail", code: 200, error_subcode: 1234 } },
+      },
+    });
+    const error = await createMetaGraph(config, fetch)
+      .subscribePage("100000000000001", "EAAG-page-token-for-tests")
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(MetaGraphError);
+    expect(error).toMatchObject({ httpStatus: 400, code: 200, subcode: 1234 });
+    expect(String((error as Error).message)).not.toContain("secret detail");
+    const offline = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof globalThis.fetch;
+    await expect(createMetaGraph(config, offline).userId(USER_TOKEN)).rejects.toMatchObject({
+      httpStatus: 0,
+    });
+  });
+
+  it("trusts a signed_request only with the app secret's signature, for a day", () => {
+    const issuedAt = 1_796_000_000;
+    const payload = Buffer.from(
+      JSON.stringify({ algorithm: "HMAC-SHA256", issued_at: issuedAt, user_id: "900000000000001" }),
+    ).toString("base64url");
+    const sign = (secret: string) =>
+      createHmac("sha256", secret).update(payload).digest("base64url");
+    const now = issuedAt * 1000 + 60_000;
+
+    expect(verifyMetaSignedRequest(`${sign(SECRET)}.${payload}`, SECRET, now)).toEqual({
+      userId: "900000000000001",
+    });
+    expect(verifyMetaSignedRequest(`${sign("f".repeat(32))}.${payload}`, SECRET, now)).toBeNull();
+    expect(verifyMetaSignedRequest(payload, SECRET, now)).toBeNull();
+    const dayLater = now + 24 * 60 * 60 * 1000;
+    expect(verifyMetaSignedRequest(`${sign(SECRET)}.${payload}`, SECRET, dayLater)).toBeNull();
+  });
+});
