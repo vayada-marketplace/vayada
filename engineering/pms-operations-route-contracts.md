@@ -301,6 +301,9 @@ covered by fixtures that assert note bodies, note IDs, legacy table names, and
 private-note-shaped keys such as `privateNoteId`, `privateNoteBody`,
 `bookingNotesPrivate`, and `privateNoteCount` do not appear outside the
 authorized PMS notes surface.
+A delete may carry `expectedEditedAt` (null for a note never edited): the note is then deleted
+only if it was last edited at that time, else `409 note_changed`. An AI change's Undo deletes its
+note this way, so it never deletes a note a person edited since (VAY-2559).
 
 Checkout charge payment status is operational in this contract. Provider
 collection, invoices, payouts, and reconciliation are finance-owned follow-up

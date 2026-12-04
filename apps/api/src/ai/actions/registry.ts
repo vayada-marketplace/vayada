@@ -11,6 +11,7 @@ import { neverArea } from "../neverList.js";
 import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
+import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
 import { briefingToday } from "./briefingToday.js";
 import { calendarDays } from "./calendarDays.js";
@@ -60,6 +61,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     threadMarkDone,
     threadFollowUp,
     threadReopen,
+    // VAY-2559: only Undo makes it (the inverse of booking_note_add); no AI is offered it.
+    bookingNoteDelete,
   ],
   AI_ACTIONS,
 );

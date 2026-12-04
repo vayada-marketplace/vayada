@@ -17436,6 +17436,39 @@ describe("vayada-api", () => {
     expect(commandRepository.outboxEnqueues).toEqual([]);
   });
 
+  it("passes a delete's expectedEditedAt to the note command, and refuses a malformed one (VAY-2559)", async () => {
+    const deleteCase = pmsPrivateNoteCases["private-note-delete"]!;
+    // A fresh app per delete: the fake deletes the note on the first.
+    const send = async (expectedEditedAt: unknown) => {
+      await app?.close();
+      const commandRepository = createPmsOperationsCommandRepository();
+      app = buildAuthenticatedApp({
+        permissions: PMS_OWNER_PERMISSIONS,
+        entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+        pmsOperationsCommandRepository: commandRepository,
+      });
+      const response = await injectJson(app, {
+        method: "DELETE",
+        url: deleteCase.request.path,
+        payload: { ...deleteCase.request.body, expectedEditedAt },
+        headers: { authorization: "Bearer valid-token" },
+      });
+      return { statusCode: response.statusCode, deletes: commandRepository.noteDeletes };
+    };
+    for (const bad of ["2026-08-14", "2026-08-14T17:03:00Z", 0, {}]) {
+      const refused = await send(bad);
+      expect(refused.statusCode, String(bad)).toBe(400);
+      expect(refused.deletes).toEqual([]);
+    }
+    for (const expectedEditedAt of [null, "2026-08-14T17:03:00.000Z"]) {
+      const deleted = await send(expectedEditedAt);
+      expect(deleted.statusCode).toBe(200);
+      expect(deleted.deletes.map((command) => command.expectedEditedAt)).toEqual([
+        expectedEditedAt,
+      ]);
+    }
+  });
+
   it("maps PMS private note not-found and manage authorization errors", async () => {
     const missingCase = pmsPrivateNoteCases["private-note-not-found"]!;
     app = buildAuthenticatedApp({

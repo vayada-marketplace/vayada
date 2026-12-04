@@ -13,9 +13,15 @@ import type { FastifyInstance } from "fastify";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { splitRouteKey } from "../actions/defineRouteAction.js";
 import { runDelegatedRead } from "../delegatedRead.js";
+import { undoSpecOf } from "../undo/inverses.js";
 
 export type CurrentState =
-  | { ok: true; values: Readonly<Record<string, unknown>> }
+  | {
+      ok: true;
+      values: Readonly<Record<string, unknown>>;
+      /** What the record is now, kept for the change's Undo (VAY-2559; ai/undo/inverses.ts). */
+      undoState?: Readonly<Record<string, unknown>>;
+    }
   /** missing: the record is not there (any more); not_allowed: the person can't read it. */
   | { ok: false; reason: "missing" | "not_allowed" | "unavailable" };
 
@@ -65,5 +71,13 @@ export async function readCurrentState(
     // An answer of another shape: nothing to compare with, so nothing to ask.
     return { ok: false, reason: "unavailable" };
   }
-  return values ? { ok: true, values } : { ok: false, reason: "missing" };
+  if (!values) return { ok: false, reason: "missing" };
+  // What Undo sets back; a change whose answer lacks it still runs, only without Undo.
+  let undoState: Record<string, unknown> | null = null;
+  try {
+    undoState = undoSpecOf(action.key)?.before?.(answer.body, input) ?? null;
+  } catch {
+    undoState = null;
+  }
+  return { ok: true, values, ...(undoState ? { undoState } : {}) };
 }

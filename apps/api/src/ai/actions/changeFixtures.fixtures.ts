@@ -29,6 +29,7 @@ const ROOM = "eeeeeeee-0000-4000-8000-000000000003";
 const THREAD = "eeeeeeee-0000-4000-8000-000000000004";
 const BOOKING = "eeeeeeee-0000-4000-8000-000000000005";
 const BLOCK = "eeeeeeee-0000-4000-8000-000000000006";
+const NOTE = "eeeeeeee-0000-4000-8000-000000000007";
 const NOW = "2026-12-01T09:00:00.000Z";
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
@@ -110,6 +111,10 @@ const opsRepository = {
       commandMeta,
     };
   },
+  async deletePrivateNote(command: { noteId: string }) {
+    opsCommands.push(command);
+    return { ok: true, noteId: command.noteId, commandMeta };
+  },
   async createRoomBlocks(command: unknown) {
     opsCommands.push(command);
     return { ok: true, items: [block("active")], commandMeta };
@@ -137,6 +142,17 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     action: "booking_note_add@1",
     appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
     input: (propertyId) => ({ propertyId, guestBookingId: BOOKING, body: "Late arrival, ~23:00" }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_note_delete@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      noteId: NOTE,
+      expectedEditedAt: null,
+    }),
     commands: () => opsCommands,
   },
   {

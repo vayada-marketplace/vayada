@@ -68,6 +68,8 @@ function operation(overrides: Partial<AiOperation> = {}): AiOperation {
     createdAt: "2026-12-09T09:40:00.000Z",
     startedAt: null,
     finishedAt: null,
+    undoesOperationId: null,
+    undoState: null,
     ...overrides,
   };
 }

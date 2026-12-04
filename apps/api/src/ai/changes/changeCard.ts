@@ -397,7 +397,8 @@ const threadReopen = threadWriter((who) => ({
   effect: "It is back in the list of conversations that need an answer.",
 }));
 
-const bookingNoteAdd: CardWriter = async (input) => {
+/** Whose booking a note is on, and its line on the card. */
+async function noteBooking(input: CardInput) {
   const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
   if (!booking) throw new CardTargetMissingError();
   const whose = booking.guestName.trim()
@@ -407,18 +408,29 @@ const bookingNoteAdd: CardWriter = async (input) => {
   const nights = Math.round((dayOf(booking.checkOut).getTime() - checkIn.getTime()) / DAY_MS);
   if (Number.isNaN(nights)) throw new CardTargetMissingError();
   const stay = `${nights >= 1 ? `${plural(nights, "night")} from` : "from"} ${dayText(checkIn, input.now, true)}`;
+  return { whose, detail: { label: "Booking", value: `${booking.reference} · ${stay}` } };
+}
+
+const bookingNoteAdd: CardWriter = async (input) => {
+  const { whose, detail } = await noteBooking(input);
   return {
     question: `Add a private note to ${whose}?`,
     doneTitle: `Added a private note to ${whose}`,
     yesLabel: "Yes, add the note",
-    details: [
-      {
-        label: "Booking",
-        value: `${booking.reference} · ${stay}`,
-      },
-      { label: "Note", value: str(input.arguments.body).trim() },
-    ],
+    details: [detail, { label: "Note", value: str(input.arguments.body).trim() }],
     effects: ["Only your team sees the note; the guest never does."],
+  };
+};
+
+/** Undo of an added note (VAY-2559): no AI asks for it. */
+const bookingNoteDelete: CardWriter = async (input) => {
+  const { whose, detail } = await noteBooking(input);
+  return {
+    question: `Delete the private note on ${whose}?`,
+    doneTitle: `Deleted the private note on ${whose}`,
+    yesLabel: "Yes, delete the note",
+    details: [detail],
+    effects: ["Only if nobody edited the note since."],
   };
 };
 
@@ -431,6 +443,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "thread_follow_up@1": threadFollowUp,
   "thread_reopen@1": threadReopen,
   "booking_note_add@1": bookingNoteAdd,
+  "booking_note_delete@1": bookingNoteDelete,
 };
 
 /**
