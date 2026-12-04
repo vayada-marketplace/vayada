@@ -166,6 +166,7 @@ export const bookingsGet = defineRouteAction({
       ),
       addOns: z.array(
         z.object({
+          selectionId: z.string(),
           addonId: z.string(),
           name: z.string(),
           quantity: z.number(),
@@ -184,5 +185,7 @@ export const bookingsGet = defineRouteAction({
     "item.guestBookingId": REVIEWED_ID,
     "item.assignments[].assignmentId": REVIEWED_ROOM_ID,
     "item.addOns[].name": "the hotel's own add-on name (its product list), not guest data",
+    "item.addOns[].selectionId":
+      "the id of one add-on line of the booking (a UUID), what check-out names; not guest data",
   },
 });

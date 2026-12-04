@@ -23,8 +23,14 @@ const OTHER = "abababab-0000-4000-8000-000000000099";
 const BOOKING = "adadadad-0000-4000-8000-000000000001";
 const LINE = "afafafaf-0000-4000-8000-000000000001";
 const ENDED = "afafafaf-0000-4000-8000-000000000002";
+const CHECKED_IN = "afafafaf-0000-4000-8000-000000000003";
+const IN_HOUSE = "afafafaf-0000-4000-8000-000000000004";
 /** A booking that expired unpaid: its room lines are untouched. */
 const EXPIRED = "adadadad-0000-4000-8000-000000000002";
+/** A booking with one room (SOLO, in `soloStatus`) and one cancelled. */
+const ONE_ROOM = "adadadad-0000-4000-8000-000000000003";
+const SOLO = "afafafaf-0000-4000-8000-000000000005";
+let soloStatus = "assigned";
 const READS: PermissionKey[] = [
   "pms.room_status.read",
   "pms.calendar.read",
@@ -80,7 +86,7 @@ const repository = {
     return { items: [block(BLOCK, "active"), block(RELEASED, "released")] };
   },
   async findReservationByGuestBookingId(_propertyId: string, guestBookingId: string) {
-    if (guestBookingId !== BOOKING && guestBookingId !== EXPIRED) return null;
+    if (![BOOKING, EXPIRED, ONE_ROOM].includes(guestBookingId)) return null;
     return {
       guestBookingId,
       bookingReference: "VAY-1042",
@@ -95,12 +101,20 @@ const repository = {
         specialRequests: null,
       },
       addOns: [],
-      assignments: [
-        line(LINE, "assigned", "2026-12-08T10:00:00.123Z"),
-        line(ENDED, "checked_out", "2026-12-08T10:00:00.123Z"),
-        // Read without a version: nothing to compare, so nothing to ask.
-        line(OTHER, "assigned"),
-      ],
+      assignments:
+        guestBookingId === ONE_ROOM
+          ? [
+              line(SOLO, soloStatus, "2026-12-08T10:00:00.555Z"),
+              line(ENDED, "canceled", "2026-12-08T10:00:00.123Z"),
+            ]
+          : [
+              line(LINE, "assigned", "2026-12-08T10:00:00.123Z"),
+              line(ENDED, "checked_out", "2026-12-08T10:00:00.123Z"),
+              line(CHECKED_IN, "checked_in", "2026-12-08T10:00:00.456Z"),
+              line(IN_HOUSE, "in_house", "2026-12-08T10:00:00.789Z"),
+              // Read without a version: nothing to compare, so nothing to ask.
+              line(OTHER, "assigned"),
+            ],
       checkin: { completedAt: null, pendingFlags: [] },
       checkout: { completedAt: null, pendingFlags: [] },
       privateNoteCount: 0,
@@ -198,6 +212,18 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         roomId: R12,
       }),
     ).toEqual({ ok: true, values: { expectedVersion: "2026-12-08T10:00:00.123Z" } });
+    // Check-in takes a booking's one room with its room; check-out it checked in or in the house.
+    const solo = { propertyId: P1, guestBookingId: ONE_ROOM, assignmentId: SOLO };
+    const version = { ok: true, values: { expectedVersion: "2026-12-08T10:00:00.555Z" } };
+    soloStatus = "assigned";
+    expect(await read("booking_check_in@1", solo)).toEqual(version);
+    for (const status of ["checked_in", "in_house"]) {
+      soloStatus = status;
+      expect(
+        await read("booking_check_out@1", { ...solo, fulfilledAddonSelectionIds: [] }),
+        status,
+      ).toEqual(version);
+    }
     // A note is new: nothing to read.
     expect(
       await read("booking_note_add@1", { propertyId: P1, guestBookingId: R12, body: "x" }),
@@ -262,6 +288,29 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       expect(
         await read("booking_room_move@1", { ...move, assignmentId, guestBookingId }),
         `${assignmentId} on ${guestBookingId}`,
+      ).toEqual({ ok: false, reason: "missing" });
+    }
+    // Check-in only from assigned, check-out only once checked in; never on a booking with more
+    // rooms (the PMS checks those in and out together) or one that ended.
+    for (const [key, assignmentId, guestBookingId, status] of [
+      ["booking_check_in@1", SOLO, ONE_ROOM, "checked_in"],
+      ["booking_check_in@1", SOLO, ONE_ROOM, "canceled"],
+      ["booking_check_in@1", LINE, BOOKING, "assigned"],
+      ["booking_check_in@1", LINE, EXPIRED, "assigned"],
+      ["booking_check_out@1", SOLO, ONE_ROOM, "assigned"],
+      ["booking_check_out@1", SOLO, ONE_ROOM, "checked_out"],
+      ["booking_check_out@1", CHECKED_IN, BOOKING, "assigned"],
+      ["booking_check_out@1", IN_HOUSE, BOOKING, "assigned"],
+    ] as const) {
+      soloStatus = status;
+      expect(
+        await read(key, {
+          propertyId: P1,
+          guestBookingId,
+          assignmentId,
+          fulfilledAddonSelectionIds: [],
+        }),
+        `${key} ${assignmentId} on ${guestBookingId} (${status})`,
       ).toEqual({ ok: false, reason: "missing" });
     }
   });

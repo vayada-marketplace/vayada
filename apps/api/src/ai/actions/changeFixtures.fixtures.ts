@@ -32,6 +32,7 @@ const BLOCK = "eeeeeeee-0000-4000-8000-000000000006";
 const NOTE = "eeeeeeee-0000-4000-8000-000000000007";
 const ASSIGNMENT = "eeeeeeee-0000-4000-8000-000000000009";
 const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
+const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
@@ -133,14 +134,28 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, items: [block("released")], commandMeta };
   },
-  async executeAssignmentCommand(command: { propertyId: string; guestBookingId: string }) {
+  async executeAssignmentCommand(command: { guestBookingId: string }) {
     opsCommands.push(command);
-    return { ok: true, reservation: movedReservation(command.guestBookingId), commandMeta };
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
+  async executeCheckInCommand(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
+  async executeCheckOutCommand(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return {
+      ok: true,
+      reservation: changedReservation(command.guestBookingId),
+      checkout: { completedAt: NOW, pendingFlags: [FORBIDDEN] },
+      charges: [{ chargeId: FORBIDDEN, label: FORBIDDEN, amountDecimal: FORBIDDEN }],
+      commandMeta,
+    };
   },
 } as unknown as PmsOperationsCommandRepository;
 
-/** A booking after a room move: guest data and amounts in every field the change drops. */
-const movedReservation = (guestBookingId: string) => ({
+/** A booking after a room change: guest data and amounts in every field the change drops. */
+const changedReservation = (guestBookingId: string) => ({
   guestBookingId,
   bookingReference: FORBIDDEN,
   status: "confirmed",
@@ -250,6 +265,29 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       guestBookingId: BOOKING,
       assignmentId: ASSIGNMENT,
       roomId: OTHER_ROOM,
+      expectedVersion: "2026-12-01T08:00:00.000Z",
+    }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_check_in@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      assignmentId: ASSIGNMENT,
+      expectedVersion: "2026-12-01T08:00:00.000Z",
+    }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_check_out@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      assignmentId: ASSIGNMENT,
+      fulfilledAddonSelectionIds: [SELECTION],
       expectedVersion: "2026-12-01T08:00:00.000Z",
     }),
     commands: () => opsCommands,

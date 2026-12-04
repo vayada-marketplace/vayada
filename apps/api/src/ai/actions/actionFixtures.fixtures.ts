@@ -69,7 +69,8 @@ const reservation = (propertyId: string) => ({
   },
   addOns: [
     {
-      selectionId: FORBIDDEN,
+      // The booking's own add-on line: booking_check_out names it (VAY-2525).
+      selectionId: `selection-${propertyId.slice(-2)}-1`,
       addonId: `addon-${propertyId.slice(-2)}`,
       name: "Breakfast",
       quantity: 2,

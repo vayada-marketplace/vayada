@@ -30,11 +30,20 @@ export const LIVE_BOOKING_STATUSES: readonly string[] = [
 ];
 
 /**
+ * Room lines that no longer count as a room of the booking.
+ */
+export const CLOSED_ROOM_LINE_STATUSES: readonly string[] = ["canceled", "released"];
+
+/**
  * The room line's last change, from the booking, while the booking is live and the line is in
  * one of `statuses`; a line in any other state (or read without its version) has nothing the
- * change could do.
+ * change could do. With `onlyRoom`, also only while it is the booking's one room: the PMS checks
+ * a booking with more rooms in and out all at once, so one room done alone would block the rest.
  */
-export function roomLineVersion(statuses: readonly string[]): ChangeCurrentState {
+export function roomLineVersion(
+  statuses: readonly string[],
+  { onlyRoom = false }: { onlyRoom?: boolean } = {},
+): ChangeCurrentState {
   return {
     route: "GET /api/pms/properties/:propertyId/reservations/:guestBookingId",
     pick(answer, input) {
@@ -42,9 +51,13 @@ export function roomLineVersion(statuses: readonly string[]): ChangeCurrentState
       const line = item.assignments.find((room) =>
         sameRecordId(room.assignmentId, input.assignmentId),
       );
+      const alone = item.assignments.every(
+        (room) => room === line || CLOSED_ROOM_LINE_STATUSES.includes(room.assignmentStatus),
+      );
       return line?.version &&
         statuses.includes(line.assignmentStatus) &&
-        LIVE_BOOKING_STATUSES.includes(item.status)
+        LIVE_BOOKING_STATUSES.includes(item.status) &&
+        (!onlyRoom || alone)
         ? { expectedVersion: line.version }
         : null;
     },

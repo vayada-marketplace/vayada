@@ -11,6 +11,7 @@ import { neverArea } from "../neverList.js";
 import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
+import { bookingCheckIn, bookingCheckOut } from "./bookingCheckInOut.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
@@ -68,6 +69,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     roomBlockReleaseMany,
     // VAY-2525
     bookingRoomMove,
+    bookingCheckIn,
+    bookingCheckOut,
   ],
   AI_ACTIONS,
 );
