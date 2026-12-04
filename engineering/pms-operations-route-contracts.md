@@ -290,6 +290,7 @@ outbox; route handlers must not call Channex directly.
 | ------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | Update operational status                   | `PATCH`                 | `/api/pms/properties/:propertyId/reservations/:guestBookingId/status`             | assignments, `booking_status_events` through Booking-owned event bridge where guest-visible                            |
 | Check in                                    | `POST`                  | `/api/pms/properties/:propertyId/reservations/:guestBookingId/check-in`           | `pms.booking_checkin_records`, assignments                                                                             |
+| Reverse a check-in                          | `POST`                  | `/api/pms/properties/:propertyId/reservations/:guestBookingId/reverse-check-in`   | deletes its `pms.booking_checkin_records`, assignments back to `assigned`                                              |
 | Mark no-show                                | `POST`                  | `/api/pms/properties/:propertyId/reservations/:guestBookingId/no-show`            | assignments, audit event                                                                                               |
 | Private notes list/create/delete            | `GET/POST/DELETE`       | `/api/pms/properties/:propertyId/reservations/:guestBookingId/notes*`             | `pms.booking_notes_private`                                                                                            |
 | Additional guests list/create/update/delete | `GET/POST/PATCH/DELETE` | `/api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests*` | Booking-owned guest PII command/read port plus PMS detail projection; no PMS direct writes to `booking.booking_guests` |
@@ -297,6 +298,16 @@ outbox; route handlers must not call Channex directly.
 | Inspection template read/write              | `GET/PUT`               | `/api/pms/properties/:propertyId/check-out-inspection`                            | `pms.checkout_inspection_templates`                                                                                    |
 | Checkout charge list/create/mark-paid/waive | `GET/POST/POST/POST`    | `/api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges*`  | `pms.booking_checkout_charges`; operational charge state only                                                          |
 | Check out                                   | `POST`                  | `/api/pms/properties/:propertyId/reservations/:guestBookingId/check-out`          | `pms.booking_checkout_records`, assignments                                                                            |
+
+`reverse-check-in` takes a check-in back (VAY-2559, for Undo of an AI's
+check-in): `{ commandId, idempotencyKey, expectedVersion, assignmentId? }`, with
+`pms.reservation.update`. `expectedVersion` is required: the stay's version as the
+check-in left it (`reservation-vN` or its last-change time). Every stay must still
+be `checked_in` at that version and have its check-in record; otherwise nothing
+changes (`409 version_conflict`, or `400 invalid_status_transition` for a stay in
+house, checked out or checked in without a record). The stays go back to
+`assigned`, their check-in records are deleted, and one audit event
+`pms.checkin_reverse` is written.
 
 P2 commands are private PMS operations unless the command explicitly emits a
 Booking guest-visible event. Notes are private by default and must never flow to

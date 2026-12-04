@@ -33,6 +33,7 @@ import {
   type PmsAssignmentCommandResult,
   type PmsBookingLifecycleCommand,
   type PmsCheckInCommand,
+  type PmsCheckInReverseCommand,
   type PmsCheckoutCharge,
   type PmsCheckoutChargeCommandResult,
   type PmsCheckoutChargeCreateCommand,
@@ -200,6 +201,7 @@ type PmsIdempotencyRow = {
 type PmsOperationalCommand =
   | PmsOperationalStatusCommand
   | PmsCheckInCommand
+  | PmsCheckInReverseCommand
   | PmsNoShowCommand
   | PmsManualCancellationCommand
   | PmsManualRefundCommand
@@ -210,6 +212,7 @@ type PmsOperationalCommand =
 type PmsOperationalCommandOperation =
   | "status_command"
   | "checkin_command"
+  | "checkin_reverse_command"
   | "no_show_command"
   | "manual_cancellation_command"
   | "manual_refund_command"
@@ -1607,6 +1610,14 @@ export function createTargetPmsOperationsCommandRepository(
         operation: "checkin_command",
         sideEffects: ["audit_event"],
         mutate: applyCheckInCommandMutation,
+      });
+    },
+    async reverseCheckIn(command) {
+      return executeOperationalCommand(config, pool, now, {
+        command,
+        operation: "checkin_reverse_command",
+        sideEffects: ["audit_event"],
+        mutate: applyCheckInReverseMutation,
       });
     },
     async executeNoShowCommand(command) {
@@ -5030,6 +5041,7 @@ async function executeOperationalCommand<TCommand extends PmsOperationalCommand>
       [
         "status_command",
         "checkin_command",
+        "checkin_reverse_command",
         "no_show_command",
         "manual_cancellation_command",
         "manual_stay_correction_command",
@@ -6580,6 +6592,40 @@ async function applyCheckInCommandMutation(
   return { ok: true };
 }
 
+/**
+ * Takes a check-in back (VAY-2559): its stays go back to assigned and its check-in records go, only
+ * while every stay is still checked in as the check-in left it. A stay moved on since (in house,
+ * checked out, any other change) keeps what a person did; a stay checked in without a check-in
+ * record (imported) has nothing to take back.
+ */
+async function applyCheckInReverseMutation(
+  client: PmsOperationsCommandClient,
+  command: PmsCheckInReverseCommand,
+): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
+  const sources = await findAssignmentsForOperationalCommand(client, command);
+  if (sources.length === 0) return reservationNotFound(command.guestBookingId);
+  if (sources.some((source) => !assignmentVersionMatches(source, command.expectedVersion))) {
+    return operationalConflict("version_conflict", "Reservation changed since its check-in.");
+  }
+  const invalidSource = sources.find((source) => source.assignmentStatus !== "checked_in");
+  if (invalidSource) return invalidStatusTransition(invalidSource.assignmentStatus, "assigned");
+  const removed = await client.query<{ assignmentId: string }>(
+    `DELETE FROM pms.booking_checkin_records
+     WHERE property_id = $1::uuid
+       AND guest_booking_id = $2::uuid
+       AND assignment_id = ANY($3::uuid[])
+     RETURNING assignment_id::text AS "assignmentId"`,
+    [command.propertyId, command.guestBookingId, sources.map((source) => source.assignmentId)],
+  );
+  const reversed = new Set(removed.rows.map((row) => row.assignmentId));
+  // The caller rolls back on a refusal, so the records deleted above stay.
+  if (sources.some((source) => !reversed.has(source.assignmentId))) {
+    return invalidStatusTransition("checked_in", "assigned");
+  }
+  await updateAssignmentsOperationalStatus(client, command, sources, "assigned");
+  return { ok: true };
+}
+
 async function applyNoShowCommandMutation(
   client: PmsOperationsCommandClient,
   command: PmsNoShowCommand,
@@ -7235,7 +7281,9 @@ async function findAssignmentsForOperationalCommand(
   command: PmsOperationalCommand | PmsCheckOutCommand,
 ): Promise<PmsAssignmentRow[]> {
   const assignmentId =
-    "stepResults" in command || "inspectionResults" in command ? command.assignmentId : undefined;
+    "stepResults" in command || "inspectionResults" in command || "reverse" in command
+      ? command.assignmentId
+      : undefined;
   const result = await client.query<PmsAssignmentRow>(
     `SELECT
        assignment.id::text AS "assignmentId",

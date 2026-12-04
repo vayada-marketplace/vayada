@@ -360,6 +360,21 @@ export type PmsCheckInCommand = {
   audit: PmsOperationsCommandAudit;
 };
 
+/**
+ * Takes a check-in back (VAY-2559: Undo of a check-in): the stay is assigned again and its check-in
+ * record goes, only while it is still checked in as the check-in left it (expectedVersion).
+ */
+export type PmsCheckInReverseCommand = {
+  propertyId: string;
+  guestBookingId: string;
+  commandId: string;
+  idempotencyKey: string;
+  expectedVersion: string;
+  assignmentId?: string;
+  reverse: "check_in";
+  audit: PmsOperationsCommandAudit;
+};
+
 export type PmsNoShowCommand = {
   propertyId: string;
   guestBookingId: string;
@@ -1049,6 +1064,7 @@ export type PmsOperationsCommandRepository = {
     command: PmsOperationalStatusCommand,
   ): Promise<PmsOperationalCommandResult>;
   executeCheckInCommand(command: PmsCheckInCommand): Promise<PmsOperationalCommandResult>;
+  reverseCheckIn?(command: PmsCheckInReverseCommand): Promise<PmsOperationalCommandResult>;
   executeNoShowCommand(command: PmsNoShowCommand): Promise<PmsOperationalCommandResult>;
   cancelManualBooking?(command: PmsManualCancellationCommand): Promise<PmsOperationalCommandResult>;
   refundManualBooking?(command: PmsManualRefundCommand): Promise<PmsOperationalCommandResult>;
@@ -1373,6 +1389,7 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/reservations/:guestBookingId/assignments",
     "/properties/:propertyId/reservations/:guestBookingId/status",
     "/properties/:propertyId/reservations/:guestBookingId/check-in",
+    "/properties/:propertyId/reservations/:guestBookingId/reverse-check-in",
     "/properties/:propertyId/reservations/:guestBookingId/accept",
     "/properties/:propertyId/reservations/:guestBookingId/mark-paid",
     "/properties/:propertyId/reservations/:guestBookingId/no-show",
@@ -4462,6 +4479,42 @@ export async function registerPmsOperationsRoutes(
       },
     );
 
+    if (commandRepository.reverseCheckIn) {
+      // VAY-2559: a check-in taken back (Undo), with the check-in's own permission.
+      app.post<{ Params: PmsReservationParams; Body: unknown }>(
+        "/properties/:propertyId/reservations/:guestBookingId/reverse-check-in",
+        async (request, reply) => {
+          if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? [])) {
+            return sendPmsOperationsError(reply, originNotAllowed());
+          }
+          const { propertyId, guestBookingId } = request.params;
+          if (
+            !(await enforcePmsPropertyAccessPolicy(
+              request,
+              reply,
+              propertyId,
+              "pms.reservation.update",
+              options.propertyAccessRepository,
+            ))
+          )
+            return reply;
+
+          const command = toCheckInReverseCommand(propertyId, guestBookingId, request);
+          if ("error" in command) return sendPmsOperationsError(reply, command.error);
+
+          const result = await commandRepository.reverseCheckIn!(command.value);
+          if (!result.ok) return sendPmsOperationalCommandError(reply, result);
+
+          return {
+            contractVersion: PMS_OPERATIONS_CONTRACT_VERSION,
+            propertyId,
+            reservation: redactReservationForActor(result.reservation, request.authContext),
+            commandMeta: result.commandMeta,
+          } satisfies PmsOperationsCommandResponse;
+        },
+      );
+    }
+
     app.post<{ Params: PmsReservationParams; Body: unknown }>(
       "/properties/:propertyId/reservations/:guestBookingId/no-show",
       async (request, reply) => {
@@ -7449,6 +7502,37 @@ function toCheckInCommand(
       stepResults: Array.isArray(raw.stepResults) ? raw.stepResults : [],
       pendingFlags: toStringArray(raw.pendingFlags),
       audit: pmsOperationsCommandAudit(request, metadata.value.commandId, "Check in guest"),
+    },
+  };
+}
+
+function toCheckInReverseCommand(
+  propertyId: string,
+  guestBookingId: string,
+  request: FastifyRequest<{ Body: unknown }>,
+): { value: PmsCheckInReverseCommand } | { error: PmsOperationsError } {
+  const metadata = toOperationalCommandMetadata(request.body, "Check-in reversal");
+  if ("error" in metadata) return metadata;
+  const { commandId, idempotencyKey, expectedVersion } = metadata.value;
+  // Only the stay as the check-in left it: a reversal without a version would undo later changes.
+  if (!expectedVersion) {
+    return { error: invalidBody("Check-in reversal requires expectedVersion.") };
+  }
+  const raw = request.body as Record<string, unknown>;
+  const assignmentId = optionalStringField(raw.assignmentId);
+  if (raw.assignmentId !== undefined && (!assignmentId || !isUuid(assignmentId))) {
+    return { error: invalidBody("assignmentId must be a UUID.") };
+  }
+  return {
+    value: {
+      propertyId,
+      guestBookingId,
+      commandId,
+      idempotencyKey,
+      expectedVersion,
+      ...(assignmentId ? { assignmentId } : {}),
+      reverse: "check_in",
+      audit: pmsOperationsCommandAudit(request, commandId, "Reverse check-in"),
     },
   };
 }
