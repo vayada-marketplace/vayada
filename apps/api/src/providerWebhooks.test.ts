@@ -902,6 +902,74 @@ describe("target provider webhook routes", () => {
     await app.close();
   });
 
+  it("imports a listed hotel's Channex messages while Channex intake stays observe-only (VAY-2605)", async () => {
+    const tiga = "2f3db2bb-5d6a-4cd2-9bb7-bb344b49540f";
+    const aether = "6c1d3e7a-9b2f-4d4e-8a5c-0f1e2d3c4b5a";
+    const store = createMemoryProviderWebhookStore({
+      channex_tiga: tiga,
+      channex_aether: aether,
+    });
+    const app = buildApp({
+      providerWebhooks: {
+        secrets: { channex: "channex-secret" },
+        modes: { channex: "observe_only" },
+        channexMessagePropertyIds: [tiga],
+        store,
+      },
+    });
+
+    const listed = await postChannexPayload(
+      app,
+      channexMessagePayload({
+        propertyId: "channex_tiga",
+        sourceMessageId: "message_listed",
+        threadId: "thread_listed",
+      }),
+    );
+    const unlisted = await postChannexPayload(
+      app,
+      channexMessagePayload({
+        propertyId: "channex_aether",
+        sourceMessageId: "message_unlisted",
+        threadId: "thread_unlisted",
+      }),
+    );
+    const unresolved = await postChannexPayload(
+      app,
+      channexMessagePayload({
+        propertyId: "channex_unknown",
+        sourceMessageId: "message_unknown",
+        threadId: "thread_unknown",
+      }),
+    );
+
+    // A listed hotel's message without a thread id, and its booking webhooks, stay observe-only.
+    const incomplete = await postChannexPayload(app, {
+      event: "message",
+      payload: { property_id: "channex_tiga", id: "message_without_thread", body: "Hi" },
+    });
+    const booking = await postChannexPayload(
+      app,
+      channexBookingRevisionPayload({
+        propertyId: "channex_tiga",
+        bookingRevisionId: "rev_listed_1",
+        channelBookingId: "chx_booking_listed",
+        revision: "1",
+      }),
+    );
+
+    expect(listed.json()).toMatchObject({ status: "promoted", mode: "mutating" });
+    expect(unlisted.json()).toMatchObject({ status: "observed", mode: "observe_only" });
+    expect(unresolved.json()).toMatchObject({ status: "observed", mode: "observe_only" });
+    expect(incomplete.json()).toMatchObject({ status: "observed", mode: "observe_only" });
+    expect(booking.json()).toMatchObject({ status: "observed", mode: "observe_only" });
+    expect(store.jobs).toHaveLength(1);
+    expect(store.jobs[0]).toMatchObject({
+      jobKey: `channex.ingest-message:channel_message:${tiga}:message_listed:v1`,
+    });
+    await app.close();
+  });
+
   it("keeps Channex messages observe-only when property ownership is unresolved", async () => {
     const store = createMemoryProviderWebhookStore({});
     const app = buildApp({

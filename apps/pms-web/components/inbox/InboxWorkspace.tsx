@@ -3483,6 +3483,8 @@ function deliveryReasonLabel(reason: string, t: ReturnType<typeof useTranslation
       return t("inbox.deliveryReasonInvalidPayload");
     case "provider_rejected":
       return t("inbox.deliveryReasonProviderRejected");
+    case "ota_replies_disabled":
+      return t("inbox.deliveryReasonOtaRepliesDisabled");
     case "retry_exhausted":
       return t("inbox.deliveryReasonRetriesExhausted");
     default:

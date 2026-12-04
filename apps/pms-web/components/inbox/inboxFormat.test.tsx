@@ -39,6 +39,7 @@ describe("Inbox presentation helpers", () => {
       }),
     ).toBe("Replying through Airbnb");
     expect(heldRouteReason("guest_email_unavailable")).toBe("guest email is unavailable");
+    expect(heldRouteReason("ota_replies_disabled")).toBe("answer in Booking.com or Airbnb for now");
   });
 
   it("uses truthful fallbacks for missing guest and message data", () => {

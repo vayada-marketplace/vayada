@@ -1347,6 +1347,8 @@ const pmsInboxRuntime = pmsOperationsRepository
       providerMutationEnabled:
         config.channexManagement.capabilityModes.messaging === "mutating" &&
         Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey),
+      // VAY-2605: under the claimed scope only listed hotels reply through Channex.
+      otaReplyPropertyIds: config.channexManagement.messageReplyPropertyIds,
     })
   : undefined;
 
@@ -1360,6 +1362,7 @@ const pmsInboxDeliveryStore =
         pool: pmsInboxDeliveryPool,
         emailReplyRoutes: pmsInboxRuntime.emailReplyRoutes,
         emailDeliveryRoutes: pmsInboxRuntime.emailDeliveryRoutes,
+        otaReplyPropertyIds: config.channexManagement.messageReplyPropertyIds,
         media: {
           async read(input) {
             if (!platformMediaRuntime) throw new Error("PMS Inbox attachment media is unavailable");
@@ -1374,8 +1377,11 @@ const pmsInboxDeliveryReceipts = pmsInboxDeliveryPool
       pool: pmsInboxDeliveryPool,
     })
   : undefined;
+// VAY-2605: the Channex sender also runs for the claimed reply list; OTA actions stay with the
+// messaging mode (pmsInboxChannexActions below).
 const pmsInboxChannexDelivery =
-  config.channexManagement.capabilityModes.messaging === "mutating" &&
+  (config.channexManagement.capabilityModes.messaging === "mutating" ||
+    Boolean(config.channexManagement.messageReplyPropertyIds?.length)) &&
   config.channexManagement.apiBaseUrl &&
   config.channexManagement.apiKey
     ? createChannexMessageDelivery({
@@ -2268,6 +2274,7 @@ const app = buildApp({
           channex: config.providerWebhooks.channexMode,
         },
         channexReviewMode: config.providerWebhooks.channexReviewMode,
+        channexMessagePropertyIds: config.channexManagement.messagePropertyIds,
         ...airbnbAlterationRuntime?.webhookOptions,
         channexBookingPromotionEnabled:
           config.channexManagement.capabilityModes.bookingSync === "mutating" &&
@@ -3108,11 +3115,20 @@ if (channexFeedPullEnabled) runChannexFeedPull();
 
 let activeChannexMessageBatch: Promise<void> | undefined;
 const channexMessageAbort = new AbortController();
-const channexMessageWorkerEnabled =
+const channexMessagesEverywhere =
   config.providerWebhooks.channexMode === "mutating" &&
   config.channexManagement.workerEnabled &&
-  config.channexManagement.capabilityModes.messaging === "mutating" &&
+  config.channexManagement.capabilityModes.messaging === "mutating";
+// VAY-2605: under the claimed scope the worker imports only the listed hotels' messages.
+const channexMessagePropertyIds = config.channexManagement.messagePropertyIds;
+const channexMessageWorkerEnabled =
+  (channexMessagesEverywhere || Boolean(channexMessagePropertyIds?.length)) &&
   Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey);
+// One pool kept open for the 2-second loop, instead of a new pool on every run.
+const channexMessagePool =
+  channexMessageWorkerEnabled && config.backgroundWorkersEnabled
+    ? new pg.Pool({ connectionString: targetDatabaseUrl, max: 2, connectionTimeoutMillis: 5_000 })
+    : undefined;
 const runChannexMessages = () => {
   if (!config.backgroundWorkersEnabled) return;
   if (activeChannexMessageBatch || !channexMessageWorkerEnabled) return;
@@ -3121,9 +3137,9 @@ const runChannexMessages = () => {
     apiKey: config.channexManagement.apiKey!,
     attachmentMedia: platformMediaRuntime?.inboundAttachments,
     signal: channexMessageAbort.signal,
-    ownsMutation: () =>
-      config.providerWebhooks.channexMode === "mutating" &&
-      config.channexManagement.capabilityModes.messaging === "mutating",
+    pool: channexMessagePool,
+    propertyIds: channexMessagesEverywhere ? undefined : channexMessagePropertyIds,
+    ownsMutation: () => channexMessageWorkerEnabled,
   })
     .then(({ deadLettered }) => {
       if (deadLettered) app.log.error({ deadLettered }, "Channex messages were dead-lettered");
@@ -3171,6 +3187,7 @@ app.addHook("onClose", async () => {
     activeChannexFeedPull,
     activeChannexMessageBatch,
   ]);
+  await channexMessagePool?.end();
 });
 
 // VAY-1546: automatic rate delivery resumes with the replacement pricing system.
@@ -4129,7 +4146,10 @@ const pmsInboxDeliveryWorker =
           await relayPmsInboxDeliveryOutbox(targetDatabaseUrl, { pool: pmsInboxDeliveryPool });
           await runPmsInboxProviderActions(
             pmsInboxDeliveryPool,
-            pmsInboxChannexDelivery
+            // VAY-2605: OTA actions (close, no reply needed, Airbnb pre-approve) need the
+            // messaging mode itself, not only the claimed reply list.
+            pmsInboxChannexDelivery &&
+              config.channexManagement.capabilityModes.messaging === "mutating"
               ? createChannexInboxProviderActions({
                   apiBaseUrl: config.channexManagement.apiBaseUrl!,
                   apiKey: config.channexManagement.apiKey!,

@@ -97,6 +97,9 @@ export type ProviderWebhookRoutesOptions = {
   channexAlterationPromotionEnabled?: boolean;
   channexAlterationPropertyIds?: readonly string[];
   channexReviewMode?: ProviderWebhookMode;
+  /** VAY-2605: owned hotels whose message webhooks are imported while Channex intake is otherwise
+   * observe_only (bookings and alterations keep their own rules). */
+  channexMessagePropertyIds?: readonly string[];
   store: ProviderWebhookStore;
   pmsInboxDeliveryReceipts?: Pick<PmsInboxDeliveryReceiptPort, "recordTrustedProviderReceipt">;
   stripeTimestampToleranceSeconds?: number;
@@ -620,6 +623,13 @@ function channexModeFor(
   if (classification.family === "review" || classification.family === "updated_review")
     return options.channexReviewMode ?? mode;
   if (classification.family === "alert") return "observe_only";
+  if (
+    classification.family === "message" &&
+    classification.propertyOwnerResolved === true &&
+    channexMessageIdentityComplete(classification) &&
+    options.channexMessagePropertyIds?.includes(classification.propertyId)
+  )
+    return "mutating";
   return mode === "mutating" &&
     ((classification.family === "alteration" &&
       (!options.channexAlterationPromotionEnabled ||

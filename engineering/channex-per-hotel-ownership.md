@@ -28,7 +28,11 @@ The global capability modes stay as kill switches; they never select hotels.
 Known exceptions, outside the gate until a later slice: review ingestion resolves a property by
 its external id alone (`jobs/channexReviews.ts`), and message persistence checks only the
 connection (`jobs/channexMessages.ts`). Neither creates bookings, inventory or ARI. Under the
-claimed scope, messaging stays `observe_only`.
+claimed scope, the messaging capability stays `observe_only`; Booking.com and Airbnb messages
+come into the PMS Inbox per hotel instead (VAY-2605): `PMS_CHANNEX_MESSAGE_PROPERTY_IDS` (owned
+hotels whose message webhooks are imported) and `PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS` (of
+those, the hotels whose staff reply through Channex). Bookings and alterations keep
+`CHANNEX_WEBHOOK_INTAKE_MODE=observe_only`.
 
 Trigger 0128 creates an **active** `migration` claim whenever a connection with a `vay1351-*`
 `migrationRunId` gets an external id while it has no claim. So imported cohort hotels arrive

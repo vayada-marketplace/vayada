@@ -79,6 +79,8 @@ export function createPmsInboxProductionRuntime(
     connectionString: string;
     attachmentMediaAccessEnabled: boolean;
     providerMutationEnabled?: boolean;
+    /** VAY-2605: hotels that answer Booking.com and Airbnb guests from the Inbox (unset: all). */
+    otaReplyPropertyIds?: readonly string[];
     emailReplyRoutes?: PmsInboxEmailReplyRouteReadPort;
     emailDeliveryRoutes?: PmsInboxDeliveryEmailRoutePort;
     assistanceService?: PmsInboxAssistanceServicePort;
@@ -119,6 +121,7 @@ export function createPmsInboxProductionRuntime(
       emailReplyRoutes,
       attachmentMediaAccessEnabled: input.attachmentMediaAccessEnabled,
       providerMutationEnabled: input.providerMutationEnabled ?? false,
+      otaReplyPropertyIds: input.otaReplyPropertyIds,
     }),
     pmsInboxMarkReadPort: createPgPmsInboxMarkReadPort({
       connectionString: input.connectionString,
@@ -137,6 +140,7 @@ export function createPmsInboxProductionRuntime(
       connectionString: input.connectionString,
       pool,
       emailReplyRoutes,
+      otaReplyPropertyIds: input.otaReplyPropertyIds,
     }),
     pmsInboxStartDirectEmailPort: createPgPmsInboxStartDirectEmailPort({
       connectionString: input.connectionString,

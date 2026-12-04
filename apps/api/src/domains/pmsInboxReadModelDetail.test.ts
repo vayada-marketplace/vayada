@@ -50,6 +50,7 @@ const thread = {
   lastMessageAt: new Date("2026-09-02T08:00:00.000Z"),
   lastMessageHasAttachments: true,
   otaConnectionReady: true,
+  otaThreadReplyable: true,
   providerActionAvailable: true,
 } as const;
 

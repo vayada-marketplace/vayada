@@ -1203,6 +1203,7 @@
   "inbox.deliveryReasonProviderAccessUnavailable": "Provider access is unavailable",
   "inbox.deliveryReasonProviderConfigurationUnavailable": "Provider configuration is unavailable",
   "inbox.deliveryReasonProviderRejected": "Provider rejected the message",
+  "inbox.deliveryReasonOtaRepliesDisabled": "Answer in Booking.com or Airbnb for now",
   "inbox.deliveryReasonRetriesExhausted": "Automatic retries were exhausted",
   "inbox.deliveryReasonTemporaryProviderFailure": "Temporary provider failure",
   "inbox.deliveryReasonUnknownProviderOutcome": "Provider outcome is unknown",

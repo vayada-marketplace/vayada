@@ -1,6 +1,9 @@
 import pg, { type QueryResultRow } from "pg";
 
-import type { PmsInboxEmailReplyRouteReadPort } from "../domains/pmsInbox.js";
+import {
+  pmsInboxOtaRepliesAllowed,
+  type PmsInboxEmailReplyRouteReadPort,
+} from "../domains/pmsInbox.js";
 import { resolvePmsInboxEmailReplyRoutes } from "../domains/pmsInboxEmailReplyRoutes.js";
 import { lockPmsInboxReplyActorScope } from "../domains/pmsInboxProviderActionCommand.js";
 import { PlatformMediaObjectIntegrityError } from "../platform/platformMediaS3.js";
@@ -36,6 +39,8 @@ export function createPgPmsInboxDeliveryStore(config: {
   media: PmsInboxDeliveryMediaPort;
   emailReplyRoutes: PmsInboxEmailReplyRouteReadPort;
   emailDeliveryRoutes: PmsInboxDeliveryEmailRoutePort;
+  /** VAY-2605: hotels whose Booking.com and Airbnb replies go out (unset: all). */
+  otaReplyPropertyIds?: readonly string[];
   pool?: Pool;
   max?: number;
 }): PgPmsInboxDeliveryStore {
@@ -53,6 +58,7 @@ export function createPgPmsInboxDeliveryStore(config: {
           media: config.media,
           emailReplyRoutes: config.emailReplyRoutes,
           emailDeliveryRoutes: config.emailDeliveryRoutes,
+          otaReplyPropertyIds: config.otaReplyPropertyIds,
           providers,
         }),
       ),
@@ -191,6 +197,7 @@ export async function preparePmsInboxDeliveryJob(
     emailReplyRoutes: PmsInboxEmailReplyRouteReadPort;
     emailDeliveryRoutes: PmsInboxDeliveryEmailRoutePort;
     media: PmsInboxDeliveryMediaPort;
+    otaReplyPropertyIds?: readonly string[];
     providers: { channex: boolean; resend: boolean };
   },
 ): Promise<PmsInboxPreparedDelivery> {
@@ -299,7 +306,11 @@ export async function preparePmsInboxDeliveryJob(
     return { state: "blocked", failure: "ambiguous_provider_outcome" };
   const adapter = routeAdapter(row);
   if (!adapter) return { state: "blocked", failure: "provider_configuration_unavailable" };
-  if (!options.providers[adapter])
+  if (
+    !options.providers[adapter] ||
+    (adapter === "channex" &&
+      !pmsInboxOtaRepliesAllowed(options.otaReplyPropertyIds, job.propertyId))
+  )
     return { state: "blocked", failure: "provider_configuration_unavailable" };
   if (adapter === "resend") {
     const routes = await resolvePmsInboxEmailReplyRoutes(options.emailReplyRoutes, job.propertyId, [

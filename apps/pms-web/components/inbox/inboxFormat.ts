@@ -49,6 +49,8 @@ export function heldRouteReason(
       return "channel connection is inactive";
     case "provider_conversation_unavailable":
       return "provider conversation is unavailable";
+    case "ota_replies_disabled":
+      return "answer in Booking.com or Airbnb for now";
     case "guest_email_unavailable":
       return "guest email is unavailable";
     case "approved_sender_unavailable":

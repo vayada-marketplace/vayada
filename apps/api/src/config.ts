@@ -86,6 +86,11 @@ export type ChannexManagementConfig = {
   scope?: "claimed";
   /** Target properties the claimed scope may own, on top of their active claims. */
   ownedPropertyIds?: readonly string[];
+  /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
+   * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
+   * unset outside it, where the messaging mode alone decides. */
+  messagePropertyIds?: readonly string[];
+  messageReplyPropertyIds?: readonly string[];
   capabilityModes: {
     connection: ChannexManagementMode;
     provisioning: ChannexManagementMode;
@@ -1229,6 +1234,28 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     throw new Error(
       "PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS requires a mutating ARI sync with the availability bundle",
     );
+  // VAY-2605 (decisions 243, 245): Booking.com and Airbnb messages in the PMS Inbox, per owned
+  // hotel. A listed hotel's message webhooks are imported although webhook intake stays
+  // observe_only, and replies go out through Channex only for hotels on the reply list. The
+  // messaging capability (install_messaging, OTA actions) stays observe_only.
+  const messagePropertyIds = readPropertyIdAllowlistEnv(env, "PMS_CHANNEX_MESSAGE_PROPERTY_IDS");
+  const messageReplyPropertyIds = readPropertyIdAllowlistEnv(
+    env,
+    "PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS",
+  );
+  if (
+    (messagePropertyIds.length || messageReplyPropertyIds.length) &&
+    (scope !== "claimed" || !apiBaseUrl || !apiKey)
+  )
+    throw new Error(
+      "PMS_CHANNEX_MESSAGE_PROPERTY_IDS requires the claimed Channex scope and Channex API credentials",
+    );
+  if (messagePropertyIds.some((id) => !ownedPropertyIds.includes(id)))
+    throw new Error("PMS_CHANNEX_MESSAGE_PROPERTY_IDS must list only owned hotels");
+  if (messageReplyPropertyIds.some((id) => !messagePropertyIds.includes(id)))
+    throw new Error(
+      "PMS_CHANNEX_MESSAGE_REPLY_PROPERTY_IDS must list only hotels on PMS_CHANNEX_MESSAGE_PROPERTY_IDS",
+    );
   const legacyBookingMode = (
     readOptionalEnv(env, "CHANNEX_ADMIN_MANUAL_BOOKING_SYNC_MODE") ?? "legacy-owned"
   )
@@ -1315,7 +1342,9 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     availabilityBatchPropertyIds,
     workerEnabled,
     capabilityModes,
-    ...(scope === "claimed" ? { scope, ownedPropertyIds } : {}),
+    ...(scope === "claimed"
+      ? { scope, ownedPropertyIds, messagePropertyIds, messageReplyPropertyIds }
+      : {}),
   };
 }
 

@@ -104,14 +104,23 @@ export async function runChannexMessageJobs(
     workerId?: string;
     limit?: number;
     signal?: AbortSignal;
+    /** A long-lived pool owned by the caller; without it each run opens and ends its own. */
+    pool?: pg.Pool;
+    /** VAY-2605: only these hotels' jobs (the claimed message list); unset: every hotel. */
+    propertyIds?: readonly string[];
   },
 ): Promise<Counters> {
-  const pool = new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 5_000 });
+  const pool =
+    options.pool ?? new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 5_000 });
   const counters: Counters = { succeeded: 0, retryScheduled: 0, deadLettered: 0 };
   try {
     for (let index = 0; index < (options.limit ?? 25); index += 1) {
       if (options.signal?.aborted) break;
-      const claimed = await claim(pool, options.workerId ?? `channex-messages:${process.pid}`);
+      const claimed = await claim(
+        pool,
+        options.workerId ?? `channex-messages:${process.pid}`,
+        options.propertyIds,
+      );
       if (!claimed) break;
       if ("expired" in claimed) {
         counters.deadLettered += 1;
@@ -121,7 +130,7 @@ export async function runChannexMessageJobs(
     }
     return counters;
   } finally {
-    await pool.end();
+    if (!options.pool) await pool.end();
   }
 }
 
@@ -183,7 +192,11 @@ async function assertConnectionOwnership(pool: pg.Pool, job: Job): Promise<void>
   assertConnectionRows(result.rows, job.propertyId);
 }
 
-async function claim(pool: pg.Pool, workerId: string): Promise<Job | { expired: true } | null> {
+async function claim(
+  pool: pg.Pool,
+  workerId: string,
+  propertyIds: readonly string[] | undefined,
+): Promise<Job | { expired: true } | null> {
   return transaction(pool, async (client) => {
     const row = (
       await client.query<{
@@ -206,11 +219,12 @@ async function claim(pool: pg.Pool, workerId: string): Promise<Job | { expired: 
                 attempts_count::int AS "attemptsCount", max_attempts::int AS "maxAttempts", payload
          FROM platform.jobs
          WHERE queue_name = $1 AND job_type = $2
+           AND ($4::text[] IS NULL OR property_id::text = ANY($4::text[]))
            AND ((status = 'pending' AND run_after <= now() AND attempts_count < max_attempts)
              OR (status = 'running' AND locked_at <= now() - ($3::bigint * interval '1 millisecond')))
          ORDER BY priority DESC, run_after, created_at
          FOR UPDATE SKIP LOCKED LIMIT 1`,
-        [QUEUE, TYPE, LEASE_MS],
+        [QUEUE, TYPE, LEASE_MS, propertyIds ? [...propertyIds] : null],
       )
     ).rows[0];
     if (!row) return null;
