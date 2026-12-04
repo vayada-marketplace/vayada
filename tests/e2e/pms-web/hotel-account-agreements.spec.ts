@@ -41,7 +41,7 @@ test("the account admin accepts from the banner on any page", async ({ page }, t
   expect(writes).toEqual([
     {
       path: "/api/hotel-account/agreements/accept",
-      body: { termsVersion: "2026-11-18", dpaVersion: "2026-11-18" },
+      body: { termsVersion: "2026-12-04", dpaVersion: "2026-12-04" },
     },
   ]);
   await assertHealthy();

@@ -14,7 +14,7 @@ export default function TermsPage() {
               Terms of Service (AGB)
             </h1>
             <p className="text-gray-600">
-              <strong>Effective Date:</strong> November 18, 2026
+              <strong>Effective Date:</strong> December 4, 2026
             </p>
           </div>
 
@@ -220,9 +220,8 @@ export default function TermsPage() {
                   </p>
                   <p>
                     <strong>Records and alerts: </strong>vayada logs each connection and every
-                    request made through it, emails your account admin about each new connection and
-                    a daily summary of changes made with AI, and may suspend a connection to protect
-                    your account or the Platform.
+                    request made through it, emails your account admin about each new connection,
+                    and may suspend a connection to protect your account or the Platform.
                   </p>
                 </div>
               </div>

@@ -6,10 +6,10 @@ import {
 } from "./hotelAccountAgreements.js";
 
 describe("hotel account agreements (VAY-2246)", () => {
-  it("are the terms and the DPA of 18 November 2026 (VAY-2502: AI features)", () => {
+  it("are the terms and the DPA of 4 December 2026 (VAY-2502: AI features)", () => {
     expect(CURRENT_HOTEL_ACCOUNT_AGREEMENTS).toEqual({
-      termsVersion: "2026-11-18",
-      dpaVersion: "2026-11-18",
+      termsVersion: "2026-12-04",
+      dpaVersion: "2026-12-04",
     });
     expect(Object.isFrozen(CURRENT_HOTEL_ACCOUNT_AGREEMENTS)).toBe(true);
   });

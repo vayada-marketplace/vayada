@@ -79,7 +79,7 @@ export default function DataProcessingAgreementPage() {
               Data Processing Agreement (Annex to the Hotel Terms)
             </h1>
             <p className="text-gray-600">
-              <strong>Version: </strong>November 18, 2026
+              <strong>Version: </strong>December 4, 2026
             </p>
           </div>
 
@@ -362,7 +362,7 @@ export default function DataProcessingAgreementPage() {
               <h2 className={H2}>7. Annex 1: security measures</h2>
               <p>
                 These are the measures vayada keeps today, checked against the live setup on
-                2026-10-24.
+                2026-10-24 and, for the two AI rows, on 2026-12-04.
               </p>
               <AgreementTable
                 columns={["Area", "Measure"]}

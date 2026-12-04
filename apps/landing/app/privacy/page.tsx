@@ -15,7 +15,7 @@ export default function PrivacyPage() {
           <div className="mb-8">
             <h1 className="text-4xl md:text-5xl font-bold text-primary-800 mb-4">Privacy Policy</h1>
             <p className="text-gray-600">
-              <strong>Effective Date:</strong> November 18, 2026
+              <strong>Effective Date:</strong> December 4, 2026
             </p>
           </div>
 
@@ -785,6 +785,16 @@ export default function PrivacyPage() {
                 </p>
               </div>
             </section>
+
+            {/*
+              TO FILL IN (Concierge, workspace 640ca551): Meta's data deletion instructions for
+              Instagram go here as their own section, so the Meta app's "Data deletion
+              instructions URL" can be https://vayada.com/privacy#instagram-data-deletion:
+                <section id="instagram-data-deletion" className="mt-12">
+                  <h2 className={H2}>10. ...</h2> ...
+                </section>
+              Nothing is shown on the page until then.
+            */}
           </div>
         </div>
       </main>

@@ -73,7 +73,7 @@ test.describe("landing smoke", () => {
     ).toBeVisible();
     await expect(
       page.locator("p", { has: page.getByText("Version:", { exact: true }) }),
-    ).toHaveText("Version: November 18, 2026");
+    ).toHaveText("Version: December 4, 2026");
     await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText([
       "1. Parties and subject matter",
       "2. Nature, purpose and duration",
