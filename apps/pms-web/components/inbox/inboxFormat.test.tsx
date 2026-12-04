@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import type { InboxChannel } from "@/services/messaging";
+
 import {
+  INBOX_CHANNELS,
   formatInboxTime,
   formatPropertyDateTimeInput,
   heldRouteReason,
@@ -8,11 +11,46 @@ import {
   inboxGuestName,
   inboxPreview,
   inboxRouteLabel,
+  inboxChannelFilterValue,
+  inboxSourceBadge,
   inboxSourceLabel,
   propertyLocalDateTimeToIso,
 } from "./inboxFormat";
 
 describe("Inbox presentation helpers", () => {
+  it("draws every channel's badge and filter option from one map (VAY-2605)", () => {
+    expect(Object.keys(INBOX_CHANNELS)).toEqual(["ota", "email"]);
+    expect(inboxSourceBadge({ channel: "ota", providerChannel: "booking_com" })).toEqual({
+      label: "Booking.com",
+      letter: "B",
+      className: "bg-[#003580]",
+    });
+    expect(inboxSourceBadge({ channel: "ota", providerChannel: "Airbnb" })).toMatchObject({
+      label: "Airbnb",
+      letter: "A",
+    });
+    expect(inboxSourceBadge({ channel: "ota", providerChannel: " expedia " })).toEqual({
+      label: "expedia",
+      letter: "e",
+      className: "bg-gray-500",
+    });
+    expect(inboxSourceBadge({ channel: "ota", providerChannel: null })).toMatchObject({
+      label: "OTA",
+      letter: "O",
+    });
+    expect(inboxSourceBadge({ channel: "email", providerChannel: "airbnb" })).toMatchObject({
+      label: "Email",
+      letter: "E",
+    });
+    // A channel the map does not know yet still renders, on the neutral badge.
+    expect(
+      inboxSourceBadge({ channel: "instagram" as InboxChannel, providerChannel: null }),
+    ).toEqual({ label: "instagram", letter: "i", className: "bg-gray-500" });
+    expect(inboxChannelFilterValue("email")).toBe("email");
+    expect(inboxChannelFilterValue("toString")).toBe("");
+    expect(inboxChannelFilterValue(null)).toBe("");
+  });
+
   it("keeps source, context, and route meaning explicit", () => {
     expect(inboxSourceLabel({ channel: "ota", providerChannel: "booking_com" })).toBe(
       "Booking.com",

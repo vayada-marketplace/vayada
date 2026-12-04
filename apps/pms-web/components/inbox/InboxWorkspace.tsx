@@ -69,7 +69,10 @@ import {
   inboxGuestName,
   inboxPreview,
   inboxRouteLabel,
+  inboxSourceBadge,
   inboxSourceLabel,
+  inboxChannelFilterValue,
+  INBOX_CHANNELS,
   propertyLocalDateTimeToIso,
 } from "./inboxFormat";
 import { useTranslation } from "@/lib/i18n";
@@ -121,7 +124,7 @@ export default function InboxWorkspace() {
   const searchParams = useSearchParams();
   const attentionState = parseAttentionState(searchParams.get("attentionState"));
   const unreadOnly = searchParams.get("unread") === "true";
-  const channel = parseChannel(searchParams.get("channel"));
+  const channel = inboxChannelFilterValue(searchParams.get("channel"));
   const assignee = searchParams.get("assignee") || "";
   const selectedThreadId = searchParams.get("thread");
   const bookingFromUrl = searchParams.get("booking");
@@ -1708,8 +1711,11 @@ function QueueHeader(props: {
             className="min-h-11 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
           >
             <option value="">{t("inbox.allChannels")}</option>
-            <option value="ota">{t("inbox.channelOta")}</option>
-            <option value="email">{t("inbox.channelEmail")}</option>
+            {Object.entries(INBOX_CHANNELS).map(([value, entry]) => (
+              <option key={value} value={value}>
+                {t(entry.filterLabelKey)}
+              </option>
+            ))}
           </select>
           <select
             aria-label={t("inbox.assignee")}
@@ -3347,22 +3353,16 @@ function ActionButton({
   );
 }
 function SourceDot({ thread }: { thread: Pick<InboxThread, "channel" | "providerChannel"> }) {
-  const source = inboxSourceLabel(thread);
+  const badge = inboxSourceBadge(thread);
   return (
     <span
       aria-hidden="true"
       className={cn(
         "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[8px] font-bold text-white",
-        source === "Booking.com"
-          ? "bg-[#003580]"
-          : source === "Airbnb"
-            ? "bg-rose-500"
-            : source === "Email"
-              ? "bg-emerald-600"
-              : "bg-gray-500",
+        badge.className,
       )}
     >
-      {source === "Booking.com" ? "B" : source.charAt(0)}
+      {badge.letter}
     </span>
   );
 }
@@ -3438,9 +3438,6 @@ function focusableElements(panel: HTMLElement | null): HTMLElement[] {
 }
 function parseAttentionState(value: string | null): InboxAttentionState {
   return value === "follow_up" || value === "done" ? value : "needs_attention";
-}
-function parseChannel(value: string | null): InboxChannel | "" {
-  return value === "ota" || value === "email" ? value : "";
 }
 function uniqueThreads(items: InboxThread[]): InboxThread[] {
   return Array.from(new Map(items.map((item) => [item.id, item])).values());
