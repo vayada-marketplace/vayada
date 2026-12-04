@@ -1,0 +1,70 @@
+// How many changes one AI app may ask for (VAY-2528; plan 3.7, decision rows 39 and 51; decision
+// 245): per connection, 50 a day of the changes that will run at once once Undo exists, 10 a day of
+// those that will always ask first, and at most 10 waiting for an answer at once. A retry of a
+// change that is still live (or just ended) is never refused: it gets that change back.
+//
+// The counts are read before the change is recorded, so two asks at the same moment can both pass
+// the last place: the caps are a brake on a runaway or phished AI app, not an exact quota.
+import type pg from "pg";
+
+import type { ChangeAction } from "../actions/defineChangeAction.js";
+import {
+  operationBusinessKey,
+  UNSCOPED_RETRY_JOIN_MS,
+  type ProposedChange,
+} from "../executor/operationStore.js";
+
+export const MCP_CHANGES_PER_DAY = 50;
+export const MCP_ASK_FIRST_CHANGES_PER_DAY = 10;
+export const MCP_CHANGES_WAITING_AT_ONCE = 10;
+
+export type ChangeCapRefusal = { message: string };
+
+/** null when the AI app may ask for this change now, else why not. */
+export type ChangeCaps = (
+  change: ProposedChange,
+  action: Pick<ChangeAction, "name" | "groupAfterUndo">,
+  askFirstActions: readonly string[],
+) => Promise<ChangeCapRefusal | null>;
+
+type Counts = { same_day: number; ask_first: number; waiting: number; joins: boolean };
+
+// The person's recent changes (the user index), narrowed to this connection.
+const COUNTS = `
+  SELECT count(*) FILTER (WHERE NOT (action = ANY($3::text[])))::int AS same_day,
+         count(*) FILTER (WHERE action = ANY($3::text[]))::int AS ask_first,
+         count(*) FILTER (WHERE status = 'pending' AND expires_at > now())::int AS waiting,
+         COALESCE(bool_or(business_key = $4 AND (status IN ('pending', 'running')
+           OR finished_at > now() - make_interval(secs => $5))), false) AS joins
+    FROM platform.ai_operations
+   WHERE user_id = $1::uuid AND connection_id = $2::uuid AND surface = 'mcp'
+     AND created_at > now() - interval '1 day'`;
+
+export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
+  return async (change, action, askFirstActions) => {
+    if (change.surface !== "mcp" || !change.connectionId) return null;
+    const { rows } = await pool.query<Counts>(COUNTS, [
+      change.userId,
+      change.connectionId,
+      askFirstActions,
+      operationBusinessKey(change),
+      UNSCOPED_RETRY_JOIN_MS / 1000,
+    ]);
+    const counts = rows[0] ?? { same_day: 0, ask_first: 0, waiting: 0, joins: false };
+    if (counts.joins) return null;
+    if (counts.waiting >= MCP_CHANGES_WAITING_AT_ONCE) {
+      return {
+        message: `${MCP_CHANGES_WAITING_AT_ONCE} changes from this AI app are still waiting for an answer in vayada. Answer them there, or wait until they expire, then ask again.`,
+      };
+    }
+    const askFirst = action.groupAfterUndo === "ask";
+    const used = askFirst ? counts.ask_first : counts.same_day;
+    const cap = askFirst ? MCP_ASK_FIRST_CHANGES_PER_DAY : MCP_CHANGES_PER_DAY;
+    if (used >= cap) {
+      return {
+        message: `This AI app asked for ${cap} changes of this kind in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
+      };
+    }
+    return null;
+  };
+}

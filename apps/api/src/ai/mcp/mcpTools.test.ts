@@ -11,9 +11,11 @@ import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import { ACTION_FIXTURES } from "../actions/actionFixtures.fixtures.js";
 import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
 import { AI_ACTIONS } from "../actions/registry.js";
+import type { AiOperation } from "../executor/operationStore.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import type { ConnectionCheck } from "./connections.js";
+import type { McpChanges } from "./mcpChanges.js";
 import type { McpTokenClaims } from "./mcpToken.js";
 
 const fixture = ACTION_FIXTURES.find((candidate) => candidate.action.startsWith("rooms_list@"))!;
@@ -53,6 +55,7 @@ function mcpApp(
     limits?: AiCallLimits;
     permissions?: readonly string[];
     requestsPerMinute?: number;
+    changes?: McpChanges;
   } = {},
 ) {
   const log = memoryAiActionLog();
@@ -73,6 +76,7 @@ function mcpApp(
       connections: { check },
       actionLog: log,
       ...(options.requestsPerMinute ? { requestsPerMinute: options.requestsPerMinute } : {}),
+      ...(options.changes ? { changes: options.changes } : {}),
     },
   });
   apps.push(app);
@@ -473,5 +477,175 @@ describe("MCP tools (VAY-2515)", () => {
     expect((await list()).statusCode).toBe(429);
     letThrough();
     await vi.waitFor(async () => expect((await list()).statusCode).toBe(200));
+  });
+});
+
+describe("MCP change tools (VAY-2528)", () => {
+  const PENDING = "7d2f0c1e-1111-4222-8333-444455556666";
+  const ROOM_TYPE = "eeeeeeee-0000-4000-8000-000000000002";
+  const ROOM = "eeeeeeee-0000-4000-8000-000000000003";
+  const operation = (patch: Partial<AiOperation> = {}): AiOperation =>
+    ({
+      id: PENDING,
+      organizationId: WORLD.ORG_A,
+      propertyId: WORLD.P1,
+      userId: WORLD.OWNER,
+      surface: "mcp",
+      connectionId: WORLD.CONVERSATION,
+      conversationId: null,
+      status: "pending",
+      closeReason: null,
+      expiresAt: "2099-01-01T00:15:00.000Z",
+      errorCode: null,
+      ...patch,
+    }) as AiOperation;
+  const changesFor = (state: "on" | "off" = "on", stored: AiOperation = operation()) => ({
+    propose: vi.fn(async () => ({
+      ok: true as const,
+      pendingActionId: stored.id,
+      status: stored.status,
+      expiresAt: stored.expiresAt,
+      created: true,
+    })),
+    find: vi.fn(async (id: string) => (id === stored.id ? stored : null)),
+    changesState: vi.fn(async () => state),
+    pmsOrigin: "https://next-pms.vayada.com",
+  });
+  const blocks = [...granted, "pms.calendar.manage"];
+  const listTools = async (post: ReturnType<typeof mcpApp>["post"]) => {
+    const list = modern(2, "tools/list");
+    const tools = (await post(list.body, list.headers)).json().result.tools as {
+      name: string;
+      annotations: Record<string, boolean>;
+    }[];
+    return tools;
+  };
+
+  it("offers the changes the person may make, honestly labelled, plus change_status", async () => {
+    const { post } = mcpApp({ permissions: blocks, changes: changesFor() });
+    const tools = await listTools(post);
+    const names = tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["room_block_create", "room_block_release"]));
+    expect(names).toContain("change_status");
+    // Not offered without the route's right.
+    expect(names).not.toContain("booking_note_add");
+    const create = tools.find((tool) => tool.name === "room_block_create")!;
+    expect(create.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    expect(tools.find((tool) => tool.name === "room_block_release")!.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+    });
+    expect(tools.find((tool) => tool.name === "change_status")!.annotations).toMatchObject({
+      readOnlyHint: true,
+    });
+  });
+
+  it("offers no change tool while staff's changes switch is off, or without AI changes", async () => {
+    const off = mcpApp({ permissions: blocks, changes: changesFor("off") });
+    const offNames = (await listTools(off.post)).map((tool) => tool.name);
+    expect(offNames).not.toContain("room_block_create");
+    expect(offNames).not.toContain("change_status");
+    // Reads stay.
+    expect(offNames).toContain(action.name);
+    const without = mcpApp({ permissions: blocks });
+    expect((await listTools(without.post)).map((tool) => tool.name)).not.toContain(
+      "room_block_create",
+    );
+  });
+
+  it("answers an ask with the one-tap page's link; nothing in the AI app makes it", async () => {
+    const changes = changesFor();
+    const { post } = mcpApp({ permissions: blocks, changes });
+    const ask = modern(3, "tools/call", {
+      name: "room_block_create",
+      arguments: {
+        propertyId: WORLD.P1,
+        roomTypeId: ROOM_TYPE,
+        roomIds: [ROOM],
+        startsOn: "2027-01-12",
+        endsOn: "2027-01-14",
+      },
+    });
+    const result = (await post(ask.body, ask.headers)).json().result;
+    expect(result.isError).toBeFalsy();
+    const link = `https://next-pms.vayada.com/ai/changes/${PENDING}?property=${WORLD.P1}`;
+    expect(result.structuredContent).toMatchObject({
+      pendingActionId: PENDING,
+      state: "needs_answer",
+      answerUrl: link,
+      answerBy: "2099-01-01T00:15:00.000Z",
+    });
+    expect(result.content[0].text).toContain(link);
+    expect(result.content[0].text).toContain("a yes typed here changes nothing");
+    // The proposer got the tool call's own MCP context and the AI app's client id.
+    const [context, request] = changes.propose.mock.calls[0]! as unknown as [
+      { delegation: { channel: string; connectionId: string } },
+      { action: string; client: string; externalCallId: string },
+    ];
+    expect(context.delegation).toMatchObject({ channel: "mcp", connectionId: WORLD.CONVERSATION });
+    expect(request).toMatchObject({
+      action: "room_block_create@1",
+      client: CLAUDE,
+      externalCallId: "3",
+    });
+  });
+
+  it("asks for nothing once staff switch changes off, and passes a cap on as the AI app's limit", async () => {
+    const block = modern(5, "tools/call", {
+      name: "room_block_release",
+      arguments: { propertyId: WORLD.P1, blockId: ROOM },
+    });
+    // Listed while on; switched off before the call reaches the tool.
+    const switched = changesFor();
+    switched.changesState.mockResolvedValueOnce("on").mockResolvedValue("off");
+    const off = mcpApp({ permissions: blocks, changes: switched });
+    const refused = (await off.post(block.body, block.headers)).json().result;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toBe(
+      "AI changes are not available for this vayada account right now.",
+    );
+    expect(switched.propose).not.toHaveBeenCalled();
+
+    const capped = changesFor();
+    capped.propose.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "limited", message: "10 changes from this AI app are still waiting." },
+    } as never);
+    const { post } = mcpApp({ permissions: blocks, changes: capped });
+    const limited = (await post(block.body, block.headers)).json().result;
+    expect(limited.isError).toBe(true);
+    expect(limited.content[0].text).toBe("10 changes from this AI app are still waiting.");
+  });
+
+  it("tells the AI app how its own change ended, and nothing about anyone else's", async () => {
+    const done = operation({ status: "done" });
+    const { post, log } = mcpApp({ permissions: blocks, changes: changesFor("on", done) });
+    const status = modern(4, "tools/call", {
+      name: "change_status",
+      arguments: { pendingActionId: PENDING.toUpperCase() },
+    });
+    const result = (await post(status.body, status.headers)).json().result;
+    expect(result.structuredContent).toMatchObject({
+      pendingActionId: PENDING,
+      state: "done",
+      answerUrl: null,
+    });
+    expect(log.rows.at(-1)).toMatchObject({
+      action: "change_status",
+      outcome: "ok",
+      operationId: PENDING,
+    });
+    const other = mcpApp({
+      permissions: blocks,
+      changes: changesFor("on", operation({ connectionId: WORLD.ORG_B })),
+    });
+    const refused = (await other.post(status.body, status.headers)).json().result;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toBe("This AI app asked for no change with this id.");
   });
 });

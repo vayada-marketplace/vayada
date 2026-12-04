@@ -18,13 +18,20 @@ export const bookingNoteAdd = defineChangeAction({
   addsNew: true,
   authoritySites: [],
   group: "ask",
+  groupAfterUndo: "do",
   permission: "pms.reservation.update",
   output: z.object({
     propertyId: z.string(),
     guestBookingId: z.string(),
     note: z.object({ noteId: z.string(), createdAt: z.string() }),
   }),
-  surfaces: [],
+  surfaces: ["mcp"],
+  // Ids and a time only; an AI app gets the change's state and link, never this result (VAY-2528).
+  mcpReviewedFields: {
+    guestBookingId: "the booking's own id (a UUID), not guest data",
+    note: "the note's id and time, never its text",
+    "note.noteId": "the note's own id (a UUID), never its text",
+  },
   contractVersion: "pms-operations.v1",
   reviewedBy: "VAY-2522",
 });
