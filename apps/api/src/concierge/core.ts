@@ -39,7 +39,8 @@ export type SilentReason =
   | "team_active"
   | "no_text"
   | "not_answered"
-  | "superseded";
+  | "superseded"
+  | "unsent";
 
 export type EventOutcome =
   | { outcome: "replied"; conversationId: string }
@@ -57,6 +58,14 @@ export type ConciergeCoreDeps = {
   /** Decrypts the connection's token for one send (tokenCodec). */
   openToken(connection: ActiveConnection): Promise<string>;
   responder: ConciergeResponder;
+  /** Each message Concierge sent (not typing), for the PMS Inbox. Must not throw. */
+  onSent?(sent: {
+    connection: ActiveConnection;
+    guestExternalId: string;
+    messageId: string | null;
+    message: Exclude<OutboundMessage, { kind: "typing" }>;
+    at: Date;
+  }): Promise<void>;
   now?: () => Date;
 };
 
@@ -67,6 +76,8 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
   async function handle(event: ChannelEvent): Promise<EventOutcome> {
     const adapter = deps.channels.find((channel) => channel.channel === event.channel);
     if (!adapter) return silent("unsupported_channel");
+    // The intake removes an unsent message's text from the Inbox; Concierge has nothing to do.
+    if (event.kind === "message_unsent") return silent("unsent");
     const connection = await deps.store.findActiveConnection(
       event.channel,
       event.externalAccountId,
@@ -141,6 +152,14 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
         return { outcome: "send_failed", conversationId: conversation.id, reason: sent.reason };
       }
       if (sent.messageId) await deps.store.claimMessage(connection.id, sent.messageId, "concierge");
+      if (message.kind !== "typing")
+        await deps.onSent?.({
+          connection,
+          guestExternalId: event.guestExternalId,
+          messageId: sent.messageId,
+          message,
+          at: now(),
+        });
     }
     return { outcome: "replied", conversationId: conversation.id };
   }

@@ -230,3 +230,12 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
     },
   };
 }
+
+/** The hotel's name as guests know it: Concierge's first reply names it. */
+export async function readHotelName(pool: pg.Pool, propertyId: string): Promise<string | null> {
+  const { rows } = await pool.query<{ name: string | null }>(
+    "SELECT display_name AS name FROM hotel_catalog.properties WHERE id = $1",
+    [propertyId],
+  );
+  return rows[0]?.name ?? null;
+}

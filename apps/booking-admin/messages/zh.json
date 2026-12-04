@@ -2511,5 +2511,15 @@
   "settings.connectedApps.disconnectError": "无法断开该应用的连接。请重试。",
   "settings.connectedApps.noAccess": "只有管理折扣码的成员才能查看已连接的应用。",
   "promos.managedBy": "由 {app} 管理",
-  "promos.managedByHint": "请在 {app} 中修改"
+  "promos.managedByHint": "请在 {app} 中修改",
+  "concierge.connect.connecting": "正在连接您的 Instagram 账户…",
+  "concierge.connect.connected": "Instagram 已连接",
+  "concierge.connect.cancelled": "Facebook 登录已取消，未连接任何内容。",
+  "concierge.connect.expired": "此次连接已过期，请重新开始。",
+  "concierge.connect.noInstagram": "您分享的 Facebook 主页没有 Instagram 专业账户。请先在 Instagram 中将账户关联到该主页，然后重试。",
+  "concierge.connect.severalAccounts": "您分享了多个带有 Instagram 账户的 Facebook 主页。请重新开始，只选择本酒店的主页。",
+  "concierge.connect.messagingNotAllowed": "您的 Facebook 账户无法管理此主页的消息。请让主页管理员来连接。",
+  "concierge.connect.elsewhere": "此 Instagram 账户已连接到另一家酒店。",
+  "concierge.connect.failed": "连接失败，请几分钟后重试。",
+  "concierge.connect.back": "返回 Concierge"
 }
