@@ -512,8 +512,9 @@ const aiLimits = createAiCallLimits({
 const aiSwitchAdmin = createPgAiSwitchAdmin({ pool: aiBudgetPool, switches: aiSwitches });
 const apiAuth = buildAuthOptions(config.auth);
 // VAY-2524: AI changes (Ask first): the record of every change, the one executor, its recovery job
-// and the person's Yes/No routes. Off unless AI_CHANGES_ENABLED; an account without an AI budget
-// can't answer a change either, nor anyone whose chat that asked is gone.
+// and the person's Yes/No routes. Off unless AI_CHANGES_ENABLED. A change is answered only where
+// staff's switches for its surface and for changes are on (VAY-2528), in the app only with an AI
+// budget, and only while the chat or AI-app connection that asked is there.
 const aiChanges =
   config.aiChangesEnabled && apiAuth
     ? (() => {
@@ -529,12 +530,20 @@ const aiChanges =
             apiAuth.entitlementRepository,
             apiAuth.propertyAccessRepository,
           ),
-          aiEnabled: async (organizationId) =>
-            (await budget.monthStatus(organizationId)).limitMicroUsd > 0,
+          async aiEnabled({ organizationId, surface }) {
+            const changes = await aiSwitches.changesState(surface, organizationId);
+            if (changes === "unknown") throw new Error("AI switches can't be read now");
+            if (changes === "off") return false;
+            // An AI app's model runs on the hotel's own AI account: MCP spends no budget.
+            return (
+              surface === "mcp" || (await budget.monthStatus(organizationId)).limitMicroUsd > 0
+            );
+          },
           // The assistant's chats, built below and read when a change is answered. The return type
           // is written out: the assistant gets this runtime's proposer, so TypeScript can't infer
           // the assistant's type and this one's from each other.
           chats: (): Pick<ConversationStore, "exists"> | undefined => assistant?.store,
+          connections: aiConnectionStore,
           allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
           backgroundWorkersEnabled: config.backgroundWorkersEnabled,
         });

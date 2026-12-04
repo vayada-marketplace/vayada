@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  changesSwitchedOn,
   createCachedAiSwitches,
   switchedOn,
   validSwitchState,
@@ -70,6 +71,58 @@ describe("staff's AI switches (VAY-2510)", () => {
     expect(validSwitchState(null, null)).toBe(false);
     expect(validSwitchState(HOTEL, "on")).toBe(false);
     expect(validSwitchState(HOTEL, null)).toBe(true);
+  });
+});
+
+describe("staff's switch for AI changes (VAY-2528, migration 0563)", () => {
+  /** As migration 0563 leaves them, with AI apps open for everyone. */
+  const open = [every("all", "on"), every("in_app", "on"), every("mcp", "on")];
+
+  it("starts off: AI apps read, nobody's AI asks for changes", () => {
+    const rows = [...open, every("changes", "off")];
+    expect(switchedOn(rows, "mcp", HOTEL)).toBe(true);
+    expect(changesSwitchedOn(rows, "mcp", HOTEL)).toBe(false);
+    expect(changesSwitchedOn(rows, "in_app", HOTEL)).toBe(false);
+    // No row counts as off too.
+    expect(changesSwitchedOn(open, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("opens changes only for listed accounts while it is 'listed'", () => {
+    const rows = [...open, every("changes", "listed"), account("changes", "listed")];
+    expect(changesSwitchedOn(rows, "mcp", HOTEL)).toBe(true);
+    expect(changesSwitchedOn(rows, "mcp", OTHER)).toBe(false);
+    // A listing for AI apps is no listing for changes.
+    const appsOnly = [...open, every("changes", "listed"), account("mcp", "listed")];
+    expect(changesSwitchedOn(appsOnly, "mcp", HOTEL)).toBe(false);
+  });
+
+  it("never opens changes where the surface or all AI is off", () => {
+    const changes = every("changes", "on");
+    expect(changesSwitchedOn([...open, changes], "mcp", HOTEL)).toBe(true);
+    expect(changesSwitchedOn([...open, changes, account("mcp", "off")], "mcp", HOTEL)).toBe(false);
+    expect(changesSwitchedOn([...open, changes, account("all", "off")], "mcp", HOTEL)).toBe(false);
+    expect(changesSwitchedOn([...open, changes, account("changes", "off")], "mcp", HOTEL)).toBe(
+      false,
+    );
+    const appsOff = [every("all", "on"), every("mcp", "off"), changes];
+    expect(changesSwitchedOn(appsOff, "mcp", HOTEL)).toBe(false);
+    // Changes off leaves reading alone.
+    expect(switchedOn([...open, account("changes", "off")], "mcp", HOTEL)).toBe(true);
+  });
+
+  it("reads 'unknown' while the switches can't be read", async () => {
+    let fail = false;
+    const switches = createCachedAiSwitches({
+      load: async () => {
+        if (fail) throw new Error("57P01");
+        return [...open, every("changes", "on")];
+      },
+      ttlMs: 0,
+      retryMs: 0,
+    });
+    expect(await switches.changesState("mcp", HOTEL)).toBe("on");
+    fail = true;
+    expect(await switches.changesState("mcp", HOTEL)).toBe("unknown");
   });
 });
 

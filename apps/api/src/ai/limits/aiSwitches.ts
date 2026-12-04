@@ -14,9 +14,12 @@ import type pg from "pg";
 
 import type { AiSurface } from "../actions/defineRouteAction.js";
 
-/** What a switch covers: every AI surface, or one. */
-export type AiSwitchSurface = "all" | AiSurface;
-export const AI_SWITCH_SURFACES: readonly AiSwitchSurface[] = ["all", "mcp", "in_app"];
+/**
+ * What a switch covers: every AI surface, or one, or AI changes on any surface (VAY-2528,
+ * migration 0563): an AI may ask for a change only where its surface's switch and this one are on.
+ */
+export type AiSwitchSurface = "all" | AiSurface | "changes";
+export const AI_SWITCH_SURFACES: readonly AiSwitchSurface[] = ["all", "mcp", "in_app", "changes"];
 
 /**
  * For every account: on, off, or "listed" (only the accounts listed for the surface: the
@@ -41,7 +44,24 @@ export function switchedOn(
   surface: AiSurface,
   organizationId: string,
 ): boolean {
-  for (const scope of ["all", surface] as const) {
+  return scopesOn(rows, ["all", surface], organizationId);
+}
+
+/** Whether an AI may ask for changes for this account on this surface: its switches and "changes". */
+export function changesSwitchedOn(
+  rows: readonly AiSwitchRow[],
+  surface: AiSurface,
+  organizationId: string,
+): boolean {
+  return scopesOn(rows, ["all", surface, "changes"], organizationId);
+}
+
+function scopesOn(
+  rows: readonly AiSwitchRow[],
+  scopes: readonly AiSwitchSurface[],
+  organizationId: string,
+): boolean {
+  for (const scope of scopes) {
     const everyone = rows.find((row) => row.surface === scope && row.organizationId === null);
     const account = rows.find(
       (row) => row.surface === scope && row.organizationId === organizationId,
@@ -61,6 +81,8 @@ export type AiSwitches = {
   state(surface: AiSurface, organizationId: string): Promise<AiSwitchReading>;
   /** Whether AI may run for this account here; false whenever the switches can't be read. */
   isOn(surface: AiSurface, organizationId: string): Promise<boolean>;
+  /** Whether an AI may ask for changes for this account here, or "unknown" (VAY-2528). */
+  changesState(surface: AiSurface, organizationId: string): Promise<AiSwitchReading>;
   /** Reads the table again at the next call (after a staff change in this task). */
   invalidate(): void;
 };
@@ -140,6 +162,11 @@ export function createCachedAiSwitches(config: {
   return {
     state,
     isOn: async (surface, organizationId) => (await state(surface, organizationId)) === "on",
+    async changesState(surface, organizationId) {
+      const rows = await current();
+      if (rows === null) return "unknown";
+      return changesSwitchedOn(rows, surface, organizationId) ? "on" : "off";
+    },
     invalidate() {
       generation += 1;
       cached = undefined;
@@ -198,7 +225,7 @@ export type AiSwitchChange = {
 };
 
 export type AiSwitchAdmin = {
-  /** Every switch: the three for every account first, then each account's. */
+  /** Every switch: the ones for every account first, then each account's. */
   list(): Promise<AiSwitchView[]>;
   /**
    * Sets one switch and records who, why and what it was before. "unknown_account" when the id
@@ -231,7 +258,7 @@ export function createPgAiSwitchAdmin(config: {
          FROM platform.ai_switches switch
          LEFT JOIN identity.organizations account ON account.id = switch.organization_id
         ORDER BY switch.organization_id IS NOT NULL, account.name NULLS FIRST,
-                 switch.organization_id, array_position(ARRAY['all', 'mcp', 'in_app'], switch.surface)`,
+                 switch.organization_id, array_position(ARRAY['all', 'mcp', 'in_app', 'changes'], switch.surface)`,
     );
     return rows.map((row) => ({
       surface: row.surface,

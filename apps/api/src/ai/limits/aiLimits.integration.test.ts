@@ -104,11 +104,12 @@ describe.skipIf(!url)("AI switches and the day's counts on PostgreSQL (VAY-2510)
     await admin.end();
   });
 
-  it("starts with every AI on, the in-app assistant on and AI apps off (migration 0559)", () => {
+  it("starts with every AI on, the in-app assistant on, AI apps off and AI changes off (0559, 0563)", () => {
     expect(Object.fromEntries(everyAccountBefore.map((row) => [row.surface, row.state]))).toEqual({
       all: "on",
       in_app: "on",
       mcp: "off",
+      changes: "off",
     });
   });
 
@@ -261,5 +262,27 @@ describe.skipIf(!url)("AI switches and the day's counts on PostgreSQL (VAY-2510)
     expect(await turnsSince(user, new Date(now - (now % DAY)))).toBe(2);
     expect(await turnsSince(user, new Date(now + 60_000))).toBe(0);
     expect(await turnsSince(staff, new Date(now - (now % DAY)))).toBe(0);
+  });
+
+  // Last: its audit rows stay out of the audit count above.
+  it("opens AI changes only where staff list the account for changes too (VAY-2528)", async () => {
+    const switches = createPgAiSwitches({ pool });
+    const staffPage = createPgAiSwitchAdmin({ pool, switches });
+    const set = (
+      surface: "mcp" | "changes",
+      organizationId: string | null,
+      state: "on" | "off" | "listed" | null,
+    ) => staffPage.set({ surface, organizationId, state, reason: "VAY-2528", audit: audit() });
+    await set("mcp", null, "on");
+    expect(await switches.isOn("mcp", testHotel)).toBe(true);
+    expect(await switches.changesState("mcp", testHotel)).toBe("off");
+    await set("changes", null, "listed");
+    await set("changes", testHotel, "listed");
+    expect(await switches.changesState("mcp", testHotel)).toBe("on");
+    expect(await switches.changesState("mcp", otherHotel)).toBe("off");
+    // Reading stays as it was for the account that isn't listed for changes.
+    expect(await switches.isOn("mcp", otherHotel)).toBe(true);
+    await set("changes", testHotel, null);
+    expect(await switches.changesState("mcp", testHotel)).toBe("off");
   });
 });

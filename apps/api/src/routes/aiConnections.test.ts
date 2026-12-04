@@ -57,6 +57,7 @@ async function routeApp(
         : options.preview,
     ),
     list: vi.fn(async () => [item]),
+    active: vi.fn(async () => true),
     revoke: vi.fn(async () => revokeAnswers.shift() ?? 0),
     connectionsEnabled: vi.fn(async () => options.connectionsEnabled ?? true),
     accountSettings: vi.fn(async () => ({

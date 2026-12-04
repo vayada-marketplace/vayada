@@ -1,6 +1,6 @@
 // How the API wires AI changes (VAY-2524): nothing without AI_CHANGES_ENABLED, an in-app change
-// answered only while its chat is there, no MCP change answered before MCP connections can be
-// checked, and the executor only once the app exists.
+// answered only while its chat is there, an AI app's change only while its connection is live for
+// the person (VAY-2528), and the executor only once the app exists.
 import { randomUUID } from "node:crypto";
 
 import Fastify from "fastify";
@@ -31,7 +31,7 @@ const runtimeConfig = (overrides: Partial<RuntimeConfig> = {}): RuntimeConfig =>
 });
 
 describe("AI changes in the API (VAY-2524)", () => {
-  it("answers an in-app change only while its chat is there and the person's; MCP never yet", async () => {
+  it("answers an in-app change only while its chat is there and the person's", async () => {
     const asked: unknown[] = [];
     const gone = randomUUID();
     const runtime = createAiChangesRuntime(
@@ -60,13 +60,37 @@ describe("AI changes in the API (VAY-2524)", () => {
       [owner, WORLD.CONVERSATION],
       [owner, gone],
     ]);
-    const mcp = {
-      ...owner,
-      surface: "mcp",
-      connectionId: WORLD.CONVERSATION,
-      conversationId: null,
-    } as AiOperation;
-    expect(await runtime.routes.channelActive(mcp)).toBe(false);
+    expect(asked).toHaveLength(3);
+  });
+
+  it("answers an AI app's change only while its connection is live for the person (VAY-2528)", async () => {
+    const live = randomUUID();
+    const asked: unknown[] = [];
+    const connections = {
+      async active(connection: { id: string; organizationId: string; userId: string }) {
+        asked.push(connection);
+        if (connection.id === live) return true;
+        if (connection.id === WORLD.CONVERSATION) return false;
+        throw new Error("connection query failed (57P01)");
+      },
+    };
+    const owner = { organizationId: WORLD.ORG_A, propertyId: WORLD.P1, userId: WORLD.OWNER };
+    const mcp = (connectionId: string | null) =>
+      ({ ...owner, surface: "mcp", connectionId, conversationId: null }) as AiOperation;
+    // Without MCP there are no connections: no AI app's change can be answered.
+    const withoutMcp = createAiChangesRuntime(runtimeConfig());
+    expect(await withoutMcp.routes.channelActive(mcp(live))).toBe(false);
+    const runtime = createAiChangesRuntime(runtimeConfig({ connections }));
+    expect(await runtime.routes.channelActive(mcp(live))).toBe(true);
+    // Revoked, expired, the person gone or the owner's switch off: the store says no.
+    expect(await runtime.routes.channelActive(mcp(WORLD.CONVERSATION))).toBe(false);
+    expect(await runtime.routes.channelActive(mcp(null))).toBe(false);
+    // A check that can't answer is "try again", never a yes.
+    await expect(runtime.routes.channelActive(mcp(randomUUID()))).rejects.toThrow(
+      "connection query failed",
+    );
+    // The connection is looked up as the change's own account and person; no chat is asked.
+    expect(asked[0]).toEqual({ id: live, organizationId: WORLD.ORG_A, userId: WORLD.OWNER });
     expect(asked).toHaveLength(3);
   });
 

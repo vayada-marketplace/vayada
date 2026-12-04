@@ -33,6 +33,7 @@ export {
   createCachedAiSwitches,
   createPgAiSwitchAdmin,
   createPgAiSwitches,
+  changesSwitchedOn,
   switchedOn,
   type AiSwitchAdmin,
   type AiSwitchChange,
