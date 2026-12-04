@@ -58,7 +58,7 @@ export async function registerPlatformAiSwitchRoutes(
       return reply.status(400).send({
         code: "invalid_ai_switch",
         detail:
-          'Provide surface ("all", "mcp" or "in_app"), organizationId (a hotel account id, or null for every account), state and a reason of up to 500 characters.',
+          'Provide surface ("all", "mcp", "in_app" or "changes"), organizationId (a hotel account id, or null for every account), state and a reason of up to 500 characters.',
       });
     const result = await options.admin.set({
       surface: surface as AiSwitchSurface,

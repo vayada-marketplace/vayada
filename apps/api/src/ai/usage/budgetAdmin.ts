@@ -166,13 +166,14 @@ export function createPgAiBudgetAdmin(config: {
             [change.organizationId, limit, change.audit.actorUserId, change.audit.requestedAt],
           );
         }
-        // VAY-2524: switching AI off for the account closes its changes waiting for an answer, as
-        // expired ones are closed (a change the person already said yes to runs to its end).
+        // VAY-2524: switching the in-app AI off for the account closes its changes waiting for an
+        // answer, as expired ones are closed (a change the person already said yes to runs to its
+        // end). AI apps' changes spend no budget and stay (VAY-2528).
         if ((limit ?? config.defaultMonthlyLimitMicroUsd) === 0) {
           await client.query(
             `UPDATE platform.ai_operations
                 SET status = 'closed', close_reason = 'ai_switched_off', finished_at = now()
-              WHERE organization_id = $1::uuid AND status = 'pending'`,
+              WHERE organization_id = $1::uuid AND status = 'pending' AND surface = 'in_app'`,
             [change.organizationId],
           );
         }

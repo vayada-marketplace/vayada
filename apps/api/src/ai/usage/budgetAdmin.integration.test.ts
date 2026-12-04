@@ -199,7 +199,7 @@ describe.skipIf(!url)("AI budgets set by vayada staff and the spend alert (VAY-2
     expect(changed).toMatchObject({ organizationId: closed, status: "archived" });
   });
 
-  it("closes the account's AI changes waiting for an answer when AI is switched off (VAY-2524)", async () => {
+  it("closes the account's in-app AI changes waiting for an answer when AI is switched off (VAY-2524)", async () => {
     const hotel = await newOrganization();
     const other = await newOrganization();
     const property = randomUUID();
@@ -214,15 +214,17 @@ describe.skipIf(!url)("AI budgets set by vayada staff and the spend alert (VAY-2
     ]);
     const store = createPgAiOperationStore({ connectionString: url! });
     try {
-      const ask = async (organizationId: string) =>
+      const ask = async (organizationId: string, surface: "in_app" | "mcp" = "in_app") =>
         (
           await store.propose(
             {
               organizationId,
               propertyId: property,
               userId: user,
-              surface: "in_app",
-              conversationId: randomUUID(),
+              surface,
+              ...(surface === "mcp"
+                ? { connectionId: randomUUID() }
+                : { conversationId: randomUUID() }),
               client: "vayada:pms",
               action: threadMarkDone,
               arguments: { propertyId: property, threadId: randomUUID(), expectedThreadVersion: 4 },
@@ -231,6 +233,8 @@ describe.skipIf(!url)("AI budgets set by vayada staff and the spend alert (VAY-2
           )
         ).operation.id;
       const [first, second, elsewhere] = [await ask(hotel), await ask(hotel), await ask(other)];
+      // An AI app's change spends no budget (VAY-2528).
+      const fromAiApp = await ask(hotel, "mcp");
       const budgetAdmin = createPgAiBudgetAdmin({ pool, defaultMonthlyLimitMicroUsd: 5_000_000 });
       const set = (monthlyLimitMicroUsd: number) =>
         budgetAdmin.setBudget({
@@ -251,6 +255,7 @@ describe.skipIf(!url)("AI budgets set by vayada staff and the spend alert (VAY-2
         });
       }
       expect((await store.find(elsewhere))?.status).toBe("pending");
+      expect((await store.find(fromAiApp))?.status).toBe("pending");
     } finally {
       await store.end();
       await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);

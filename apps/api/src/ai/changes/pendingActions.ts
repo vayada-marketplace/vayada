@@ -84,8 +84,8 @@ export type PendingActionRouteOptions = {
   store: Pick<AiOperationStore, "find" | "closePending">;
   /** The one executor of AI changes (executor.ts): starts the change for one caller and runs it. */
   startAndRun(operationId: string): Promise<AiOperation | null>;
-  /** AI is on for the account (its monthly budget is above 0). */
-  aiEnabled(organizationId: string): Promise<boolean>;
+  /** AI changes are on for the change's account and surface (runtime.ts); throws if unknown. */
+  aiEnabled(operation: AiOperation): Promise<boolean>;
   /** The in-app conversation or MCP connection that asked is still there. */
   channelActive(operation: AiOperation): Promise<boolean>;
   /** The vayada apps' origins (AUTH_ALLOWED_ORIGINS). */
@@ -357,7 +357,7 @@ export async function registerPendingActionRoutes(
         message: "vayada no longer makes this change. Nothing was changed.",
       });
     }
-    if (!(await options.aiEnabled(operation.organizationId))) {
+    if (!(await options.aiEnabled(operation))) {
       return closed("ai_switched_off", {
         statusCode: 409,
         code: "ai_switched_off",

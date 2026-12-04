@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { threadMarkDone } from "../actions/threadTriage.js";
+import { createPgAiOperationStore } from "../executor/operationStore.js";
 import { createPgAiConnectionStore, type ConnectionToken } from "./connections.js";
 
 const url = process.env["TEST_DATABASE_URL"];
@@ -479,5 +481,89 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         reason: "owner",
       }),
     ).rejects.toThrow("revoke needs");
+  });
+
+  it("says whether a connection may still make changes, and closes its waiting changes on Remove and owner Off (VAY-2528)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const ask = async (connectionId: string) =>
+      (
+        await operations.propose(
+          {
+            organizationId: hotelA,
+            propertyId: property,
+            userId: person,
+            surface: "mcp",
+            connectionId,
+            client: CLAUDE,
+            action: threadMarkDone,
+            arguments: { propertyId: property, threadId: randomUUID(), expectedThreadVersion: 1 },
+          },
+          new Date(),
+        )
+      ).operation.id;
+    const status = async (id: string) => {
+      const operation = await operations.find(id);
+      return [operation?.status, operation?.closeReason];
+    };
+    try {
+      const claude = await connect(hotelA);
+      const chatgpt = await connect(hotelA, { clientId: CHATGPT });
+      const mine = { id: claude.id, organizationId: hotelA, userId: person };
+      expect(await store.active(mine)).toBe(true);
+      // Only as this person's connection, in its own account.
+      expect(await store.active({ ...mine, organizationId: hotelB })).toBe(false);
+      expect(await store.active({ ...mine, userId: colleague })).toBe(false);
+      expect(await store.active({ ...mine, id: randomUUID() })).toBe(false);
+
+      const [first, second, viaChatgpt] = [
+        await ask(claude.id),
+        await ask(claude.id),
+        await ask(chatgpt.id),
+      ];
+      // Remove: that app's waiting changes close; the other app's wait on.
+      await store.revoke({
+        organizationId: hotelA,
+        target: { connectionId: claude.id, userId: person },
+        actorUserId: person,
+        reason: "self",
+      });
+      expect(await store.active(mine)).toBe(false);
+      expect(await status(first)).toEqual(["closed", "revoked"]);
+      expect(await status(second)).toEqual(["closed", "revoked"]);
+      expect(await status(viaChatgpt)).toEqual(["pending", null]);
+
+      // The owner's Off: every AI app's waiting change in the account closes.
+      const other = { id: chatgpt.id, organizationId: hotelA, userId: person };
+      await store.setConnectionsEnabled({
+        organizationId: hotelA,
+        enabled: false,
+        actorUserId: person,
+      });
+      expect(await store.active(other)).toBe(false);
+      expect(await status(viaChatgpt)).toEqual(["closed", "revoked"]);
+      await store.setConnectionsEnabled({
+        organizationId: hotelA,
+        enabled: true,
+        actorUserId: person,
+      });
+      expect(await store.active(other)).toBe(true);
+
+      // The person loses PMS access: no change counts any more.
+      await admin.query(
+        `UPDATE identity.organization_memberships SET pms_access_enabled = false
+          WHERE organization_id = $1 AND user_id = $2`,
+        [hotelA, person],
+      );
+      expect(await store.active(other)).toBe(false);
+    } finally {
+      await operations.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
   });
 });

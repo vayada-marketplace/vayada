@@ -106,6 +106,12 @@ const MAY_CONNECT = (org: string, user: string) => `
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
   /**
+   * Whether this connection may still make changes for this person in this account (VAY-2528):
+   * live, the person still a member with PMS access, and the owner's AI-apps switch on. The Yes
+   * to a change an AI app asked for counts only then.
+   */
+  active(connection: { id: string; organizationId: string; userId: string }): Promise<boolean>;
+  /**
    * The person's Yes on the connect page, for the account they picked there. Recorded only for
    * an active member with PMS access in an active hotel account, whose WorkOS user it is; null
    * otherwise. One open Yes per person: a new one closes the older ones, since the AI app's token
@@ -125,7 +131,8 @@ export type AiConnectionStore = {
   /**
    * Revokes connections in the account: one by id (and person, unless the owner revokes), all of
    * a person's, or the whole account's. Revoking a person's or the account's also closes their
-   * open Yeses. Returns how many connections were revoked.
+   * open Yeses. The changes they asked for that still wait for an answer close (VAY-2528).
+   * Returns how many connections were revoked.
    */
   revoke(input: {
     organizationId: string;
@@ -135,7 +142,10 @@ export type AiConnectionStore = {
   }): Promise<number>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
   accountSettings(organizationId: string): Promise<AiAccountSettings | null>;
-  /** Switching off also closes the account's open Yeses. */
+  /**
+   * Switching off also closes the account's open Yeses, and the changes its AI apps asked for
+   * that still wait for an answer (VAY-2528).
+   */
   setConnectionsEnabled(input: {
     organizationId: string;
     enabled: boolean;
@@ -169,7 +179,7 @@ export const DEAD = (c: string) => `(${c}.status = 'revoked'
   OR ${c}.created_at <= now() - interval '${CONNECTION_MAX_LIFETIME}'
   OR ${c}.last_used_at <= now() - interval '${CONNECTION_IDLE_TIMEOUT}')`;
 
-const FIND_CONNECTION = `
+const CONNECTION_ROW = `
   SELECT c.id::text, c.organization_id::text, o.workos_org_id, c.user_id::text,
          c.status = 'revoked' AS revoked, ${DEAD("c")} AS expired,
          (o.kind = 'hotel_group' AND o.status = 'active' AND u.status = 'active'
@@ -187,8 +197,14 @@ const FIND_CONNECTION = `
     FROM platform.ai_connections c
     JOIN identity.organizations o ON o.id = c.organization_id
     JOIN identity.users u ON u.id = c.user_id
-    LEFT JOIN platform.ai_account_settings s ON s.organization_id = c.organization_id
+    LEFT JOIN platform.ai_account_settings s ON s.organization_id = c.organization_id`;
+
+const FIND_CONNECTION = `${CONNECTION_ROW}
    WHERE c.user_id = $1::uuid AND c.client_id = $2 AND c.consent_id = $3`;
+
+/** One connection by id, only as this person's in this account (VAY-2528). */
+const FIND_CONNECTION_BY_ID = `${CONNECTION_ROW}
+   WHERE c.id = $1::uuid AND c.organization_id = $2::uuid AND c.user_id = $3::uuid`;
 
 /**
  * A new grant's first call, or a dead connection's grant coming back: the person's open Yes
@@ -222,6 +238,15 @@ const BIND_APPROVAL = `
   UPDATE platform.ai_connect_approvals
      SET consumed_at = now(), connection_id = (SELECT id FROM bound)
    WHERE id = (SELECT id FROM approval) AND EXISTS (SELECT 1 FROM bound)`;
+
+/**
+ * VAY-2528: changes AI apps asked for that still wait for the person's answer close, as a Yes
+ * would be refused now. A change already said yes to runs to its end.
+ */
+const CLOSE_WAITING_CHANGES = (connections: string) => `
+  UPDATE platform.ai_operations
+     SET status = 'closed', close_reason = 'revoked', finished_at = now()
+   WHERE status = 'pending' AND surface = 'mcp' AND connection_id IN (${connections})`;
 
 const CLOSE_OPEN_APPROVALS = `
   UPDATE platform.ai_connect_approvals
@@ -292,6 +317,18 @@ export function createPgAiConnectionStore(config: {
           clientId: token.clientId,
         },
       };
+    },
+
+    async active(connection) {
+      const result = await db.query<ConnectionRow>(FIND_CONNECTION_BY_ID, [
+        connection.id,
+        connection.organizationId,
+        connection.userId,
+      ]);
+      const row = result.rows[0];
+      return Boolean(
+        row && !row.revoked && !row.expired && row.member && row.enabled && row.workos_org_id,
+      );
     },
 
     async approve(input) {
@@ -383,18 +420,22 @@ export function createPgAiConnectionStore(config: {
       const userId = "userId" in target ? (target.userId ?? null) : null;
       if (!connectionId && !userId && !("wholeAccount" in target && target.wholeAccount))
         throw new Error("revoke needs a connection, a person or the whole account");
-      const result = await db.query(
-        `UPDATE platform.ai_connections
-            SET status = 'revoked', revoked_at = now(), revoked_by_user_id = $4::uuid,
-                revoked_reason = $5
-          WHERE organization_id = $1::uuid AND status = 'active'
-            AND ($2::uuid IS NULL OR id = $2::uuid)
-            AND ($3::uuid IS NULL OR user_id = $3::uuid)`,
+      const result = await db.query<{ revoked: number }>(
+        `WITH revoked AS (
+           UPDATE platform.ai_connections
+              SET status = 'revoked', revoked_at = now(), revoked_by_user_id = $4::uuid,
+                  revoked_reason = $5
+            WHERE organization_id = $1::uuid AND status = 'active'
+              AND ($2::uuid IS NULL OR id = $2::uuid)
+              AND ($3::uuid IS NULL OR user_id = $3::uuid)
+           RETURNING id
+         ), closed AS (${CLOSE_WAITING_CHANGES("SELECT id FROM revoked")} RETURNING 1)
+         SELECT count(*)::int AS revoked FROM revoked`,
         [input.organizationId, connectionId, userId, input.actorUserId, input.reason],
       );
       // "Revoke all" also stops a Yes given in the last minutes from connecting another app.
       if (!connectionId) await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, userId]);
-      return result.rowCount ?? 0;
+      return result.rows[0]?.revoked ?? 0;
     },
 
     async connectionsEnabled(organizationId) {
@@ -432,7 +473,15 @@ export function createPgAiConnectionStore(config: {
                 updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
         [input.organizationId, input.enabled, input.actorUserId],
       );
-      if (!input.enabled) await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, null]);
+      if (!input.enabled) {
+        await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, null]);
+        await db.query(
+          CLOSE_WAITING_CHANGES(
+            "SELECT id FROM platform.ai_connections WHERE organization_id = $1::uuid",
+          ),
+          [input.organizationId],
+        );
+      }
     },
 
     close: () => db.end(),

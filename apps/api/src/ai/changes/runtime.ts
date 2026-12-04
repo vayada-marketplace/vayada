@@ -11,7 +11,8 @@ import pg from "pg";
 import { createPgAiActionLog } from "../actionLog/actionLog.js";
 import type { ConversationStore } from "../assistant/conversationStore.js";
 import { createAiChangeExecutor, type AiChangeExecutor } from "../executor/executor.js";
-import { createPgAiOperationStore } from "../executor/operationStore.js";
+import { createPgAiOperationStore, type AiOperation } from "../executor/operationStore.js";
+import type { AiConnectionStore } from "../mcp/connections.js";
 import { startAiChangeRecoveryWorker } from "../executor/recoveryWorker.js";
 import { readCurrentState } from "./currentState.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
@@ -21,13 +22,19 @@ export function createAiChangesRuntime(config: {
   connectionString: string;
   identity: IdentityRepository;
   authorizationResolver: AuthorizationResolver;
-  /** AI is on for the account: its monthly budget is above 0. */
-  aiEnabled(organizationId: string): Promise<boolean>;
+  /**
+   * AI changes are on for the account on the change's surface: staff's switches (all, the
+   * surface, changes), and in the app also a monthly budget above 0 (MCP spends none). Throws
+   * when that can't be read now: the person gets "try again" and nothing closes.
+   */
+  aiEnabled(operation: Pick<AiOperation, "organizationId" | "surface">): Promise<boolean>;
   /**
    * The assistant's chats (VAY-2518), read when a change is answered; undefined with the
    * assistant off.
    */
   chats(): Pick<ConversationStore, "exists"> | undefined;
+  /** The AI connections (VAY-2513), read when an MCP change is answered; undefined without MCP. */
+  connections?: Pick<AiConnectionStore, "active">;
   allowedOrigins: readonly string[];
   /** The recovery job runs only where background workers do. */
   backgroundWorkersEnabled: boolean;
@@ -78,12 +85,16 @@ export function createAiChangesRuntime(config: {
       },
       aiEnabled: config.aiEnabled,
       // An in-app change needs its chat, still the person's: with the assistant off there is
-      // none (Flamur, 2026-11-24: fail closed). No MCP change can be answered before its
-      // connection can be checked (VAY-2528).
+      // none (Flamur, 2026-11-24: fail closed). An MCP change needs its connection, still live
+      // for the person in the account with the owner's AI-apps switch on (VAY-2528).
       async channelActive(operation) {
+        const { organizationId, propertyId, userId } = operation;
+        if (operation.surface === "mcp") {
+          if (!operation.connectionId || !config.connections) return false;
+          return config.connections.active({ id: operation.connectionId, organizationId, userId });
+        }
         const chats = config.chats();
         if (operation.surface !== "in_app" || !operation.conversationId || !chats) return false;
-        const { organizationId, propertyId, userId } = operation;
         return chats.exists({ organizationId, propertyId, userId }, operation.conversationId);
       },
       allowedOrigins: config.allowedOrigins,
