@@ -1347,18 +1347,44 @@ export function createTargetPmsOperationsCommandRepository(
           );
         }
 
+        // With expectedEditedAt, only the note as it was then (VAY-2559: an Undo never deletes
+        // a note a person edited since, even back to the same words).
+        const conditional = command.expectedEditedAt !== undefined;
         const deleted = await client.query<{ noteId: string }>(
           `DELETE FROM pms.booking_notes_private
            WHERE id = $1::uuid
              AND property_id = $2::uuid
              AND guest_booking_id = $3::uuid
+             AND (NOT $4::boolean OR edited_at IS NOT DISTINCT FROM $5::timestamptz)
            RETURNING id::text AS "noteId"`,
-          [command.noteId, command.propertyId, command.guestBookingId],
+          [
+            command.noteId,
+            command.propertyId,
+            command.guestBookingId,
+            conditional,
+            command.expectedEditedAt ?? null,
+          ],
         );
         const noteId = deleted.rows[0]?.noteId;
         if (!noteId) {
+          const exists =
+            conditional &&
+            (
+              await client.query(
+                `SELECT 1 FROM pms.booking_notes_private
+                 WHERE id = $1::uuid AND property_id = $2::uuid AND guest_booking_id = $3::uuid`,
+                [command.noteId, command.propertyId, command.guestBookingId],
+              )
+            ).rows.length > 0;
           await client.query("ROLLBACK");
-          return noteNotFound(command.noteId);
+          return exists
+            ? {
+                ok: false,
+                statusCode: 409,
+                code: "note_changed",
+                message: "The note was edited since. Nothing was deleted.",
+              }
+            : noteNotFound(command.noteId);
         }
 
         await insertPrivateNoteAuditEvent(client, {

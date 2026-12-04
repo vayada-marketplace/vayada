@@ -623,6 +623,108 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
     expect(JSON.stringify({ ...error, message: error?.message })).not.toContain(secret);
   });
 
+  it("keeps what Undo sets back beside the ask, and drops it when too large (VAY-2559)", async () => {
+    const before = { attentionState: "follow_up", followUpAt: "2026-12-02T09:00:00.000Z" };
+    const kept = await store.propose({ ...change(), undoState: before }, T0);
+    expect(kept.operation).toMatchObject({ undoState: before, undoesOperationId: null });
+    expect((await store.find(kept.operation.id))!.undoState).toEqual(before);
+    const large = await store.propose(
+      { ...change(), undoState: { reason: "x".repeat(5_000) } },
+      T0,
+    );
+    expect(large.operation.undoState).toBeNull();
+    expect((await store.propose(change(), T0)).operation.undoState).toBeNull();
+  });
+
+  it("starts one undo of a done change at a time; a failed one can be tried again (VAY-2559)", async () => {
+    const asked = await store.propose(change(), T0);
+    const id = asked.operation.id;
+    const inverse = {
+      userId: USER,
+      client: "vayada_app",
+      action: { name: "thread_reopen", version: 1 },
+      arguments: { propertyId: PROPERTY, threadId: randomUUID(), expectedThreadVersion: 9 },
+    };
+    // Only a done change undoes.
+    await expect(
+      store.startUndo({ ...inverse, undoes: asked.operation }, A, at(500)),
+    ).rejects.toThrow(AiOperationStoreError);
+    const started = await store.start(id, A, at(1_000));
+    await store.finish(
+      id,
+      started!.operation.leaseOwner!,
+      { status: "done", result: {} },
+      at(2_000),
+    );
+    const done = (await store.find(id))!;
+    expect(await store.findUndo(id)).toBeNull();
+
+    // Two presses at once: one undo, leased to one of them.
+    const presses = await Promise.all([
+      store.startUndo({ ...inverse, undoes: done }, A, at(3_000)),
+      store.startUndo({ ...inverse, undoes: done }, B, at(3_000)),
+    ]);
+    const winner = presses.find((press) => press.won)!;
+    const loser = presses.find((press) => !press.won)!;
+    expect(presses.filter((press) => press.won)).toHaveLength(1);
+    expect(winner.operation).toMatchObject({
+      status: "running",
+      group: "do",
+      action: "thread_reopen",
+      undoesOperationId: id,
+      userId: USER,
+      client: "vayada_app",
+      surface: "in_app",
+      conversationId: done.conversationId,
+      propertyId: PROPERTY,
+      arguments: inverse.arguments,
+      attempts: 1,
+      startedAt: at(3_000).toISOString(),
+    });
+    expect(winner.operation.leaseOwner).toMatch(/^task-[ab]:/);
+    expect(loser.operation).toMatchObject({ id: winner.operation.id, leaseOwner: null });
+    expect((await store.findUndo(id))!.id).toBe(winner.operation.id);
+
+    // Refused (a person changed it since): it changed nothing, so Undo can be pressed again.
+    await store.finish(
+      winner.operation.id,
+      winner.operation.leaseOwner!,
+      { status: "failed", errorCode: "thread_version_conflict" },
+      at(4_000),
+    );
+    const retry = await store.startUndo({ ...inverse, undoes: done }, A, at(5_000));
+    expect(retry.won).toBe(true);
+    expect(retry.operation.id).not.toBe(winner.operation.id);
+    expect((await store.findUndo(id))!.id).toBe(retry.operation.id);
+    await store.finish(
+      retry.operation.id,
+      retry.operation.leaseOwner!,
+      { status: "done", result: {} },
+      at(6_000),
+    );
+    // Undone: one undo per change.
+    const third = await store.startUndo({ ...inverse, undoes: done }, B, at(7_000));
+    expect(third).toMatchObject({
+      won: false,
+      operation: { id: retry.operation.id, status: "done" },
+    });
+    // The table holds that too, and an undo always runs at once (never asks first).
+    await expect(
+      admin.query(
+        `UPDATE platform.ai_operations SET status = 'done', error_code = NULL WHERE id = $1::uuid`,
+        [winner.operation.id],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+    await expect(
+      admin.query(`UPDATE platform.ai_operations SET action_group = 'ask' WHERE id = $1::uuid`, [
+        retry.operation.id,
+      ]),
+    ).rejects.toMatchObject({ code: "23514" });
+    // An undo goes with the change it undoes.
+    await admin.query(`DELETE FROM platform.ai_operations WHERE id = $1::uuid`, [id]);
+    expect(await store.find(retry.operation.id)).toBeNull();
+  });
+
   it("goes with its property", async () => {
     const property = randomUUID();
     await admin.query(

@@ -120,15 +120,22 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
   it("reads every change to a record that exists from its own read route", async () => {
     expect(
       await read("room_status_set@1", { ...status, changes: { status: "maintenance" } }),
-    ).toEqual({ ok: true, values: { expectedRevision: 7 } });
+    ).toEqual({
+      ok: true,
+      values: { expectedRevision: 7 },
+      // What Undo sets back (VAY-2559), from the same read.
+      undoState: { status: "available" },
+    });
     expect(await read("room_block_release@1", { propertyId: P1, blockId: BLOCK })).toEqual({
       ok: true,
       values: { expectedVersion: "3" },
+      undoState: { reason: "staff text" },
     });
     for (const key of ["thread_mark_done@1", "thread_reopen@1"]) {
       expect(await read(key, { propertyId: P1, threadId: THREAD }), key).toEqual({
         ok: true,
         values: { expectedThreadVersion: 4 },
+        undoState: { attentionState: "needs_attention", followUpAt: null },
       });
     }
     // A note is new: nothing to read.
@@ -146,7 +153,7 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
   it("finds the record in any letter case", async () => {
     expect(
       await read("room_block_release@1", { propertyId: P1, blockId: BLOCK.toUpperCase() }),
-    ).toEqual({ ok: true, values: { expectedVersion: "3" } });
+    ).toEqual({ ok: true, values: { expectedVersion: "3" }, undoState: { reason: "staff text" } });
   });
 
   it("answers missing for a record that is not there, or a block already released", async () => {

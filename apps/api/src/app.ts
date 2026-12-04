@@ -96,6 +96,7 @@ import {
   registerPendingActionRoutes,
   type PendingActionRouteOptions,
 } from "./ai/changes/pendingActions.js";
+import { registerUndoRoutes, type UndoRouteOptions } from "./ai/undo/undoRoutes.js";
 import { registerAiActivityRoutes } from "./routes/aiActivity.js";
 import {
   registerAiConnectionRoutes,
@@ -493,6 +494,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   aiConnections?: AiConnectionRoutesOptions;
   /** VAY-2524: the person's Yes or No to AI changes (AI_CHANGES_ENABLED). */
   aiPendingActions?: Omit<PendingActionRouteOptions, "root">;
+  /** VAY-2559: Undo of a done AI change (/api/ai/pending-actions/:id/undo). */
+  aiUndo?: UndoRouteOptions;
   /**
    * VAY-2518: the in-app assistant (/api/ai/assistant/*); needs `auth`. It answers "AI is off"
    * until the provider has a route switched on (AI_PROVIDERS_ENABLED).
@@ -802,6 +805,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       ...options.aiPendingActions,
       root: app,
     });
+  }
+  if (options.aiUndo) {
+    app.register(registerUndoRoutes, { prefix: "/api/ai", ...options.aiUndo });
   }
   if (options.assistant && !(options.auth && authorizationResolver && options.aiLimits)) {
     app.log.warn("The in-app assistant needs auth and the AI limits: its routes are not mounted");

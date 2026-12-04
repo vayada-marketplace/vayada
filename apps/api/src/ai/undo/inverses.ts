@@ -1,0 +1,213 @@
+// How each AI change is undone (VAY-2559; plan 3.6). An undo is the change's inverse: another
+// registered change action, run by the one executor through its route as the person who pressed
+// Undo. Its request carries the versions the change left behind (from the change's own answer),
+// so the route refuses it, in the route's one transaction, if a person changed the record since:
+// compare-and-swap, never "the value looks the same". Nothing a person did is overwritten.
+//
+// Where the change's answer can't say what the record was before (a room's status, a
+// conversation's state, a released block's reason), `before` picks it from the answer of the read
+// vayada already makes for the change's expected versions when the AI asks (currentState.ts). The
+// versions the change carried make that read the state the change replaced.
+import { z } from "zod";
+
+/** An undo works for 7 days after the change (plan 3.6), and never for nights that have passed. */
+export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
+/** What an undo knows about the change it undoes: its operation row. */
+export type UndoneChange = {
+  /** As stored: the AI's arguments with the versions vayada read. */
+  arguments: Readonly<Record<string, unknown>>;
+  /** The change's allow-listed answer. */
+  result: unknown;
+  /** What `before` picked when the AI asked; null if nothing. */
+  undoState: Readonly<Record<string, unknown>> | null;
+};
+
+export type Inverse =
+  | { ok: true; action: string; arguments: Record<string, unknown> }
+  /** not_undoable: this change has no inverse vayada can run; too_late: its nights have passed. */
+  | { ok: false; reason: "not_undoable" | "too_late" };
+
+export type UndoSpec = {
+  /**
+   * What the record was before the change, from the answer of the read of its expected versions
+   * (null when that answer doesn't have it: the change then has no undo).
+   */
+  before?(
+    answer: unknown,
+    input: Readonly<Record<string, unknown>>,
+  ): Record<string, unknown> | null;
+  inverse(change: UndoneChange, now: Date): Inverse;
+};
+
+const NOT_UNDOABLE = { ok: false, reason: "not_undoable" } as const;
+const TOO_LATE = { ok: false, reason: "too_late" } as const;
+const run = (action: string, args: Record<string, unknown>): Inverse => ({
+  ok: true,
+  action,
+  arguments: args,
+});
+/** Today as a date (UTC): the last night an undo still restores. */
+const todayOf = (now: Date) => now.toISOString().slice(0, 10);
+const same = (a: unknown, b: unknown) =>
+  typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+const blockItems = z.object({
+  items: z.array(
+    z.object({
+      blockId: z.string(),
+      version: z.string(),
+      roomTypeId: z.string(),
+      roomId: z.string().nullable(),
+      startsOn: z.iso.date(),
+      endsOn: z.iso.date(),
+      status: z.string(),
+    }),
+  ),
+});
+const ROOM_STATES = ["available", "maintenance", "out_of_order"] as const;
+const roomStatus = z.enum(ROOM_STATES);
+const threadAnswer = z.object({ threadVersion: z.number().int() });
+const threadBefore = z.object({
+  attentionState: z.enum(["needs_attention", "follow_up", "done"]),
+  followUpAt: z.string().nullable(),
+});
+/** A follow-up this close to its time is not set again: it would be due before the undo ran. */
+const FOLLOW_UP_MARGIN_MS = 60_000;
+
+const thread: UndoSpec = {
+  before(answer, input) {
+    const parsed = z.object({ thread: threadBefore.extend({ id: z.string() }) }).safeParse(answer);
+    if (!parsed.success || !same(parsed.data.thread.id, input.threadId)) return null;
+    const { attentionState, followUpAt } = parsed.data.thread;
+    return { attentionState, followUpAt };
+  },
+  inverse(change, now) {
+    const after = threadAnswer.safeParse(change.result);
+    const before = threadBefore.safeParse(change.undoState);
+    if (!after.success || !before.success) return NOT_UNDOABLE;
+    const args = {
+      propertyId: change.arguments.propertyId,
+      threadId: change.arguments.threadId,
+      expectedThreadVersion: after.data.threadVersion,
+    };
+    const { attentionState, followUpAt } = before.data;
+    if (attentionState === "done") return run("thread_mark_done@1", args);
+    // A follow-up whose time has come is a conversation that needs an answer again (the inbox's
+    // follow-up job reopens it then).
+    const due = followUpAt ? Date.parse(followUpAt) : Number.NaN;
+    if (attentionState === "follow_up" && due > now.getTime() + FOLLOW_UP_MARGIN_MS) {
+      return run("thread_follow_up@1", { ...args, followUpAt: new Date(due).toISOString() });
+    }
+    return run("thread_reopen@1", args);
+  },
+};
+
+/** One per change action (name@version) that can be undone. */
+export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
+  // The note it added, deleted only if nobody edited it since (never edited: null).
+  "booking_note_add@1": {
+    inverse(change) {
+      const answer = z.object({ note: z.object({ noteId: z.string() }) }).safeParse(change.result);
+      if (!answer.success) return NOT_UNDOABLE;
+      return run("booking_note_delete@1", {
+        propertyId: change.arguments.propertyId,
+        guestBookingId: change.arguments.guestBookingId,
+        noteId: answer.data.note.noteId,
+        expectedEditedAt: null,
+      });
+    },
+  },
+
+  // The block it made, released at the version it made (a block a person changed since stays).
+  "room_block_create@1": {
+    inverse(change, now) {
+      const answer = blockItems.safeParse(change.result);
+      // One block per room: releasing several at once comes with a release of many (next PR).
+      const block = answer.success && answer.data.items.length === 1 ? answer.data.items[0] : null;
+      if (!block || block.status !== "active") return NOT_UNDOABLE;
+      if (block.endsOn < todayOf(now)) return TOO_LATE;
+      return run("room_block_release@1", {
+        propertyId: change.arguments.propertyId,
+        blockId: block.blockId,
+        expectedVersion: block.version,
+      });
+    },
+  },
+
+  // The block it released, made again for the nights still to come, with its reason. A room
+  // booked since can't be blocked again: the route refuses, and nothing changes.
+  "room_block_release@1": {
+    before(answer, input) {
+      const block = z
+        .object({
+          items: z.array(z.object({ blockId: z.string(), reason: z.string().nullish() })),
+        })
+        .safeParse(answer);
+      if (!block.success) return null;
+      const found = block.data.items.find((item) => same(item.blockId, input.blockId));
+      return found ? { reason: found.reason ?? null } : null;
+    },
+    inverse(change, now) {
+      const answer = blockItems.safeParse(change.result);
+      const block = answer.success
+        ? answer.data.items.find((item) => same(item.blockId, change.arguments.blockId))
+        : undefined;
+      if (!block?.roomId || block.status !== "released") return NOT_UNDOABLE;
+      const today = todayOf(now);
+      if (block.endsOn < today) return TOO_LATE;
+      const reason = change.undoState?.reason;
+      return run("room_block_create@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: block.roomTypeId,
+        roomIds: [block.roomId],
+        startsOn: block.startsOn < today ? today : block.startsOn,
+        endsOn: block.endsOn,
+        ...(typeof reason === "string" && reason.trim() ? { reason: reason.trim() } : {}),
+      });
+    },
+  },
+
+  // The room's status before, set at the rooms revision the change left (another room of the
+  // type changed since: refused, as for a person's edit).
+  "room_status_set@1": {
+    before(answer, input) {
+      const rooms = z
+        .object({
+          items: z.array(
+            z.object({ roomId: z.string(), roomTypeId: z.string(), status: z.string() }),
+          ),
+        })
+        .safeParse(answer);
+      if (!rooms.success) return null;
+      const room = rooms.data.items.find(
+        (item) => same(item.roomId, input.roomUnitId) && same(item.roomTypeId, input.roomTypeId),
+      );
+      const status = roomStatus.safeParse(room?.status);
+      return status.success ? { status: status.data } : null;
+    },
+    inverse(change) {
+      const after = z
+        .object({ roomUnitsRevision: z.number().int(), outcome: z.literal("updated") })
+        .safeParse(change.result);
+      const before = roomStatus.safeParse(change.undoState?.status);
+      if (!after.success || !before.success) return NOT_UNDOABLE;
+      return run("room_status_set@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: change.arguments.roomTypeId,
+        roomUnitId: change.arguments.roomUnitId,
+        expectedRevision: after.data.roomUnitsRevision,
+        changes: { status: before.data },
+      });
+    },
+  },
+
+  // The conversation's state before, at the version the change left.
+  "thread_mark_done@1": thread,
+  "thread_follow_up@1": thread,
+  "thread_reopen@1": thread,
+};
+
+export function undoSpecOf(actionKey: string): UndoSpec | undefined {
+  return Object.hasOwn(UNDO_SPECS, actionKey) ? UNDO_SPECS[actionKey] : undefined;
+}

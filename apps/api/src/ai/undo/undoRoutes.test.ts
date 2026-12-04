@@ -1,0 +1,324 @@
+// Who may undo an AI change, and what Undo does (VAY-2559), on the real auth plugin with the test
+// world's people: only the person the AI asked, in a vayada app, with the rights the undo needs.
+import { randomUUID } from "node:crypto";
+
+import {
+  backendAuthPlugin,
+  createFakeVerifier,
+  type PermissionKey,
+  type VerifiedSession,
+} from "@vayada/backend-auth";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { WORLD, worldAuthorization, worldIdentity } from "../actions/actionTestWorld.fixtures.js";
+import type { AiOperation, ProposedUndo } from "../executor/operationStore.js";
+import { registerUndoRoutes, undoView, type UndoAnswer } from "./undoRoutes.js";
+
+const { OWNER, MEMBER, ORG_A, P1, CONVERSATION } = WORLD;
+const ORIGIN = "https://pms.example.test";
+const DELUXE = "eeeeeeee-0000-4000-8000-000000000001";
+const R12 = "ffffffff-0000-4000-8000-000000000012";
+const BLOCK = "eeeeeeee-0000-4000-8000-000000000009";
+const NOW = new Date("2026-12-09T09:40:00Z");
+const UNTIL = "2026-12-16T09:30:01.000Z";
+
+const blockItem = (overrides: Record<string, unknown> = {}) => ({
+  blockId: BLOCK,
+  version: "room-block-v1",
+  roomTypeId: DELUXE,
+  roomId: R12,
+  startsOn: "2026-12-12",
+  endsOn: "2026-12-14",
+  status: "active",
+  ...overrides,
+});
+
+/** The block the AI made, done 10 minutes ago. */
+function made(overrides: Partial<AiOperation> = {}): AiOperation {
+  return {
+    id: randomUUID(),
+    organizationId: ORG_A,
+    propertyId: P1,
+    userId: OWNER,
+    surface: "in_app",
+    connectionId: null,
+    conversationId: CONVERSATION,
+    requestScope: "turn-1",
+    client: "vayada:pms",
+    action: "room_block_create",
+    actionVersion: 1,
+    group: "ask",
+    businessKey: "key",
+    arguments: {
+      propertyId: P1,
+      roomTypeId: DELUXE,
+      roomIds: [R12],
+      startsOn: "2026-12-12",
+      endsOn: "2026-12-14",
+    },
+    status: "done",
+    closeReason: null,
+    expiresAt: null,
+    previewSha256: null,
+    leaseOwner: null,
+    leaseExpiresAt: null,
+    attempts: 1,
+    stepCursor: 1,
+    steps: [],
+    result: { propertyId: P1, items: [blockItem()] },
+    errorCode: null,
+    createdAt: "2026-12-09T09:29:00.000Z",
+    startedAt: "2026-12-09T09:30:00.000Z",
+    finishedAt: "2026-12-09T09:30:01.000Z",
+    undoesOperationId: null,
+    undoState: null,
+    ...overrides,
+  };
+}
+
+const session = (workosUserId: string, workosOrgId: string, sessionId: string | null) => ({
+  workosUserId,
+  workosOrgId,
+  sessionId,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+});
+const TOKENS = new Map<string, VerifiedSession>([
+  ["owner", session(`wos_${OWNER}`, "org_wos_a", "session_owner")],
+  ["owner-machine", session(`wos_${OWNER}`, "org_wos_a", null)],
+  ["member", session(`wos_${MEMBER}`, "org_wos_a", "session_member")],
+  [
+    "owner-impersonated",
+    { ...session(`wos_${OWNER}`, "org_wos_a", "session_impersonated"), impersonated: true },
+  ],
+]);
+const CALENDAR: PermissionKey[] = ["pms.calendar.manage", "pms.calendar.read"];
+
+let app: FastifyInstance | undefined;
+afterEach(async () => {
+  await app?.close();
+  app = undefined;
+});
+
+async function setUp(
+  operations: AiOperation[],
+  options: {
+    permissions?: PermissionKey[];
+    /** How the undo it starts ends ("done" unless said). */
+    endsAs?: (undo: AiOperation) => AiOperation;
+    startFails?: boolean;
+  } = {},
+) {
+  const rows = new Map(operations.map((row) => [row.id, row]));
+  const undos: ProposedUndo[] = [];
+  const newestUndo = (id: string) =>
+    [...rows.values()]
+      .filter((row) => row.undoesOperationId === id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  app = Fastify({ logger: false });
+  await app.register(backendAuthPlugin, {
+    verifier: createFakeVerifier(TOKENS),
+    repository: worldIdentity,
+    authorizationResolver: worldAuthorization(options.permissions ?? CALENDAR).resolver,
+  });
+  await app.register(registerUndoRoutes, {
+    prefix: "/api/ai",
+    store: {
+      find: async (id) => rows.get(id) ?? null,
+      findUndo: async (id) => newestUndo(id),
+    },
+    async startUndo(undo) {
+      undos.push(undo);
+      if (options.startFails) throw new Error("AI operation store query failed (57P01)");
+      const live = newestUndo(undo.undoes.id);
+      if (live && (live.status === "running" || live.status === "done")) return live;
+      const row = (options.endsAs ?? ((r) => ({ ...r, status: "done" as const })))(
+        made({
+          id: randomUUID(),
+          action: undo.action.name,
+          actionVersion: undo.action.version,
+          group: "do",
+          userId: undo.userId,
+          client: undo.client,
+          arguments: undo.arguments,
+          status: "running",
+          result: null,
+          createdAt: `2026-12-09T09:41:0${undos.length}.000Z`,
+          startedAt: NOW.toISOString(),
+          finishedAt: NOW.toISOString(),
+          undoesOperationId: undo.undoes.id,
+        }),
+      );
+      rows.set(row.id, row);
+      return row;
+    },
+    allowedOrigins: [ORIGIN],
+    now: () => NOW,
+  });
+  await app.ready();
+  const headers = (token: string, origin: string | null) => ({
+    authorization: `Bearer ${token}`,
+    ...(origin ? { origin } : {}),
+  });
+  return {
+    rows,
+    undos,
+    get: (id: string, token = "owner", origin: string | null = ORIGIN) =>
+      app!.inject({
+        method: "GET",
+        url: `/api/ai/pending-actions/${id}/undo`,
+        headers: headers(token, origin),
+      }),
+    undo: (id: string, token = "owner", origin: string | null = ORIGIN, body?: unknown) =>
+      app!.inject({
+        method: "POST",
+        url: `/api/ai/pending-actions/${id}/undo`,
+        headers: headers(token, origin),
+        ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+      }),
+  };
+}
+
+describe("Undo of a done AI change (VAY-2559)", () => {
+  it("shows Undo on a done change, and runs its inverse once, as the person", async () => {
+    const op = made();
+    const { get, undo, undos } = await setUp([op]);
+    const before = await get(op.id);
+    expect(before.statusCode).toBe(200);
+    expect(before.json<UndoAnswer>()).toEqual({
+      id: op.id,
+      undo: { state: "available", until: UNTIL, undoneAt: null },
+    });
+    const response = await undo(op.id);
+    expect(response.statusCode).toBe(200);
+    expect(response.json<UndoAnswer>()).toEqual({
+      id: op.id,
+      undo: { state: "undone", until: null, undoneAt: NOW.toISOString() },
+    });
+    // The block's release, at the version the AI's block was made with.
+    expect(undos).toEqual([
+      {
+        undoes: op,
+        userId: OWNER,
+        client: "vayada_app",
+        action: expect.objectContaining({ key: "room_block_release@1" }),
+        arguments: { propertyId: P1, blockId: BLOCK, expectedVersion: "room-block-v1" },
+      },
+    ]);
+    // A second press: undone already, nothing runs again.
+    const again = await undo(op.id);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: "already_undone", undo: { state: "undone" } });
+    expect(undos).toHaveLength(1);
+    expect((await get(op.id)).json()).toMatchObject({ undo: { state: "undone" } });
+  });
+
+  it("says when a person changed it since, and lets Undo be pressed again", async () => {
+    const op = made();
+    const { get, undo, undos } = await setUp([op], {
+      endsAs: (row) => ({ ...row, status: "failed", errorCode: "version_conflict" }),
+    });
+    expect((await undo(op.id)).json()).toMatchObject({
+      undo: { state: "changed", until: UNTIL },
+    });
+    expect((await get(op.id)).json()).toMatchObject({ undo: { state: "changed" } });
+    expect((await undo(op.id)).statusCode).toBe(200);
+    expect(undos).toHaveLength(2);
+  });
+
+  it("undoes only for the person the AI asked, in their own vayada session", async () => {
+    const op = made();
+    const { get, undo, undos } = await setUp([op]);
+    expect((await undo(op.id, "member")).json()).toMatchObject({ code: "not_your_change" });
+    expect((await undo(op.id, "owner-impersonated")).json()).toMatchObject({
+      code: "impersonated",
+    });
+    expect((await undo(op.id, "owner-machine")).json()).toMatchObject({
+      code: "first_party_only",
+    });
+    expect((await undo(op.id, "owner", "https://evil.example.test")).statusCode).toBe(403);
+    expect((await undo(op.id, "owner", null)).statusCode).toBe(403);
+    expect((await undo(op.id, "owner", ORIGIN, { force: true })).statusCode).toBe(422);
+    expect((await undo("not-a-uuid")).statusCode).toBe(404);
+    expect((await undo(randomUUID())).statusCode).toBe(404);
+    expect(undos).toEqual([]);
+    // Staff signed in as the person may look.
+    expect((await get(op.id, "owner-impersonated")).statusCode).toBe(200);
+    expect((await get(op.id, "member")).json()).toMatchObject({ code: "not_your_change" });
+  });
+
+  it("refuses a change of another account", async () => {
+    const op = made({ organizationId: WORLD.ORG_B });
+    const { undo, undos } = await setUp([op]);
+    expect((await undo(op.id)).json()).toMatchObject({ code: "other_account" });
+    expect(undos).toEqual([]);
+  });
+
+  it("needs the rights of the inverse change now", async () => {
+    const op = made();
+    const { undo, undos } = await setUp([op], { permissions: ["pms.calendar.read"] });
+    const response = await undo(op.id);
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ code: "not_allowed" });
+    expect(undos).toEqual([]);
+  });
+
+  it("refuses a change that has no Undo, or whose time or nights have passed", async () => {
+    const waiting = made({
+      status: "pending",
+      finishedAt: null,
+      expiresAt: "2026-12-09T09:55:00Z",
+    });
+    const old = made({ finishedAt: "2026-12-02T09:40:00.000Z" });
+    const past = made({
+      result: { items: [blockItem({ startsOn: "2026-12-01", endsOn: "2026-12-08" })] },
+    });
+    const { get, undo, undos } = await setUp([waiting, old, past]);
+    expect((await undo(waiting.id)).json()).toMatchObject({ code: "not_undoable", undo: null });
+    expect((await get(waiting.id)).json()).toEqual({ id: waiting.id, undo: null });
+    for (const op of [old, past]) {
+      const response = await undo(op.id);
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({
+        code: "too_late",
+        undo: { state: "too_late", until: null },
+      });
+    }
+    expect(undos).toEqual([]);
+  });
+
+  it("answers 503 without detail when the undo can't start", async () => {
+    const op = made();
+    const { undo } = await setUp([op], { startFails: true });
+    const response = await undo(op.id);
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toMatchObject({ code: "unavailable" });
+    expect(response.body).not.toContain("57P01");
+  });
+});
+
+describe("undoView", () => {
+  it("has no Undo for an undo, nor for a change that didn't happen", () => {
+    expect(undoView(made({ undoesOperationId: randomUUID() }), null, NOW)).toBeNull();
+    expect(undoView(made({ status: "failed" }), null, NOW)).toBeNull();
+  });
+
+  it("says running, unsure or failed from the newest undo", () => {
+    const op = made();
+    const undo = (overrides: Partial<AiOperation>) =>
+      made({ undoesOperationId: op.id, group: "do", ...overrides });
+    expect(undoView(op, undo({ status: "running" }), NOW)).toEqual({
+      state: "running",
+      until: null,
+      undoneAt: null,
+    });
+    expect(undoView(op, undo({ status: "failed", errorCode: "gave_up" }), NOW)?.state).toBe(
+      "unsure",
+    );
+    expect(undoView(op, undo({ status: "failed", errorCode: "route_failed" }), NOW)).toEqual({
+      state: "failed",
+      until: UNTIL,
+      undoneAt: null,
+    });
+  });
+});

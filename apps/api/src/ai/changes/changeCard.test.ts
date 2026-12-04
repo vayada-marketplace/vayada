@@ -418,6 +418,17 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("deletes an added note (Undo), only if nobody edited it", async () => {
+    const args = { propertyId: P, guestBookingId: BOOKING, noteId: R12, expectedEditedAt: null };
+    expect(await write("booking_note_delete@1", args)).toEqual({
+      question: "Delete the private note on Anna Keller's booking?",
+      doneTitle: "Deleted the private note on Anna Keller's booking",
+      yesLabel: "Yes, delete the note",
+      details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
+      effects: ["Only if nobody edited the note since."],
+    });
+  });
+
   it("binds a Yes to the card's exact text, its operation and its preview", async () => {
     const args = { propertyId: P, threadId: THREAD, expectedThreadVersion: 4 };
     const card = await write("thread_mark_done@1", args);

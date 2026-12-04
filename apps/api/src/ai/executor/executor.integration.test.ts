@@ -27,6 +27,7 @@ import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import { ACTION_FIXTURES } from "../actions/actionFixtures.fixtures.js";
 import { changeRequest } from "../actions/defineChangeAction.js";
 import { threadMarkDone } from "../actions/threadTriage.js";
+import { undoPlan } from "../undo/undoPlan.js";
 import { createAiChangeExecutor } from "./executor.js";
 import { createPgAiOperationStore } from "./operationStore.js";
 
@@ -221,6 +222,68 @@ describe.skipIf(!url)("the executor of AI changes on PostgreSQL (VAY-2524)", () 
         [threadId],
       )
     ).rows[0]!.n;
+
+  /** A person's own change in the inbox (not the AI's), at the version they saw. */
+  const personMoves = async (
+    threadId: string,
+    action: "done" | "reopen",
+    expectedThreadVersion: number,
+  ) =>
+    triage.transition({
+      propertyId: property,
+      threadId,
+      organizationId: org,
+      actorUserId: user,
+      actorMembershipId: (
+        await admin.query<{ id: string }>(
+          `SELECT id::text FROM identity.organization_memberships WHERE user_id = $1`,
+          [user],
+        )
+      ).rows[0]!.id,
+      action,
+      idempotencyKey: `${PREFIX}-person-${randomUUID()}`,
+      expectedThreadVersion,
+      followUpAt: null,
+      audit: {
+        requestId: randomUUID(),
+        correlationId: randomUUID(),
+        requestedAt: new Date().toISOString(),
+      },
+      narrowing: null,
+    });
+
+  /** The AI marks a conversation done (it needed an answer before: what Undo sets back). */
+  const doneByAi = async (threadId: string) => {
+    const { operation } = await store.propose(
+      {
+        organizationId: org,
+        propertyId: property,
+        userId: user,
+        surface: "in_app",
+        conversationId: conversation,
+        requestScope: `turn-${randomUUID()}`,
+        client: "vayada:pms",
+        action: threadMarkDone,
+        arguments: { propertyId: property, threadId, expectedThreadVersion: 4 },
+        undoState: { attentionState: "needs_attention", followUpAt: null },
+      },
+      new Date(),
+    );
+    return (await executor("tab-a").startAndRun(operation.id))!;
+  };
+
+  /** Presses Undo, as the executor's caller does: the change's inverse, as the person. */
+  const pressUndo = (done: NonNullable<Awaited<ReturnType<typeof doneByAi>>>) => {
+    const plan = undoPlan(done, new Date());
+    if (!plan.ok) throw new Error(`no undo: ${plan.reason}`);
+    return executor("tab-b").startUndo({
+      undoes: done,
+      userId: user,
+      client: "vayada_app",
+      action: plan.action,
+      arguments: plan.arguments,
+    });
+  };
 
   const ask = (threadId: string, requestScope = "turn-1", channel: "in_app" | "mcp" = "in_app") =>
     store.propose(
@@ -552,6 +615,59 @@ describe.skipIf(!url)("the executor of AI changes on PostgreSQL (VAY-2524)", () 
       errorCode: "thread_version_conflict",
     });
     expect(await thread(threadId)).toEqual({ attentionState: "follow_up", version: "5" });
+  });
+
+  it("undoes a done change through the real route, once, as its own logged change (VAY-2559)", async () => {
+    const threadId = await newThread();
+    const done = await doneByAi(threadId);
+    expect(await thread(threadId)).toEqual({ attentionState: "done", version: "5" });
+    const [first, second] = await Promise.all([pressUndo(done), pressUndo(done)]);
+    expect(second.id).toBe(first.id);
+    const undo = (await store.find(first.id))!;
+    expect(undo).toMatchObject({
+      status: "done",
+      action: "thread_reopen",
+      group: "do",
+      undoesOperationId: done.id,
+      result: { threadId, attentionState: "needs_attention", threadVersion: 6 },
+    });
+    // Back as it was, through one more real command (its own audit row), not a rewrite.
+    expect(await thread(threadId)).toEqual({ attentionState: "needs_attention", version: "6" });
+    expect(await audits(threadId)).toBe(2);
+    expect(log.rows.filter((row) => row.operationId === undo.id)).toEqual([
+      expect.objectContaining({
+        outcome: "ok",
+        action: "thread_reopen",
+        group: "do",
+        correlationId: `op_${undo.id}`,
+        recordsChanged: [{ type: "message_thread", id: threadId }],
+      }),
+    ]);
+    expect(await store.findUndo(done.id)).toMatchObject({ id: undo.id, status: "done" });
+  });
+
+  it("never undoes over a person's edit since, even one back to the same state (VAY-2559)", async () => {
+    const threadId = await newThread();
+    const done = await doneByAi(threadId);
+    // A person opens it again and marks it done again: the same state, a newer version.
+    await personMoves(threadId, "reopen", 5);
+    await personMoves(threadId, "done", 6);
+    const undo = await pressUndo(done);
+    expect(undo).toMatchObject({ status: "failed", errorCode: "thread_version_conflict" });
+    expect(await thread(threadId)).toEqual({ attentionState: "done", version: "7" });
+  });
+
+  it("never undoes over a person's edit made while the undo runs (VAY-2559)", async () => {
+    const threadId = await newThread();
+    const done = await doneByAi(threadId);
+    // The undo's request waits; meanwhile a person reopens it themselves and sets it done again.
+    delayNextMs = 300;
+    const undoing = pressUndo(done);
+    await pause(50);
+    expect((await personMoves(threadId, "reopen", 5)).ok).toBe(true);
+    expect((await personMoves(threadId, "done", 6)).ok).toBe(true);
+    expect(await undoing).toMatchObject({ status: "failed", errorCode: "thread_version_conflict" });
+    expect(await thread(threadId)).toEqual({ attentionState: "done", version: "7" });
   });
 
   it("fails without a request when the action is gone or the arguments no longer fit", async () => {

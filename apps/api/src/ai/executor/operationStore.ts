@@ -33,6 +33,8 @@ export const MAX_STEPS = 20;
 /** The table keeps at most 32 KB of `jsonb::text`; JSON text grows by at most half in it. */
 const MAX_ARGUMENT_BYTES = 16_384;
 const MAX_JSON_BYTES = 32_768;
+/** The table keeps undo state up to 8 KB of `jsonb::text`; kept JSON stays well below. */
+const MAX_UNDO_STATE_BYTES = 4_096;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 export type AiOperationStatus = "pending" | "running" | "done" | "failed" | "closed";
@@ -85,6 +87,10 @@ export type AiOperation = {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  /** An undo (VAY-2559): the change it undoes. */
+  undoesOperationId: string | null;
+  /** What the record was before the change, where its answer can't tell (ai/undo/inverses.ts). */
+  undoState: Record<string, unknown> | null;
 };
 
 /** A change an AI asked for, its arguments already checked against the action's input. */
@@ -116,6 +122,25 @@ export type ProposedChange = {
   /** The route's own preview the Yes binds to, and its expiry if sooner than 15 minutes. */
   previewSha256?: string;
   expiresInMs?: number;
+  /**
+   * What the record was before (VAY-2559), read with the versions: kept for the change's Undo,
+   * never in the business key. One that can't be kept is dropped (the change has no Undo then).
+   */
+  undoState?: Readonly<Record<string, unknown>>;
+};
+
+/**
+ * The undo of a done change (VAY-2559): its inverse, run at once as the person who pressed Undo,
+ * on the change's own property and channel.
+ */
+export type ProposedUndo = {
+  undoes: AiOperation;
+  /** Who pressed Undo: the person, or the token's user on MCP. */
+  userId: string;
+  client: string;
+  action: Pick<ChangeAction, "name" | "version">;
+  /** The inverse's request input, with the versions the change left behind. */
+  arguments: Record<string, unknown>;
 };
 
 /** Who wants a run: a lease token is made from it at every start and take-over. */
@@ -164,6 +189,18 @@ export type AiOperationStore = {
   closePending(id: string, reason: AiOperationCloseReason, now: Date): Promise<AiOperation | null>;
   /** Closes pending changes nobody answered in time; returns how many. */
   expirePending(now: Date, limit: number): Promise<number>;
+  /**
+   * Starts the undo of a done change for exactly one caller (`won`, leased like a started change);
+   * every other caller gets the undo that is running or done. A failed undo changed nothing, so
+   * another may start.
+   */
+  startUndo(
+    undo: ProposedUndo,
+    holder: AiOperationHolder,
+    now: Date,
+  ): Promise<{ operation: AiOperation; won: boolean }>;
+  /** The newest undo of a change, whatever its state; null if none. */
+  findUndo(operationId: string): Promise<AiOperation | null>;
   find(id: string): Promise<AiOperation | null>;
   end(): Promise<void>;
 };
@@ -203,6 +240,17 @@ export function storedArguments(value: Record<string, unknown>): {
   }
   if (!cleanText(parsed)) throw new AiOperationStoreError("AI change arguments hold broken text");
   return { json, parsed: parsed as Record<string, unknown> };
+}
+
+/** Undo state as it is stored: plain JSON within the table's limit, else none (no Undo). */
+function keptUndoState(value: Readonly<Record<string, unknown>> | undefined): string | null {
+  if (!value) return null;
+  try {
+    const { json } = storedArguments({ ...value });
+    return Buffer.byteLength(json) <= MAX_UNDO_STATE_BYTES ? json : null;
+  } catch {
+    return null;
+  }
 }
 
 /** True when no string in the value holds NUL or half a surrogate pair. */
@@ -261,7 +309,8 @@ const COLUMNS = `
   close_reason AS "closeReason", expires_at AS "expiresAt", preview_sha256 AS "previewSha256",
   lease_owner AS "leaseOwner", lease_expires_at AS "leaseExpiresAt", attempts,
   step_cursor AS "stepCursor", steps, result, error_code AS "errorCode", created_at AS "createdAt",
-  started_at AS "startedAt", finished_at AS "finishedAt"`;
+  started_at AS "startedAt", finished_at AS "finishedAt",
+  undoes_operation_id AS "undoesOperationId", undo_state AS "undoState"`;
 const TIMES = ["expiresAt", "leaseExpiresAt", "createdAt", "startedAt", "finishedAt"] as const;
 const HOLDER = /^[A-Za-z0-9._-]{1,64}$/;
 const TOKEN = /^[A-Za-z0-9:._-]{1,128}$/;
@@ -463,9 +512,10 @@ export function createPgAiOperationStore(config: {
           `INSERT INTO platform.ai_operations
              (organization_id, property_id, user_id, surface, connection_id, conversation_id,
               request_scope, client, action, action_version, action_group, business_key,
-              arguments, status, expires_at, preview_sha256, created_at)
+              arguments, status, expires_at, preview_sha256, created_at, undo_state)
            VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, $9, $10, 'ask',
-                   $11, $12::jsonb, 'pending', $13::timestamptz, $14, $15::timestamptz)
+                   $11, $12::jsonb, 'pending', $13::timestamptz, $14, $15::timestamptz,
+                   $16::jsonb)
            RETURNING ${COLUMNS}`,
           [
             change.organizationId,
@@ -483,6 +533,7 @@ export function createPgAiOperationStore(config: {
             new Date(now.getTime() + answerMs).toISOString(),
             change.previewSha256 ?? null,
             now.toISOString(),
+            keptUndoState(change.undoState),
           ],
         );
         await run(client, "COMMIT", []);
@@ -685,6 +736,79 @@ export function createPgAiOperationStore(config: {
         [now.toISOString(), positive(limit)],
       );
       return result.rows[0]?.n ?? 0;
+    },
+
+    async startUndo(undo, holder, now) {
+      const original = undo.undoes;
+      if (original.status !== "done") throw new AiOperationStoreError("Only a done change undoes");
+      const { json } = storedArguments(undo.arguments);
+      const lease = newLease(holder, now);
+      const client = await db.connect();
+      try {
+        await run(client, "BEGIN", []);
+        // Two Undo presses at once start one undo.
+        await run(client, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          `undo:${original.id}`,
+        ]);
+        const existing = await run<Row>(
+          client,
+          `SELECT ${COLUMNS} FROM platform.ai_operations
+            WHERE undoes_operation_id = $1::uuid AND status IN ('running', 'done')
+            LIMIT 1`,
+          [original.id],
+        );
+        if (existing.rows[0]) {
+          await run(client, "COMMIT", []);
+          return { operation: toOperation(existing.rows[0]), won: false };
+        }
+        const inserted = await run<Row>(
+          client,
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, conversation_id,
+              client, action, action_version, action_group, business_key, arguments, status,
+              lease_owner, lease_expires_at, attempts, started_at, created_at,
+              undoes_operation_id)
+           SELECT organization_id, property_id, $2::uuid, surface, connection_id, conversation_id,
+                  $3, $4, $5, 'do', $6, $7::jsonb, 'running', $8, $9::timestamptz, 1,
+                  $10::timestamptz, $10::timestamptz, id
+             FROM platform.ai_operations
+            WHERE id = $1::uuid AND status = 'done'
+           RETURNING ${COLUMNS}`,
+          [
+            original.id,
+            undo.userId,
+            undo.client,
+            undo.action.name,
+            undo.action.version,
+            // One live undo per change; a later one (after a failed undo) gets the same key.
+            createHash("sha256").update(`undo:${original.id}`).digest("hex"),
+            json,
+            lease.token,
+            lease.until,
+            now.toISOString(),
+          ],
+        );
+        if (!inserted.rows[0]) throw new AiOperationStoreError("The change to undo is not done");
+        await run(client, "COMMIT", []);
+        return { operation: toOperation(inserted.rows[0], true), won: true };
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async findUndo(operationId) {
+      const result = await run<Row>(
+        db,
+        `SELECT ${COLUMNS} FROM platform.ai_operations
+          WHERE undoes_operation_id = $1::uuid
+          ORDER BY created_at DESC, id
+          LIMIT 1`,
+        [operationId],
+      );
+      return result.rows[0] ? toOperation(result.rows[0]) : null;
     },
 
     find,

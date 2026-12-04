@@ -30,7 +30,7 @@ import type { AiActionLog, AiActionOutcome, AiRecordRef } from "../actionLog/act
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { changeRequest, type ChangeAction } from "../actions/defineChangeAction.js";
 import { findChangeAction } from "../actions/registry.js";
-import type { AiOperation, AiOperationStore } from "./operationStore.js";
+import type { AiOperation, AiOperationStore, ProposedUndo } from "./operationStore.js";
 
 /** How long a run holds its operation; renewed before the request and while it runs. */
 export const EXECUTOR_LEASE_MS = 60_000;
@@ -54,6 +54,12 @@ export type AiChangeExecutor = {
    * an unknown operation. The caller checks who answers before (PR 3).
    */
   startAndRun(operationId: string): Promise<AiOperation | null>;
+  /**
+   * Undo (VAY-2559): starts the inverse of a done change for exactly one caller and runs it at
+   * once, as the person who pressed Undo. Every other caller gets the undo running or done. The
+   * caller checks who may undo, and builds the inverse (ai/undo).
+   */
+  startUndo(undo: ProposedUndo): Promise<AiOperation>;
   /**
    * The recovery job: takes over runs whose lease ran out, one at a time, with the same keys, until
    * `limit` or until `stopping()` says the API is shutting down.
@@ -266,6 +272,13 @@ export function createAiChangeExecutor(deps: {
       return deps.store.find(operationId);
     },
 
+    async startUndo(undo) {
+      const started = await deps.store.startUndo(undo, lease, now());
+      if (!started.won) return started.operation;
+      await runSafely(started.operation);
+      return (await deps.store.find(started.operation.id)) ?? started.operation;
+    },
+
     async recover(limit = 10, stopping = () => false) {
       // One at a time: a run taken over but not started would lose its lease while it waits.
       let count = 0;
@@ -325,6 +338,7 @@ const PATH_RECORDS: Readonly<Record<string, string>> = {
   threadId: "message_thread",
   roomUnitId: "physical_room_unit",
   blockId: "room_block",
+  noteId: "booking_note_private",
 };
 
 /** The records a done change touched: from its path, or from its answer where the path has none. */

@@ -565,7 +565,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/no-show": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/notes": later(),
-  "DELETE /api/pms/properties/:propertyId/reservations/:guestBookingId/notes/:noteId": later(),
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/notes/:noteId": later(),
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/primary-guest/nationality":
     later(),

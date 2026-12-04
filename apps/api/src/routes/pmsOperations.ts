@@ -321,6 +321,11 @@ export type PmsPrivateNoteCreateRequest = {
 export type PmsPrivateNoteDeleteRequest = {
   commandId: string;
   idempotencyKey: string;
+  /**
+   * Deletes the note only if it was last edited then (null: never edited), else 409
+   * note_changed: an AI change's Undo never deletes a note a person edited since (VAY-2559).
+   */
+  expectedEditedAt?: string | null;
 };
 
 export type PmsPrivateNoteUpdateRequest = PmsPrivateNoteCreateRequest;
@@ -839,7 +844,7 @@ export type PmsPrivateNoteCommandResult =
   | {
       ok: false;
       statusCode: 404 | 409;
-      code: "reservation_not_found" | "note_not_found" | "idempotency_conflict";
+      code: "reservation_not_found" | "note_not_found" | "note_changed" | "idempotency_conflict";
       message: string;
     };
 
@@ -853,7 +858,7 @@ export type PmsPrivateNoteDeleteResult =
   | {
       ok: false;
       statusCode: 404 | 409;
-      code: "reservation_not_found" | "note_not_found" | "idempotency_conflict";
+      code: "reservation_not_found" | "note_not_found" | "note_changed" | "idempotency_conflict";
       message: string;
     };
 
@@ -1250,6 +1255,7 @@ export type PmsOperationsErrorCode =
   | "primary_guest_not_found"
   | "additional_guest_not_found"
   | "note_not_found"
+  | "note_changed"
   | "charge_not_found"
   | "property_not_found";
 
@@ -5676,6 +5682,14 @@ function toPrivateNoteDeleteCommand(
       error: invalidBody("Private note delete requires commandId and idempotencyKey."),
     };
   }
+  const expectedEditedAt = body.expectedEditedAt;
+  if (
+    expectedEditedAt !== undefined &&
+    expectedEditedAt !== null &&
+    (typeof expectedEditedAt !== "string" || !isCanonicalInboxInstant(expectedEditedAt))
+  ) {
+    return { error: invalidBody("expectedEditedAt must be null or a UTC time with milliseconds.") };
+  }
 
   return {
     value: {
@@ -5684,6 +5698,7 @@ function toPrivateNoteDeleteCommand(
       noteId,
       commandId,
       idempotencyKey,
+      ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
       actorUserId: request.authContext!.actor.internalUserId,
     },
   };
