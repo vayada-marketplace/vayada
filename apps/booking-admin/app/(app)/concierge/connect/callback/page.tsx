@@ -1,8 +1,7 @@
 "use client";
 
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef } from "react";
 
 import { PageLayout } from "@/components/layout/PageLayout";
 import { useTranslation } from "@/lib/i18n";
@@ -12,20 +11,14 @@ import {
   finishConciergeConnect,
 } from "@/services/api/conciergeConnectClient";
 
-/** VAY-2539: Facebook Login for Business sends the hotel back here with a code. */
-const ERROR_KEYS: Record<string, string> = {
-  connect_expired: "concierge.connect.expired",
-  no_instagram_account: "concierge.connect.noInstagram",
-  several_instagram_accounts: "concierge.connect.severalAccounts",
-  page_messaging_not_allowed: "concierge.connect.messagingNotAllowed",
-  instagram_connected_elsewhere: "concierge.connect.elsewhere",
-};
-
+/**
+ * VAY-2539: Facebook Login for Business sends the hotel back here with a code. Once next-api has
+ * it, the hotel goes back to the Concierge page, which shows the account or why it failed.
+ */
 function ConnectCallback() {
   const { t } = useTranslation();
   const params = useSearchParams();
-  const [messageKey, setMessageKey] = useState("concierge.connect.connecting");
-  const [username, setUsername] = useState<string | null>(null);
+  const router = useRouter();
   // Meta's code works once; React runs effects twice in development.
   const sent = useRef(false);
 
@@ -37,36 +30,23 @@ function ConnectCallback() {
     // Keep the code out of the browser history.
     window.history.replaceState(null, "", window.location.pathname);
     const hotelId = state ? conciergeConnectHotelId(state) : null;
-    if (!code || !state || !hotelId) {
-      setMessageKey("concierge.connect.cancelled");
-      return;
-    }
-    finishConciergeConnect(hotelId, { code, state })
-      .then(({ connection }) => {
-        setUsername(connection?.username ?? null);
-        setMessageKey("concierge.connect.connected");
-      })
-      .catch((error: unknown) =>
-        setMessageKey(
-          (error instanceof ApiErrorResponse && ERROR_KEYS[error.data.code ?? ""]) ||
-            "concierge.connect.failed",
-        ),
+    const back = (error?: string) =>
+      router.replace(
+        error ? `/concierge?connect_error=${encodeURIComponent(error)}` : "/concierge",
       );
-  }, [params]);
+    if (!code || !state || !hotelId) return back("cancelled");
+    finishConciergeConnect(hotelId, { code, state })
+      .then(() => back())
+      .catch((error: unknown) =>
+        back((error instanceof ApiErrorResponse && error.data.code) || "failed"),
+      );
+  }, [params, router]);
 
   return (
     <PageLayout>
-      <div className="mx-auto max-w-lg space-y-4 py-12 text-center">
-        <p role="status" className="text-base text-gray-900">
-          {t(messageKey)}
-          {username ? ` (@${username})` : ""}
-        </p>
-        {messageKey !== "concierge.connect.connecting" && (
-          <Link href="/concierge" className="text-sm font-medium text-primary-600 underline">
-            {t("concierge.connect.back")}
-          </Link>
-        )}
-      </div>
+      <p role="status" className="mx-auto max-w-lg py-12 text-center text-base text-gray-900">
+        {t("concierge.connect.connecting")}
+      </p>
     </PageLayout>
   );
 }

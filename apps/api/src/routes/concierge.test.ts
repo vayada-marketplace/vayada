@@ -67,6 +67,8 @@ function fakes(pages: MetaPage[] = [page()]) {
   };
   const connections = {
     summary: vi.fn(async () => null),
+    isLive: vi.fn(async () => false),
+    setLive: vi.fn(async () => true),
     connect: vi.fn(
       async (): Promise<ConnectOutcome> => ({
         status: "connected",
@@ -430,6 +432,38 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     f.graph.unsubscribePage.mockClear();
     expect((await app.inject({ method: "DELETE", url, headers })).statusCode).toBe(200);
     expect(f.graph.unsubscribePage).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("turns Concierge on and off, only while Instagram is connected and only from Booking Admin (VAY-2551)", async () => {
+    const f = fakes();
+    const app = await routeApp(f);
+    const live = `/api/booking/hotels/${hotelId}/concierge/live`;
+    const put = (payload: Record<string, unknown>, extra = {}) =>
+      app.inject({ method: "PUT", url: live, headers: { ...headers, ...extra }, payload });
+
+    f.connections.isLive.mockResolvedValue(true);
+    const on = await put({ live: true });
+    expect(on.statusCode).toBe(200);
+    expect(on.json()).toEqual({ connection: null, live: true });
+    expect(f.connections.setLive).toHaveBeenCalledWith(propertyId, true, actorUserId);
+
+    f.connections.setLive.mockResolvedValueOnce(false);
+    const unconnected = await put({ live: true });
+    expect(unconnected.statusCode).toBe(409);
+    expect(unconnected.json()).toEqual({ code: "instagram_not_connected" });
+
+    for (const payload of [{}, { live: "yes" }, { live: true, extra: 1 }])
+      expect((await put(payload)).json()).toEqual({ code: "invalid_live_request" });
+    expect((await put({ live: false }, { origin: "https://evil.example" })).statusCode).toBe(403);
+    const unlisted = await app.inject({
+      method: "PUT",
+      url: `/api/booking/hotels/${unlistedHotelId}/concierge/live`,
+      headers,
+      payload: { live: true },
+    });
+    expect(unlisted.json()).toEqual({ code: "concierge_not_available" });
+    expect(f.connections.setLive).toHaveBeenCalledTimes(2);
     await app.close();
   });
 

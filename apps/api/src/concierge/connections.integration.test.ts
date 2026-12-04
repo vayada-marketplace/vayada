@@ -126,6 +126,54 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     expect(await connections.connectedElsewhere(other, [old.account.id])).toEqual(new Set());
   });
 
+  it("turns on only while connected; any ended connection turns it off again (VAY-2551)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const person = `9${RUN}1`;
+    const settings = async () =>
+      (
+        await admin.query(
+          `SELECT live, went_live_at AS "wentLiveAt", updated_by_user_id AS "updatedBy"
+             FROM booking.concierge_settings WHERE property_id = $1`,
+          [property],
+        )
+      ).rows[0];
+
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await connections.setLive(property, true, null)).toBe(false);
+    expect(await settings()).toBeUndefined();
+    expect(await connections.setLive(property, false, null)).toBe(true);
+    expect(await settings()).toEqual({ live: false, wentLiveAt: null, updatedBy: null });
+
+    const first = { ...input(property), externalUserId: person };
+    await connections.connect(first);
+    const actor = randomUUID();
+    expect(await connections.setLive(property, true, actor)).toBe(true);
+    const { wentLiveAt } = await settings();
+    expect(wentLiveAt).toBeInstanceOf(Date);
+    expect(await connections.isLive(property)).toBe(true);
+
+    // Disconnecting turns it off; reconnecting doesn't turn it on; going live again keeps the
+    // first go-live time.
+    await connections.end(
+      (await connections.activeForProperty(property))!,
+      "disconnected",
+      "hotel_disconnected",
+    );
+    expect(await connections.isLive(property)).toBe(false);
+    await connections.connect(first);
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await connections.setLive(property, true, actor)).toBe(true);
+    expect(await settings()).toEqual({ live: true, wentLiveAt, updatedBy: actor });
+
+    // So do connecting another account and Meta's app removal.
+    await connections.connect({ ...input(property), externalUserId: person });
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await connections.setLive(property, true, actor)).toBe(true);
+    expect(await connections.revokeForUser(person)).toBe(1);
+    expect(await connections.isLive(property)).toBe(false);
+  });
+
   it("ends a connection only at the revision it was read at, and Meta's app removal ends a person's connections", async () => {
     const connections = createPgConciergeConnections(pool, codec);
     const property = await newProperty();

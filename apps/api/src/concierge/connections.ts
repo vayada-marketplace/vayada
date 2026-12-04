@@ -49,11 +49,22 @@ const LOCK_ROWS = `
    WHERE channel = 'instagram' AND (external_account_id = $2 OR (property_id = $1 AND status = 'active'))
      FOR UPDATE`;
 
+// An ended connection also turns the hotel's switch off (VAY-2551), so connecting again doesn't
+// start answering before the hotel turns it on.
+const PAUSE_ENDED = `
+  paused AS (
+    UPDATE booking.concierge_settings s SET live = false, updated_at = now()
+      FROM ended WHERE s.property_id = ended.property_id AND s.live)
+  SELECT count(*)::int AS ended FROM ended`;
+
 const END = `
-  UPDATE booking.concierge_connections
-     SET status = $3, status_reason = $4, token_ciphertext = NULL, token_key_arn = NULL,
-         ended_at = now(), updated_at = now()
-   WHERE id = $1 AND token_revision = $2 AND status = 'active'`;
+  WITH ended AS (
+    UPDATE booking.concierge_connections
+       SET status = $3, status_reason = $4, token_ciphertext = NULL, token_key_arn = NULL,
+           ended_at = now(), updated_at = now()
+     WHERE id = $1 AND token_revision = $2 AND status = 'active'
+    RETURNING property_id),
+  ${PAUSE_ENDED}`;
 
 // The update applies only to the row this connect locked and sealed the token for: a row made by
 // a parallel connect in the meantime has another id, and then nothing is stored.
@@ -94,6 +105,36 @@ export function createPgConciergeConnections(
         [propertyId],
       );
       return rows[0] ?? null;
+    },
+
+    /** The hotel's switch (VAY-2551). No settings row: off. */
+    async isLive(propertyId: string): Promise<boolean> {
+      const { rows } = await pool.query<{ live: boolean }>(
+        "SELECT live FROM booking.concierge_settings WHERE property_id = $1",
+        [propertyId],
+      );
+      return rows[0]?.live === true;
+    },
+
+    /**
+     * Turns the hotel's switch on or off. On only with an active connection: false, and nothing
+     * changed, without one. The first time it goes on is when the hotel went live.
+     */
+    async setLive(propertyId: string, live: boolean, actorUserId: string | null) {
+      const { rowCount } = await pool.query(
+        `INSERT INTO booking.concierge_settings AS s
+           (property_id, live, went_live_at, updated_by_user_id)
+         SELECT $1, $2::boolean, CASE WHEN $2::boolean THEN now() END, $3
+          WHERE NOT $2::boolean
+             OR EXISTS (SELECT 1 FROM booking.concierge_connections c
+                         WHERE c.property_id = $1 AND c.channel = 'instagram' AND c.status = 'active')
+         ON CONFLICT (property_id) DO UPDATE
+            SET live = EXCLUDED.live,
+                went_live_at = COALESCE(s.went_live_at, EXCLUDED.went_live_at),
+                updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
+        [propertyId, live, actorUserId],
+      );
+      return rowCount === 1;
     },
 
     async connect(input: ConnectInput): Promise<ConnectOutcome> {
@@ -205,25 +246,28 @@ export function createPgConciergeConnections(
       status: "disconnected" | "revoked",
       reason: string,
     ): Promise<boolean> {
-      const result = await pool.query(END, [
+      const { rows } = await pool.query<{ ended: number }>(END, [
         connection.id,
         connection.tokenRevision,
         status,
         reason,
       ]);
-      return result.rowCount === 1;
+      return rows[0]?.ended === 1;
     },
 
     /** Meta says this person removed the app: end every connection they made. */
     async revokeForUser(externalUserId: string): Promise<number> {
-      const result = await pool.query(
-        `UPDATE booking.concierge_connections
-            SET status = 'revoked', status_reason = 'app_removed', token_ciphertext = NULL,
-                token_key_arn = NULL, ended_at = now(), updated_at = now()
-          WHERE channel = 'instagram' AND external_user_id = $1 AND status = 'active'`,
+      const { rows } = await pool.query<{ ended: number }>(
+        `WITH ended AS (
+           UPDATE booking.concierge_connections
+              SET status = 'revoked', status_reason = 'app_removed', token_ciphertext = NULL,
+                  token_key_arn = NULL, ended_at = now(), updated_at = now()
+            WHERE channel = 'instagram' AND external_user_id = $1 AND status = 'active'
+           RETURNING property_id),
+         ${PAUSE_ENDED}`,
         [externalUserId],
       );
-      return result.rowCount ?? 0;
+      return rows[0]?.ended ?? 0;
     },
   };
 }
