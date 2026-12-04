@@ -13,6 +13,7 @@ import {
   McpServer,
   WebStandardStreamableHTTPServerTransport,
   type AuthInfo,
+  type InputRequiredResult,
   type McpRequestContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
@@ -43,6 +44,10 @@ import {
   createMcpChangeCalls,
   jsonInput,
   mcpChangeActions,
+  openPageRequest,
+  opensLinks,
+  resumedChange,
+  type ChangeAnswer,
   type McpChanges,
 } from "./mcpChanges.js";
 import type { McpTokenClaims } from "./mcpToken.js";
@@ -98,6 +103,8 @@ type McpSession = {
   changes: readonly ChangeAction[];
   ask(action: ChangeAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
   status(input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  /** A change tool's call back after its page was offered: how that change stands. */
+  resume(action: ChangeAction, pendingActionId: string, jsonRpcId: unknown): Promise<ActionResult>;
 };
 
 /** Why a connection may not call at all: the person reads this in their AI app. */
@@ -176,8 +183,14 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       })
     : null;
 
-  /** One tool call's answer as the AI app reads it. */
-  const toolResult = async (run: () => Promise<ActionResult>) => {
+  /**
+   * One tool call's answer as the AI app reads it; `instead` may turn a result into a request for
+   * the AI app's person (URL elicitation).
+   */
+  const toolResult = async (
+    run: () => Promise<ActionResult>,
+    instead?: (data: unknown) => InputRequiredResult | null,
+  ) => {
     let result: ActionResult;
     try {
       result = await run();
@@ -187,10 +200,12 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       return { isError: true, content: [{ type: "text" as const, text: UNAVAILABLE }] };
     }
     if (result.ok)
-      return {
-        content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
-        structuredContent: result.data as Record<string, unknown>,
-      };
+      return (
+        instead?.(result.data) ?? {
+          content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
+          structuredContent: result.data as Record<string, unknown>,
+        }
+      );
     const { message, retryAfterSeconds } = result.error;
     const text =
       retryAfterSeconds === undefined
@@ -227,7 +242,16 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           outputSchema: CHANGE_ANSWER,
           annotations: changeAnnotations(action),
         },
-        (input: unknown, ctx) => toolResult(() => session.ask(action, input, ctx.mcpReq.id)),
+        (input: unknown, ctx) => {
+          const { id, envelope } = ctx.mcpReq;
+          const resumed = resumedChange(ctx.mcpReq.requestState());
+          if (resumed) return toolResult(() => session.resume(action, resumed, id));
+          // An AI app that can open a link for its person gets the page to open; others the link.
+          return toolResult(
+            () => session.ask(action, input, id),
+            opensLinks(envelope) ? (data) => openPageRequest(data as ChangeAnswer) : undefined,
+          );
+        },
       );
     if (session.changes.length > 0)
       server.registerTool(
@@ -313,7 +337,14 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       ok: false,
       error: admissionError(admission),
     });
-    return { actions: [action], call: refused, changes: [], ask: refused, status: refused };
+    return {
+      actions: [action],
+      call: refused,
+      changes: [],
+      ask: refused,
+      status: refused,
+      resume: refused,
+    };
   }
 
   async function answer(
@@ -428,6 +459,15 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
         ),
       status: (input, jsonRpcId) =>
         track(() => changeCalls!.status(connection, input, externalCallIdOf(jsonRpcId))),
+      resume: (action, pendingActionId, jsonRpcId) =>
+        track(() =>
+          changeCalls!.status(
+            connection,
+            { pendingActionId },
+            externalCallIdOf(jsonRpcId),
+            action.name,
+          ),
+        ),
     };
     return answer(request, reply, body, token, connection, session);
   }
