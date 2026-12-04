@@ -26,7 +26,7 @@ export const propertiesList = defineRouteAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   contractVersion: "adaptive-hotel-setup.v1",
-  reviewedBy: "VAY-2507",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "propertySelection.availableProperties[].displayName": "the property's own public name",
   },

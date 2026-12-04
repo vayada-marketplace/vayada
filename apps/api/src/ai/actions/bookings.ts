@@ -130,7 +130,7 @@ export const bookingsSearch = defineRouteAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   contractVersion: "pms-operations.v1",
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "items[].guestBookingId": REVIEWED_ID,
     "pagination.total": "how many bookings matched, not an amount of money",
@@ -175,7 +175,7 @@ export const bookingsGet = defineRouteAction({
   tier: "R1",
   surfaces: ["mcp", "in_app"],
   contractVersion: "pms-operations.v1",
-  reviewedBy: "VAY-2509",
+  reviewedBy: "Flamur Maliqi",
   mcpReviewedFields: {
     "item.guestBookingId": REVIEWED_ID,
     "item.addOns[].name": "the hotel's own add-on name (its product list), not guest data",
