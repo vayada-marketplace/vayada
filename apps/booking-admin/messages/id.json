@@ -2511,5 +2511,15 @@
   "settings.connectedApps.disconnectError": "Aplikasi tidak dapat diputuskan. Coba lagi.",
   "settings.connectedApps.noAccess": "Hanya anggota yang mengelola kode promo yang dapat melihat aplikasi terhubung.",
   "promos.managedBy": "Dikelola oleh {app}",
-  "promos.managedByHint": "Ubah di {app}"
+  "promos.managedByHint": "Ubah di {app}",
+  "concierge.connect.connecting": "Menghubungkan akun Instagram Anda…",
+  "concierge.connect.connected": "Instagram terhubung",
+  "concierge.connect.cancelled": "Login Facebook dibatalkan. Tidak ada yang terhubung.",
+  "concierge.connect.expired": "Percobaan menghubungkan ini sudah kedaluwarsa. Silakan mulai lagi.",
+  "concierge.connect.noInstagram": "Halaman Facebook yang Anda bagikan tidak memiliki akun profesional Instagram. Tautkan akun ke Halaman di Instagram, lalu coba lagi.",
+  "concierge.connect.severalAccounts": "Anda membagikan lebih dari satu Halaman Facebook dengan akun Instagram. Mulai lagi dan pilih hanya Halaman hotel ini.",
+  "concierge.connect.messagingNotAllowed": "Akun Facebook Anda tidak dapat mengelola pesan untuk Halaman ini. Minta admin Halaman untuk menghubungkannya.",
+  "concierge.connect.elsewhere": "Akun Instagram ini sudah terhubung ke hotel lain.",
+  "concierge.connect.failed": "Gagal menghubungkan. Silakan coba lagi dalam beberapa menit.",
+  "concierge.connect.back": "Kembali ke Concierge"
 }

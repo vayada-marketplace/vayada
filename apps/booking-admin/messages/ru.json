@@ -2511,5 +2511,15 @@
   "settings.connectedApps.disconnectError": "Не удалось отключить приложение. Попробуйте ещё раз.",
   "settings.connectedApps.noAccess": "Подключённые приложения видят только участники, которые управляют промокодами.",
   "promos.managedBy": "Управляется {app}",
-  "promos.managedByHint": "Изменяется в {app}"
+  "promos.managedByHint": "Изменяется в {app}",
+  "concierge.connect.connecting": "Подключаем ваш аккаунт Instagram…",
+  "concierge.connect.connected": "Instagram подключён",
+  "concierge.connect.cancelled": "Вход через Facebook отменён. Ничего не подключено.",
+  "concierge.connect.expired": "Срок этой попытки подключения истёк. Начните заново.",
+  "concierge.connect.noInstagram": "У выбранной страницы Facebook нет профессионального аккаунта Instagram. Свяжите аккаунт со страницей в Instagram и попробуйте снова.",
+  "concierge.connect.severalAccounts": "Вы выбрали несколько страниц Facebook с аккаунтом Instagram. Начните заново и выберите только страницу этого отеля.",
+  "concierge.connect.messagingNotAllowed": "Ваш аккаунт Facebook не может управлять сообщениями этой страницы. Попросите администратора страницы подключить её.",
+  "concierge.connect.elsewhere": "Этот аккаунт Instagram уже подключён к другому отелю.",
+  "concierge.connect.failed": "Не удалось подключить. Попробуйте снова через несколько минут.",
+  "concierge.connect.back": "Назад в Concierge"
 }

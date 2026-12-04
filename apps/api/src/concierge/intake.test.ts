@@ -1,0 +1,202 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { ChannelEvent } from "./channel.js";
+import type { EventOutcome } from "./core.js";
+import type { InboxMessage } from "./inbox.js";
+import { createConciergeIntake } from "./intake.js";
+import type { ActiveConnection } from "./store.js";
+
+// VAY-2540: from Meta's webhook into the Inbox and to Concierge.
+const CONNECTION: ActiveConnection = {
+  id: "11111111-1111-4111-8111-111111111111",
+  propertyId: "22222222-2222-4222-8222-222222222222",
+  channel: "instagram",
+  externalAccountId: "17841400000000001",
+  externalPageId: "100000000000001",
+  tokenRevision: 1,
+  token: { ciphertext: Buffer.alloc(32), keyArn: "arn:aws:kms:eu-west-1:269416271598:key/test" },
+};
+const AT = new Date("2026-12-04T10:00:00Z");
+const base = {
+  channel: "instagram" as const,
+  externalAccountId: CONNECTION.externalAccountId,
+  guestExternalId: "9000000000000001",
+  occurredAt: AT,
+};
+const guest = (id: string, text: string | null = "Free in May?"): ChannelEvent => ({
+  ...base,
+  kind: "guest_message",
+  messageId: id,
+  text,
+  hasAttachment: text === null,
+});
+const team = (id: string): ChannelEvent => ({
+  ...base,
+  kind: "team_reply",
+  messageId: id,
+  text: "Hi!",
+});
+
+function setup(
+  handle: (event: ChannelEvent) => Promise<EventOutcome>,
+  options: { echoDelayMs?: number; refuse?: (message: InboxMessage) => Error | null } = {},
+) {
+  const recorded: InboxMessage[] = [];
+  const forgotten: unknown[] = [];
+  const named: string[] = [];
+  const log = { warn: vi.fn() };
+  const handled = vi.fn(handle);
+  const intake = createConciergeIntake({
+    connections: {
+      findActiveConnection: async (_channel, account) =>
+        account === CONNECTION.externalAccountId ? CONNECTION : null,
+    },
+    inbox: {
+      record: async (message) => {
+        const refused = options.refuse?.(message);
+        if (refused) throw refused;
+        recorded.push(message);
+        return { threadId: "thread-1", threadCreated: recorded.length === 1 };
+      },
+      nameGuest: async (_property, _thread, name) => void named.push(name),
+      forget: async (message) => void forgotten.push(message),
+    },
+    handle: handled,
+    guestName: async () => "Ana",
+    log,
+    echoDelayMs: options.echoDelayMs ?? 0,
+  });
+  return { intake, recorded, forgotten, named, log, handled };
+}
+
+const replied = async (): Promise<EventOutcome> => ({ outcome: "replied", conversationId: "c" });
+const settle = async (intake: { idle(): Promise<void> }) => {
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await intake.idle();
+};
+
+describe("Concierge intake (VAY-2540)", () => {
+  it("puts a guest's message in the Inbox before answering, and names the guest once", async () => {
+    const { intake, recorded, named, handled } = setup(replied);
+
+    await intake.accept([guest("m1"), guest("m2", null)]);
+    // In the Inbox before Meta gets its answer; Concierge may still be busy.
+    expect(recorded).toEqual([
+      expect.objectContaining({
+        messageId: "m1",
+        sender: "guest",
+        text: "Free in May?",
+        attachment: false,
+      }),
+      expect.objectContaining({ messageId: "m2", sender: "guest", text: "", attachment: true }),
+    ]);
+    expect(recorded[0]).toMatchObject({
+      propertyId: CONNECTION.propertyId,
+      accountId: CONNECTION.externalAccountId,
+      guestId: base.guestExternalId,
+      sentAt: AT,
+    });
+    await settle(intake);
+    expect(handled).toHaveBeenCalledTimes(2);
+    expect(named).toEqual(["Ana"]);
+  });
+
+  it("answers one message at a time per chat", async () => {
+    let running = 0;
+    let most = 0;
+    const { intake } = setup(async () => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      running -= 1;
+      return replied();
+    });
+
+    await intake.accept([guest("m1"), guest("m2"), guest("m3")]);
+    await settle(intake);
+    expect(most).toBe(1);
+  });
+
+  it("records the team's Instagram-app reply only when it is not Concierge's own echo", async () => {
+    const { intake, recorded } = setup(async (event) =>
+      event.messageId === "own"
+        ? { outcome: "silent", reason: "own_echo" }
+        : { outcome: "team_took_over", conversationId: "c" },
+    );
+
+    await intake.accept([team("own"), team("t1")]);
+    expect(recorded).toEqual([]);
+    await settle(intake);
+    expect(recorded).toEqual([
+      expect.objectContaining({ messageId: "t1", sender: "team", text: "Hi!", attachment: false }),
+    ]);
+  });
+
+  it("waits for an echo, but idle() handles waiting echoes at once", async () => {
+    const { intake, recorded } = setup(
+      async () => ({ outcome: "team_took_over", conversationId: "c" }),
+      { echoDelayMs: 60_000 },
+    );
+
+    await intake.accept([team("t1")]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(recorded).toEqual([]);
+    await intake.idle();
+    expect(recorded).toEqual([expect.objectContaining({ messageId: "t1", sender: "team" })]);
+  });
+
+  it("removes an unsent message's text from the Inbox without asking Concierge", async () => {
+    const { intake, forgotten, handled } = setup(replied);
+
+    await intake.accept([{ ...base, kind: "message_unsent", messageId: "m1" }]);
+    await settle(intake);
+    expect(forgotten).toEqual([
+      {
+        propertyId: CONNECTION.propertyId,
+        accountId: CONNECTION.externalAccountId,
+        guestId: base.guestExternalId,
+        sentAt: AT,
+        messageId: "m1",
+      },
+    ]);
+    expect(handled).not.toHaveBeenCalled();
+  });
+
+  it("skips a message the database refuses for good, and asks Meta again for anything else", async () => {
+    const refusing = setup(replied, {
+      refuse: (message) =>
+        message.messageId === "bad"
+          ? Object.assign(new Error("invalid byte sequence: guest text"), { code: "22021" })
+          : null,
+    });
+    await refusing.intake.accept([guest("bad"), guest("m2")]);
+    await settle(refusing.intake);
+    expect(refusing.recorded.map((message) => message.messageId)).toEqual(["m2"]);
+    expect(refusing.handled).toHaveBeenCalledTimes(1);
+    expect(refusing.log.warn).toHaveBeenCalledWith(
+      { errorName: "Error", errorCode: "22021" },
+      "Concierge skipped a message the Inbox refused",
+    );
+
+    const down = setup(replied, {
+      refuse: () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    });
+    await expect(down.intake.accept([guest("m1")])).rejects.toThrow("ECONNREFUSED");
+    expect(down.handled).not.toHaveBeenCalled();
+  });
+
+  it("skips accounts no longer connected, and keeps going when Concierge fails", async () => {
+    const { intake, recorded, handled, log } = setup(async () => {
+      throw Object.assign(new Error("Failing row contains guest text"), { code: "23514" });
+    });
+
+    await intake.accept([{ ...guest("m1"), externalAccountId: "17841499999999999" }, guest("m2")]);
+    await settle(intake);
+    expect(recorded.map((message) => message.messageId)).toEqual(["m2"]);
+    expect(handled).toHaveBeenCalledTimes(1);
+    // Only the error's kind is logged, never its text.
+    expect(log.warn).toHaveBeenCalledWith(
+      { errorName: "Error", errorCode: "23514" },
+      "Concierge could not handle an Instagram event",
+    );
+  });
+});
