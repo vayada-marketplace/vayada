@@ -1932,7 +1932,7 @@ describe("AuthKit session routes", () => {
       method: "GET",
       url:
         "/auth/oauth/google/start?surface=booking-admin&flow=signup&type=hotel" +
-        "&accepted_terms=2026-11-20&accepted_dpa=2026-10-24" +
+        "&accepted_terms=2026-12-04&accepted_dpa=2026-12-04" +
         "&return_to=https%3A%2F%2Fadmin.booking.localhost%2Flogin%3Fauth%3Dcallback%26returnTo%3D%252Fdashboard" +
         "&error_return_to=https%3A%2F%2Fadmin.booking.localhost%2Fsignup",
       headers: { host: "api.localhost", "x-forwarded-proto": "https" },
@@ -1990,7 +1990,7 @@ describe("AuthKit session routes", () => {
       organizationId: "org_google_hotel",
       userId: "user_google_hotel",
       source: "signup",
-      versions: { termsVersion: "2026-11-20", dpaVersion: "2026-10-24" },
+      versions: { termsVersion: "2026-12-04", dpaVersion: "2026-12-04" },
     });
   });
 
@@ -2480,7 +2480,7 @@ describe("AuthKit session routes", () => {
       email: webhookUser.email,
       surface: "pms-web",
       type: "hotel",
-      acceptedAgreements: { termsVersion: "2026-11-20", dpaVersion: "2026-10-24" },
+      acceptedAgreements: { termsVersion: "2026-12-04", dpaVersion: "2026-12-04" },
     });
     // The tickbox's versions wait in the signed verification state until the account exists.
     expect(accept).not.toHaveBeenCalled();
@@ -2507,7 +2507,7 @@ describe("AuthKit session routes", () => {
       organizationId: "org_webhook_first_hotel",
       userId: webhookUser.userId,
       source: "signup",
-      versions: { termsVersion: "2026-11-20", dpaVersion: "2026-10-24" },
+      versions: { termsVersion: "2026-12-04", dpaVersion: "2026-12-04" },
     });
     expect(commands).toEqual([
       expect.objectContaining({
@@ -2698,7 +2698,7 @@ describe("AuthKit session routes", () => {
       workosOrgId: "org_workos_booking_hotel",
       organizationId: "org_booking_hotel",
       selectedSession: "selected_booking_hotel_session",
-      acceptedAgreements: { termsVersion: "2026-11-20", dpaVersion: "2026-10-24" },
+      acceptedAgreements: { termsVersion: "2026-12-04", dpaVersion: "2026-12-04" },
     },
     {
       surface: "pms-web" as const,
