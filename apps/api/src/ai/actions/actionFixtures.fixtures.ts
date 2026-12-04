@@ -78,7 +78,8 @@ const reservation = (propertyId: string) => ({
   ],
   assignments: [
     {
-      assignmentId: FORBIDDEN,
+      // The booking's own room line: booking_room_move names it (VAY-2525).
+      assignmentId: `line-${propertyId.slice(-2)}-1`,
       roomTypeId: `type-${propertyId.slice(-2)}`,
       ratePlanId: FORBIDDEN,
       pricingOfferId: FORBIDDEN,
@@ -90,6 +91,8 @@ const reservation = (propertyId: string) => ({
       assignmentStatus: "assigned",
       channel: "booking_com",
       assignedAt: "2026-12-01T09:00:00.000Z",
+      // Only vayada reads it, for a room move's expected version.
+      version: FORBIDDEN,
       stay: { checkIn: "2026-12-14", checkOut: "2026-12-16", adults: 2, children: 1 },
       nightly: [{ stayDate: "2026-12-14", amount: FORBIDDEN }],
       externalReservationId: FORBIDDEN,

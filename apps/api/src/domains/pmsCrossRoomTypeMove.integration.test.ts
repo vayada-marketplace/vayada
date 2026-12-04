@@ -346,6 +346,47 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL cross-room-type assignment moves", ()
     ).resolves.toMatchObject({ rows: [{ room: I.spareSourceRoom }] });
   });
 
+  it("reads each room line's version as the move compares it, so a stale one is refused (VAY-2525)", async () => {
+    await fixture(`INSERT INTO pms.rooms
+      (id,property_id,room_type_id,room_number,operational_label_status)
+      VALUES ('${I.spareSourceRoom}','${I.property}','${I.sourceType}','102','verified');
+      UPDATE pms.operational_booking_assignments SET updated_at='2026-08-01T10:00:00.123456Z'
+      WHERE id='${I.assignment}'`);
+    const version = async () =>
+      (
+        await readRepository.findReservationByGuestBookingId(I.property, I.booking)
+      )?.assignments.find((line) => line.assignmentId === I.assignment)?.version;
+    const assign = (suffix: string, roomId: string, expectedVersion: string | undefined) =>
+      repository.executeAssignmentCommand({
+        propertyId: I.property,
+        guestBookingId: I.booking,
+        commandId: `assign-${suffix}`,
+        idempotencyKey: `assign-${suffix}`,
+        action: "assign",
+        assignmentId: I.assignment,
+        roomId,
+        expectedVersion,
+      });
+
+    // The microseconds are cut as the command cuts them.
+    const before = await version();
+    expect(before).toBe("2026-08-01T10:00:00.123Z");
+    await expect(assign("first", I.spareSourceRoom, before)).resolves.toMatchObject({ ok: true });
+    const after = await version();
+    expect(after).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(after).not.toBe(before);
+    // A move asked before the first one ran is refused, not run on the new room.
+    await expect(assign("stale", I.sourceRoom, before)).resolves.toMatchObject({
+      ok: false,
+      code: "version_conflict",
+    });
+    await expect(assign("fresh", I.sourceRoom, after)).resolves.toMatchObject({ ok: true });
+    await expect(
+      pool.query(`SELECT room_id::text AS room FROM pms.operational_booking_assignments
+      WHERE id='${I.assignment}'`),
+    ).resolves.toMatchObject({ rows: [{ room: I.sourceRoom }] });
+  });
+
   it("keeps a handed-off receipt adopted after the assignment changes room type", async () => {
     await cleanup();
     await seed(true);

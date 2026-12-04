@@ -180,6 +180,9 @@ export type PmsOperationalAssignment = {
   assignmentStatus: PmsOperationalAssignmentStatus;
   channel: string;
   assignedAt: PmsUtcDateTime | null;
+  /** The room line's last change, to the millisecond: what the assignments PATCH takes as
+   * expectedVersion, so a move asked for earlier is refused once the line changed (VAY-2525). */
+  version?: PmsUtcDateTime;
   stay?: { checkIn: PmsDate; checkOut: PmsDate; adults: number; children: number };
   nightly?: PmsOperationalNight[];
 };
@@ -1213,6 +1216,7 @@ LEFT JOIN LATERAL (
              'assignmentStatus', assignment.assignment_status,
              'channel', assignment.channel,
              'assignedAt', to_jsonb(assignment.assigned_at),
+             'updatedAt', to_jsonb(assignment.updated_at),
              'stay', CASE WHEN assignment.stay_evidence_kind = 'exact' THEN
                jsonb_build_object(
                  'checkIn', assignment.check_in::text,
@@ -1766,6 +1770,10 @@ function toOperationalAssignments(value: unknown): PmsOperationalAssignment[] {
   return toRecordArray(value)
     .map((item) => {
       const stay = record(item.stay);
+      // The command compares its row's updated_at as a millisecond ISO string.
+      const version = toIsoDateTimeOrNull(
+        typeof item.updatedAt === "string" ? item.updatedAt : null,
+      );
       return {
         assignmentId: String(item.assignmentId ?? ""),
         roomTypeId: String(item.roomTypeId ?? ""),
@@ -1787,6 +1795,7 @@ function toOperationalAssignments(value: unknown): PmsOperationalAssignment[] {
             ? item.assignedAt
             : null,
         ),
+        ...(version ? { version } : {}),
         ...(stay
           ? {
               stay: {

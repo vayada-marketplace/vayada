@@ -12,6 +12,7 @@ import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
+import { bookingRoomMove } from "./bookingRoomMove.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
 import { briefingToday } from "./briefingToday.js";
 import { calendarDays } from "./calendarDays.js";
@@ -51,7 +52,7 @@ export const ROUTE_ACTIONS: readonly RouteAction[] = AI_ACTIONS.filter(
   (action): action is RouteAction => !isComposedAction(action),
 );
 
-/** The first change batch (plan row 50). */
+/** The first change batch (plan row 50), then change batch 1 (VAY-2525). */
 export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
   [
     bookingNoteAdd,
@@ -65,6 +66,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // several rooms); no AI is offered them.
     bookingNoteDelete,
     roomBlockReleaseMany,
+    // VAY-2525
+    bookingRoomMove,
   ],
   AI_ACTIONS,
 );

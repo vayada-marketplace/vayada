@@ -5,6 +5,7 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { canonicalJson } from "../executor/operationStore.js";
 
 export type ChangeCard = {
@@ -59,8 +60,23 @@ export type CardRoomBlock = {
 export type CardBooking = {
   guestName: string;
   reference: string;
+  /** The booking's own status, e.g. "confirmed" or "expired". */
+  status: string;
   checkIn: string;
   checkOut: string;
+  rooms: readonly CardBookingRoom[];
+};
+/** One room of a booking (an assignment). */
+export type CardBookingRoom = {
+  assignmentId: string;
+  roomTypeId: string;
+  roomId: string | null;
+  roomNumber: string | null;
+  status: string;
+  /** The room line's version, when the read gives it. */
+  version: string | null;
+  /** The room's own nights, when they differ from the booking's or are known exactly. */
+  stay: { checkIn: string; checkOut: string } | null;
 };
 
 /** A record the change names is gone, or no longer what the change was asked for. */
@@ -105,6 +121,8 @@ const ROOM_STATES: Readonly<Record<string, string>> = {
 };
 const CHANNELS = "If channels are connected, they get the new availability.";
 const GUEST_NOT_TOLD = "The guest is not told.";
+/** The room lines of a booking that can still change room: not yet in the house. */
+const MOVABLE_ROOM_LINES = new Set(["pending", "assigned"]);
 const LINKED = "Linked room types share these rooms, so their availability changes too.";
 const LINKED_MAYBE = "If linked room types share these rooms, their availability changes too.";
 const PROVIDERS: Readonly<Record<string, string>> = {
@@ -440,18 +458,32 @@ const threadReopen = threadWriter((who) => ({
   effect: "It is back in the list of conversations that need an answer.",
 }));
 
+/**
+ * "Anna Keller's booking" and "VAY-1042 · 3 nights from Sat 12 Dec": the nights of the room the
+ * change is for when it has its own, else the booking's.
+ */
+function bookingText(
+  booking: CardBooking,
+  now: Date,
+  line?: CardBookingRoom,
+): { whose: string; value: string } {
+  const whose = booking.guestName.trim()
+    ? `${booking.guestName.trim()}'s booking`
+    : `booking ${booking.reference}`;
+  const stay = line?.stay ?? booking;
+  const checkIn = dayOf(stay.checkIn);
+  const nights = Math.round((dayOf(stay.checkOut).getTime() - checkIn.getTime()) / DAY_MS);
+  if (Number.isNaN(nights)) throw new CardTargetMissingError();
+  const from = `${nights >= 1 ? `${plural(nights, "night")} from` : "from"} ${dayText(checkIn, now, true)}`;
+  return { whose, value: `${booking.reference} · ${from}` };
+}
+
 /** Whose booking a note is on, and its line on the card. */
 async function noteBooking(input: CardInput) {
   const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
   if (!booking) throw new CardTargetMissingError();
-  const whose = booking.guestName.trim()
-    ? `${booking.guestName.trim()}'s booking`
-    : `booking ${booking.reference}`;
-  const checkIn = dayOf(booking.checkIn);
-  const nights = Math.round((dayOf(booking.checkOut).getTime() - checkIn.getTime()) / DAY_MS);
-  if (Number.isNaN(nights)) throw new CardTargetMissingError();
-  const stay = `${nights >= 1 ? `${plural(nights, "night")} from` : "from"} ${dayText(checkIn, input.now, true)}`;
-  return { whose, detail: { label: "Booking", value: `${booking.reference} · ${stay}` } };
+  const { whose, value } = bookingText(booking, input.now);
+  return { whose, detail: { label: "Booking", value } };
 }
 
 const bookingNoteAdd: CardWriter = async (input) => {
@@ -477,6 +509,66 @@ const bookingNoteDelete: CardWriter = async (input) => {
   };
 };
 
+/** The guest stays in a room of the room type: their price and rate plan don't change. */
+const bookingRoomMove: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  const line = booking?.rooms.find((room) =>
+    sameId(room.assignmentId, str(input.arguments.assignmentId)),
+  );
+  if (!booking || !line) throw new CardTargetMissingError();
+  // Checked in, cancelled, expired or moved meanwhile: not the room line the AI asked about.
+  if (
+    input.waiting &&
+    (!MOVABLE_ROOM_LINES.has(line.status) || !LIVE_BOOKING_STATUSES.includes(booking.status))
+  ) {
+    throw new CardTargetMissingError();
+  }
+  if (movedSince(input, line.version, "expectedVersion")) throw new CardTargetMissingError();
+  const roomId = str(input.arguments.roomId);
+  // The route gives a booking only a room of its own room type, and never the room it has.
+  const { numbers, typeName } = await roomsOfType(input, line.roomTypeId, [roomId]);
+  if (input.waiting && line.roomId && sameId(line.roomId, roomId)) {
+    throw new CardTargetMissingError();
+  }
+  // A room the booking has but the card can't name is not one it can describe.
+  if (line.roomId && !line.roomNumber) throw new CardTargetMissingError();
+  const { whose, value } = bookingText(booking, input.now, line);
+  const to = `room ${numbers[0]}`;
+  // After the answer the line may already be in the new room: the card names no old room then.
+  const from = input.waiting && line.roomId ? `room ${line.roomNumber}` : null;
+  // The room type sells as many rooms as before; only room types sharing these rooms change.
+  const linked = await linkedEffect(input, line.roomTypeId);
+  if (!input.waiting) {
+    return {
+      question: `Move ${whose} to ${to}?`,
+      doneTitle: `Moved ${whose} to ${to}`,
+      yesLabel: `Yes, move to ${to}`,
+      details: [
+        { label: "Booking", value },
+        { label: "Room", value: `${numbers[0]} · ${typeName}` },
+      ],
+      effects: ["The price and the rate plan stay the same.", GUEST_NOT_TOLD],
+    };
+  }
+  return {
+    question: from ? `Move ${whose} from ${from} to ${to}?` : `Put ${whose} in ${to}?`,
+    doneTitle: from ? `Moved ${whose} from ${from} to ${to}` : `Put ${whose} in ${to}`,
+    yesLabel: from ? `Yes, move to ${to}` : `Yes, put it in ${to}`,
+    details: [
+      { label: "Booking", value },
+      { label: "Room type", value: typeName },
+      { label: "Now", value: from ? `Room ${line.roomNumber}` : "No room yet" },
+      { label: "New", value: `Room ${numbers[0]}` },
+    ],
+    effects: [
+      ...(from ? [`Room ${line.roomNumber} is free for these nights again.`] : []),
+      "The price and the rate plan stay the same.",
+      GUEST_NOT_TOLD,
+      ...(linked.length ? [...linked, CHANNELS] : []),
+    ],
+  };
+};
+
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
@@ -488,6 +580,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "thread_reopen@1": threadReopen,
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
+  "booking_room_move@1": bookingRoomMove,
 };
 
 /**
