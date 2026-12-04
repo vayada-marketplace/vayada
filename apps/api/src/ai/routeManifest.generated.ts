@@ -3,6 +3,7 @@
 // Regenerate: UPDATE_AI_ROUTE_MANIFEST=1 npm --workspace vayada-api run test -- src/ai/routeManifest.test.ts
 export const ROUTE_MANIFEST = [
   "DELETE /api/booking/hotels/:hotelId/addon-items/:addonItemId",
+  "DELETE /api/booking/hotels/:hotelId/concierge/instagram",
   "DELETE /api/booking/hotels/:hotelId/custom-domain",
   "DELETE /api/booking/hotels/:hotelId/promo-codes/:promoCodeId",
   "DELETE /api/booking/properties/:propertyId/partner-connections/:connectionId",
@@ -54,6 +55,7 @@ export const ROUTE_MANIFEST = [
   "GET /api/booking/account-booking-page",
   "GET /api/booking/health",
   "GET /api/booking/hotels/:hotelId/addon-items",
+  "GET /api/booking/hotels/:hotelId/concierge/instagram",
   "GET /api/booking/hotels/:hotelId/custom-domain",
   "GET /api/booking/hotels/:hotelId/policy-check",
   "GET /api/booking/hotels/:hotelId/promo-codes",
@@ -414,6 +416,8 @@ export const ROUTE_MANIFEST = [
   "POST /api/booking-web/hotels/:slug/bookings/quotes/:quoteId/accept/payment",
   "POST /api/booking-web/hotels/:slug/promo/validate",
   "POST /api/booking/hotels/:hotelId/addon-items",
+  "POST /api/booking/hotels/:hotelId/concierge/instagram/connect",
+  "POST /api/booking/hotels/:hotelId/concierge/instagram/connect/start",
   "POST /api/booking/hotels/:hotelId/custom-domain/check",
   "POST /api/booking/hotels/:hotelId/promo-codes",
   "POST /api/booking/hotels/:hotelId/public-bookability",
@@ -574,6 +578,7 @@ export const ROUTE_MANIFEST = [
   "POST /partner/oauth/token",
   "POST /partner/v1/promo-codes",
   "POST /webhooks/channex",
+  "POST /webhooks/meta/deauthorize",
   "POST /webhooks/resend",
   "POST /webhooks/stripe",
   "POST /webhooks/stripe/connect",
