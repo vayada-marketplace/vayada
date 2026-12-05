@@ -1,6 +1,6 @@
 import type pg from "pg";
 
-import type { ConciergeChannel } from "./channel.js";
+import type { ConciergeChannel, GuestProfile } from "./channel.js";
 import type { SealedToken } from "./tokenCodec.js";
 
 /**
@@ -94,6 +94,17 @@ export type ConciergeStore = {
   ): Promise<boolean>;
   /** The claimed turn's messages did not all go out. */
   noteSendFailed(id: string): Promise<void>;
+  /**
+   * The guest's Instagram name and username, read once when their chat starts. Staff find a
+   * guest's chat by the username for a deletion request (concierge/guestDeletion.ts).
+   */
+  nameGuest(
+    connection: ActiveConnection,
+    guestExternalId: string,
+    profile: GuestProfile,
+  ): Promise<void>;
+  /** True until the guest's conversation has their username. */
+  needsGuestName(connection: ActiveConnection, guestExternalId: string): Promise<boolean>;
 };
 
 const CONVERSATION_COLUMNS = `
@@ -134,6 +145,18 @@ const RECORD_GUEST_MESSAGE = `
            booking.concierge_conversations.last_guest_message_at, EXCLUDED.last_guest_message_at),
          updated_at = now()
   RETURNING ${CONVERSATION_COLUMNS}`;
+
+// The first name read stays. Like a guest message, it doesn't change the version.
+const NAME_GUEST = `
+  INSERT INTO booking.concierge_conversations
+    (property_id, connection_id, guest_external_id, guest_username, guest_display_name)
+  VALUES ($1, $2, $3, LEFT($4, 64), LEFT($5, 200))
+  ON CONFLICT (connection_id, guest_external_id) DO UPDATE
+     SET guest_username = COALESCE(booking.concierge_conversations.guest_username,
+                                   EXCLUDED.guest_username),
+         guest_display_name = COALESCE(booking.concierge_conversations.guest_display_name,
+                                       EXCLUDED.guest_display_name),
+         updated_at = now()`;
 
 const RECORD_TEAM_REPLY = `
   INSERT INTO booking.concierge_conversations
@@ -219,6 +242,23 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
         tokenRevision,
       ]);
       return result.rowCount === 1;
+    },
+    async needsGuestName(connection, guestExternalId) {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM booking.concierge_conversations
+          WHERE connection_id = $1 AND guest_external_id = $2 AND guest_username IS NOT NULL`,
+        [connection.id, guestExternalId],
+      );
+      return rows.length === 0;
+    },
+    async nameGuest(connection, guestExternalId, profile) {
+      await pool.query(NAME_GUEST, [
+        connection.propertyId,
+        connection.id,
+        guestExternalId,
+        profile.username || null,
+        profile.name || null,
+      ]);
     },
     async noteSendFailed(id) {
       await pool.query(

@@ -148,8 +148,8 @@ export function createConciergeRuntime(options: {
     connections: store,
     inbox,
     handle: core.handle,
-    async guestName(connection, guestId) {
-      const profile = await instagram.readGuestProfile(
+    async guestProfile(connection, guestId) {
+      return instagram.readGuestProfile(
         {
           channel: connection.channel,
           externalAccountId: connection.externalAccountId,
@@ -158,7 +158,6 @@ export function createConciergeRuntime(options: {
         },
         guestId,
       );
-      return profile?.name || (profile?.username ? `@${profile.username}` : null);
     },
     log: options.log,
   });

@@ -250,6 +250,10 @@ import {
   type PlatformAiSwitchRoutesOptions,
 } from "./routes/platform/admin/aiSwitches.js";
 import {
+  registerPlatformConciergeGuestChatRoutes,
+  type PlatformConciergeGuestChatRoutesOptions,
+} from "./routes/platform/admin/conciergeGuestChats.js";
+import {
   registerPlatformPropertyLifecycleRoutes,
   type PlatformPropertyLifecycleRoutesOptions,
 } from "./routes/platform/admin/propertyLifecycle.js";
@@ -591,6 +595,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   platformAiBudgets?: PlatformAiBudgetRoutesOptions;
   /** VAY-2510: staff's AI switches (/api/platform/admin/ai-switches). */
   platformAiSwitches?: PlatformAiSwitchRoutesOptions;
+  /** VAY-2553: staff delete a guest's Concierge chat on request (decision 255). */
+  platformConciergeGuestChats?: PlatformConciergeGuestChatRoutesOptions;
   /**
    * VAY-2510: the task's AI call limits, one for every AI surface (in-app assistant, MCP), so
    * the slots and the account's calls a minute are shared. The assistant needs it.
@@ -1548,6 +1554,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     app.register(registerPlatformAiSwitchRoutes, {
       prefix: "/api/platform/admin",
       ...options.platformAiSwitches,
+    });
+  }
+  if (options.platformConciergeGuestChats) {
+    app.register(registerPlatformConciergeGuestChatRoutes, {
+      prefix: "/api/platform/admin",
+      ...options.platformConciergeGuestChats,
     });
   }
   if (options.platformMedia) {

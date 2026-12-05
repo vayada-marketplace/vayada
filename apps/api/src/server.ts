@@ -21,6 +21,7 @@ import { createReplacementPricingCommands } from "./domains/replacementPricingCo
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
 import { createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
+import { createPgConciergeGuestDeletion } from "./concierge/guestDeletion.js";
 import { createConciergeRuntime } from "./concierge/runtime.js";
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
 import { createPgPreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
@@ -2751,6 +2752,10 @@ const app = buildApp({
   },
   platformAiBudgets: { admin: aiBudgetAdmin },
   platformAiSwitches: { admin: aiSwitchAdmin },
+  // VAY-2553: whether or not Concierge is on, a guest's chat can be deleted on request.
+  platformConciergeGuestChats: {
+    deletion: createPgConciergeGuestDeletion({ connectionString: targetDatabaseUrl, max: 1 }),
+  },
   platformPropertySlug: {
     command: createPropertySlugChangeCommand({
       connectionString: targetDatabaseUrl,

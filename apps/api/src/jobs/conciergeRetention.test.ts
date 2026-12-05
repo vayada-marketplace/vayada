@@ -19,15 +19,11 @@ const empty: ConciergeRetentionBatch = {
 };
 
 function recordingPool(n = 1) {
-  const calls: Array<{ text: string; values?: readonly unknown[] }> = [];
-  const query = async (text: string, values?: readonly unknown[]) => {
-    calls.push({ text, values });
-    return { rows: [{ n }], rowCount: 1 };
-  };
+  const calls: Array<{ text: string; values: readonly unknown[] }> = [];
   const pool = {
-    query,
-    async connect() {
-      return { query, release() {} };
+    async query(text: string, values: readonly unknown[]) {
+      calls.push({ text, values });
+      return { rows: [{ n }] };
     },
     async end() {},
   } as unknown as pg.Pool;
@@ -43,17 +39,9 @@ describe("Concierge retention (VAY-2553)", () => {
       store.purgeExpiredBatch(new Date("2026-12-05T00:00:00.000Z"), 10),
     ).resolves.toEqual({ messages: 2, previews: 2, messageIds: 2, conversations: 2, threads: 2 });
     await expect(store.purgeExpiredBatch(new Date(), 0)).rejects.toThrow("positive integer");
-    await expect(store.eraseThread("p", "t")).resolves.toBe(true);
-    // The erase locks the thread first, then changes everything in the same transaction.
-    expect(calls.slice(5).map((call) => call.text.trim().split(/\s+/)[0])).toEqual([
-      "BEGIN",
-      "SELECT",
-      "WITH",
-      "COMMIT",
-    ]);
 
     expect([CONCIERGE_TEXT_RETENTION, CONCIERGE_ANONYMISE_AFTER]).toEqual(["90 days", "12 months"]);
-    expect(calls.slice(0, 5).map((call) => call.values)).toEqual([
+    expect(calls.map((call) => call.values)).toEqual([
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
@@ -75,7 +63,6 @@ describe("Concierge retention (VAY-2553)", () => {
     ];
     const store: ConciergeRetentionStore = {
       purgeExpiredBatch: vi.fn(async () => batches.shift() ?? empty),
-      eraseThread: vi.fn(async () => true),
       close: vi.fn(async () => {}),
     };
     const logger = { info: vi.fn(), error: vi.fn() };
@@ -99,7 +86,6 @@ describe("Concierge retention (VAY-2553)", () => {
         .fn()
         .mockRejectedValueOnce(new Error("database down"))
         .mockResolvedValue(empty),
-      eraseThread: vi.fn(async () => false),
       close: vi.fn(async () => {}),
     };
     const logger = { info: vi.fn(), error: vi.fn() };
