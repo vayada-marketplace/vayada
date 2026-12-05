@@ -33,25 +33,34 @@ export function createPgConciergeInbox(pool: pg.Pool) {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        const created = await client.query<{ id: string }>(
-          `INSERT INTO pms.message_threads
-             (property_id, source, source_thread_id, delivery_channel, conversation_context_state,
-              attention_state, unread_count, version)
-           VALUES ($1, 'meta', $2, 'instagram', 'unlinked', 'needs_attention', 0, 1)
-           ON CONFLICT (property_id, source, source_thread_id) DO NOTHING
-           RETURNING id::text`,
-          [message.propertyId, `${message.accountId}:${message.guestId}`],
-        );
-        const threadId =
-          created.rows[0]?.id ??
-          (
-            await client.query<{ id: string }>(
-              `SELECT id::text FROM pms.message_threads
-                WHERE property_id = $1 AND source = 'meta' AND source_thread_id = $2
-                FOR UPDATE`,
-              [message.propertyId, `${message.accountId}:${message.guestId}`],
-            )
-          ).rows[0]!.id;
+        const threadName = `${message.accountId}:${message.guestId}`;
+        let threadId: string | undefined;
+        let threadCreated = false;
+        // Twice: a deletion request or the 12-month rule (jobs/conciergeRetention.ts) can rename
+        // the thread between the insert and the lock; the guest then gets a new thread.
+        for (let attempt = 0; threadId === undefined && attempt < 2; attempt++) {
+          const created = await client.query<{ id: string }>(
+            `INSERT INTO pms.message_threads
+               (property_id, source, source_thread_id, delivery_channel, conversation_context_state,
+                attention_state, unread_count, version)
+             VALUES ($1, 'meta', $2, 'instagram', 'unlinked', 'needs_attention', 0, 1)
+             ON CONFLICT (property_id, source, source_thread_id) DO NOTHING
+             RETURNING id::text`,
+            [message.propertyId, threadName],
+          );
+          threadCreated = created.rows.length === 1;
+          threadId =
+            created.rows[0]?.id ??
+            (
+              await client.query<{ id: string }>(
+                `SELECT id::text FROM pms.message_threads
+                  WHERE property_id = $1 AND source = 'meta' AND source_thread_id = $2
+                  FOR UPDATE`,
+                [message.propertyId, threadName],
+              )
+            ).rows[0]?.id;
+        }
+        if (threadId === undefined) throw new Error("Concierge Inbox thread kept disappearing");
         const inserted = await client.query(
           `INSERT INTO pms.messages
              (property_id, thread_id, source_message_id, direction, sender_type, body, sent_at,
@@ -107,11 +116,11 @@ export function createPgConciergeInbox(pool: pg.Pool) {
               message.sentAt,
               message.text,
               inbound ? "inbound" : "outbound",
-              created.rows.length === 1,
+              threadCreated,
             ],
           );
         await client.query("COMMIT");
-        return { threadId, threadCreated: created.rows.length === 1 };
+        return { threadId, threadCreated };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => undefined);
         throw error;
