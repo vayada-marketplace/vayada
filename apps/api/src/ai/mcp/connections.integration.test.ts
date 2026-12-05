@@ -4,7 +4,8 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { threadMarkDone } from "../actions/threadTriage.js";
-import { createPgAiOperationStore } from "../executor/operationStore.js";
+import { createPgChangeCaps, MCP_CHANGES_WAITING_AT_ONCE } from "../changes/changeCaps.js";
+import { createPgAiOperationStore, type ProposedChange } from "../executor/operationStore.js";
 import { createPgAiConnectionStore, type ConnectionToken } from "./connections.js";
 
 const url = process.env["TEST_DATABASE_URL"];
@@ -562,6 +563,71 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       expect(await store.active(other)).toBe(false);
     } finally {
       await operations.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
+  });
+
+  it("caps one AI app's changes: 10 waiting at once, 10 a day that always ask first; a retry gets its change back (VAY-2528)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const pool = new pg.Pool({ connectionString: url!, max: 1 });
+    const caps = createPgChangeCaps(pool);
+    const change = (connectionId: string, threadId = randomUUID()): ProposedChange => ({
+      organizationId: hotelA,
+      propertyId: property,
+      userId: person,
+      surface: "mcp",
+      connectionId,
+      client: CLAUDE,
+      action: threadMarkDone,
+      arguments: { propertyId: property, threadId, expectedThreadVersion: 1 },
+    });
+    const later = { name: threadMarkDone.name, groupAfterUndo: "do" } as const;
+    const askFirst = { name: threadMarkDone.name, groupAfterUndo: "ask" } as const;
+    try {
+      const claude = await connect(hotelA);
+      const chatgpt = await connect(hotelA, { clientId: CHATGPT });
+      const asked: ProposedChange[] = [];
+      for (let index = 0; index < MCP_CHANGES_WAITING_AT_ONCE; index += 1) {
+        const each = change(claude.id);
+        expect(await caps(each, later, [])).toBeNull();
+        await operations.propose(each, new Date());
+        asked.push(each);
+      }
+      // The 11th waits for an answer first; asking again for one of the ten gets it back.
+      expect((await caps(change(claude.id), later, []))?.message).toMatch(/still waiting/);
+      expect(await caps(asked[0]!, later, [])).toBeNull();
+      // Another AI app of the same person counts on its own.
+      expect(await caps(change(chatgpt.id), later, [])).toBeNull();
+
+      // Answered: none waits, and the day's count is what's left.
+      await admin.query(
+        `UPDATE platform.ai_operations SET status = 'closed', close_reason = 'declined',
+                finished_at = now() - interval '10 minutes'
+          WHERE property_id = $1`,
+        [property],
+      );
+      expect(await caps(change(claude.id), later, [])).toBeNull();
+      expect((await caps(change(claude.id), askFirst, [threadMarkDone.name]))?.message).toMatch(
+        /asked for 10 changes of this kind/,
+      );
+      // A retry of a change that ended over 2 minutes ago is a new ask, and capped as one.
+      expect(await caps(asked[0]!, askFirst, [threadMarkDone.name])).not.toBeNull();
+      // Changes over 24 hours old count no more.
+      await admin.query(
+        `UPDATE platform.ai_operations SET created_at = now() - interval '25 hours'
+          WHERE property_id = $1`,
+        [property],
+      );
+      expect(await caps(change(claude.id), askFirst, [threadMarkDone.name])).toBeNull();
+    } finally {
+      await operations.end();
+      await pool.end();
       await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
       await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
     }

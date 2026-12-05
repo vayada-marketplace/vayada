@@ -3,6 +3,8 @@
 // era) as plain JSON. Every call is the connection's person, in the connection's account, with
 // exactly their own rights, as the in-app assistant runs its tools (registryTools.ts): a fresh
 // delegated context per tool call, the shared AI call limits and one action log row per call.
+// VAY-2528: with AI changes on, also the changes the person may ask for (mcpChanges.ts): the AI app
+// asks, and only the person's Yes on vayada's page makes the change.
 import { randomUUID } from "node:crypto";
 
 import {
@@ -11,6 +13,7 @@ import {
   McpServer,
   WebStandardStreamableHTTPServerTransport,
   type AuthInfo,
+  type InputRequiredResult,
   type McpRequestContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
@@ -25,15 +28,31 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AiActionLog } from "../actionLog/actionLog.js";
+import type { ChangeAction } from "../actions/defineChangeAction.js";
 import type { AiAction } from "../actions/defineComposedAction.js";
 import { AI_ACTIONS, toolDefinition } from "../actions/registry.js";
 import { admissionError, runRouteAction, type ActionResult } from "../actions/runRouteAction.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import { offeredActions } from "../limits/index.js";
 import type { AiConnectionStore, CheckedConnection, ConnectionRefusal } from "./connections.js";
+import {
+  CHANGE_ANSWER,
+  CHANGE_STATUS_DESCRIPTION,
+  CHANGE_STATUS_INPUT,
+  CHANGE_STATUS_TOOL,
+  changeAnnotations,
+  createMcpChangeCalls,
+  jsonInput,
+  mcpChangeActions,
+  openPageRequest,
+  opensLinks,
+  resumedChange,
+  type ChangeAnswer,
+  type McpChanges,
+} from "./mcpChanges.js";
 import type { McpTokenClaims } from "./mcpToken.js";
 
-/** Every MCP tool only reads (plan 3.8): explicit booleans, as clients treat a missing hint as risky. */
+/** A read tool only reads (plan 3.8): explicit booleans, as clients treat a missing hint as risky. */
 const READ_ONLY = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -60,6 +79,8 @@ export type McpToolsOptions = {
   limits: AiCallLimits;
   /** The MCP address, for the web request the SDK reads. */
   resource: string;
+  /** VAY-2528: AI changes the person answers in vayada; absent while AI_CHANGES_ENABLED is off. */
+  changes?: McpChanges;
   requestsPerMinute?: number;
   onError?: (error: unknown) => void;
   now?: () => number;
@@ -78,6 +99,12 @@ export type McpTools = {
 type McpSession = {
   actions: readonly AiAction[];
   call(action: AiAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  /** The changes the person may ask for here: none while staff's changes switch is off. */
+  changes: readonly ChangeAction[];
+  ask(action: ChangeAction, input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  status(input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
+  /** A change tool's call back after its page was offered: how that change stands. */
+  resume(action: ChangeAction, pendingActionId: string, jsonRpcId: unknown): Promise<ActionResult>;
 };
 
 /** Why a connection may not call at all: the person reads this in their AI app. */
@@ -100,11 +127,10 @@ const SIGN_IN_AGAIN: ReadonlySet<ConnectionRefusal> = new Set([
 
 /**
  * The tool's input schema as the AI app sees it, without the SDK checking it first: the action's
- * own check in runRouteAction answers "invalid input" with a log row and counts against the
- * limits, as every other call does.
+ * own check (runRouteAction, the proposer) answers "invalid input" with a log row and counts
+ * against the limits, as every other call does.
  */
-function listedInput(action: AiAction): StandardSchemaWithJSON {
-  const schema = toolDefinition(action).inputSchema;
+function listedInput(schema: Record<string, unknown>): StandardSchemaWithJSON {
   return {
     "~standard": {
       version: 1,
@@ -148,42 +174,95 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       { authorizationResolver: options.authorizationResolver },
     );
 
+  const changeCalls = options.changes
+    ? createMcpChangeCalls({
+        changes: options.changes,
+        limits: options.limits,
+        log: options.log,
+        onLogFailure: (error) => options.onError?.(error),
+      })
+    : null;
+
+  /**
+   * One tool call's answer as the AI app reads it; `instead` may turn a result into a request for
+   * the AI app's person (URL elicitation).
+   */
+  const toolResult = async (
+    run: () => Promise<ActionResult>,
+    instead?: (data: unknown) => InputRequiredResult | null,
+  ) => {
+    let result: ActionResult;
+    try {
+      result = await run();
+    } catch (error) {
+      // Never the database's or the resolver's own words.
+      options.onError?.(error);
+      return { isError: true, content: [{ type: "text" as const, text: UNAVAILABLE }] };
+    }
+    if (result.ok)
+      return (
+        instead?.(result.data) ?? {
+          content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
+          structuredContent: result.data as Record<string, unknown>,
+        }
+      );
+    const { message, retryAfterSeconds } = result.error;
+    const text =
+      retryAfterSeconds === undefined
+        ? message
+        : `${message.replace(/\s*Try again later\.$/, "")} Try again in ${retryAfterSeconds} seconds.`;
+    return { isError: true, content: [{ type: "text" as const, text }] };
+  };
+
   const factory = ({ authInfo }: McpRequestContext) => {
     const session = authInfo?.extra?.["vayada"] as McpSession | undefined;
     const server = new McpServer(
       { name: "vayada", version: "1.0.0" },
       { cacheHints: { "tools/list": { ttlMs: TOOL_LIST_TTL_MS, cacheScope: "private" } } },
     );
-    for (const action of session?.actions ?? [])
+    if (!session) return server;
+    for (const action of session.actions)
       server.registerTool(
         action.name,
         {
           description: action.description,
-          inputSchema: listedInput(action),
+          inputSchema: listedInput(toolDefinition(action).inputSchema),
           outputSchema: action.output,
           annotations: READ_ONLY,
         },
-        async (input: unknown, ctx) => {
-          let result: ActionResult;
-          try {
-            result = await session!.call(action, input, ctx.mcpReq.id);
-          } catch (error) {
-            // Never the database's or the resolver's own words.
-            options.onError?.(error);
-            return { isError: true, content: [{ type: "text" as const, text: UNAVAILABLE }] };
-          }
-          if (result.ok)
-            return {
-              content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
-              structuredContent: result.data as Record<string, unknown>,
-            };
-          const { message, retryAfterSeconds } = result.error;
-          const text =
-            retryAfterSeconds === undefined
-              ? message
-              : `${message.replace(/\s*Try again later\.$/, "")} Try again in ${retryAfterSeconds} seconds.`;
-          return { isError: true, content: [{ type: "text" as const, text }] };
+        (input: unknown, ctx) => toolResult(() => session.call(action, input, ctx.mcpReq.id)),
+      );
+    // VAY-2528: each change the person may ask for, and how one of them stands.
+    for (const action of session.changes)
+      server.registerTool(
+        action.name,
+        {
+          description: action.description,
+          inputSchema: listedInput(jsonInput(action.input)),
+          outputSchema: CHANGE_ANSWER,
+          annotations: changeAnnotations(action),
         },
+        (input: unknown, ctx) => {
+          const { id, envelope } = ctx.mcpReq;
+          const resumed = resumedChange(ctx.mcpReq.requestState());
+          if (resumed) return toolResult(() => session.resume(action, resumed, id));
+          // An AI app that can open a link for its person gets the page to open; others the link.
+          return toolResult(
+            () => session.ask(action, input, id),
+            opensLinks(envelope) ? (data) => openPageRequest(data as ChangeAnswer) : undefined,
+          );
+        },
+      );
+    if (session.changes.length > 0)
+      server.registerTool(
+        CHANGE_STATUS_TOOL,
+        {
+          description: CHANGE_STATUS_DESCRIPTION,
+          inputSchema: listedInput(jsonInput(CHANGE_STATUS_INPUT)),
+          outputSchema: CHANGE_ANSWER,
+          annotations: READ_ONLY,
+        },
+        (input: unknown, ctx) => toolResult(() => session.status(input, ctx.mcpReq.id)),
       );
     return server;
   };
@@ -233,7 +312,10 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
     }
   }
 
-  /** A tools/call of an MCP tool that the AI limits refuse now, from memory alone. */
+  /**
+   * A tools/call of an MCP read tool that the AI limits refuse now, from memory alone. A change
+   * tool's call is refused by the same limits after the person's rights are read.
+   */
   async function refusedFromMemory(
     body: unknown,
     connection: CheckedConnection,
@@ -251,9 +333,17 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       connectionId: connection.id,
     });
     if (admission.ok || admission.code !== "rate_limited") return null;
+    const refused = async (): Promise<ActionResult> => ({
+      ok: false,
+      error: admissionError(admission),
+    });
     return {
       actions: [action],
-      call: async () => ({ ok: false, error: admissionError(admission) }),
+      call: refused,
+      changes: [],
+      ask: refused,
+      status: refused,
+      resume: refused,
     };
   }
 
@@ -329,7 +419,9 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       throw error;
     }
     // A fresh context for every tool call: a role changed meanwhile counts at once.
-    const call: McpSession["call"] = async (action, input, jsonRpcId) => {
+    const fresh = async (
+      run: (callContext: RequestContext) => Promise<ActionResult>,
+    ): Promise<ActionResult> => {
       let callContext: RequestContext;
       try {
         callContext = await delegate(connection, `mcp-${randomUUID()}`);
@@ -338,17 +430,44 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           return { ok: false, error: { code: "not_allowed", message: REFUSED.no_access } };
         throw error;
       }
-      return runRouteAction(app, callContext, action, input, {
-        log: options.log,
-        limits: options.limits,
-        client: connection.clientId,
-        externalCallId:
-          typeof jsonRpcId === "string" || typeof jsonRpcId === "number" ? String(jsonRpcId) : null,
-      });
+      return run(callContext);
     };
+    const call: McpSession["call"] = (action, input, jsonRpcId) =>
+      fresh((callContext) =>
+        runRouteAction(app, callContext, action, input, {
+          log: options.log,
+          limits: options.limits,
+          client: connection.clientId,
+          externalCallId: externalCallIdOf(jsonRpcId),
+        }),
+      );
+    // VAY-2528: changes only where staff's changes switch is on for the account (all, mcp,
+    // changes); one that can't be read counts as off.
+    const changes =
+      changeCalls && (await options.changes!.changesState(connection.organizationId)) === "on"
+        ? mcpChangeActions(context)
+        : [];
     const session: McpSession = {
       actions: await offeredActions(context, options.limits),
       call: (action, input, jsonRpcId) => track(() => call(action, input, jsonRpcId)),
+      changes,
+      ask: (action, input, jsonRpcId) =>
+        track(() =>
+          fresh((callContext) =>
+            changeCalls!.ask(callContext, connection, action, input, externalCallIdOf(jsonRpcId)),
+          ),
+        ),
+      status: (input, jsonRpcId) =>
+        track(() => changeCalls!.status(connection, input, externalCallIdOf(jsonRpcId))),
+      resume: (action, pendingActionId, jsonRpcId) =>
+        track(() =>
+          changeCalls!.status(
+            connection,
+            { pendingActionId },
+            externalCallIdOf(jsonRpcId),
+            action.name,
+          ),
+        ),
     };
     return answer(request, reply, body, token, connection, session);
   }
@@ -415,6 +534,11 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       }
     },
   };
+}
+
+/** The AI app's JSON-RPC id of a tool call: logged, never the identity. */
+function externalCallIdOf(jsonRpcId: unknown): string | null {
+  return typeof jsonRpcId === "string" || typeof jsonRpcId === "number" ? String(jsonRpcId) : null;
 }
 
 function jsonRpcIdOf(body: unknown): string | number | null {

@@ -39,6 +39,7 @@ const base = {
   },
   authoritySites: [],
   group: "ask",
+  groupAfterUndo: "do",
   permission: "pms.calendar.manage",
   output: z.object({ propertyId: z.string() }),
   surfaces: [],
@@ -345,10 +346,25 @@ describe("the change registry (VAY-2522)", () => {
     expect(() => assertChangeRegistry([{ ...roomStatusSet }], [])).toThrow(/defineChangeAction/);
   });
 
-  it("offers no change on any surface until Ask first exists (VAY-2524)", () => {
-    expect(CHANGE_ACTIONS.filter((action) => action.surfaces.length > 0)).toEqual([]);
-    const offered = defineChangeAction({ ...base, surfaces: ["in_app"] });
-    expect(() => assertChangeRegistry([offered], [])).toThrow(/Ask first/);
+  it("offers the first changes to AI apps only, each counted as it will run once Undo exists (VAY-2528)", () => {
+    const offered = CHANGE_ACTIONS.filter((action) => action.surfaces.length > 0);
+    expect(offered.map((action) => [action.name, action.surfaces, action.groupAfterUndo])).toEqual(
+      [
+        "booking_note_add",
+        "room_block_create",
+        "room_block_release",
+        "room_status_set",
+        "thread_mark_done",
+        "thread_follow_up",
+        "thread_reopen",
+      ].map((name) => [name, ["mcp"], "do"]),
+    );
+    // Undo's own inverses are offered to no AI (nor, yet, change batch 1: VAY-2525).
+    expect(
+      CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
+    ).toEqual(expect.arrayContaining(["booking_note_delete", "room_block_release_many"]));
+    const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
+    expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });
 
   it("refuses a change whose name a read action already has", () => {

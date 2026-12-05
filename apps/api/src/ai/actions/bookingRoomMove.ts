@@ -29,6 +29,9 @@ export const bookingRoomMove = defineChangeAction({
   currentState: roomLineVersion(["pending", "assigned"]),
   authoritySites: [],
   group: "ask",
+  // A move within its room type is a small change once Undo can move it back (decision 245 row 4:
+  // only manual bookings and moves to another room type always ask first).
+  groupAfterUndo: "do",
   permission: "pms.reservation.update",
   output: bookingRoomsOutput,
   surfaces: [],

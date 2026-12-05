@@ -227,10 +227,7 @@ function assertInternalReads(reads: readonly RouteAction[]): readonly RouteActio
   return Object.freeze([...reads]);
 }
 
-/**
- * The same rules for change actions, read and change actions together (one name, one tool), and
- * no surface until the executor of AI changes exists (VAY-2524): nothing can offer one yet.
- */
+/** The same rules for change actions, read and change actions together (one name, one tool). */
 export function assertChangeRegistry(
   actions: readonly ChangeAction[],
   readActions: readonly AiAction[],
@@ -243,9 +240,6 @@ export function assertChangeRegistry(
     routes.add(action.route);
     if (!isDefinedChangeAction(action)) {
       throw new Error(`AI change ${action.key} was not made by defineChangeAction`);
-    }
-    if (action.surfaces.length > 0) {
-      throw new Error(`AI change ${action.key} has a surface before Ask first exists (VAY-2524)`);
     }
     if (action.currentState) assertCurrentStateRoute(action.key, action.currentState.route);
   }
