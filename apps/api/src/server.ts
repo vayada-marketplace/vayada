@@ -2878,6 +2878,8 @@ const app = buildApp({
       : {}),
   },
   aiPendingActions: aiChanges?.routes,
+  aiUndo: aiChanges?.undo,
+  aiChangeList: aiChanges?.changeList,
   aiLimits,
   assistant,
   bookingWebCheckoutAdapter,

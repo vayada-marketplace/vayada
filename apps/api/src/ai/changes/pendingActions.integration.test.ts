@@ -178,6 +178,13 @@ describe.skipIf(!url)("the Yes/No to AI changes on PostgreSQL (VAY-2524)", () =>
         channelActive: async (operation) => operation.surface === "in_app",
         allowedOrigins: [ORIGIN],
       },
+      // VAY-2559: Undo, as server.ts wires it from the runtime.
+      aiUndo: {
+        store,
+        startUndo: (undo) => executor.startUndo(undo),
+        allowedOrigins: [ORIGIN],
+      },
+      aiChangeList: { store, allowedOrigins: [ORIGIN] },
     });
     executor = createAiChangeExecutor({
       app,
@@ -361,6 +368,64 @@ describe.skipIf(!url)("the Yes/No to AI changes on PostgreSQL (VAY-2524)", () =>
       created: false,
     });
     expect(await audits(threadId)).toBe(1);
+    expect(failures).toEqual([]);
+  });
+
+  it("undoes a done change once, as the person, back to how it was (VAY-2559)", async () => {
+    const threadId = await newThread();
+    const id = await ask(threadId);
+    // The ask kept what the conversation was before, for its Undo.
+    expect((await store.find(id))!.undoState).toEqual({
+      attentionState: "needs_attention",
+      followUpAt: null,
+    });
+    const view = await shown(id);
+    expect((await answer(id, { answer: "yes", cardSha256: view.cardSha256 })).statusCode).toBe(200);
+    expect(await thread(threadId)).toEqual({ attentionState: "done", version: "5" });
+
+    const undo = (method: "GET" | "POST") =>
+      app.inject({ method, url: `/api/ai/pending-actions/${id}/undo`, headers: headers() });
+    expect((await undo("GET")).json()).toMatchObject({ id, undo: { state: "available" } });
+    const undone = await undo("POST");
+    expect(undone.statusCode).toBe(200);
+    expect(undone.json()).toMatchObject({ id, undo: { state: "undone" } });
+    // Back where it was, at the next version, by the person's own run of the reopen.
+    expect(await thread(threadId)).toEqual({ attentionState: "needs_attention", version: "6" });
+    expect(await audits(threadId)).toBe(2);
+    const undoRow = await store.findUndo(id);
+    expect(undoRow).toMatchObject({
+      status: "done",
+      action: "thread_reopen",
+      group: "do",
+      userId: user,
+      undoesOperationId: id,
+    });
+    // One Undo per change: a second press changes nothing.
+    const again = await undo("POST");
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: "already_undone" });
+    expect(await audits(threadId)).toBe(2);
+
+    // The list of AI changes shows the change once, undone; the undo is not a change of its own.
+    const list = async (show: "all" | "undoable") => {
+      const response = await app.inject({
+        method: "GET",
+        url: `/api/ai/changes?show=${show}`,
+        headers: headers(),
+      });
+      expect(response.statusCode).toBe(200);
+      return (response.json() as { items: { id: string }[] }).items;
+    };
+    const all = await list("all");
+    expect(all.find((item) => item.id === id)).toMatchObject({
+      state: "done",
+      action: "thread_mark_done",
+      title: expect.any(String),
+      undo: { state: "undone" },
+      mine: true,
+    });
+    expect(all.map((item) => item.id)).not.toContain(undoRow!.id);
+    expect((await list("undoable")).map((item) => item.id)).not.toContain(id);
     expect(failures).toEqual([]);
   });
 

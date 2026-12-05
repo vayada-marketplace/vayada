@@ -16,6 +16,8 @@ import type { AiConnectionStore } from "../mcp/connections.js";
 import { startAiChangeRecoveryWorker } from "../executor/recoveryWorker.js";
 import { createPgChangeCaps } from "./changeCaps.js";
 import { readCurrentState } from "./currentState.js";
+import type { ChangeListRouteOptions } from "../undo/changeListRoutes.js";
+import type { UndoRouteOptions } from "../undo/undoRoutes.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
 import { createAiChangeProposer } from "./proposeChange.js";
 
@@ -103,6 +105,26 @@ export function createAiChangesRuntime(config: {
       },
       allowedOrigins: config.allowedOrigins,
     } satisfies Omit<PendingActionRouteOptions, "root">,
+    /**
+     * For buildApp: Undo of a done change (VAY-2559). Not tied to AI being on, the chat or the
+     * connection: switching AI off never stops anyone from undoing what it did.
+     */
+    undo: {
+      store,
+      startUndo(undo) {
+        if (!executor) throw new Error("AI changes are not started");
+        return executor.startUndo(undo);
+      },
+      allowedOrigins: config.allowedOrigins,
+    } satisfies UndoRouteOptions,
+    /**
+     * For buildApp: the list of AI changes with their Undo (VAY-2559). Like Undo, not tied to AI
+     * being on: what AI did stays visible after it is switched off.
+     */
+    changeList: {
+      store,
+      allowedOrigins: config.allowedOrigins,
+    } satisfies Omit<ChangeListRouteOptions, "root">,
 
     /**
      * Once the app exists: asks read their versions and the executor runs its changes in it, and
