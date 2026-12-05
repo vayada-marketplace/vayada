@@ -39,6 +39,19 @@ export function getAiAppsSettings(): Promise<{ connectionsEnabled: boolean; avai
   return pmsOperationsClient.get("/api/ai/settings", pmsOperationsRequestOptions);
 }
 
+/**
+ * Whether Settings shows the "AI changes" card (VAY-2559): the list answers while AI changes are
+ * on (with them off the route doesn't exist), whoever asks.
+ */
+export async function hasAiChanges(): Promise<boolean> {
+  try {
+    await pmsOperationsClient.get("/api/ai/changes?limit=1", pmsOperationsRequestOptions);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function removeAiApp(connectionId: string): Promise<{ revoked: number }> {
   return pmsOperationsClient.post(
     `/api/ai/connections/${encodeURIComponent(connectionId)}/revoke`,

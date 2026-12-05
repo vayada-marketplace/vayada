@@ -375,6 +375,13 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
     .route(`**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/guest-stay-times`, (route) =>
       route.fulfill({ json: pmsWebStayTimes(null) }),
     );
+  // Settings asks whether AI changes are on (VAY-2559) by reading their list: not here (404), so no
+  // "AI changes" card. A context route, so a spec's own page.route wins.
+  await page
+    .context()
+    .route(/\/api\/ai\/changes(\?|$)/, (route) =>
+      route.fulfill({ status: 404, json: { statusCode: 404, code: "not_found" } }),
+    );
   // The in-app assistant (VAY-2519) is switched off, as in production: its routes are not there (404), so
   // the header shows no "Ask AI". A context route, so a spec's own page.route wins.
   await page.context().route(/\/api\/ai\/assistant\//, (route) =>

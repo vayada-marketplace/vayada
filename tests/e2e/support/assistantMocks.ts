@@ -22,6 +22,13 @@ export type PendingActionView = {
   cardSha256: string | null;
 };
 
+/** A done change's Undo, as `GET /api/ai/pending-actions/:id/undo` shows it (VAY-2559). */
+export type UndoView = {
+  state: "available" | "running" | "undone" | "changed" | "failed" | "unsure" | "too_late";
+  until: string | null;
+  undoneAt: string | null;
+};
+
 /** Board 03's room block, waiting for its answer until `answerBy`. */
 export function roomBlockAction(
   id: string,
@@ -221,6 +228,13 @@ export async function routeAssistant(
       id: string,
       body: { answer: "yes" | "no"; cardSha256?: string },
     ) => { view: PendingActionView; refusal?: { statusCode: number; code: string } };
+    /** Each change's Undo (VAY-2559), as `GET .../undo` shows it; none unless given. */
+    undo?: Record<string, UndoView>;
+    /** The Undo press: the Undo as it is after, or a refusal (with the Undo for a 409). */
+    onUndo?: (id: string) => {
+      undo: UndoView | null;
+      refusal?: { statusCode: number; code: string };
+    };
   } = {},
 ) {
   const chats = new Map((options.chats ?? []).map((chat) => [chat.id, chat]));
@@ -229,11 +243,37 @@ export async function routeAssistant(
     stops: [] as unknown[],
     lists: [] as URL[],
     answers: [] as { id: string; body: unknown }[],
+    undos: [] as { id: string; body: unknown }[],
   };
   const actions = new Map(Object.entries(options.pendingActions ?? {}));
+  const undos = new Map(Object.entries(options.undo ?? {}));
   await page.route(/\/api\/ai\/pending-actions\//, async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") return fulfillCorsPreflight(route);
+    // Undo (VAY-2559): a done change's Undo, and the press.
+    const undoMatch = new URL(request.url()).pathname.match(
+      /\/api\/ai\/pending-actions\/([^/]+)\/undo$/,
+    );
+    if (undoMatch) {
+      const id = undoMatch[1]!;
+      if (request.method() !== "POST")
+        return route.fulfill({ json: { id, undo: undos.get(id) ?? null } });
+      seen.undos.push({ id, body: request.postDataJSON() });
+      const pressed = options.onUndo?.(id);
+      if (!pressed) return route.fulfill({ status: 503, json: { code: "unavailable" } });
+      if (pressed.undo) undos.set(id, pressed.undo);
+      return pressed.refusal
+        ? route.fulfill({
+            status: pressed.refusal.statusCode,
+            json: {
+              statusCode: pressed.refusal.statusCode,
+              code: pressed.refusal.code,
+              message: "Refused.",
+              ...(pressed.refusal.statusCode === 409 ? { undo: pressed.undo } : {}),
+            },
+          })
+        : route.fulfill({ json: { id, undo: pressed.undo } });
+    }
     const match = new URL(request.url()).pathname.match(
       /\/api\/ai\/pending-actions\/([^/]+)(\/answer)?$/,
     );

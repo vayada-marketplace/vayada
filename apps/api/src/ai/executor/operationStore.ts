@@ -161,6 +161,8 @@ export type AiChangeListQuery = {
 export type AiChangeListRow = {
   change: AiOperation;
   latestUndo: AiOperation | null;
+  /** The person the AI acted for, as their account names them; null when it can't be read. */
+  person: { name: string | null; email: string } | null;
   /** Where the next page starts: the exact creation time (microseconds), not createdAt's. */
   cursor: { createdAt: string; id: string };
 };
@@ -873,9 +875,23 @@ export function createPgAiOperationStore(config: {
         [changes.rows.map((row) => row.id)],
       );
       const latest = new Map(undos.rows.map((row) => [row.undoesOperationId, toOperation(row)]));
+      // Who each change was for, as Connected AI apps names them (same login, same columns). Only
+      // a label: when it can't be read, the list still shows, without names.
+      const people = new Map<string, { name: string | null; email: string }>();
+      try {
+        const found = await db.query<{ id: string; name: string | null; email: string }>(
+          `SELECT id::text, NULLIF(btrim(name), '') AS name, email FROM identity.users
+            WHERE id = ANY($1::uuid[])`,
+          [[...new Set(changes.rows.map((row) => row.userId))]],
+        );
+        for (const row of found.rows) people.set(row.id, { name: row.name, email: row.email });
+      } catch {
+        people.clear();
+      }
       return changes.rows.map(({ exactCreatedAt, ...row }) => ({
         change: toOperation(row),
         latestUndo: latest.get(row.id) ?? null,
+        person: people.get(row.userId) ?? null,
         cursor: { createdAt: exactCreatedAt, id: row.id },
       }));
     },

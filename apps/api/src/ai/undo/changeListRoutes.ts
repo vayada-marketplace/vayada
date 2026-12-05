@@ -17,6 +17,7 @@ import { createCardReader } from "../changes/cardReader.js";
 import { writeChangeCard, type CardReader } from "../changes/changeCard.js";
 import { stateOf, type PendingActionState } from "../changes/pendingActions.js";
 import type { AiChangeListRow, AiOperation, AiOperationStore } from "../executor/operationStore.js";
+import { KNOWN_AI_APPS } from "../mcp/knownAiApps.js";
 import { UNDO_WINDOW_MS } from "./inverses.js";
 import { undoView, type UndoView } from "./undoRoutes.js";
 
@@ -36,6 +37,10 @@ export type AiChangeListItem = {
   propertyId: string;
   /** The person the AI acted for. */
   userId: string;
+  /** Their name (or email) for the owner's list; null when it can't be read. */
+  userName: string | null;
+  /** The AI app on MCP ("Claude", "ChatGPT"); null for the in-app assistant. */
+  appName: string | null;
   action: string;
   createdAt: string;
   /** While it waits for an answer: until when. */
@@ -44,11 +49,16 @@ export type AiChangeListItem = {
   /** vayada's words: "Blocked room 12 for 3 nights" once done, else what was asked. */
   title: string | null;
   undo: UndoView | null;
-  /** The viewer is the person the AI acted for: only they answer or undo it. */
+  /** The viewer is the person the AI acted for: only they answer it; they and the owner undo it. */
   mine: boolean;
 };
 
-export type AiChangeListAnswer = { items: AiChangeListItem[]; nextCursor: string | null };
+export type AiChangeListAnswer = {
+  items: AiChangeListItem[];
+  nextCursor: string | null;
+  /** The viewer owns the account: they see everyone's changes and may undo each (decision 254). */
+  owner: boolean;
+};
 
 export type ChangeListRouteOptions = {
   store: Pick<AiOperationStore, "listChanges">;
@@ -66,6 +76,8 @@ type Query = {
   limit?: string;
   cursor?: string;
   userId?: string;
+  /** "true": only the viewer's own changes (the owner's "Only mine"). */
+  mine?: string;
   propertyId?: string;
   show?: string;
 };
@@ -161,6 +173,8 @@ export async function registerChangeListRoutes(
         return sendError(reply, 422, "invalid_query", "propertyId must be a UUID.");
       if (query.userId !== undefined && !UUID.test(query.userId))
         return sendError(reply, 422, "invalid_query", "userId must be a UUID.");
+      if (query.mine !== undefined && query.mine !== "true" && query.mine !== "false")
+        return sendError(reply, 422, "invalid_query", "mine must be true or false.");
       const show = query.show ?? "all";
       if (show !== "all" && show !== "waiting" && show !== "undoable")
         return sendError(reply, 422, "invalid_query", "show must be all, waiting or undoable.");
@@ -182,7 +196,7 @@ export async function registerChangeListRoutes(
       try {
         rows = await options.store.listChanges({
           organizationId: context.selectedOrganization.organizationId,
-          userId: owner ? query.userId : self,
+          userId: owner && query.mine !== "true" ? query.userId : self,
           propertyId: query.propertyId,
           only:
             show === "waiting"
@@ -211,7 +225,7 @@ export async function registerChangeListRoutes(
       // One reader for the page: a property's rooms and room types are read once.
       const reader = readerFor(request.headers.authorization ?? "");
       const items = await Promise.all(
-        page.map(async ({ change, latestUndo }): Promise<AiChangeListItem> => {
+        page.map(async ({ change, latestUndo, person }): Promise<AiChangeListItem> => {
           const state = stateOf(change, at);
           return {
             id: change.id,
@@ -220,6 +234,13 @@ export async function registerChangeListRoutes(
             client: change.client,
             propertyId: change.propertyId,
             userId: change.userId,
+            userName: person ? (person.name ?? person.email) : null,
+            appName:
+              change.surface === "mcp"
+                ? Object.hasOwn(KNOWN_AI_APPS, change.client)
+                  ? KNOWN_AI_APPS[change.client]!
+                  : null
+                : null,
             action: change.action,
             createdAt: change.createdAt,
             answerBy: state === "needs_answer" ? change.expiresAt : null,
@@ -241,6 +262,7 @@ export async function registerChangeListRoutes(
       return {
         items: shown,
         nextCursor: rows.length > limit && last ? encodeCursor(last.cursor) : null,
+        owner,
       } satisfies AiChangeListAnswer;
     },
   );

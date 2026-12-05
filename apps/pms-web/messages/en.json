@@ -4850,6 +4850,8 @@
   "aiApps.retry": "Try again",
   "settings.navigation.aiApps": "Connected AI apps",
   "settings.cards.aiApps.description": "AI apps like Claude or ChatGPT connected to vayada, and who connected them.",
+  "settings.navigation.aiChanges": "AI changes",
+  "settings.cards.aiChanges.description": "What AI did or asked to do, with Undo.",
   "aiApps.reloadError": "Done, but the list couldn't refresh. Reload the page to see it.",
   "aiApps.gone": "That AI app was already removed.",
   "aiApps.forbidden": "You can't change this here. Staff signed in as someone else can only look.",

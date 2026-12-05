@@ -3,8 +3,9 @@
 //   GET  /api/ai/pending-actions/:id/undo   whether the change can be undone now, and until when
 //   POST /api/ai/pending-actions/:id/undo   undo it now (empty body)
 //
-// The same people as the Yes/No (pendingActions.ts): only the person the AI asked, in a vayada
-// app, with their own signed-in session, never an AI; staff signed in as them may look, not undo.
+// The person the AI asked and the account's owner (decision 254, 3B), in a vayada app, with their
+// own signed-in session, never an AI; staff signed in as them may look, not undo. An owner's Undo
+// runs with the owner's own rights.
 // Not tied to AI being on or the chat or connection still being there: switching AI off never
 // stops anyone from undoing what it did. The undo runs at once through the one executor, as the
 // person, and the route it calls refuses it if a person changed the record since (undoPlan.ts).
@@ -123,8 +124,9 @@ export async function registerUndoRoutes(
   };
 
   /**
-   * The person's own done change, or the reply that refused the request. The same checks, in the
-   * same order and with the same codes, as the Yes/No's (pendingActions.ts): keep the two alike.
+   * The person's own done change (or, for the account's owner, anyone's in the account), or the
+   * reply that refused the request. The same checks, in the same order and with the same codes,
+   * as the Yes/No's (pendingActions.ts): keep the two alike.
    */
   async function load(
     request: FastifyRequest<{ Params: Params }>,
@@ -165,14 +167,17 @@ export async function registerUndoRoutes(
     }
     if (!operation)
       return refuse({ statusCode: 404, code: "not_found", message: "No such change." });
-    if (operation.userId !== context.actor.internalUserId) {
+    const sameAccount = operation.organizationId === context.selectedOrganization.organizationId;
+    const owner = sameAccount && context.membership.roleKey === "hotel_owner";
+    if (operation.userId !== context.actor.internalUserId && !owner) {
       return refuse({
         statusCode: 403,
         code: "not_your_change",
-        message: "Only the person the AI asked can undo this. Nothing was changed.",
+        message:
+          "Only the person the AI asked or the account owner can undo this. Nothing was changed.",
       });
     }
-    if (operation.organizationId !== context.selectedOrganization.organizationId) {
+    if (!sameAccount) {
       return refuse({
         statusCode: 403,
         code: "other_account",

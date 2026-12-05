@@ -1,6 +1,7 @@
 import {
   BoltIcon,
   CalendarDaysIcon,
+  ArrowUturnLeftIcon,
   ClipboardDocumentCheckIcon,
   CreditCardIcon,
   IdentificationIcon,
@@ -18,12 +19,13 @@ type PmsSettingsCard = SettingsCardLink & { id: string };
 
 /**
  * The Settings card grid (VAY-2275): Feature Hub on top, then the cards this role may open.
- * "Connected AI apps" (VAY-2514) shows only while AI apps are open for the account.
+ * "Connected AI apps" (VAY-2514) shows only while AI apps are open for the account; "AI changes"
+ * (VAY-2559) while AI changes are on, also when AI apps are switched off.
  */
 export function getPmsSettingsCards(
   t: (key: string) => string,
   access?: PmsSelfAccess,
-  options: { aiApps?: boolean } = {},
+  options: { aiApps?: boolean; aiChanges?: boolean } = {},
 ): { featured: SettingsCardLink & { href: string }; cards: PmsSettingsCard[] } {
   const card = (id: string, titleKey: string, icon: PmsSettingsCard["icon"], href?: string) => ({
     id,
@@ -57,6 +59,16 @@ export function getPmsSettingsCards(
     ...(options.aiApps
       ? [card("aiApps", "settings.navigation.aiApps", SparklesIcon, "/settings/ai-apps")]
       : []),
+    ...(options.aiChanges
+      ? [
+          card(
+            "aiChanges",
+            "settings.navigation.aiChanges",
+            ArrowUturnLeftIcon,
+            "/settings/ai-changes",
+          ),
+        ]
+      : []),
   ];
   const featured = {
     title: t("layout.sidebar.featureHub"),
@@ -73,8 +85,8 @@ export function getPmsSettingsCards(
     cards: cards.filter((item) => {
       if (item.id === "team") return access.permissions.includes("identity.staff.manage");
       if (item.id === "billing") return access.roleKey === "hotel_owner";
-      // Everyone sees their own AI apps; the owner sees everyone's.
-      if (item.id === "account" || item.id === "aiApps") return true;
+      // Everyone sees their own AI apps and AI changes; the owner sees everyone's.
+      if (item.id === "account" || item.id === "aiApps" || item.id === "aiChanges") return true;
       return canReadSettings;
     }),
   };
