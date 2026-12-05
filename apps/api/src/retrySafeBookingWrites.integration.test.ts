@@ -350,4 +350,38 @@ describe.skipIf(!url)("Retry-safe promo code and add-on writes (VAY-2523)", () =
     ).resolves.toBe(true);
     expect(await audits("booking.addon_item.retire")).toBe(1);
   });
+
+  it("marks a code an AI change made with who said yes; a person's own code has no mark (VAY-2527)", async () => {
+    const promos = createPgTargetBookingPromoCodesRepository({
+      connectionString: fixture.connectionString,
+      pool,
+    });
+    const byAi = await promos.createPromoCodeByHotelId(
+      propertyId,
+      { ...promo, code: "AIMADE15" },
+      write(null),
+    );
+    const byHand = await promos.createPromoCodeByHotelId(
+      propertyId,
+      { ...promo, code: "HANDMADE" },
+      { ...write(null), source: "user" },
+    );
+    expect(byAi?.madeByAi).toEqual({ approvedBy: "VAY-2523" });
+    expect(byHand).not.toHaveProperty("madeByAi");
+    const stored = await admin.query(
+      `SELECT code, metadata FROM booking.promo_definitions
+       WHERE property_id = $1::uuid AND code = ANY($2::text[]) ORDER BY code`,
+      [propertyId, ["AIMADE15", "HANDMADE"]],
+    );
+    expect(stored.rows).toEqual([
+      { code: "AIMADE15", metadata: { madeByAi: { approvedByUserId: actorUserId } } },
+      { code: "HANDMADE", metadata: {} },
+    ]);
+    // The list names who said yes, on the ordinary API login.
+    const listed = await promos.listPromoCodesByHotelId(propertyId);
+    expect(listed?.find((code) => code.code === "AIMADE15")?.madeByAi).toEqual({
+      approvedBy: "VAY-2523",
+    });
+    expect(listed?.find((code) => code.code === "HANDMADE")).not.toHaveProperty("madeByAi");
+  });
 });

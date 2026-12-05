@@ -41,6 +41,8 @@ export interface BookingPromoCode {
   updatedAt: string;
   /** VAY-2437: the connected app that manages this code; the hotel changes it only in that app. */
   managedBy?: string | null;
+  /** VAY-2527: an AI change made this code; `approvedBy` is the name of who said yes. */
+  madeByAi?: { approvedBy: string | null };
 }
 
 export interface ListBookingPromoCodesResponse {

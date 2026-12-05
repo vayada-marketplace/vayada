@@ -383,6 +383,13 @@ export default function PromoCodesTab({
                             {t("promos.managedBy", { app: promo.managedBy })}
                           </div>
                         )}
+                        {promo.madeByAi && (
+                          <div className="mt-1 text-[11px] font-medium text-gray-500">
+                            {promo.madeByAi.approvedBy
+                              ? t("promos.madeByAi", { name: promo.madeByAi.approvedBy })
+                              : t("promos.madeByAiNoName")}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-4 font-medium text-gray-900">
                         {promo.discountType === "percentage"
