@@ -114,8 +114,9 @@ export type AiConnectionStore = {
   /**
    * The person's Yes on the connect page, for the account they picked there. Recorded only for
    * an active member with PMS access in an active hotel account, whose WorkOS user it is; null
-   * otherwise. One open Yes per person: a new one closes the older ones, since the AI app's token
-   * names no account.
+   * otherwise. A new Yes closes the person's open Yeses for other accounts, since the AI app's
+   * token names no account; Yeses for the same account stay open, so AI apps connected back to back
+   * each get one (VAY-2632).
    */
   approve(input: {
     organizationId: string;
@@ -207,7 +208,7 @@ const FIND_CONNECTION_BY_ID = `${CONNECTION_ROW}
    WHERE c.id = $1::uuid AND c.organization_id = $2::uuid AND c.user_id = $3::uuid`;
 
 /**
- * A new grant's first call, or a dead connection's grant coming back: the person's open Yes
+ * A new grant's first call, or a dead connection's grant coming back: the person's oldest open Yes
  * becomes this app's connection, for the account the Yes was given for (the token names none; if
  * a token ever names one, it must be the Yes's). The Yes also brings the WorkOS user id the
  * connect page's session had, which the member check pairs with the person. A live connection is
@@ -221,7 +222,7 @@ const BIND_APPROVAL = `
       JOIN identity.organizations o ON o.id = a.organization_id
      WHERE a.user_id = $1::uuid AND a.consumed_at IS NULL AND a.expires_at > now()
        AND ($4::text IS NULL OR o.workos_org_id = $4::text)
-     ORDER BY a.created_at DESC, a.id
+     ORDER BY a.created_at, a.id
      LIMIT 1
      FOR UPDATE OF a
   ), bound AS (
@@ -332,12 +333,14 @@ export function createPgAiConnectionStore(config: {
     },
 
     async approve(input) {
-      // The person's older open Yeses close: the first call takes the one open Yes.
+      // The person's open Yeses for other accounts close, so every open Yes is for the account
+      // picked last. Same-account Yeses stay: each AI app's first call takes one (VAY-2632).
       const result = await db.query<{ id: string }>(
         `WITH closed AS (
            UPDATE platform.ai_connect_approvals
               SET expires_at = GREATEST(now(), created_at + interval '1 microsecond')
-            WHERE user_id = $2::uuid AND consumed_at IS NULL AND expires_at > now()
+            WHERE user_id = $2::uuid AND organization_id <> $1::uuid
+              AND consumed_at IS NULL AND expires_at > now()
          )
          INSERT INTO platform.ai_connect_approvals
            (organization_id, user_id, workos_user_id, expires_at)

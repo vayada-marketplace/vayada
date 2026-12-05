@@ -233,8 +233,46 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
                 WHERE organization_id = $1 AND consumed_at IS NULL AND expires_at > now()) AS open`,
       [hotelA],
     );
-    // The second Yes closed the first; the one open Yes was used.
-    expect(counts.rows[0]).toEqual({ connections: 1, open: 0 });
+    // The grant used one Yes; the other, for the same account, stays open for another AI app.
+    expect(counts.rows[0]).toEqual({ connections: 1, open: 1 });
+  });
+
+  it("connects AI apps whose Yeses came back to back, whichever calls first (VAY-2632)", async () => {
+    // Claude Code's Yes, then Codex's, before either AI app calls: each gets a connection.
+    const claude = token({ consentId: `app_consent_${prefix}_claude` });
+    const codex = token({ clientId: CHATGPT, consentId: `app_consent_${prefix}_codex` });
+    await yes(hotelA);
+    await yes(hotelA);
+    const later = await store.check(codex);
+    const earlier = await store.check(claude);
+    expect(later).toMatchObject({ ok: true, connection: { organizationId: hotelA } });
+    expect(earlier).toMatchObject({ ok: true, connection: { organizationId: hotelA } });
+    // Two more, whose first calls come at once: each takes its own Yes.
+    const third = token({ consentId: `app_consent_${prefix}_third` });
+    const fourth = token({ clientId: CHATGPT, consentId: `app_consent_${prefix}_fourth` });
+    await yes(hotelA);
+    await yes(hotelA);
+    const both = await Promise.all([store.check(third), store.check(fourth)]);
+    expect(both.map((result) => result.ok)).toEqual([true, true]);
+    const counts = await admin.query<{ connections: number; open: number }>(
+      `SELECT (SELECT count(*)::int FROM platform.ai_connections WHERE organization_id = $1)
+                AS connections,
+              (SELECT count(*)::int FROM platform.ai_connect_approvals
+                WHERE organization_id = $1 AND consumed_at IS NULL AND expires_at > now()) AS open`,
+      [hotelA],
+    );
+    expect(counts.rows[0]).toEqual({ connections: 4, open: 0 });
+    // A Yes for another account still closes the open ones: no AI app lands in an account the
+    // person didn't pick last.
+    await yes(hotelA);
+    await yes(hotelB);
+    consent += 1;
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { organizationId: hotelB },
+    });
+    consent += 1;
+    expect(await store.check(token())).toEqual({ ok: false, reason: "not_connected" });
   });
 
   it("never acts in an account other than the one in its row (two-account user)", async () => {
@@ -251,7 +289,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       ok: false,
       reason: "account_mismatch",
     });
-    // A new grant takes the person's latest Yes (A's); the older Yes for B was closed by it.
+    // A new grant takes the person's open Yes (A's); the older Yes for B was closed by it.
     await yes(hotelB);
     await yes(hotelA);
     consent += 1;
