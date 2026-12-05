@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { useTranslation } from "@/lib/i18n";
 import { getPmsSettingsCards, legacySettingsAnchorTarget } from "@/lib/settings/navigation";
 import { usePmsAccess } from "@/lib/settings/PmsAccessContext";
-import { getAiAppsSettings } from "@/services/api/aiAppsClient";
+import { getAiAppsSettings, hasAiChanges } from "@/services/api/aiAppsClient";
 
 // /settings is the card grid, the same as Booking Admin's; each card opens its own page (VAY-2275).
 export default function SettingsPage() {
@@ -17,6 +17,8 @@ export default function SettingsPage() {
   const [legacyChecked, setLegacyChecked] = useState(false);
   // The "Connected AI apps" card only while AI apps are open for this account (VAY-2514).
   const [aiApps, setAiApps] = useState(false);
+  // "AI changes" only while AI changes are on (VAY-2559).
+  const [aiChanges, setAiChanges] = useState(false);
 
   useEffect(() => {
     let current = true;
@@ -25,6 +27,9 @@ export default function SettingsPage() {
         if (current) setAiApps(settings.available);
       })
       .catch(() => undefined);
+    void hasAiChanges().then((on) => {
+      if (current) setAiChanges(on);
+    });
     return () => {
       current = false;
     };
@@ -38,7 +43,7 @@ export default function SettingsPage() {
 
   if (!legacyChecked) return null;
 
-  const { featured, cards } = getPmsSettingsCards(t, access, { aiApps });
+  const { featured, cards } = getPmsSettingsCards(t, access, { aiApps, aiChanges });
   return (
     <div className="p-4 md:p-6">
       <div className="max-w-6xl">

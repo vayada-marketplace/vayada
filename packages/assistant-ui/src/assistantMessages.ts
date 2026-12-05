@@ -98,6 +98,19 @@ export type ChangeMessages = {
   waiting: string;
   until: string;
   show: string;
+  /** Undo of a done change (VAY-2559): one tap, it runs at once. */
+  undo: string;
+  undoUntil: string;
+  undoing: string;
+  undone: string;
+  undoneBody: string;
+  undoChanged: string;
+  undoFailed: string;
+  undoUnsure: string;
+  undoTooLate: string;
+  undoUnknown: string;
+  undoNotAllowed: string;
+  undoImpersonated: string;
 };
 
 export const assistantEnglish: AssistantMessages = {
@@ -213,6 +226,21 @@ export const assistantEnglish: AssistantMessages = {
     waiting: "Waiting for your answer:",
     until: "until {time}",
     show: "Show",
+    undo: "Undo",
+    undoUntil: "until {date}",
+    undoing: "Undoing...",
+    undone: "Undone",
+    undoneBody: "Undone at {time}. It's back to how it was before the AI changed it.",
+    undoChanged:
+      "Not undone. Someone changed this after the AI did, so vayada left it as they set it.",
+    undoFailed: "Couldn't undo. Nothing changed. Try again.",
+    undoUnsure:
+      "vayada can't tell whether this was undone. Check it in vayada before you try again.",
+    undoTooLate: "Too late to undo: 7 days have passed, or the nights are over.",
+    undoUnknown:
+      "We couldn't tell whether this was undone. Look at this card again in a moment before you try again.",
+    undoNotAllowed: "Your access doesn't allow undoing this. Nothing changed.",
+    undoImpersonated: "You're signed in as someone else. Only they can undo this.",
   },
 };
 
@@ -333,6 +361,24 @@ export const assistantGerman: AssistantMessages = {
     waiting: "Wartet auf Ihre Antwort:",
     until: "bis {time}",
     show: "Anzeigen",
+    undo: "Rückgängig",
+    undoUntil: "bis {date}",
+    undoing: "Wird rückgängig gemacht...",
+    undone: "Rückgängig gemacht",
+    undoneBody: "Um {time} rückgängig gemacht. Es ist wieder so wie vor der Änderung durch die KI.",
+    undoChanged:
+      "Nicht rückgängig gemacht. Jemand hat das nach der KI geändert, daher hat vayada es so gelassen.",
+    undoFailed:
+      "Konnte nicht rückgängig gemacht werden. Es wurde nichts geändert. Versuchen Sie es nochmal.",
+    undoUnsure:
+      "vayada kann nicht sagen, ob das rückgängig gemacht wurde. Prüfen Sie es in vayada, bevor Sie es nochmal versuchen.",
+    undoTooLate: "Zu spät zum Rückgängigmachen: 7 Tage sind vergangen oder die Nächte sind vorbei.",
+    undoUnknown:
+      "Wir konnten nicht feststellen, ob das rückgängig gemacht wurde. Schauen Sie gleich nochmal auf diese Karte, bevor Sie es erneut versuchen.",
+    undoNotAllowed:
+      "Ihr Zugang erlaubt es nicht, das rückgängig zu machen. Es wurde nichts geändert.",
+    undoImpersonated:
+      "Sie sind als jemand anderes angemeldet. Nur diese Person kann das rückgängig machen.",
   },
 };
 
