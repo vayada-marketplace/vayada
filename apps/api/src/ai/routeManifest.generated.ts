@@ -490,6 +490,8 @@ export const ROUTE_MANIFEST = [
   "POST /api/media/upload-sessions",
   "POST /api/media/upload-sessions/:sessionId/finalize",
   "POST /api/platform/admin/bookings/recover-next-stack-smoke",
+  "POST /api/platform/admin/concierge/guest-chats/:conversationId/delete",
+  "POST /api/platform/admin/concierge/guest-chats/search",
   "POST /api/platform/admin/invite-codes",
   "POST /api/platform/admin/properties/:propertyId/retire",
   "POST /api/platform/admin/properties/:propertyId/slug",

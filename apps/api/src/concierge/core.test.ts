@@ -93,6 +93,8 @@ function memoryStore(live = true) {
       const was = [...conversations.values()].find((conversation) => conversation.id === id)!;
       save({ ...was, statusReason: "send_failed", version: was.version + 1 });
     },
+    nameGuest: async () => {},
+    needsGuestName: async () => false,
   };
   return store;
 }

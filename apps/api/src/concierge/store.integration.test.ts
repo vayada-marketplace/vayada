@@ -169,6 +169,41 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
     });
   });
 
+  it("keeps the guest's first Instagram name and username, before or after their message", async () => {
+    const { store, connection } = await connect(await newProperty());
+    const names = async (guest: string) =>
+      (
+        await admin.query<{ username: string | null; name: string | null; version: number }>(
+          `SELECT guest_username AS username, guest_display_name AS name, version
+             FROM booking.concierge_conversations WHERE connection_id = $1 AND guest_external_id = $2`,
+          [connection.id, guest],
+        )
+      ).rows[0];
+
+    // The profile can arrive before Concierge records the message, or after.
+    expect(await store.needsGuestName(connection, "9000000000000004")).toBe(true);
+    await store.nameGuest(connection, "9000000000000004", { name: "Ana", username: "ana.travels" });
+    expect(await store.needsGuestName(connection, "9000000000000004")).toBe(false);
+    const later = await store.recordGuestMessage(connection, "9000000000000004", new Date());
+    const before = await store.recordGuestMessage(connection, "9000000000000005", new Date());
+    expect(await store.needsGuestName(connection, "9000000000000005")).toBe(true);
+    await store.nameGuest(connection, "9000000000000005", { name: null, username: "bo_b" });
+    await store.nameGuest(connection, "9000000000000005", { name: "Bob", username: "renamed" });
+
+    expect(await names("9000000000000004")).toEqual({
+      username: "ana.travels",
+      name: "Ana",
+      version: later.version,
+    });
+    // The first name read stays; a missing one is filled in. The version doesn't move, so a reply
+    // Concierge is preparing goes out.
+    expect(await names("9000000000000005")).toEqual({
+      username: "bo_b",
+      name: "Bob",
+      version: before.version,
+    });
+  });
+
   it("gives the team 7 quiet days after a team reply or a handover", async () => {
     const property = await newProperty();
     const { store, connection } = await connect(property);

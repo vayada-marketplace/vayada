@@ -1,4 +1,4 @@
-import type { ChannelEvent } from "./channel.js";
+import type { ChannelEvent, GuestProfile } from "./channel.js";
 import type { EventOutcome } from "./core.js";
 import type { ConciergeInbox } from "./inbox.js";
 import type { ActiveConnection, ConciergeStore } from "./store.js";
@@ -15,13 +15,15 @@ import type { ActiveConnection, ConciergeStore } from "./store.js";
 type Log = { warn(fields: object, message: string): void };
 
 export type ConciergeIntakeDeps = {
-  connections: Pick<ConciergeStore, "findActiveConnection">;
+  connections: Pick<ConciergeStore, "findActiveConnection" | "needsGuestName" | "nameGuest">;
   inbox: Pick<ConciergeInbox, "record" | "nameGuest" | "forget">;
   handle(event: ChannelEvent): Promise<EventOutcome>;
-  /** The guest's Instagram name or @username, or null. */
-  guestName(connection: ActiveConnection, guestExternalId: string): Promise<string | null>;
+  /** The guest's Instagram name and username, or null. */
+  guestProfile(connection: ActiveConnection, guestExternalId: string): Promise<GuestProfile | null>;
   log: Log;
   echoDelayMs?: number;
+  /** How long a chat waits before its guest's profile is read again; 10 minutes. */
+  nameRetryMs?: number;
 };
 
 /** Only the error's kind is logged: database errors can quote a row, and rows hold guest text. */
@@ -40,6 +42,19 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
   /** Echoes still waiting, and guest name lookups: `idle()` finishes both. */
   const waitingEchoes = new Map<NodeJS.Timeout, () => void>();
   const lookups = new Set<Promise<void>>();
+  const nameRetryMs = deps.nameRetryMs ?? 10 * 60 * 1000;
+  const lastNameLookup = new Map<string, number>();
+
+  /** At most one profile read per chat in `nameRetryMs`; old entries are dropped as it grows. */
+  function nameLookupDue(chat: string): boolean {
+    const now = Date.now();
+    if (now - (lastNameLookup.get(chat) ?? -Infinity) < nameRetryMs) return false;
+    if (lastNameLookup.size >= 5000)
+      for (const [key, at] of lastNameLookup)
+        if (now - at >= nameRetryMs) lastNameLookup.delete(key);
+    lastNameLookup.set(chat, now);
+    return true;
+  }
 
   /** Runs a chat's tasks one after another. Never rejects. */
   function inChat(chat: string, task: () => Promise<void>): Promise<void> {
@@ -120,16 +135,21 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
             deps.log.warn(errorFields(error), "Concierge skipped a message the Inbox refused");
             continue;
           }
-          if (recorded.threadCreated) {
-            const lookup = deps
-              .guestName(connection, event.guestExternalId)
-              .then(async (name) => {
-                if (name)
-                  await deps.inbox.nameGuest(connection.propertyId, recorded.threadId, name);
-              })
-              .catch((error: unknown) =>
-                deps.log.warn(errorFields(error), "Concierge could not read a guest's name"),
-              );
+          // Until the conversation knows the guest's username (staff find a chat by it for a
+          // deletion request), the guest's messages try again: a failed read, a chat the hotel
+          // started, a new conversation in an older thread.
+          if (nameLookupDue(chat)) {
+            const guestId = event.guestExternalId;
+            const lookup = (async () => {
+              if (!(await deps.connections.needsGuestName(connection, guestId))) return;
+              const profile = await deps.guestProfile(connection, guestId);
+              const name = profile?.name || (profile?.username ? `@${profile.username}` : null);
+              if (!profile || !name) return;
+              await deps.connections.nameGuest(connection, guestId, profile);
+              await deps.inbox.nameGuest(connection.propertyId, recorded.threadId, name);
+            })().catch((error: unknown) =>
+              deps.log.warn(errorFields(error), "Concierge could not read a guest's name"),
+            );
             lookups.add(lookup);
             void lookup.then(() => lookups.delete(lookup));
           }
