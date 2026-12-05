@@ -17,6 +17,14 @@ import {
   type BookingPublicationRefreshPort,
 } from "../domains/bookingPublicationProductionRuntime.js";
 import { projectPropertyPublicProfile } from "../platform/propertyPublicProfileProjection.js";
+import {
+  IdempotencyKeyConflictError,
+  InvalidIdempotencyKeyError,
+  retrySafeLogOf,
+  writeContextOf,
+  type RetryKeySpec,
+  type RetrySafeLog,
+} from "../domains/retrySafeWrite.js";
 import { enforceRoutePolicy } from "./policy.js";
 
 export const BOOKING_ADDON_SETTINGS_CONTRACT = {
@@ -486,6 +494,9 @@ export type BookingSettingsWriteRepository = {
     hotelId: string,
     settings: UpdateBookingLastMinuteSettingsBody,
   ): Promise<BookingLastMinuteSettingsReadModel | null>;
+  /** VAY-2523: Idempotency-Key results and audit rows for the section saves, which replace a
+   * whole section (or the fields a PATCH names). */
+  retryLog?: RetrySafeLog;
   close?(): Promise<void>;
 };
 
@@ -1961,6 +1972,7 @@ export function createPgTargetBookingSettingsRepository(config: {
   }
 
   return {
+    retryLog: retrySafeLogOf(pool),
     async findPropertyLinkByHotelId(hotelId) {
       return findPropertyLink(hotelId);
     },
@@ -2844,6 +2856,16 @@ export async function registerBookingSettingsRoutes(
 
   if (!writeRepository) return;
 
+  // VAY-2523: section saves keep their Idempotency-Key result and leave an audit row.
+  const retrySafe = (section: string): BookingSettingsRetrySafe | undefined =>
+    writeRepository.retryLog
+      ? {
+          operation: `booking.settings.${section}`,
+          log: writeRepository.retryLog,
+          propertyIdOf: (hotelId) => findBookingPropertyId(repository, hotelId),
+        }
+      : undefined;
+
   // Hotel-level saves reach the live booking page without republishing (VAY-2129). Fire and
   // forget: the save never waits for it, and a failure is logged; the next save or inventory
   // projection refreshes the page again. Before go-live the page is left as it is.
@@ -2878,6 +2900,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("property"),
         reply,
         parseBody: parsePropertySettingsWriteBody,
         write: (hotelId, settings, context) => {
@@ -2901,6 +2924,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("addons"),
         reply,
         parseBody: parseAddonSettingsWriteBody,
         write: (hotelId, settings) =>
@@ -2914,6 +2938,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("guest_form"),
         reply,
         parseBody: parseGuestFormSettingsWriteBody,
         write: (hotelId, settings) =>
@@ -2929,6 +2954,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("benefits"),
         reply,
         parseBody: parseBenefitsSettingsWriteBody,
         write: (hotelId, settings) =>
@@ -2942,6 +2968,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("localization"),
         reply,
         parseBody: parseLocalizationSettingsWriteBody,
         write: (hotelId, settings) =>
@@ -2973,6 +3000,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("room_filters"),
         reply,
         parseBody: parseRoomFilterSettingsWriteBody,
         write: (hotelId, settings) =>
@@ -2986,6 +3014,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("design"),
         reply,
         parseBody: parseDesignSettingsWriteBody,
         write: (hotelId, settings, context) => {
@@ -3007,6 +3036,7 @@ export async function registerBookingSettingsRoutes(
     async (request, reply) =>
       handleBookingSettingsWrite({
         request,
+        retrySafe: retrySafe("last_minute"),
         reply,
         parseBody: parseLastMinuteSettingsWriteBody,
         write: async (hotelId, settings) => {
@@ -3152,6 +3182,7 @@ async function handleBookingSettingsWrite<TBody, TStored>(input: {
     request: FastifyRequest<{ Params: BookingHotelParams; Body: unknown }>,
   ): Promise<void>;
   toResponse(settings: TStored): unknown;
+  retrySafe?: BookingSettingsRetrySafe;
 }): Promise<unknown> {
   const { hotelId } = input.request.params;
 
@@ -3175,6 +3206,37 @@ async function handleBookingSettingsWrite<TBody, TStored>(input: {
       message: "Booking settings payload is invalid.",
       details: parsed.details,
     });
+  }
+
+  let retry: RetryKeySpec | null = null;
+  if (input.retrySafe) {
+    try {
+      retry = await prepareSettingsRetry(input.retrySafe, input.request, context, parsed.value);
+    } catch (error) {
+      if (error instanceof InvalidIdempotencyKeyError) {
+        return sendBookingSettingsWriteError(input.reply, {
+          statusCode: 422,
+          code: "invalid_payload",
+          category: "validation",
+          message: "Booking settings payload is invalid.",
+          details: ["Idempotency-Key must be sent once, 1 to 200 characters."],
+        });
+      }
+      if (error instanceof IdempotencyKeyConflictError) {
+        return sendBookingSettingsWriteError(input.reply, idempotencyKeyConflict());
+      }
+      throw error;
+    }
+    if (retry?.write.idempotencyKey) {
+      const replay = await input.retrySafe.log.findReplay(retry).catch((error: unknown) => {
+        if (error instanceof IdempotencyKeyConflictError) return "conflict" as const;
+        throw error;
+      });
+      if (replay === "conflict") {
+        return sendBookingSettingsWriteError(input.reply, idempotencyKeyConflict());
+      }
+      if (replay) return replay.stored;
+    }
   }
 
   let stored: TStored | null;
@@ -3243,7 +3305,52 @@ async function handleBookingSettingsWrite<TBody, TStored>(input: {
     });
   }
 
-  return input.toResponse(stored);
+  const response = input.toResponse(stored);
+  if (retry && input.retrySafe) {
+    try {
+      await input.retrySafe.log.record(retry, {
+        value: response,
+        status: 200,
+        resource: { type: "booking_settings", id: retry.propertyId },
+        auditPayload: { section: input.retrySafe.operation, fields: parsed.value },
+      });
+    } catch (error) {
+      // The section is saved; a retry with the same key saves the same section again.
+      input.request.log.error(
+        { err: error, hotelId, operation: input.retrySafe.operation },
+        "Booking settings audit row could not be written",
+      );
+    }
+  }
+  return response;
+}
+
+type BookingSettingsRetrySafe = {
+  operation: string;
+  log: RetrySafeLog;
+  propertyIdOf(hotelId: string): Promise<string | null>;
+};
+
+/** The key spec for this save, or null when the hotel has no property (the save then 404s). */
+async function prepareSettingsRetry(
+  retrySafe: BookingSettingsRetrySafe,
+  request: FastifyRequest<{ Params: BookingHotelParams; Body: unknown }>,
+  context: ReturnType<typeof enforceBookingSettingsPolicy>,
+  body: unknown,
+): Promise<RetryKeySpec | null> {
+  const write = writeContextOf(request, context);
+  const propertyId = await retrySafe.propertyIdOf(request.params.hotelId);
+  if (!propertyId) return null;
+  return { product: "booking", operation: retrySafe.operation, write, request: body, propertyId };
+}
+
+function idempotencyKeyConflict(): BookingSettingsWriteError {
+  return {
+    statusCode: 409,
+    code: "idempotency_conflict",
+    category: "write_model",
+    message: "The idempotency key was already used for another settings update.",
+  };
 }
 
 function parsePropertySettingsWriteBody(

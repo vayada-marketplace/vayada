@@ -1,5 +1,11 @@
 import type { AddonPhoto, AddonScheduleMode } from "@vayada/product-onboarding/AddonEditor";
-import { ApiErrorResponse, apiClient, isNextApiTarget, omitHotelContext } from "../api/client";
+import {
+  ApiErrorResponse,
+  apiClient,
+  isNextApiTarget,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+} from "../api/client";
 import { getSelectedBookingHotelId, listScopedBookingHotelIds } from "../api/bookingHotelScope";
 import {
   BookingPropertyLinkClientError,
@@ -275,7 +281,7 @@ async function updateTargetPropertySettings(
   return apiClient.patch<PropertySettings>(
     `/api/booking/hotels/${encodeURIComponent(hotelId)}/settings/property`,
     data,
-    omitHotelContext,
+    omitHotelContextWithIdempotencyKey(),
   );
 }
 
@@ -308,7 +314,7 @@ async function updateTargetDesignSettings(
   return apiClient.patch<BookingDesignSettings>(
     `/api/booking/hotels/${encodeURIComponent(hotelId)}/settings/design`,
     data,
-    omitHotelContext,
+    omitHotelContextWithIdempotencyKey(),
   );
 }
 

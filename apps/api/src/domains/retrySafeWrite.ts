@@ -88,7 +88,7 @@ export async function runRetrySafeWrite<T>(
 
     const key = spec.write.idempotencyKey;
     const keyHash = key === null ? null : sha256(key);
-    const fingerprint = sha256(stableJson({ operation: spec.operation, request: spec.request }));
+    const fingerprint = fingerprintOf(spec);
     let keyId: string | null = null;
     if (keyHash) {
       const claimed = await claimKey(client, spec, propertyId, keyHash, fingerprint);
@@ -119,6 +119,157 @@ export async function runRetrySafeWrite<T>(
   } finally {
     client.release();
   }
+}
+
+/** The key spec of one write, for a repository that runs its own transaction. */
+export type RetryKeySpec = {
+  product: "booking" | "pms";
+  operation: string;
+  write: WriteContext;
+  request: unknown;
+  propertyId: string;
+};
+
+export type ClaimedRetryKey =
+  | { kind: "none" }
+  | { kind: "claimed"; keyId: string; keyHash: string }
+  | { kind: "replay"; stored: unknown };
+
+/**
+ * Claims the write's Idempotency-Key inside the caller's transaction (none without a key). On
+ * "replay" the caller answers from `stored` and changes nothing; on "claimed" it makes the change
+ * and calls completeRetryKeyIn in the same transaction.
+ */
+export async function claimRetryKeyIn(
+  client: RetrySafeQueryable,
+  spec: RetryKeySpec,
+): Promise<ClaimedRetryKey> {
+  const key = spec.write.idempotencyKey;
+  if (key === null) return { kind: "none" };
+  const keyHash = sha256(key);
+  const claimed = await claimKey(client, spec, spec.propertyId, keyHash, fingerprintOf(spec));
+  return claimed.kind === "replay"
+    ? { kind: "replay", stored: claimed.value }
+    : { kind: "claimed", keyId: claimed.id, keyHash };
+}
+
+/** Stores what a replay needs on the claimed key. Keep `stored` free of guest data: a replay of
+ * a guest write stores ids and reads the current record again. */
+export async function completeRetryKeyIn(
+  client: RetrySafeQueryable,
+  keyId: string,
+  spec: { product: string; status: number; resource: { type: string; id: string } },
+  stored: unknown,
+): Promise<void> {
+  await completeKey(
+    client,
+    keyId,
+    spec.product,
+    { value: stored, status: spec.status, resource: spec.resource },
+    new Date().toISOString(),
+  );
+}
+
+/**
+ * For a write that runs outside this module's transaction and sets a whole section (a PUT of a
+ * settings section): the stored result of an earlier request with the same key, or null. The same
+ * key for another request is refused.
+ */
+export async function findRetryReplay(
+  queryable: RetrySafeQueryable,
+  spec: RetryKeySpec,
+): Promise<{ stored: unknown } | null> {
+  const key = spec.write.idempotencyKey;
+  if (key === null) return null;
+  const row = (
+    await queryable.query<KeyRow>(
+      `SELECT id::text AS id, status, request_fingerprint_hash AS fingerprint,
+              idempotency_metadata AS metadata
+       FROM platform.idempotency_keys
+       WHERE operation_scope = $1 AND operation = $2 AND key_hash = $3
+         AND tenant_scope = 'property' AND organization_id IS NULL AND property_id = $4::uuid`,
+      [spec.product, spec.operation, sha256(key), spec.propertyId],
+    )
+  ).rows[0];
+  if (!row) return null;
+  if (row.fingerprint !== fingerprintOf(spec) || row.status !== "completed")
+    throw new IdempotencyKeyConflictError();
+  if (!row.metadata || !("result" in row.metadata)) throw new IdempotencyKeyConflictError();
+  return { stored: row.metadata.result };
+}
+
+/**
+ * After such a write: one transaction stores the result on the key and writes the audit row.
+ * When the same key was stored meanwhile (two copies of one request at once), only the audit row
+ * is written, since both copies set the same section.
+ */
+export async function recordRetrySafeWrite(
+  pool: RetrySafePool,
+  spec: RetryKeySpec,
+  change: RetrySafeChange<unknown>,
+): Promise<void> {
+  if (!pool.connect) throw new Error(`${spec.operation} requires transactional pool access`);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const at = new Date().toISOString();
+    let keyId: string | null = null;
+    let keyHash: string | null = null;
+    if (spec.write.idempotencyKey !== null) {
+      keyHash = sha256(spec.write.idempotencyKey);
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO platform.idempotency_keys (
+           operation_scope, operation, key_hash, request_fingerprint_hash,
+           tenant_scope, organization_id, property_id, correlation_id,
+           first_seen_at, last_seen_at, expires_at
+         ) VALUES (
+           $1, $2, $3, $4, 'property', NULL, $5::uuid, $6,
+           now(), now(), now() + make_interval(days => $7)
+         )
+         ON CONFLICT (operation_scope, operation, key_hash, scope_key) DO NOTHING
+         RETURNING id::text AS id`,
+        [
+          spec.product,
+          spec.operation,
+          keyHash,
+          fingerprintOf(spec),
+          spec.propertyId,
+          spec.write.correlationId ?? spec.write.requestId,
+          KEY_DAYS,
+        ],
+      );
+      keyId = inserted.rows[0]?.id ?? null;
+    }
+    await insertAudit(client, spec, spec.propertyId, change, keyId, keyId ? keyHash : null, at);
+    if (keyId) await completeKey(client, keyId, spec.product, change, at);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Keys and audit rows for a write that runs outside the key's transaction (a whole-section save):
+ * a key seen before returns its stored result, and after the write one transaction stores the
+ * result on the key and writes the audit row.
+ */
+export type RetrySafeLog = {
+  findReplay(spec: RetryKeySpec): Promise<{ stored: unknown } | null>;
+  record(spec: RetryKeySpec, change: RetrySafeChange<unknown>): Promise<void>;
+};
+
+export function retrySafeLogOf(pool: RetrySafePool): RetrySafeLog {
+  return {
+    findReplay: (spec) => findRetryReplay(pool, spec),
+    record: (spec, change) => recordRetrySafeWrite(pool, spec, change),
+  };
+}
+
+function fingerprintOf(spec: { operation: string; request: unknown }): string {
+  return sha256(stableJson({ operation: spec.operation, request: spec.request }));
 }
 
 /** A write made by vayada itself rather than for a request: no key, no person. */
