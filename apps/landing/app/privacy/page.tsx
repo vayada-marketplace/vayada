@@ -786,15 +786,61 @@ export default function PrivacyPage() {
               </div>
             </section>
 
-            {/*
-              TO FILL IN (Concierge, workspace 640ca551): Meta's data deletion instructions for
-              Instagram go here as their own section, so the Meta app's "Data deletion
-              instructions URL" can be https://vayada.com/privacy#instagram-data-deletion:
-                <section id="instagram-data-deletion" className="mt-12">
-                  <h2 className={H2}>10. ...</h2> ...
-                </section>
-              Nothing is shown on the page until then.
-            */}
+            <section id="instagram-data-deletion" className="mt-12 scroll-mt-24">
+              <h2 className={H2}>10. Deleting Your Instagram Data (Concierge)</h2>
+              <p className="mb-4">
+                This section explains how to have data deleted that vayada received through
+                Instagram, either because you messaged a hotel that uses vayada&apos;s Concierge, or
+                because you connected a hotel&apos;s Instagram account to vayada with Facebook.
+              </p>
+
+              <div className="mt-6">
+                <h3 className={H3}>A. If You Messaged a Hotel on Instagram</h3>
+                <p className="mb-3">
+                  For a hotel that uses Concierge, we keep: the ID Instagram gives you for that
+                  hotel&apos;s account, your Instagram name and username, the text of your messages
+                  and the replies (for 90 days), and what Concierge noted about your request, such
+                  as dates, number of guests and the offers it sent (made anonymous after 12
+                  months). Photos, voice messages and other attachments stay on Instagram; we do not
+                  copy them.
+                </p>
+                <p className="mb-3">
+                  To have this deleted earlier, email{" "}
+                  <a href="mailto:privacy@vayada.com" className={LINK}>
+                    privacy@vayada.com
+                  </a>{" "}
+                  with the subject &quot;Instagram data deletion&quot;, and tell us the Instagram
+                  account of the hotel you wrote to and your own Instagram username. You can also
+                  ask the hotel directly. We delete the data within 30 days, tell the hotel, and
+                  confirm to you by email when it is done.
+                </p>
+                <p>
+                  This does not delete the messages inside Instagram itself. You can delete them in
+                  the Instagram app; Meta handles them under its own privacy policy.
+                </p>
+              </div>
+
+              <div className="mt-6">
+                <h3 className={H3}>B. If You Connected a Hotel&apos;s Instagram Account</h3>
+                <p className="mb-3">
+                  When a hotel connects its Instagram account, we keep the account&apos;s name,
+                  username and ID, the ID of its Facebook Page, an ID Facebook gives the person who
+                  logged in, and an encrypted access token that lets Concierge read and answer the
+                  account&apos;s messages.
+                </p>
+                <p>
+                  You can disconnect the account in vayada&apos;s Concierge settings at any time, or
+                  remove the vayada app in your Facebook settings under Business Integrations.
+                  Either way, Concierge stops and we delete the access token straight away. To have
+                  the rest deleted as well, email{" "}
+                  <a href="mailto:privacy@vayada.com" className={LINK}>
+                    privacy@vayada.com
+                  </a>{" "}
+                  from the email address of your vayada account; we delete it within 30 days and
+                  confirm by email.
+                </p>
+              </div>
+            </section>
           </div>
         </div>
       </main>
