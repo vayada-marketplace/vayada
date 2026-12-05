@@ -31,6 +31,7 @@ export const ROUTE_MANIFEST = [
   "GET /api/ai/activity",
   "GET /api/ai/assistant/conversations",
   "GET /api/ai/assistant/conversations/:conversationId",
+  "GET /api/ai/changes",
   "GET /api/ai/connect/preview",
   "GET /api/ai/connections",
   "GET /api/ai/health",
