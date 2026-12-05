@@ -5,6 +5,7 @@ import {
   createAssistantApi,
   PendingActionRefusedError,
   readEvents,
+  UndoRefusedError,
   type AssistantEvent,
   type AssistantHttp,
 } from "./assistantApi";
@@ -259,5 +260,67 @@ describe("createAssistantApi", () => {
     const card = { id: "p1", cardSha256: "c".repeat(64) };
     await expect(api.answer(card, "yes")).resolves.toEqual(current);
     await expect(api.answer(card, "yes")).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe("Undo (VAY-2559)", () => {
+  const until = { state: "available", until: "2026-12-11T14:05:00.000Z", undoneAt: null };
+
+  it("reads a change's Undo, and none when it has none or Undo isn't on (404)", async () => {
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "p1", undo: until })
+      .mockResolvedValueOnce({ id: "p1", undo: null })
+      .mockRejectedValueOnce(httpError(404))
+      .mockRejectedValueOnce(httpError(503));
+    const api = createAssistantApi(fakeHttp({ get: get as AssistantHttp["get"] }));
+    await expect(api.undoOf("p 1")).resolves.toEqual(until);
+    expect(get).toHaveBeenCalledWith("/api/ai/pending-actions/p%201/undo");
+    await expect(api.undoOf("p1")).resolves.toBeNull();
+    await expect(api.undoOf("p1")).resolves.toBeNull();
+    await expect(api.undoOf("p1")).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("undoes with one empty POST, and hands back the Undo a refusal names (409)", async () => {
+    const undone = { state: "undone", until: null, undoneAt: "2026-12-09T14:20:00.000Z" };
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "p1", undo: undone })
+      .mockRejectedValueOnce(
+        Object.assign(httpError(409), { data: { code: "already_undone", undo: undone } }),
+      )
+      .mockRejectedValueOnce(Object.assign(httpError(403), { data: { code: "not_allowed" } }))
+      .mockRejectedValueOnce(Object.assign(httpError(403), { data: { code: "impersonated" } }))
+      .mockRejectedValueOnce(Object.assign(httpError(503), { data: { code: "unavailable" } }));
+    const api = createAssistantApi(fakeHttp({ post: post as AssistantHttp["post"] }));
+    await expect(api.undo("p1")).resolves.toEqual(undone);
+    expect(post).toHaveBeenCalledWith("/api/ai/pending-actions/p1/undo", {});
+    await expect(api.undo("p1")).resolves.toEqual(undone);
+    await expect(api.undo("p1")).rejects.toEqual(new UndoRefusedError("not_allowed"));
+    await expect(api.undo("p1")).rejects.toMatchObject({ code: "impersonated" });
+    // Nobody knows whether it ran: the card reads it again.
+    await expect(api.undo("p1")).rejects.toMatchObject({ status: 503 });
+  });
+
+  it("lists AI changes for the hotel and filter, and says when AI changes are off", async () => {
+    const page = { items: [], nextCursor: null, owner: true };
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(httpError(404));
+    const api = createAssistantApi(fakeHttp({ get: get as AssistantHttp["get"] }));
+    await expect(api.changes()).resolves.toEqual(page);
+    expect(get).toHaveBeenLastCalledWith("/api/ai/changes");
+    await api.changes({
+      propertyId: scope.propertyId,
+      show: "undoable",
+      mine: true,
+      cursor: "c+1",
+    });
+    expect(get).toHaveBeenLastCalledWith(
+      `/api/ai/changes?propertyId=${scope.propertyId}&show=undoable&mine=true&cursor=c%2B1`,
+    );
+    await expect(api.changes()).rejects.toBeInstanceOf(AssistantUnavailableError);
   });
 });

@@ -763,6 +763,8 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
         [done.id, null],
         [waiting.id, null],
       ]);
+      // Who it was for, from identity.users (VAY-2559: the owner's list names them).
+      expect(all[0]!.person).toEqual({ name: "AI change tester", email: `${USER}@example.test` });
       expect(all[1]!.change).toMatchObject({ status: "done", leaseOwner: null });
       expect(Date.parse(all[1]!.cursor.createdAt)).toBe(at(10).getTime());
 
