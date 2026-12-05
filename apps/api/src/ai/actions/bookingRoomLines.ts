@@ -64,7 +64,10 @@ export function roomLineVersion(
   };
 }
 
-/** The booking's rooms after the change; no guest names, contacts or amounts. */
+/**
+ * The booking's rooms after the change; no guest names, contacts or amounts. Each line's version
+ * is the one the change left: Undo moves the room back only at it (VAY-2559).
+ */
 export const bookingRoomsOutput = z.object({
   propertyId: z.string(),
   reservation: z.object({
@@ -76,6 +79,7 @@ export const bookingRoomsOutput = z.object({
         roomId: z.string().nullable(),
         roomNumber: z.string().nullable(),
         assignmentStatus: z.string(),
+        version: z.string().optional(),
       }),
     ),
   }),
