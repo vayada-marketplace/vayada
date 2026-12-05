@@ -9,6 +9,7 @@ import type { ChannelEvent, ConciergeChannelAdapter } from "../concierge/channel
 import type { ConciergeConnections } from "../concierge/connections.js";
 import type { createConnectStateSigner } from "../concierge/connectState.js";
 import { MetaGraphError, verifyMetaSignedRequest, type MetaGraph } from "../concierge/metaGraph.js";
+import { firstReply } from "../concierge/templates.js";
 import type { ConciergeTokenCodec } from "../concierge/tokenCodec.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforcePropertyRoutePolicy, enforceRoutePolicy } from "./policy.js";
@@ -29,6 +30,8 @@ export type ConciergeConnectRoutesOptions = {
   connections: ConciergeConnections;
   tokens: Pick<ConciergeTokenCodec, "open">;
   resolvePropertyId(hotelId: string): Promise<string | null>;
+  /** The hotel's name as guests know it, for the reply preview. */
+  hotelName(propertyId: string): Promise<string | null>;
   /** The hotels that may use Concierge (CONCIERGE_PROPERTY_IDS). */
   propertyIds: ReadonlySet<string>;
   propertyAccessRepository: PropertyAccessRepository;
@@ -90,10 +93,16 @@ export async function registerConciergeConnectRoutes(
   });
 
   const path = "/hotels/:hotelId/concierge/instagram";
-  const summary = async (propertyId: string) => ({
-    connection: await options.connections.summary(propertyId),
-    live: await options.connections.isLive(propertyId),
-  });
+  const summary = async (propertyId: string) => {
+    const [connection, live, hotelName] = await Promise.all([
+      options.connections.summary(propertyId),
+      options.connections.isLive(propertyId),
+      // Only for the preview: if the name can't be read, the preview is hidden.
+      options.hotelName(propertyId).catch(() => null),
+    ]);
+    // What a new chat gets, shown under the switch (decision 257).
+    return { connection, live, firstReply: firstReply(hotelName) };
+  };
 
   app.get(path, async (request) => summary(scopes.get(request)!.propertyId));
 

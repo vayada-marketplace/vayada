@@ -39,6 +39,8 @@ const SECRET = "0123456789abcdef0123456789abcdef";
 const url = `/api/booking/hotels/${hotelId}/concierge/instagram`;
 const headers = { authorization: "Bearer valid-token", origin: ORIGIN };
 const PAGE_TOKEN = "EAAG-page-token-for-tests-only";
+const REPLY =
+  "Hi! I'm the automated booking assistant of Test Villas. Thanks for your message! Our team will reply here in this chat as soon as they can.";
 
 const page = (overrides: Partial<MetaPage> = {}): MetaPage => ({
   id: "100000000000001",
@@ -81,7 +83,8 @@ function fakes(pages: MetaPage[] = [page()]) {
     revokeForUser: vi.fn(async () => 1),
   };
   const tokens = { open: vi.fn(async () => PAGE_TOKEN) };
-  return { graph, connections, tokens };
+  const hotelName = vi.fn(async (): Promise<string | null> => "Test Villas");
+  return { graph, connections, tokens, hotelName };
 }
 
 type Auth = {
@@ -136,6 +139,7 @@ async function routeApp(f: ReturnType<typeof fakes>, auth: Auth = {}, now = Date
     connections: f.connections as unknown as ConciergeConnections,
     tokens: f.tokens,
     resolvePropertyId: async (id) => PROPERTY_OF[id] ?? null,
+    hotelName: f.hotelName,
     propertyIds: new Set([propertyId]),
     propertyAccessRepository: agencyPropertyAccessRepository,
     allowedOrigins: [ORIGIN],
@@ -435,6 +439,26 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     await app.close();
   });
 
+  it("shows the reply a new chat gets, with the hotel's name, and none without a name (decision 257)", async () => {
+    const f = fakes();
+    const app = await routeApp(f);
+    const read = await app.inject({ method: "GET", url, headers });
+    expect(read.json()).toEqual({ connection: null, live: false, firstReply: REPLY });
+    expect(f.hotelName).toHaveBeenCalledWith(propertyId);
+    f.hotelName.mockResolvedValue(" ");
+    expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
+      firstReply: null,
+    });
+    // The name only feeds the preview: if it can't be read, the page still works.
+    f.hotelName.mockRejectedValue(new Error("catalog unavailable"));
+    const down = await app.inject({ method: "GET", url, headers });
+    expect([down.statusCode, down.json()]).toEqual([
+      200,
+      { connection: null, live: false, firstReply: null },
+    ]);
+    await app.close();
+  });
+
   it("turns Concierge on and off, only while Instagram is connected and only from Booking Admin (VAY-2551)", async () => {
     const f = fakes();
     const app = await routeApp(f);
@@ -445,7 +469,7 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     f.connections.isLive.mockResolvedValue(true);
     const on = await put({ live: true });
     expect(on.statusCode).toBe(200);
-    expect(on.json()).toEqual({ connection: null, live: true });
+    expect(on.json()).toEqual({ connection: null, live: true, firstReply: REPLY });
     expect(f.connections.setLive).toHaveBeenCalledWith(propertyId, true, actorUserId);
 
     f.connections.setLive.mockResolvedValueOnce(false);
