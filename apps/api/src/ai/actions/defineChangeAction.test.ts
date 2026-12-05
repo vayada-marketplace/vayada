@@ -362,7 +362,15 @@ describe("the change registry (VAY-2522)", () => {
     // Undo's own inverses are offered to no AI (nor, yet, change batch 1: VAY-2525).
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
-    ).toEqual(expect.arrayContaining(["booking_note_delete", "room_block_release_many"]));
+    ).toEqual(
+      expect.arrayContaining([
+        "booking_note_delete",
+        "room_block_release_many",
+        "booking_room_move",
+        "booking_check_in",
+        "booking_check_out",
+      ]),
+    );
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });

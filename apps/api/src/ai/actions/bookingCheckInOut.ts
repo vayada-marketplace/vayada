@@ -15,6 +15,9 @@ const shared = {
   preconditions: ["expectedVersion"],
   authoritySites: [],
   group: "ask",
+  // Small changes once Undo can take them back (decision 245 row 4: only manual bookings and
+  // moves to another room type always ask first).
+  groupAfterUndo: "do",
   permission: "pms.reservation.update",
   output: bookingRoomsOutput,
   surfaces: [],
