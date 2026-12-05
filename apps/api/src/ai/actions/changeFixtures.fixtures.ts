@@ -142,6 +142,10 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
   },
+  async reverseCheckIn(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
   async executeCheckOutCommand(command: { guestBookingId: string }) {
     opsCommands.push(command);
     return {
@@ -272,6 +276,17 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
   },
   {
     action: "booking_check_in@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      assignmentId: ASSIGNMENT,
+      expectedVersion: "2026-12-01T08:00:00.000Z",
+    }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_check_in_reverse@1",
     appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
     input: (propertyId) => ({
       propertyId,

@@ -560,8 +560,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests/:guestId":
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/cancel": later(),
-  // VAY-2559: Undo of a check-in runs it, once the check-in is an AI change.
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/reverse-check-in": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges/:chargeId/mark-paid":

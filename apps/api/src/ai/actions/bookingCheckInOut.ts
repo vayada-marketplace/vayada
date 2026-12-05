@@ -1,7 +1,7 @@
 // Checking a guest in or out (VAY-2525, change batch 1), on a booking with one room only: the
 // PMS checks a booking with more rooms in and out all at once, so one room done alone would block
-// the desk on the others. Both ask first: vayada can't undo either, and the check-out records
-// which add-ons the guest got, for good.
+// the desk on the others. Both ask first. Undo can take a check-in back (VAY-2559, with
+// booking_check_in_reverse below); a check-out records which add-ons the guest got, for good.
 import { z } from "zod";
 
 import { bookingRoomsOutput, roomLineVersion } from "./bookingRoomLines.js";
@@ -31,8 +31,8 @@ export const bookingCheckIn = defineChangeAction({
   description:
     "Checks in the guest of a booking of a property that has one room, which must have its " +
     "room (bookings with more rooms are checked in in the PMS). Use bookings_get for the " +
-    "booking's room (assignmentId). The hotel's check-in checklist is not ticked, and vayada " +
-    "can't undo a check-in yet. The person confirms it in vayada before it runs.",
+    "booking's room (assignmentId). The hotel's check-in checklist is not ticked. The person " +
+    "confirms it in vayada before it runs.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/check-in",
   // No checklist results: the AI can't see the guest or their papers.
   body: z.strictObject({
@@ -40,6 +40,29 @@ export const bookingCheckIn = defineChangeAction({
     expectedVersion: z.string().min(1).max(100),
   }),
   currentState: roomLineVersion(["assigned"], { onlyRoom: true }),
+});
+
+/**
+ * Taking a check-in back (VAY-2559): the room line goes back to assigned and its check-in record
+ * goes, only at the version the check-in left. Only Undo makes this change: it is the inverse of
+ * booking_check_in, and no AI is ever offered it (no surface).
+ */
+export const bookingCheckInReverse = defineChangeAction({
+  ...shared,
+  name: "booking_check_in_reverse",
+  description:
+    "Takes back the check-in of a booking of a property that has one room, only if nobody " +
+    "changed the booking since. Only Undo takes a check-in back this way.",
+  route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/reverse-check-in",
+  body: z.strictObject({
+    assignmentId: z.uuid(),
+    expectedVersion: z.string().min(1).max(100),
+  }),
+  // The route takes back only a line still checked in as the check-in left it.
+  currentState: roomLineVersion(["checked_in"], { onlyRoom: true }),
+  // Undo's own inverse: it runs at once as part of an Undo, never asked for by an AI.
+  groupAfterUndo: "do",
+  reviewedBy: "VAY-2559",
 });
 
 export const bookingCheckOut = defineChangeAction({
