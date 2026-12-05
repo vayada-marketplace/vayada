@@ -109,6 +109,12 @@ export type ChangeAction<Output extends z.ZodType = z.ZodType> = Readonly<
     method: ChangeMethod;
     routeUrl: string;
     pathParamNames: readonly string[];
+    /**
+     * The route's name for the property: Booking Admin routes call it :hotelId and take the
+     * canonical property id there too (VAY-2527). The AI's input and the stored change always
+     * call it propertyId.
+     */
+    propertyParam: "propertyId" | "hotelId";
     bodyFields: readonly string[];
     /** Path parameters and body fields without the preconditions: what the AI sends. */
     input: z.ZodType<Record<string, unknown>>;
@@ -155,7 +161,17 @@ export function defineChangeAction<Output extends z.ZodType>(
   }
   const { pathParamNames, shape } = pathParamsShape(routeUrl, definition.pathParams, fail);
   // Account-wide writes would escape a delegation narrowed to some properties (VAY-2522).
-  if (!pathParamNames.includes("propertyId")) fail("a change works on one property (:propertyId)");
+  const propertyParam = pathParamNames.includes("propertyId")
+    ? "propertyId"
+    : pathParamNames.includes("hotelId")
+      ? "hotelId"
+      : fail("a change works on one property (:propertyId or :hotelId)");
+  if (propertyParam === "hotelId") {
+    if (definition.currentState) fail("a :hotelId change has no preconditions' read yet");
+    // The AI names the property as on every other change.
+    delete shape.hotelId;
+    shape.propertyId = z.uuid();
+  }
 
   // The AI's input is one strict object of path parameters and body fields; inside the body,
   // every value is spelled out (no unknown, record, loose object or transform).
@@ -240,6 +256,7 @@ export function defineChangeAction<Output extends z.ZodType>(
     method: method as ChangeMethod,
     routeUrl,
     pathParamNames,
+    propertyParam,
     bodyFields,
     input: z.strictObject(shape) as unknown as z.ZodType<Record<string, unknown>>,
     requestInput: z.strictObject(requestShape) as unknown as z.ZodType<Record<string, unknown>>,
@@ -287,7 +304,9 @@ export function changeRequest(
     return { ok: false, message: issues.join("; ") };
   }
   const params: Record<string, string> = {};
-  for (const name of action.pathParamNames) params[name] = String(parsed.data[name]);
+  for (const name of action.pathParamNames) {
+    params[name] = String(parsed.data[name === action.propertyParam ? "propertyId" : name]);
+  }
   const body: Record<string, unknown> = {};
   for (const field of action.bodyFields) {
     if (parsed.data[field] !== undefined) body[field] = parsed.data[field];

@@ -374,6 +374,7 @@ function OpenDrawer({
         <Transcript
           chat={chat}
           api={panel.api}
+          app={panel.app}
           messages={m}
           locale={panel.locale}
           onRetry={send}
@@ -579,9 +580,9 @@ function Welcome({
 }
 
 function toolLabel(m: AssistantMessages, tool: string, status: ToolLineStatus) {
-  if (status === "failed") return m.toolFailed;
-  if (status === "skipped") return m.toolSkipped;
   const known = m.tools[tool];
+  if (status === "failed") return known?.failed ?? m.toolFailed;
+  if (status === "skipped") return m.toolSkipped;
   if (status === "running") return known?.running ?? m.toolRunning;
   return known?.done ?? m.toolDone;
 }
@@ -676,6 +677,51 @@ function Box({
         {body}
       </p>
       {action && <div className="mt-2.5">{action}</div>}
+    </div>
+  );
+}
+
+/**
+ * A change vayada refused because it goes past the limits AI changes keep (VAY-2527): which
+ * limits, in vayada's words, and where the person can make it by hand.
+ */
+function Refused({
+  m,
+  app,
+  tool,
+  limits,
+}: {
+  m: AssistantMessages;
+  app: AssistantApp;
+  tool: string;
+  limits: string[];
+}) {
+  const promo = tool === "promo_code_create";
+  const words = promo
+    ? { title: m.promoRefusedTitle, intro: m.promoRefusedIntro, byHand: m.promoRefusedByHand }
+    : { title: m.refusedTitle, intro: m.refusedIntro, byHand: m.refusedByHand };
+  return (
+    <div
+      className="rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-3 text-gray-900"
+      role="status"
+    >
+      <p className="text-sm font-semibold">{words.title}</p>
+      <p className="mt-1 text-[13px] text-gray-600">{words.intro}</p>
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[13px] text-gray-600">
+        {limits.map((line, index) => (
+          <li key={index}>
+            <PlainText text={line} />
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1.5 text-[13px] text-gray-600">{words.byHand}</p>
+      {promo && app === "booking_admin" && (
+        <div className="mt-2.5">
+          <a href="/promo-codes" className={SECONDARY_BUTTON}>
+            {m.openPromos}
+          </a>
+        </div>
+      )}
     </div>
   );
 }
@@ -830,6 +876,7 @@ function grouped(items: TranscriptItem[]) {
 function Transcript({
   chat,
   api,
+  app,
   messages: m,
   locale,
   onRetry,
@@ -838,6 +885,7 @@ function Transcript({
 }: {
   chat: AssistantChat;
   api: AssistantApi;
+  app: AssistantApp;
   messages: AssistantMessages;
   locale: string;
   onRetry: (question: string) => void;
@@ -895,6 +943,8 @@ function Transcript({
               />
             );
           }
+          if (row.kind === "refused")
+            return <Refused key={row.key} m={m} app={app} tool={row.tool} limits={row.limits} />;
           if (row.kind === "ended") {
             const asked = question;
             return (

@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import pg, { type QueryResultRow } from "pg";
 
 import { enforceRoutePolicy } from "./policy.js";
+import { aiPromoLimitBreaches, aiPromoRefusal, utcDay } from "../domains/aiPromoLimits.js";
 import { pricingDecimalStepIssue } from "../domains/pricingDecimalMinor.js";
 import {
   IdempotencyKeyConflictError,
@@ -39,6 +40,8 @@ export type BookingPromoCode = {
   updatedAt: string;
   /** VAY-2437: the connected partner app that manages this code; the hotel can't change it here. */
   managedBy?: string | null;
+  /** VAY-2527: an AI change made this code; `approvedBy` is the person who said yes. */
+  madeByAi?: { approvedBy: string | null };
 };
 
 export type CreateBookingPromoCodeBody = {
@@ -159,6 +162,11 @@ export async function registerBookingPromoCodeRoutes(
 
       const parsed = parseCreateBody(request.body);
       if (!parsed.ok) return sendInvalidPayload(reply, parsed.details);
+      // VAY-2527: a code an AI change makes stays inside the AI's limits, whatever reached here.
+      if (write.source === "agent") {
+        const breaches = aiPromoLimitBreaches(parsed.value, utcDay(new Date()));
+        if (breaches.length > 0) return sendInvalidPayload(reply, [aiPromoRefusal(breaches)]);
+      }
 
       try {
         const promoCode = await repository.createPromoCodeByHotelId(hotelId, parsed.value, write);
@@ -392,11 +400,11 @@ export function createPgTargetBookingPromoCodesRepository(config: {
            INSERT INTO booking.promo_definitions (
              property_id, code, discount_type, discount_value, min_booking_value,
              applicable_room_ids, valid_from, valid_until, stay_date_from, stay_date_until,
-             is_active, max_uses
+             is_active, max_uses, metadata
            )
            VALUES (
              $1, $2, $3, $4::numeric, $5::numeric, $6::uuid[], $7::date, $8::date,
-             $9::date, $10::date, $11, $12
+             $9::date, $10::date, $11, $12, COALESCE($13::jsonb, '{}'::jsonb)
            )
            RETURNING *
          )
@@ -414,6 +422,10 @@ export function createPgTargetBookingPromoCodesRepository(config: {
               body.stayDateUntil,
               body.isActive,
               body.maxUses,
+              // VAY-2527: Booking Admin marks a code an AI change made, with who said yes.
+              write?.source === "agent"
+                ? JSON.stringify({ madeByAi: { approvedByUserId: write.actorUserId } })
+                : null,
             ],
           );
           const row = result.rows[0];
@@ -524,6 +536,7 @@ type PromoCodeRow = {
   createdAt: Date | string;
   updatedAt: Date | string;
   managedBy: string | null;
+  madeByAi: { approvedBy: string | null } | null;
 };
 
 // VAY-2390: quotes charge in the PMS pricing currency, so promo amounts are in it; before the hotel
@@ -552,7 +565,12 @@ function promoCodeSelectSql(source = "booking.promo_definitions"): string {
     promo_definitions.created_at AS "createdAt",
     promo_definitions.updated_at AS "updatedAt",
     (SELECT app.client_name FROM distribution.external_api_clients app
-     WHERE app.id = promo_definitions.partner_client_id) AS "managedBy"
+     WHERE app.id = promo_definitions.partner_client_id) AS "managedBy",
+    CASE WHEN promo_definitions.metadata ? 'madeByAi' THEN jsonb_build_object(
+      'approvedBy',
+      (SELECT users.name FROM identity.users users
+       WHERE users.id::text = promo_definitions.metadata #>> '{madeByAi,approvedByUserId}')
+    ) END AS "madeByAi"
    FROM ${source} promo_definitions`;
 }
 
@@ -588,6 +606,7 @@ function toPromoCode(row: PromoCodeRow, hotelId: string): BookingPromoCode {
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     managedBy: row.managedBy,
+    ...(row.madeByAi ? { madeByAi: { approvedBy: row.madeByAi.approvedBy ?? null } } : {}),
   };
 }
 

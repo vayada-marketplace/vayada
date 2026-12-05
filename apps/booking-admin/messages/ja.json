@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "割引コードを管理するメンバーだけが連携アプリを確認できます。",
   "promos.managedBy": "{app} が管理",
   "promos.managedByHint": "{app} で変更してください",
+  "promos.madeByAi": "AI が作成 · {name} が承認",
+  "promos.madeByAiNoName": "AI が作成",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "InstagramのDMで予約の問い合わせに回答します",
   "concierge.page.live": "稼働中",

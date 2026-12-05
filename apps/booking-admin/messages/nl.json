@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Alleen leden die kortingscodes beheren, kunnen gekoppelde apps zien.",
   "promos.managedBy": "Beheerd door {app}",
   "promos.managedByHint": "Wijzig dit in {app}",
+  "promos.madeByAi": "Gemaakt door AI · {name} zei ja",
+  "promos.madeByAiNoName": "Gemaakt door AI",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Beantwoordt boekingsaanvragen in je Instagram-DM's",
   "concierge.page.live": "Live",

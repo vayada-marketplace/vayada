@@ -24,7 +24,7 @@ import type {
   AiOperationStore,
   ProposedChange,
 } from "../executor/operationStore.js";
-import { changeArgumentProblem } from "./changeCard.js";
+import { changeArgumentProblem, changeLimitProblem } from "./changeCard.js";
 import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentStateReader } from "./currentState.js";
 import { mayMakeChange } from "./pendingActions.js";
@@ -57,7 +57,10 @@ export type ProposeChangeError =
   /** vayada could not read the record's current version now: try again. */
   | "unavailable"
   /** The AI app asked for as many changes as it may for now (changeCaps.ts). */
-  | "limited";
+  | "limited"
+  /** Past a limit AI changes keep (e.g. a promo code's, VAY-2527): no card; vayada's words say
+   * which limit, and that a person can make it by hand. */
+  | "outside_limits";
 
 export type ProposeChangeResult =
   | {
@@ -69,7 +72,15 @@ export type ProposeChangeResult =
       expiresAt: string | null;
       created: boolean;
     }
-  | { ok: false; error: { code: ProposeChangeError; message: string } };
+  | {
+      ok: false;
+      error: {
+        code: ProposeChangeError;
+        message: string;
+        /** outside_limits: each limit the ask goes past, as the chat lists them (VAY-2527). */
+        limits?: readonly string[];
+      };
+    };
 
 const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   unknown_action: "invalid",
@@ -78,6 +89,7 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   not_found: "invalid",
   unavailable: "failed",
   limited: "refused",
+  outside_limits: "refused",
 };
 
 export function createAiChangeProposer(deps: {
@@ -148,9 +160,13 @@ export function createAiChangeProposer(deps: {
           model: request.model ?? null,
         })
         .catch((error: unknown) => deps.onLogFailure(error));
-    const refuse = async (code: ProposeChangeError, message: string) => {
+    const refuse = async (
+      code: ProposeChangeError,
+      message: string,
+      limits?: readonly string[],
+    ) => {
       await log(OUTCOME[code], code, null);
-      return { ok: false as const, error: { code, message } };
+      return { ok: false as const, error: { code, message, ...(limits ? { limits } : {}) } };
     };
 
     // Only changes offered here: an MCP call can never ask for an in-app-only change.
@@ -174,6 +190,9 @@ export function createAiChangeProposer(deps: {
     ) {
       return refuse("not_allowed", "You can't make this change on this property.");
     }
+    // Past the limits AI changes keep: told only to someone who may make the change.
+    const outside = changeLimitProblem(action.key, data!, now());
+    if (outside) return refuse("outside_limits", outside.message, outside.limits);
 
     const asked: ProposedChange = {
       organizationId: context.selectedOrganization.organizationId,

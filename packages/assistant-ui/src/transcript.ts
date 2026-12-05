@@ -5,7 +5,9 @@ import type { ConversationView, TurnStatus } from "./assistantApi";
  * the person's questions (without vayada's note), the AI's text, one progress line per tool call
  * with its result, and how each turn ended when it didn't simply finish. Thinking, tool inputs and
  * tool answers are never shown as text. A change the AI asked for (a tool result naming its
- * `pendingActionId`, VAY-2524) becomes vayada's Yes/No card in place of its progress line.
+ * `pendingActionId`, VAY-2524) becomes vayada's Yes/No card in place of its progress line. A
+ * change vayada refused because it goes past the limits AI changes keep (VAY-2527: a promo code's)
+ * keeps its progress line and lists each limit after the turn's text.
  */
 export type ToolLineStatus = "running" | "ok" | "failed" | "skipped";
 
@@ -14,6 +16,7 @@ export type TranscriptItem =
   | { kind: "progress"; key: string; tool: string; status: ToolLineStatus }
   | { kind: "answer"; key: string; text: string; at: string }
   | { kind: "change"; key: string; pendingActionId: string }
+  | { kind: "refused"; key: string; tool: string; limits: string[] }
   | {
       kind: "ended";
       key: string;
@@ -63,10 +66,10 @@ export function transcriptOf(view: ConversationView): TranscriptItem[] {
   const lineOf = new Map<string, Extract<TranscriptItem, { kind: "progress" }>>();
   const turns = new Map(view.turns.map((turn) => [turn.id, turn]));
   let currentTurn: string | undefined;
-  // A turn's change cards come after its text, as on the boards, whatever order it was stored in;
-  // each once per turn. A later turn that asks again for a change still waiting (it joins the
-  // same pending action) shows its card again there.
-  let cards: Extract<TranscriptItem, { kind: "change" }>[] = [];
+  // A turn's change cards (and refusals) come after its text, as on the boards, whatever order
+  // it was stored in; each card once per turn. A later turn that asks again for a change still
+  // waiting (it joins the same pending action) shows its card again there.
+  let cards: Extract<TranscriptItem, { kind: "change" | "refused" }>[] = [];
 
   const closeTurn = (turnId: string | undefined) => {
     items.push(...cards);
@@ -122,13 +125,27 @@ export function transcriptOf(view: ConversationView): TranscriptItem[] {
           // The card says what the change is; a "Looked something up" line would not.
           const at = line ? items.indexOf(line) : -1;
           if (at !== -1) items.splice(at, 1);
-          if (!cards.some((card) => card.pendingActionId === pendingActionId))
+          if (
+            !cards.some(
+              (card) => card.kind === "change" && card.pendingActionId === pendingActionId,
+            )
+          )
             cards.push({
               kind: "change",
               key: `c-${row.turnId}-${pendingActionId}`,
               pendingActionId,
             });
-        } else if (line) line.status = resultStatus(part["output"]);
+        } else {
+          if (line) line.status = resultStatus(part["output"]);
+          const limits = refusedLimitsOf(part["output"]);
+          if (limits)
+            cards.push({
+              kind: "refused",
+              key: `r-${String(part["toolCallId"])}`,
+              tool: String(part["toolName"]),
+              limits,
+            });
+        }
       }
     }
   }
@@ -144,6 +161,16 @@ function pendingActionOf(output: unknown): string | undefined {
     return undefined;
   const id = output["value"]["pendingActionId"];
   return typeof id === "string" && PENDING_ACTION_ID.test(id) ? id : undefined;
+}
+
+/** The limits a refused change goes past (VAY-2527 proposeChange "outside_limits"), if it was. */
+function refusedLimitsOf(output: unknown): string[] | undefined {
+  if (!isRecord(output) || output["type"] !== "error-json" || !isRecord(output["value"]))
+    return undefined;
+  const { code, limits } = output["value"];
+  if (code !== "outside_limits" || !Array.isArray(limits)) return undefined;
+  const lines = limits.filter((line): line is string => typeof line === "string" && !!line.trim());
+  return lines.length > 0 ? lines : undefined;
 }
 
 /** The turn still running, if any (after a reload mid-answer the panel follows it). */
