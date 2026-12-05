@@ -87,7 +87,15 @@ const repository = {
         countryCodeRaw: null,
         countryCodeReviewRequired: false,
       },
-      addOns: [],
+      addOns: [
+        {
+          selectionId: "a0a0a0a0-0000-4000-8000-000000000001",
+          addonId: "a1a1a1a1-0000-4000-8000-000000000001",
+          name: "Breakfast",
+          quantity: 2,
+          serviceDates: ["2026-12-13"],
+        },
+      ],
       assignments: [
         {
           assignmentId: ASSIGNMENT,
@@ -234,6 +242,13 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           status: "pending",
           version: null,
           stay: null,
+        },
+      ],
+      addOns: [
+        {
+          selectionId: "a0a0a0a0-0000-4000-8000-000000000001",
+          addonId: "a1a1a1a1-0000-4000-8000-000000000001",
+          name: "Breakfast",
         },
       ],
     });

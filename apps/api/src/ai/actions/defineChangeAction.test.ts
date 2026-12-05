@@ -310,8 +310,8 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2509 adds the reservations list and detail and the Channel manager page's read, and the
     // five internal reads of the combined actions (prices, rates not selling, unread count, stats,
     // bookings by source). VAY-2559 adds the note delete and its notes list read, and the
-    // release of several blocks (Undo only). VAY-2525 adds the room move.
-    expect(reachable).toHaveLength(24);
+    // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out.
+    expect(reachable).toHaveLength(26);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -362,7 +362,15 @@ describe("the change registry (VAY-2522)", () => {
     // Undo's own inverses are offered to no AI (nor, yet, change batch 1: VAY-2525).
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
-    ).toEqual(expect.arrayContaining(["booking_note_delete", "room_block_release_many"]));
+    ).toEqual(
+      expect.arrayContaining([
+        "booking_note_delete",
+        "room_block_release_many",
+        "booking_room_move",
+        "booking_check_in",
+        "booking_check_out",
+      ]),
+    );
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });

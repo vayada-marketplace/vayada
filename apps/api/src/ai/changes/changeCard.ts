@@ -5,7 +5,7 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
-import { LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
+import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { canonicalJson } from "../executor/operationStore.js";
 
 export type ChangeCard = {
@@ -65,7 +65,11 @@ export type CardBooking = {
   checkIn: string;
   checkOut: string;
   rooms: readonly CardBookingRoom[];
+  /** The booking's add-on lines: an add-on on several days has one selection per day. */
+  addOns: readonly CardBookingAddOn[];
 };
+/** One add-on line of a booking. */
+export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
 /** One room of a booking (an assignment). */
 export type CardBookingRoom = {
   assignmentId: string;
@@ -123,6 +127,9 @@ const CHANNELS = "If channels are connected, they get the new availability.";
 const GUEST_NOT_TOLD = "The guest is not told.";
 /** The room lines of a booking that can still change room: not yet in the house. */
 const MOVABLE_ROOM_LINES = new Set(["pending", "assigned"]);
+/** Check-in takes a room line that has its room; check-out one checked in (VAY-2631). */
+const CHECK_IN_ROOM_LINES = new Set(["assigned"]);
+const CHECK_OUT_ROOM_LINES = new Set(["checked_in", "in_house"]);
 const LINKED = "Linked room types share these rooms, so their availability changes too.";
 const LINKED_MAYBE = "If linked room types share these rooms, their availability changes too.";
 const PROVIDERS: Readonly<Record<string, string>> = {
@@ -459,6 +466,81 @@ const threadReopen = threadWriter((who) => ({
 }));
 
 /**
+ * The booking and the room line a change names. While the change waits, a line in another state
+ * (checked in, out, cancelled meanwhile) or a booking that ended is not what the AI asked about;
+ * with `onlyRoom`, neither is a booking that has more rooms (the PMS checks those in and out all
+ * at once).
+ */
+async function bookingRoomLine(
+  input: CardInput,
+  statuses: ReadonlySet<string>,
+  onlyRoom = false,
+): Promise<{ booking: CardBooking; line: CardBookingRoom }> {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  const line = booking?.rooms.find((room) =>
+    sameId(room.assignmentId, str(input.arguments.assignmentId)),
+  );
+  if (!booking || !line) throw new CardTargetMissingError();
+  const alone = booking.rooms.every(
+    (room) => room === line || CLOSED_ROOM_LINE_STATUSES.includes(room.status),
+  );
+  if (
+    input.waiting &&
+    (!statuses.has(line.status) ||
+      !LIVE_BOOKING_STATUSES.includes(booking.status) ||
+      (onlyRoom && !alone))
+  ) {
+    throw new CardTargetMissingError();
+  }
+  if (movedSince(input, line.version, "expectedVersion")) throw new CardTargetMissingError();
+  return { booking, line };
+}
+
+/**
+ * A day after today wherever the hotel is (the card knows no time zone): its date is past
+ * today's date at UTC+14.
+ */
+const laterThanToday = (date: string, now: Date) =>
+  date > new Date(now.getTime() + 14 * 3_600_000).toISOString().slice(0, 10);
+
+/** "room 12" and its room type, for a room line that has its room. */
+async function lineRoom(input: CardInput, line: CardBookingRoom) {
+  if (!line.roomId || !line.roomNumber) throw new CardTargetMissingError();
+  return { room: `room ${line.roomNumber}`, type: await typeNameOf(input, line.roomTypeId) };
+}
+
+/**
+ * The booking's add-ons as the PMS check-out lists them (VAY-2409): an add-on on several days is
+ * one, with one selection per day; an older booking's selection naming several add-ons is one.
+ */
+function bookingExtras(addOns: readonly CardBookingAddOn[]) {
+  const selections = new Map<string, { addonId: string; names: string[] }>();
+  for (const { selectionId, addonId, name } of addOns) {
+    const selection = selections.get(selectionId.toLowerCase());
+    if (!selection) selections.set(selectionId.toLowerCase(), { addonId, names: [name.trim()] });
+    else if (!selection.names.includes(name.trim())) selection.names.push(name.trim());
+  }
+  const extras = new Map<string, { name: string; selectionIds: string[] }>();
+  for (const [selectionId, { addonId, names }] of selections) {
+    const name = names.join(" + ");
+    const key = JSON.stringify([addonId, name]);
+    const extra = extras.get(key);
+    if (extra) extra.selectionIds.push(selectionId);
+    else extras.set(key, { name, selectionIds: [selectionId] });
+  }
+  return [...extras.values()];
+}
+
+/** "Breakfast and Airport transfer", or "None". */
+const addOnsText = (extras: readonly { name: string }[]) =>
+  extras.length
+    ? listText(
+        extras.map((extra) => extra.name),
+        10,
+      )
+    : "None";
+
+/**
  * "Anna Keller's booking" and "VAY-1042 · 3 nights from Sat 12 Dec": the nights of the room the
  * change is for when it has its own, else the booking's.
  */
@@ -511,19 +593,7 @@ const bookingNoteDelete: CardWriter = async (input) => {
 
 /** The guest stays in a room of the room type: their price and rate plan don't change. */
 const bookingRoomMove: CardWriter = async (input) => {
-  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
-  const line = booking?.rooms.find((room) =>
-    sameId(room.assignmentId, str(input.arguments.assignmentId)),
-  );
-  if (!booking || !line) throw new CardTargetMissingError();
-  // Checked in, cancelled, expired or moved meanwhile: not the room line the AI asked about.
-  if (
-    input.waiting &&
-    (!MOVABLE_ROOM_LINES.has(line.status) || !LIVE_BOOKING_STATUSES.includes(booking.status))
-  ) {
-    throw new CardTargetMissingError();
-  }
-  if (movedSince(input, line.version, "expectedVersion")) throw new CardTargetMissingError();
+  const { booking, line } = await bookingRoomLine(input, MOVABLE_ROOM_LINES);
   const roomId = str(input.arguments.roomId);
   // The route gives a booking only a room of its own room type, and never the room it has.
   const { numbers, typeName } = await roomsOfType(input, line.roomTypeId, [roomId]);
@@ -569,6 +639,84 @@ const bookingRoomMove: CardWriter = async (input) => {
   };
 };
 
+/** The hotel's check-in checklist stays as it is: the AI can't see the guest or their papers. */
+const bookingCheckIn: CardWriter = async (input) => {
+  const { booking, line } = await bookingRoomLine(input, CHECK_IN_ROOM_LINES, true);
+  const { room, type } = await lineRoom(input, line);
+  const { whose, value } = bookingText(booking, input.now, line);
+  const checkIn = (line.stay ?? booking).checkIn;
+  const arrival = dayText(dayOf(checkIn), input.now, true);
+  return {
+    question: `Check in ${whose}, ${room}?`,
+    doneTitle: `Checked in ${whose}, ${room}`,
+    yesLabel: "Yes, check in",
+    details: [
+      { label: "Booking", value },
+      { label: "Room", value: `${line.roomNumber} · ${type}` },
+      { label: "Arrival", value: arrival },
+    ],
+    effects: [
+      ...(input.waiting && laterThanToday(checkIn, input.now)
+        ? [`The guest arrives on ${arrival}, not today.`]
+        : []),
+      "The check-in checklist is not ticked.",
+      "vayada can't undo a check-in yet.",
+    ],
+  };
+};
+
+/** The check-out records which add-ons the guest got, for good. */
+const bookingCheckOut: CardWriter = async (input) => {
+  const { booking, line } = await bookingRoomLine(input, CHECK_OUT_ROOM_LINES, true);
+  const { room, type } = await lineRoom(input, line);
+  const { whose, value } = bookingText(booking, input.now, line);
+  const checkOut = (line.stay ?? booking).checkOut;
+  const departure = dayText(dayOf(checkOut), input.now, true);
+  const extras = bookingExtras(booking.addOns);
+  const ids = Array.isArray(input.arguments.fulfilledAddonSelectionIds)
+    ? input.arguments.fulfilledAddonSelectionIds.map((id) => str(id).toLowerCase())
+    : [];
+  const named = new Set(ids);
+  // Each add-on named once, one of the booking's, with all its days or none: the card can't show
+  // an add-on delivered on some days only.
+  const delivered = extras.filter((extra) => extra.selectionIds.some((id) => named.has(id)));
+  if (
+    named.size !== ids.length ||
+    delivered.some((extra) => !extra.selectionIds.every((id) => named.has(id))) ||
+    delivered.reduce((count, extra) => count + extra.selectionIds.length, 0) !== named.size
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const missing = extras.filter((extra) => !delivered.includes(extra));
+  const recordsAddOns = extras.length > 0;
+  return {
+    question: `Check out ${whose}, ${room}?`,
+    doneTitle: `Checked out ${whose}, ${room}`,
+    yesLabel: "Yes, check out",
+    details: [
+      { label: "Booking", value },
+      { label: "Room", value: `${line.roomNumber} · ${type}` },
+      { label: "Departure", value: departure },
+      ...(recordsAddOns
+        ? [
+            { label: "Add-ons delivered", value: addOnsText(delivered) },
+            { label: "Not delivered", value: addOnsText(missing) },
+          ]
+        : []),
+    ],
+    effects: [
+      ...(input.waiting && laterThanToday(checkOut, input.now)
+        ? [`The guest leaves on ${departure}, not today.`]
+        : []),
+      ...(recordsAddOns
+        ? ["The add-ons are recorded as delivered or not. This can't be changed later."]
+        : []),
+      "No inspection is recorded, and open charges stay open.",
+      "vayada can't undo a check-out.",
+    ],
+  };
+};
+
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
@@ -581,6 +729,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,
+  "booking_check_in@1": bookingCheckIn,
+  "booking_check_out@1": bookingCheckOut,
 };
 
 /**
@@ -593,6 +743,12 @@ export function changeArgumentProblem(
 ): string | null {
   if (actionKey === "room_block_create@1" && str(args.endsOn) < str(args.startsOn)) {
     return "endsOn: must not be before startsOn";
+  }
+  if (actionKey === "booking_check_out@1" && Array.isArray(args.fulfilledAddonSelectionIds)) {
+    const ids = args.fulfilledAddonSelectionIds.map((id) => str(id).toLowerCase());
+    if (new Set(ids).size !== ids.length) {
+      return "fulfilledAddonSelectionIds: an add-on is named twice";
+    }
   }
   return null;
 }

@@ -29,6 +29,12 @@ const BOOKING = "adadadad-0000-4000-8000-000000000001";
 const LINE = "afafafaf-0000-4000-8000-000000000001";
 const LINE2 = "afafafaf-0000-4000-8000-000000000002";
 const LINE_VERSION = "2026-12-08T10:00:00.123Z";
+/** Breakfast on two nights: one selection per night, of one add-on. */
+const BREAKFAST = "a0a0a0a0-0000-4000-8000-000000000001";
+const BREAKFAST2 = "a0a0a0a0-0000-4000-8000-000000000003";
+const TRANSFER = "a0a0a0a0-0000-4000-8000-000000000002";
+const BREAKFAST_ADDON = "a1a1a1a1-0000-4000-8000-000000000001";
+const TRANSFER_ADDON = "a1a1a1a1-0000-4000-8000-000000000002";
 const NOW = new Date("2026-12-09T09:40:00Z");
 
 function reader(overrides: Partial<CardReader> = {}): CardReader {
@@ -107,6 +113,11 @@ function reader(overrides: Partial<CardReader> = {}): CardReader {
             version: LINE_VERSION,
             stay: null,
           },
+        ],
+        addOns: [
+          { selectionId: BREAKFAST, addonId: BREAKFAST_ADDON, name: "Breakfast" },
+          { selectionId: BREAKFAST2, addonId: BREAKFAST_ADDON, name: "Breakfast" },
+          { selectionId: TRANSFER, addonId: TRANSFER_ADDON, name: "Airport transfer" },
         ],
       };
     },
@@ -498,6 +509,7 @@ describe("the Yes/No card (VAY-2524)", () => {
         checkIn: "2026-12-12",
         checkOut: "2026-12-12",
         rooms: [],
+        addOns: [],
       }),
     });
     expect(await write("booking_note_add@1", args, sameDay)).toMatchObject({
@@ -623,6 +635,209 @@ describe("the Yes/No card (VAY-2524)", () => {
         { label: "Room", value: "14 · Deluxe Double" },
       ],
       effects: ["The price and the rate plan stay the same.", "The guest is not told."],
+    });
+  });
+
+  /** The test booking with one room (LINE, changed) and the other cancelled. */
+  const oneRoom = (change: (room: CardBookingRoom) => CardBookingRoom = (room) => room) =>
+    bookingRooms((room) =>
+      room.assignmentId === LINE ? change(room) : { ...room, status: "canceled" },
+    );
+
+  it("checks a guest in, saying the checklist is not ticked and it can't be undone", async () => {
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      assignmentId: LINE,
+      expectedVersion: LINE_VERSION,
+    };
+    expect(await write("booking_check_in@1", args, oneRoom())).toEqual({
+      question: "Check in Anna Keller's booking, room 12?",
+      doneTitle: "Checked in Anna Keller's booking, room 12",
+      yesLabel: "Yes, check in",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "12 · Deluxe Double" },
+        { label: "Arrival", value: "Sat 12 Dec" },
+      ],
+      effects: [
+        "The guest arrives on Sat 12 Dec, not today.",
+        "The check-in checklist is not ticked.",
+        "vayada can't undo a check-in yet.",
+      ],
+    });
+    // On the day of arrival somewhere on earth, no warning.
+    const at = (now: string) =>
+      writeChangeCard("booking_check_in@1", {
+        propertyId: P,
+        arguments: args,
+        reader: oneRoom(),
+        now: new Date(now),
+        waiting: true,
+      });
+    expect((await at("2026-12-11T12:00:00Z")).effects[0]).toBe(
+      "The check-in checklist is not ticked.",
+    );
+    expect((await at("2026-12-11T09:00:00Z")).effects[0]).toBe(
+      "The guest arrives on Sat 12 Dec, not today.",
+    );
+    // The room's own nights when it has them.
+    const ownNights = oneRoom((room) => ({
+      ...room,
+      stay: { checkIn: "2026-12-13", checkOut: "2026-12-15" },
+    }));
+    expect((await write("booking_check_in@1", args, ownNights)).details).toEqual([
+      { label: "Booking", value: "VAY-1042 · 2 nights from Sun 13 Dec" },
+      { label: "Room", value: "12 · Deluxe Double" },
+      { label: "Arrival", value: "Sun 13 Dec" },
+    ]);
+    // Not a booking with more rooms (the PMS checks those in together), a line without a room,
+    // one already checked in, a booking that ended, or a version that moved on.
+    const expired = reader({
+      booking: async () => ({ ...(await oneRoom().booking(P, BOOKING))!, status: "expired" }),
+    });
+    const noRoom = oneRoom((room) => ({ ...room, roomId: null, roomNumber: null }));
+    const refused = [
+      [args, reader()],
+      [args, noRoom],
+      [args, oneRoom((room) => ({ ...room, status: "checked_in" }))],
+      [args, expired],
+      [args, oneRoom((room) => ({ ...room, version: "2026-12-08T10:05:00.000Z" }))],
+    ] as const;
+    for (const [changed, read] of refused) {
+      await expect(write("booking_check_in@1", changed, read)).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // After the answer the line is checked in: the card still reads, with no warning.
+    expect(
+      await write(
+        "booking_check_in@1",
+        args,
+        oneRoom((room) => ({ ...room, status: "checked_in", version: "2026-12-09T09:41:00.000Z" })),
+        false,
+      ),
+    ).toMatchObject({
+      doneTitle: "Checked in Anna Keller's booking, room 12",
+      effects: ["The check-in checklist is not ticked.", "vayada can't undo a check-in yet."],
+    });
+  });
+
+  it("checks a guest out, recording which add-ons were delivered", async () => {
+    const checkedIn = oneRoom((room) => ({ ...room, status: "checked_in" }));
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      assignmentId: LINE,
+      fulfilledAddonSelectionIds: [BREAKFAST.toUpperCase(), BREAKFAST2],
+      expectedVersion: LINE_VERSION,
+    };
+    expect(await write("booking_check_out@1", args, checkedIn)).toEqual({
+      question: "Check out Anna Keller's booking, room 12?",
+      doneTitle: "Checked out Anna Keller's booking, room 12",
+      yesLabel: "Yes, check out",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "12 · Deluxe Double" },
+        { label: "Departure", value: "Tue 15 Dec" },
+        { label: "Add-ons delivered", value: "Breakfast" },
+        { label: "Not delivered", value: "Airport transfer" },
+      ],
+      effects: [
+        "The guest leaves on Tue 15 Dec, not today.",
+        "The add-ons are recorded as delivered or not. This can't be changed later.",
+        "No inspection is recorded, and open charges stay open.",
+        "vayada can't undo a check-out.",
+      ],
+    });
+    expect(
+      (await write("booking_check_out@1", { ...args, fulfilledAddonSelectionIds: [] }, checkedIn))
+        .details,
+    ).toEqual(
+      expect.arrayContaining([
+        { label: "Add-ons delivered", value: "None" },
+        { label: "Not delivered", value: "Breakfast and Airport transfer" },
+      ]),
+    );
+    // In the house (in_house) is as good as checked in.
+    expect(
+      await write(
+        "booking_check_out@1",
+        args,
+        oneRoom((room) => ({ ...room, status: "in_house" })),
+      ),
+    ).toMatchObject({ question: "Check out Anna Keller's booking, room 12?" });
+    // A booking without add-ons: nothing to record.
+    const noAddOns = reader({
+      booking: async () => ({ ...(await checkedIn.booking(P, BOOKING))!, addOns: [] }),
+    });
+    const plain = await write(
+      "booking_check_out@1",
+      { ...args, fulfilledAddonSelectionIds: [] },
+      noAddOns,
+    );
+    expect(plain.details.map((detail) => detail.label)).toEqual(["Booking", "Room", "Departure"]);
+    expect(plain.effects).toEqual([
+      "The guest leaves on Tue 15 Dec, not today.",
+      "No inspection is recorded, and open charges stay open.",
+      "vayada can't undo a check-out.",
+    ]);
+    // An older booking's one selection naming two add-ons is one add-on on the card.
+    const older = reader({
+      booking: async () => ({
+        ...(await checkedIn.booking(P, BOOKING))!,
+        addOns: [
+          { selectionId: BREAKFAST, addonId: BREAKFAST_ADDON, name: "Breakfast" },
+          { selectionId: BREAKFAST, addonId: BREAKFAST_ADDON, name: "Spa" },
+        ],
+      }),
+    });
+    expect(
+      (
+        await write(
+          "booking_check_out@1",
+          { ...args, fulfilledAddonSelectionIds: [BREAKFAST] },
+          older,
+        )
+      ).details,
+    ).toEqual(expect.arrayContaining([{ label: "Add-ons delivered", value: "Breakfast + Spa" }]));
+
+    const refused = [
+      // A booking with more rooms: the PMS checks those out together.
+      [args, bookingRooms((room) => ({ ...room, status: "checked_in" }))],
+      // An add-on on some of its days only, one that is not this booking's, or one named twice.
+      [{ ...args, fulfilledAddonSelectionIds: [BREAKFAST] }, checkedIn],
+      [
+        { ...args, fulfilledAddonSelectionIds: ["a0a0a0a0-0000-4000-8000-000000000099"] },
+        checkedIn,
+      ],
+      [{ ...args, fulfilledAddonSelectionIds: [BREAKFAST, BREAKFAST2, BREAKFAST] }, checkedIn],
+      // Not checked in yet, or already out.
+      [args, oneRoom()],
+      [args, oneRoom((room) => ({ ...room, status: "checked_out" }))],
+    ] as const;
+    for (const [changed, read] of refused) {
+      await expect(write("booking_check_out@1", changed, read)).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // One named twice is refused when the AI asks, as invalid input.
+    expect(
+      changeArgumentProblem("booking_check_out@1", {
+        fulfilledAddonSelectionIds: [BREAKFAST, BREAKFAST.toUpperCase()],
+      }),
+    ).toBe("fulfilledAddonSelectionIds: an add-on is named twice");
+    expect(changeArgumentProblem("booking_check_out@1", args)).toBeNull();
+    // After the answer the room is out; the card reads the same, with no warning.
+    const done = oneRoom((room) => ({ ...room, status: "checked_out" }));
+    expect(await write("booking_check_out@1", args, done, false)).toMatchObject({
+      doneTitle: "Checked out Anna Keller's booking, room 12",
+      details: expect.arrayContaining([{ label: "Add-ons delivered", value: "Breakfast" }]),
+      effects: [
+        "The add-ons are recorded as delivered or not. This can't be changed later.",
+        "No inspection is recorded, and open charges stay open.",
+        "vayada can't undo a check-out.",
+      ],
     });
   });
 

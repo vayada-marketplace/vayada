@@ -64,6 +64,7 @@ const booking = z.object({
         stay: z.object({ checkIn: z.string(), checkOut: z.string() }).optional(),
       }),
     ),
+    addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
   }),
 });
 
@@ -161,6 +162,11 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             status: room.assignmentStatus,
             version: room.version ?? null,
             stay: room.stay ? { checkIn: room.stay.checkIn, checkOut: room.stay.checkOut } : null,
+          })),
+          addOns: value.item.addOns.map(({ selectionId, addonId, name }) => ({
+            selectionId,
+            addonId,
+            name,
           })),
         }
       );
