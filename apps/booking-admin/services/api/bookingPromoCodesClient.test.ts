@@ -21,6 +21,11 @@ const omitHotelContextOptions = {
   headers: { "X-Vayada-Omit-Hotel-Context": "true" },
 };
 
+// VAY-2523: every save sends a fresh Idempotency-Key.
+const writeOptions = {
+  headers: { "X-Vayada-Omit-Hotel-Context": "true", "Idempotency-Key": expect.any(String) },
+};
+
 const promoCode: BookingPromoCode = {
   promoCodeId: "promo_summer20",
   hotelId: "booking_hotel_alpenrose",
@@ -90,7 +95,7 @@ describe("booking promo-code clients", () => {
       {
         endpoint: "/api/booking/hotels/booking_hotel_alpenrose/promo-codes",
         body,
-        options: omitHotelContextOptions,
+        options: writeOptions,
       },
     ]);
   });
@@ -122,7 +127,7 @@ describe("booking promo-code clients", () => {
       {
         endpoint: "/api/booking/hotels/booking_hotel_alpenrose/promo-codes/promo%2Fwith%20space",
         body,
-        options: omitHotelContextOptions,
+        options: writeOptions,
       },
     ]);
   });
@@ -147,7 +152,7 @@ describe("booking promo-code clients", () => {
     expect(calls).toEqual([
       {
         endpoint: "/api/booking/hotels/booking_hotel_alpenrose/promo-codes/promo%2Fwith%20space",
-        options: omitHotelContextOptions,
+        options: writeOptions,
       },
     ]);
   });

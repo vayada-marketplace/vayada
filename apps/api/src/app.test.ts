@@ -86,6 +86,7 @@ import {
   PartnerManagedPromoCodeError,
   createPgTargetBookingPromoCodesRepository,
 } from "./routes/bookingPromoCodes.js";
+import { IdempotencyKeyConflictError, type WriteContext } from "./domains/retrySafeWrite.js";
 import {
   BookingCustomDomainConflictError,
   createTargetBookingCustomDomainRepository,
@@ -6739,6 +6740,40 @@ describe("vayada-api", () => {
     });
   });
 
+  // VAY-2523: the route hands the repository the Idempotency-Key and who is writing.
+  it("passes the Idempotency-Key and actor to promo code writes", async () => {
+    const writes: Array<WriteContext | undefined> = [];
+    let conflict = false;
+    app = buildAuthenticatedApp({
+      bookingPromoCodesRepository: {
+        ...bookingPromoCodesRepository,
+        async createPromoCodeByHotelId(_hotelId, body, write) {
+          writes.push(write);
+          if (conflict) throw new IdempotencyKeyConflictError();
+          return promoCodeFromBody(body);
+        },
+      },
+    });
+    const create = (headers: Record<string, string>) =>
+      injectJson(app!, {
+        method: "POST",
+        url: "/api/booking/hotels/booking_hotel_alpenrose/promo-codes",
+        headers: { authorization: "Bearer valid-token", ...headers },
+        payload: { code: "RETRY10", discountType: "percentage", discountValue: "10", maxUses: 5 },
+      });
+
+    expect((await create({ "idempotency-key": " key-1 " })).statusCode).toBe(201);
+    expect(writes[0]).toMatchObject({ idempotencyKey: "key-1", actorUserId: expect.any(String) });
+    expect((await create({})).statusCode).toBe(201);
+    expect(writes[1]).toMatchObject({ idempotencyKey: null });
+    expect((await create({ "idempotency-key": "x".repeat(201) })).statusCode).toBe(422);
+    expect(writes).toHaveLength(2);
+    conflict = true;
+    const refused = await create({ "idempotency-key": "key-1" });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toMatchObject({ code: "idempotency_key_conflict" });
+  });
+
   it("updates booking promo codes with the typed target route", async () => {
     app = buildAuthenticatedApp();
 
@@ -9093,6 +9128,10 @@ describe("vayada-api", () => {
         };
       },
       async end() {},
+      // VAY-2523: each write runs in one transaction on a client.
+      async connect() {
+        return { query: this.query, release() {} };
+      },
     };
     const repository = createPgTargetBookingPromoCodesRepository({
       connectionString: "postgresql://target-db",
@@ -9187,10 +9226,14 @@ describe("vayada-api", () => {
         // VAY-2437: the read that refuses a connected partner app's code.
         if (text.includes("partner_client_id IS NOT NULL AS managed"))
           return { rows: [{ managed: false }] as unknown as T[] };
-        writes.push(text);
+        if (/(INSERT INTO|UPDATE) booking\.promo_definitions/.test(text)) writes.push(text);
         return { rows: [] as T[] };
       },
       async end() {},
+      // VAY-2523: each write runs in one transaction on a client.
+      async connect() {
+        return { query: this.query, release() {} };
+      },
     };
     const repository = createPgTargetBookingPromoCodesRepository({
       connectionString: "postgresql://target-db",
