@@ -15,6 +15,8 @@ const ROOM_TYPE = "aaaaaaaa-0000-4000-8000-000000000004";
 const ROOM = "aaaaaaaa-0000-4000-8000-000000000005";
 const BLOCK = "aaaaaaaa-0000-4000-8000-000000000006";
 const THREAD = "aaaaaaaa-0000-4000-8000-000000000007";
+const LINE = "aaaaaaaa-0000-4000-8000-000000000008";
+const OLD_ROOM = "aaaaaaaa-0000-4000-8000-000000000009";
 const NOW = new Date("2026-12-10T12:00:00.000Z");
 
 /** A done change as the store keeps it. */
@@ -91,6 +93,57 @@ describe("Undo's inverses (VAY-2559)", () => {
       arguments: { propertyId: P, guestBookingId: BOOKING, noteId: NOTE, expectedEditedAt: null },
       // 7 days after the change.
       until: new Date(Date.parse(added.finishedAt!) + UNDO_WINDOW_MS).toISOString(),
+    });
+  });
+
+  it("moves a booking's room back at the version the move left, into the room it was in", () => {
+    const line = (overrides: Record<string, unknown> = {}) => ({
+      assignmentId: LINE.toUpperCase(),
+      roomTypeId: ROOM_TYPE,
+      roomId: ROOM,
+      roomNumber: "12",
+      assignmentStatus: "assigned",
+      version: "2026-12-10T11:00:02.000Z",
+      ...overrides,
+    });
+    const moved = (lines: unknown[], undoState: Record<string, unknown> | null) =>
+      change(
+        "booking_room_move@1",
+        {
+          guestBookingId: BOOKING,
+          assignmentId: LINE,
+          roomId: ROOM,
+          expectedVersion: "2026-12-01T08:00:00.000Z",
+        },
+        { propertyId: P, reservation: { guestBookingId: BOOKING, assignments: lines } },
+        undoState,
+      );
+    const other = line({ assignmentId: NOTE, roomId: BLOCK, version: "other-line" });
+    expect(plan(moved([other, line()], { roomId: OLD_ROOM }))).toMatchObject({
+      action: "booking_room_move@1",
+      arguments: {
+        propertyId: P,
+        guestBookingId: BOOKING,
+        assignmentId: LINE.toUpperCase(),
+        roomId: OLD_ROOM,
+        // The version the move left: a person's move or check-in since makes the route refuse.
+        expectedVersion: "2026-12-10T11:00:02.000Z",
+      },
+    });
+    // No room before (the move gave the line its first room), no version, no line, or already
+    // there: nothing to move back.
+    expect(plan(moved([line()], null))).toEqual({ ok: false, reason: "not_undoable" });
+    expect(plan(moved([line({ version: undefined })], { roomId: OLD_ROOM }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(plan(moved([other], { roomId: OLD_ROOM }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(plan(moved([line()], { roomId: ROOM.toUpperCase() }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
     });
   });
 
@@ -268,11 +321,30 @@ describe("Undo's inverses (VAY-2559)", () => {
       { reason: "Painting" },
     );
     expect(blocks({ items: [{ blockId: BLOCK }] }, { blockId: BLOCK })).toEqual({ reason: null });
+
+    const move = undoSpecOf("booking_room_move@1")!.before!;
+    const booking = {
+      item: {
+        assignments: [
+          { assignmentId: NOTE, roomId: BLOCK },
+          { assignmentId: LINE.toUpperCase(), roomId: OLD_ROOM },
+        ],
+      },
+    };
+    expect(move(booking, { assignmentId: LINE })).toEqual({ roomId: OLD_ROOM });
+    expect(move(booking, { assignmentId: ROOM })).toBeNull();
+    expect(
+      move(
+        { item: { assignments: [{ assignmentId: LINE, roomId: null }] } },
+        { assignmentId: LINE },
+      ),
+    ).toBeNull();
   });
 
-  it("has an inverse for every one of the first 7 changes, and none for an unknown one", () => {
+  it("has an inverse for the first 7 changes and the room move, and none for an unknown one", () => {
     expect(Object.keys(UNDO_SPECS).sort()).toEqual([
       "booking_note_add@1",
+      "booking_room_move@1",
       "room_block_create@1",
       "room_block_release@1",
       "room_status_set@1",
