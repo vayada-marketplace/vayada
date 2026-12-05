@@ -36,6 +36,8 @@ export const bookingNoteDelete = defineChangeAction({
   },
   authoritySites: [],
   group: "ask",
+  // Undo's own inverse: it runs at once as part of an Undo, never asked for by an AI.
+  groupAfterUndo: "do",
   permission: "pms.reservation.update",
   output: z.object({ propertyId: z.string(), guestBookingId: z.string(), noteId: z.string() }),
   surfaces: [],

@@ -17,7 +17,7 @@ import {
 import { isLoggableUuid, type AiActionLog, type AiActionOutcome } from "../actionLog/actionLog.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
-import { findChangeAction, surfaceOf } from "../actions/registry.js";
+import { CHANGE_ACTIONS, findChangeAction, surfaceOf } from "../actions/registry.js";
 import type {
   AiOperation,
   AiOperationStatus,
@@ -25,6 +25,7 @@ import type {
   ProposedChange,
 } from "../executor/operationStore.js";
 import { changeArgumentProblem } from "./changeCard.js";
+import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentStateReader } from "./currentState.js";
 import { mayMakeChange } from "./pendingActions.js";
 
@@ -54,7 +55,9 @@ export type ProposeChangeError =
   /** The record the change names is not there (any more). */
   | "not_found"
   /** vayada could not read the record's current version now: try again. */
-  | "unavailable";
+  | "unavailable"
+  /** The AI app asked for as many changes as it may for now (changeCaps.ts). */
+  | "limited";
 
 export type ProposeChangeResult =
   | {
@@ -74,6 +77,7 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   not_allowed: "denied",
   not_found: "invalid",
   unavailable: "failed",
+  limited: "refused",
 };
 
 export function createAiChangeProposer(deps: {
@@ -83,10 +87,15 @@ export function createAiChangeProposer(deps: {
   onLogFailure: (error: unknown) => void;
   /** Reads the preconditions of a change to a record that exists (currentState.ts). */
   readCurrentState: CurrentStateReader;
+  /** An AI app's daily and waiting caps (changeCaps.ts); none in the app yet. */
+  caps?: ChangeCaps;
   findAction?: (key: string) => ChangeAction | undefined;
   now?: () => Date;
 }) {
   const findAction = deps.findAction ?? findChangeAction;
+  const askFirstActions = CHANGE_ACTIONS.filter((each) => each.groupAfterUndo === "ask").map(
+    (each) => each.name,
+  );
   const now = deps.now ?? (() => new Date());
 
   return async function proposeChange(
@@ -199,6 +208,14 @@ export function createAiChangeProposer(deps: {
         created,
       };
     };
+
+    // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the
+    // person with questions, and a retry still finds its change (changeCaps.ts).
+    const caps = deps.caps;
+    if (caps) {
+      const capped = await stored(() => caps(asked, action, askFirstActions));
+      if (capped) return refuse("limited", capped.message);
+    }
 
     // The record's current version, read now as the person: the change keeps it, and the route
     // and the card compare it, so a record changed before the Yes is refused, not overwritten.

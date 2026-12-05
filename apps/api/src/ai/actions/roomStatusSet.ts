@@ -46,6 +46,7 @@ export const roomStatusSet = defineChangeAction({
   },
   authoritySites: ["pms_physical_room_scope", "pms_calendar_room_follow_up"],
   group: "ask",
+  groupAfterUndo: "do",
   permission: "pms.operations.manage",
   output: z.object({
     propertyId: z.string(),
@@ -54,6 +55,6 @@ export const roomStatusSet = defineChangeAction({
     roomUnitsRevision: z.number(),
     outcome: z.enum(["created", "updated", "retired"]),
   }),
-  surfaces: [],
+  surfaces: ["mcp"],
   reviewedBy: "VAY-2522",
 });

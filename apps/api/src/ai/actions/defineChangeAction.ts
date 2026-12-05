@@ -62,6 +62,11 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
   authoritySites: readonly AuthoritySite[];
   /** Every AI change asks first until Undo exists (plan row 39). */
   group: "ask";
+  /**
+   * The group it will have once its Undo exists (plan 3.4.4): until then it counts against that
+   * group's daily cap (plan row 51): "do" 50 a day per AI app, "ask" 10 (changeCaps.ts).
+   */
+  groupAfterUndo: "do" | "ask";
   /** The permission key the route checks (proven by the generated change tests). */
   permission: PermissionKey;
   /** Other keys the route also checks (proven the same way), so nothing offers it to a user the
@@ -69,7 +74,7 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
   alsoNeeds?: readonly PermissionKey[];
   /** The allow-list of the route's answer the AI gets back. */
   output: Output;
-  /** Empty until the executor of AI changes and its surfaces exist (the registry checks). */
+  /** Where an AI may ask for it: MCP since VAY-2528; in the app once the assistant offers changes. */
   surfaces: readonly AiSurface[];
   /** The route's contractVersion this was written against. */
   contractVersion?: string;

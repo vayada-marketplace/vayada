@@ -9,6 +9,7 @@ const shared = {
   idempotency: { in: "body", fields: ["commandId", "idempotencyKey"] },
   authoritySites: [],
   group: "ask",
+  groupAfterUndo: "do",
   permission: "pms.calendar.manage",
   // The block's own reason text stays out: it is free text the hotel wrote.
   output: z.object({
@@ -25,7 +26,7 @@ const shared = {
       }),
     ),
   }),
-  surfaces: [],
+  surfaces: ["mcp"],
   contractVersion: "pms-operations.v1",
   reviewedBy: "VAY-2522",
 } as const;
@@ -83,6 +84,8 @@ export const roomBlockReleaseMany = defineChangeAction({
   description:
     "Releases several room blocks of one room type of a property at once, all or none. Only " +
     "Undo releases blocks this way.",
+  // Not on MCP, unlike the other block changes: only Undo makes it.
+  surfaces: [],
   route: "POST /api/pms/properties/:propertyId/room-blocks/release",
   // expectedVersions[i] is blockIds[i]'s version.
   body: z.strictObject({

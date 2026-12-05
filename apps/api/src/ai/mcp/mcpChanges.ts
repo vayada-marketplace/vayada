@@ -1,0 +1,336 @@
+// The MCP endpoint's change tools (VAY-2528; plan 3.4.3, D4a): an AI app asks for a change, and
+// only the person's tap on a vayada page makes it. A change tool records the ask through VAY-2524's
+// proposer and answers with the page's link; `change_status` tells the AI app how it ended. Every
+// MCP change asks first until Undo exists (plan row 39). Nothing the AI app does completes a
+// change: the Yes is only the page's button (pendingActions.ts), for the person the AI app signed
+// in as.
+import { randomUUID } from "node:crypto";
+
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  inputRequired,
+  type InputRequiredResult,
+} from "@modelcontextprotocol/server";
+import type { RequestContext } from "@vayada/backend-auth";
+import { z } from "zod";
+
+import type { AiActionLog } from "../actionLog/actionLog.js";
+import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { CHANGE_ACTIONS, surfaceOf } from "../actions/registry.js";
+import {
+  admissionError,
+  type ActionErrorCode,
+  type ActionResult,
+} from "../actions/runRouteAction.js";
+import { stateOf, type PendingActionState } from "../changes/pendingActions.js";
+import type {
+  ProposeChangeError,
+  ProposeChangeRequest,
+  ProposeChangeResult,
+} from "../changes/proposeChange.js";
+import type { AiOperation } from "../executor/operationStore.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
+import type { AiSwitchReading } from "../limits/aiSwitches.js";
+import type { CheckedConnection } from "./connections.js";
+
+/** What /mcp needs of AI changes; absent while AI_CHANGES_ENABLED is off. */
+export type McpChanges = {
+  /** VAY-2524's proposer, with the tool call's own delegated context. */
+  propose(context: RequestContext, request: ProposeChangeRequest): Promise<ProposeChangeResult>;
+  /** One change by id (the operation store's find). */
+  find(id: string): Promise<AiOperation | null>;
+  /** Staff's switches for changes for this account (all, mcp, changes). */
+  changesState(organizationId: string): Promise<AiSwitchReading>;
+  /** The PMS's origin: the one-tap page lives there (VAY-2528 #4257). */
+  pmsOrigin: string;
+};
+
+export const CHANGE_STATUS_TOOL = "change_status";
+
+/** What a change tool and change_status answer, as the AI app reads it. */
+export const CHANGE_ANSWER = z.object({
+  pendingActionId: z.string(),
+  state: z.string(),
+  /** While it waits: the vayada page where the person taps Yes or No. */
+  answerUrl: z.string().nullable(),
+  /** While it waits: the answer is due by then. */
+  answerBy: z.string().nullable(),
+  message: z.string(),
+});
+export type ChangeAnswer = z.infer<typeof CHANGE_ANSWER>;
+
+export const CHANGE_STATUS_INPUT = z.strictObject({
+  pendingActionId: z.uuid().describe("The pendingActionId a change tool answered with."),
+});
+export const CHANGE_STATUS_DESCRIPTION =
+  "How a change this AI app asked for stands: waiting for the person's answer in vayada (with " +
+  "the link to give them), done, declined, expired or stopped. Changes nothing.";
+
+/** A tool's input as JSON Schema, as the registry lists a read's (registry.ts toolDefinition). */
+export function jsonInput(schema: z.ZodType): Record<string, unknown> {
+  return z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
+}
+
+/** For the AI app, by state. Never hotel data: ids, the state and the link only. */
+const MESSAGE: Record<PendingActionState, string> = {
+  needs_answer:
+    "Waiting for the person's answer in vayada. Give them the link: they open it signed in to vayada and tap Yes or No. Nothing changes until they tap Yes there; a yes typed here changes nothing. The link works for 15 minutes. Call change_status with the pendingActionId to learn the outcome.",
+  running:
+    "The person said yes; vayada is making the change now. Call change_status again in a moment.",
+  done: "Done: the person said yes in vayada and vayada made the change.",
+  declined: "The person said no in vayada. Nothing was changed.",
+  expired:
+    "Nobody answered in vayada within 15 minutes. Nothing was changed. Ask again if it is still needed.",
+  changed:
+    "This changed in vayada after it was asked. Nothing was changed. Read the current state and ask again if it is still needed.",
+  not_allowed: "The person's vayada access doesn't allow this change. Nothing was changed.",
+  stopped:
+    "AI changes were switched off for this account, or this AI app was removed. Nothing was changed.",
+  failed: "vayada tried to make the change and it did not happen.",
+  unsure:
+    "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
+};
+
+/**
+ * URL elicitation (MCP 2026-07-28, decision 3): an AI app that says it can open a link for its
+ * person gets the one-tap page as a request to open it, not only as text. The AI app asks the
+ * person, opens the page outside the model, and calls the same tool again with the answer key and
+ * the requestState; that call reports how the change stands. Opening the page is not a Yes: only
+ * the tap in vayada is.
+ */
+export const OPEN_PAGE = "open_vayada";
+/** Shown by the AI app next to the link: no hotel data, the page says what the change is. */
+const OPEN_PAGE_MESSAGE =
+  "Open vayada to say Yes or No to the change this AI app asked for. Nothing changes until you tap Yes there.";
+const RESUME_STATE =
+  /^vayada-change:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** Whether the AI app declared URL elicitation on this request (2026-07-28 only). */
+export function opensLinks(envelope: unknown): boolean {
+  const capabilities = (envelope as Record<string, unknown> | undefined)?.[
+    CLIENT_CAPABILITIES_META_KEY
+  ] as { elicitation?: { url?: unknown } } | undefined;
+  return capabilities?.elicitation?.url !== undefined;
+}
+
+/** The request to open a waiting change's page, or null when nothing waits for an answer. */
+export function openPageRequest(answer: ChangeAnswer): InputRequiredResult | null {
+  if (!answer.answerUrl) return null;
+  return inputRequired({
+    inputRequests: {
+      [OPEN_PAGE]: inputRequired.elicitUrl({ message: OPEN_PAGE_MESSAGE, url: answer.answerUrl }),
+    },
+    // The change's id only. It comes back through the AI app, so it is checked like any id an AI
+    // app sends: only this AI app's own change of this tool is reported (status()).
+    requestState: `vayada-change:${answer.pendingActionId}`,
+  });
+}
+
+/**
+ * The change a call back after its page was offered asks about, or null for a new ask. The echoed
+ * state alone decides, whatever the AI app answered (opened, declined, or a shape it got wrong):
+ * a call back never asks again.
+ */
+export function resumedChange(requestState: unknown): string | null {
+  if (typeof requestState !== "string") return null;
+  return RESUME_STATE.exec(requestState.toLowerCase())?.[1] ?? null;
+}
+
+/** The proposer's refusals as the MCP tools' error codes. */
+const ERROR_CODE: Record<ProposeChangeError, ActionErrorCode> = {
+  unknown_action: "invalid_input",
+  invalid_input: "invalid_input",
+  not_allowed: "not_allowed",
+  not_found: "not_found",
+  unavailable: "unavailable",
+  limited: "rate_limited",
+};
+
+/** The one-tap page of a change, in its hotel. */
+export function answerUrl(pmsOrigin: string, operation: Pick<AiOperation, "id" | "propertyId">) {
+  const url = new URL(`/ai/changes/${operation.id}`, pmsOrigin);
+  url.searchParams.set("property", operation.propertyId);
+  return url.toString();
+}
+
+export function changeAnswer(operation: AiOperation, pmsOrigin: string, now: Date): ChangeAnswer {
+  const state = stateOf(operation, now);
+  const waiting = state === "needs_answer";
+  return {
+    pendingActionId: operation.id,
+    state,
+    answerUrl: waiting ? answerUrl(pmsOrigin, operation) : null,
+    answerBy: waiting ? operation.expiresAt : null,
+    message: waiting
+      ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
+      : MESSAGE[state],
+  };
+}
+
+/** The change actions to offer this connection's person on MCP: every right the route checks. */
+export function mcpChangeActions(
+  context: RequestContext,
+  actions: readonly ChangeAction[] = CHANGE_ACTIONS,
+): ChangeAction[] {
+  if (surfaceOf(context) !== "mcp") return [];
+  const held = new Set(context.membership.permissions);
+  return actions.filter(
+    (action) =>
+      action.surfaces.includes("mcp") &&
+      [action.permission, ...(action.alsoNeeds ?? [])].every((key) => held.has(key)),
+  );
+}
+
+/**
+ * Honest labels: an AI app asks its person before it calls a tool that changes something. One
+ * that only adds (a note, a block) destroys nothing; asking again for the same change gets the same
+ * one back.
+ */
+export function changeAnnotations(action: Pick<ChangeAction, "addsNew">) {
+  return {
+    readOnlyHint: false,
+    destructiveHint: action.addsNew !== true,
+    idempotentHint: true,
+    openWorldHint: false,
+  } as const;
+}
+
+export function createMcpChangeCalls(options: {
+  changes: McpChanges;
+  limits: Pick<AiCallLimits, "admit" | "slot">;
+  log: AiActionLog;
+  onLogFailure?: (error: unknown) => void;
+  now?: () => Date;
+}) {
+  const now = options.now ?? (() => new Date());
+  const admit = async (connection: CheckedConnection) => {
+    const admission = await options.limits.admit({
+      surface: "mcp",
+      organizationId: connection.organizationId,
+      userId: connection.userId,
+      connectionId: connection.id,
+    });
+    return admission.ok ? null : ({ ok: false, error: admissionError(admission) } as const);
+  };
+
+  return {
+    /** One change tool call: records the ask and answers with the page's link. */
+    async ask(
+      context: RequestContext,
+      connection: CheckedConnection,
+      action: ChangeAction,
+      input: unknown,
+      externalCallId: string | null,
+    ): Promise<ActionResult> {
+      const refused = await admit(connection);
+      if (refused) return refused;
+      if ((await options.changes.changesState(connection.organizationId)) !== "on") {
+        return {
+          ok: false,
+          error: {
+            code: "switched_off",
+            message: "AI changes are not available for this vayada account right now.",
+          },
+        };
+      }
+      // Reading the record's version holds a slot, as a read does.
+      const release = await options.limits.slot("general");
+      if (!release) {
+        return {
+          ok: false,
+          error: {
+            code: "busy",
+            message: "Too many AI requests are running right now. Try again in a moment.",
+            retryAfterSeconds: 2,
+          },
+        };
+      }
+      let result: ProposeChangeResult;
+      try {
+        result = await options.changes.propose(context, {
+          action: action.key,
+          arguments: input,
+          client: connection.clientId,
+          externalCallId,
+        });
+      } finally {
+        release();
+      }
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: { code: ERROR_CODE[result.error.code], message: result.error.message },
+        };
+      }
+      const operation = await options.changes.find(result.pendingActionId);
+      if (!operation) throw new Error("A recorded AI change is missing");
+      return { ok: true, data: changeAnswer(operation, options.changes.pmsOrigin, now()) };
+    },
+
+    /**
+     * change_status: how one of this AI app's changes stands. Also a change tool's call that comes
+     * back after its page was offered (`tool`): then only a change of that tool counts.
+     */
+    async status(
+      connection: CheckedConnection,
+      input: unknown,
+      externalCallId: string | null,
+      tool?: string,
+    ): Promise<ActionResult> {
+      const refused = await admit(connection);
+      if (refused) return refused;
+      const started = performance.now();
+      const parsed = CHANGE_STATUS_INPUT.safeParse(input ?? {});
+      const id = parsed.success ? parsed.data.pendingActionId.toLowerCase() : null;
+      const operation = id ? await options.changes.find(id) : null;
+      // Only this AI app's own changes, for its own person and account.
+      const own =
+        operation &&
+        operation.surface === "mcp" &&
+        operation.connectionId === connection.id &&
+        operation.userId === connection.userId &&
+        operation.organizationId === connection.organizationId &&
+        (tool === undefined || operation.action === tool)
+          ? operation
+          : null;
+      const outcome = !parsed.success ? "invalid" : own ? "ok" : "invalid";
+      await options.log
+        .record({
+          organizationId: connection.organizationId,
+          propertyId: own?.propertyId ?? null,
+          userId: connection.userId,
+          surface: "mcp",
+          client: connection.clientId,
+          connectionId: connection.id,
+          conversationId: null,
+          action: CHANGE_STATUS_TOOL,
+          actionVersion: 1,
+          group: "R0",
+          arguments: own ? { pendingActionId: own.id } : undefined,
+          argumentKinds: { pendingActionId: "id" },
+          outcome,
+          errorCode: outcome === "ok" ? null : parsed.success ? "not_found" : "invalid_input",
+          latencyMs: performance.now() - started,
+          requestId: `mcp-${randomUUID()}`,
+          correlationId: own ? `op_${own.id}` : null,
+          operationId: own?.id ?? null,
+          externalCallId,
+          model: null,
+        })
+        .catch((error: unknown) => options.onLogFailure?.(error));
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: { code: "invalid_input", message: "Send the pendingActionId a change tool gave." },
+        };
+      }
+      if (!own) {
+        return {
+          ok: false,
+          error: { code: "not_found", message: "This AI app asked for no change with this id." },
+        };
+      }
+      return { ok: true, data: changeAnswer(own, options.changes.pmsOrigin, now()) };
+    },
+  };
+}

@@ -14,6 +14,7 @@ import { createAiChangeExecutor, type AiChangeExecutor } from "../executor/execu
 import { createPgAiOperationStore, type AiOperation } from "../executor/operationStore.js";
 import type { AiConnectionStore } from "../mcp/connections.js";
 import { startAiChangeRecoveryWorker } from "../executor/recoveryWorker.js";
+import { createPgChangeCaps } from "./changeCaps.js";
 import { readCurrentState } from "./currentState.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
 import { createAiChangeProposer } from "./proposeChange.js";
@@ -71,11 +72,14 @@ export function createAiChangesRuntime(config: {
       store,
       log,
       onLogFailure: logFailure,
+      caps: createPgChangeCaps(storePool),
       readCurrentState(context, action, input) {
         if (!started) throw new Error("AI changes are not started");
         return readCurrentState(started, context, action, input);
       },
     }),
+    /** One change by id: how it stands, for an AI app's change_status (VAY-2528). */
+    find: (id: string) => store.find(id),
     /** For buildApp: the Yes/No routes. */
     routes: {
       store,
