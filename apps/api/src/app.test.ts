@@ -86,7 +86,13 @@ import {
   PartnerManagedPromoCodeError,
   createPgTargetBookingPromoCodesRepository,
 } from "./routes/bookingPromoCodes.js";
-import { IdempotencyKeyConflictError, type WriteContext } from "./domains/retrySafeWrite.js";
+import {
+  IdempotencyKeyConflictError,
+  type RetryKeySpec,
+  type RetrySafeChange,
+  type RetrySafeLog,
+  type WriteContext,
+} from "./domains/retrySafeWrite.js";
 import {
   BookingCustomDomainConflictError,
   createTargetBookingCustomDomainRepository,
@@ -569,6 +575,31 @@ function buildPlatformAdminApp(
       },
     },
   });
+}
+
+/** VAY-2523: an in-memory key store, as platform.idempotency_keys behaves for one property. */
+function memoryRetryLog() {
+  const stored = new Map<string, { request: string; result: unknown }>();
+  const recorded: Array<{ spec: RetryKeySpec; change: RetrySafeChange<unknown> }> = [];
+  const log: RetrySafeLog = {
+    async findReplay(spec) {
+      const key = spec.write.idempotencyKey;
+      const hit = key ? stored.get(`${spec.operation}:${key}`) : undefined;
+      if (!hit) return null;
+      if (hit.request !== JSON.stringify(spec.request)) throw new IdempotencyKeyConflictError();
+      return { stored: hit.result };
+    },
+    async record(spec, change) {
+      recorded.push({ spec, change });
+      const key = spec.write.idempotencyKey;
+      if (key)
+        stored.set(`${spec.operation}:${key}`, {
+          request: JSON.stringify(spec.request),
+          result: change.value,
+        });
+    },
+  };
+  return { log, recorded };
 }
 
 const bookingSettingsRepository: BookingSettingsReadRepository = {
@@ -4935,6 +4966,81 @@ describe("vayada-api", () => {
     });
   });
 
+  it("answers a repeated settings save from its Idempotency-Key and records each save (VAY-2523)", async () => {
+    const retry = memoryRetryLog();
+    let writes = 0;
+    app = buildAuthenticatedApp({
+      settingsRepository: bookingSettingsRepository,
+      settingsWriteRepository: {
+        ...bookingSettingsWriteRepository,
+        retryLog: retry.log,
+        async updateGuestFormSettingsByHotelId(_hotelId, settings) {
+          writes += 1;
+          return settings;
+        },
+      },
+    });
+    const save = (key: string, phoneRequired = true) =>
+      injectJson(app!, {
+        method: "PUT",
+        url: "/api/booking/hotels/booking_hotel_alpenrose/settings/guest-form",
+        headers: { authorization: "Bearer valid-token", "idempotency-key": key },
+        payload: {
+          specialRequestsEnabled: true,
+          arrivalTimeEnabled: false,
+          guestCountEnabled: true,
+          phoneRequired,
+          adultAgeThreshold: 18,
+          childrenEnabled: true,
+        },
+      });
+
+    const first = await save("guest-form-1");
+    const repeat = await save("guest-form-1");
+    expect(first.statusCode).toBe(200);
+    expect([repeat.statusCode, repeat.body]).toEqual([200, first.body]);
+    expect(writes).toBe(1);
+    expect(retry.recorded).toHaveLength(1);
+    expect(retry.recorded[0]).toMatchObject({
+      spec: {
+        product: "booking",
+        operation: "booking.settings.guest_form",
+        propertyId: pmsPropertyId,
+        write: { idempotencyKey: "guest-form-1" },
+      },
+      change: {
+        status: 200,
+        resource: { type: "booking_settings", id: pmsPropertyId },
+        auditPayload: { fields: expect.objectContaining({ phoneRequired: true }) },
+      },
+    });
+
+    // The same key for another save is refused; a bad key is refused before anything is saved.
+    const reused = await save("guest-form-1", false);
+    expect(reused.statusCode).toBe(409);
+    expect(reused.body).toMatchObject({ code: "idempotency_conflict" });
+    expect((await save("x".repeat(201))).statusCode).toBe(422);
+    expect(writes).toBe(1);
+
+    // Without a key each save writes, and each leaves an audit row.
+    const unkeyed = await injectJson(app, {
+      method: "PUT",
+      url: "/api/booking/hotels/booking_hotel_alpenrose/settings/guest-form",
+      headers: { authorization: "Bearer valid-token" },
+      payload: {
+        specialRequestsEnabled: true,
+        arrivalTimeEnabled: false,
+        guestCountEnabled: true,
+        phoneRequired: false,
+        adultAgeThreshold: 18,
+        childrenEnabled: true,
+      },
+    });
+    expect(unkeyed.statusCode).toBe(200);
+    expect(writes).toBe(2);
+    expect(retry.recorded).toHaveLength(2);
+  });
+
   it("saves guest-form phoneRequired without reading current settings", async () => {
     let written: unknown;
     app = buildAuthenticatedApp({
@@ -5373,6 +5479,37 @@ describe("vayada-api", () => {
       checkedAt: "2026-06-22T10:00:00.000Z",
       updatedAt: "2026-06-22T10:00:00.000Z",
     });
+  });
+
+  it("removes a custom domain once for a repeated Idempotency-Key (VAY-2523)", async () => {
+    const retry = memoryRetryLog();
+    let removals = 0;
+    app = buildAuthenticatedApp({
+      customDomainRepository: {
+        ...bookingCustomDomainRepository,
+        retryLog: retry.log,
+        async deleteForPropertyId() {
+          removals += 1;
+          return removals === 1;
+        },
+      },
+    });
+    const remove = () =>
+      app!.inject({
+        method: "DELETE",
+        url: "/api/booking/hotels/booking_hotel_alpenrose/custom-domain",
+        headers: { authorization: "Bearer valid-token", "idempotency-key": "remove-1" },
+      });
+
+    expect((await remove()).statusCode).toBe(204);
+    expect((await remove()).statusCode).toBe(204);
+    expect(removals).toBe(1);
+    expect(retry.recorded).toEqual([
+      expect.objectContaining({
+        spec: expect.objectContaining({ operation: "booking.custom_domain.remove" }),
+        change: expect.objectContaining({ status: 204, value: null }),
+      }),
+    ]);
   });
 
   it("fails closed across the custom-domain denial matrix", async () => {
@@ -7453,10 +7590,18 @@ describe("vayada-api", () => {
       headers: { authorization: "Bearer valid-token", "idempotency-key": "ambiguous-change" },
     });
 
+    // VAY-2523: a decision without its own Idempotency-Key is refused before anything runs.
+    const keyless = await injectJson(app, {
+      method: "POST",
+      url: "/api/booking/hotels/booking_hotel_alpenrose/reservations/booking-1/change-request/change-1/accept",
+      headers: { authorization: "Bearer valid-token" },
+    });
+
     expect(read.statusCode).toBe(200);
     expect(accept.statusCode).toBe(200);
     expect(decline.statusCode).toBe(200);
     expect(ambiguousAccept.statusCode).toBe(404);
+    expect(keyless.statusCode).toBe(400);
     expect(calls).toEqual([
       "read:booking_hotel_alpenrose:booking-1",
       "accept:booking_hotel_alpenrose:booking-1:change-1:user_hotel_owner",
@@ -8805,9 +8950,14 @@ describe("vayada-api", () => {
     }
 
     expect(queries.length).toBeGreaterThanOrEqual(10);
+    // VAY-2523: every save leaves an audit row; no key was sent, so none is kept.
+    const isAuditWrite = (query: { text: string }) =>
+      query.text.includes("platform.product_audit_events");
+    expect(queries.filter(isAuditWrite).length).toBeGreaterThanOrEqual(cases.length);
+    expect(queries.some((query) => query.text.includes("platform.idempotency_keys"))).toBe(false);
     expect(
       queries
-        .filter((query) => query.values && query.values.length > 0)
+        .filter((query) => query.values && query.values.length > 0 && !isAuditWrite(query))
         .every((query) =>
           [
             "booking_hotel_alpenrose",

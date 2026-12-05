@@ -1,6 +1,17 @@
 import { pmsOperationsClient, pmsOperationsRequestOptions } from "./api/pmsOperationsClient";
 import { propertyEndpoint, resolveSelectedPmsPropertyId } from "./api/pmsPropertyClient";
 
+/** VAY-2523: a save sends a fresh Idempotency-Key, so a retried request changes nothing twice. */
+function writeOptions(): RequestInit {
+  return {
+    ...pmsOperationsRequestOptions,
+    headers: {
+      ...(pmsOperationsRequestOptions.headers as Record<string, string> | undefined),
+      "Idempotency-Key": globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+    },
+  };
+}
+
 /** VAY-2420: a guest record of the account, as search and the Guests list show it. */
 export interface GuestSummary {
   guestProfileId: string;
@@ -94,7 +105,7 @@ export const guestsService = {
     pmsOperationsClient.patch<GuestProfile>(
       await guestPath(`guests/${encodeURIComponent(guestProfileId)}`, "editing a guest"),
       edit,
-      pmsOperationsRequestOptions,
+      writeOptions(),
     ),
 
   /** Moves the other guest's stays and notes into this one. */
@@ -102,7 +113,7 @@ export const guestsService = {
     pmsOperationsClient.post<GuestProfile>(
       await guestPath(`guests/${encodeURIComponent(guestProfileId)}/merge`, "merging guests"),
       { guestProfileId: otherGuestProfileId },
-      pmsOperationsRequestOptions,
+      writeOptions(),
     ),
 
   /** A staff-only note on the guest record, shown on every reservation of the guest. */
@@ -110,7 +121,7 @@ export const guestsService = {
     pmsOperationsClient.post<GuestNote>(
       await guestPath(`guests/${encodeURIComponent(guestProfileId)}/notes`, "adding a guest note"),
       { body },
-      pmsOperationsRequestOptions,
+      writeOptions(),
     ),
 
   deleteNote: async (guestProfileId: string, noteId: string) =>
@@ -119,7 +130,7 @@ export const guestsService = {
         `guests/${encodeURIComponent(guestProfileId)}/notes/${encodeURIComponent(noteId)}`,
         "deleting a guest note",
       ),
-      pmsOperationsRequestOptions,
+      writeOptions(),
     ),
 
   /** Gives one stay its own new guest record. */
@@ -127,7 +138,7 @@ export const guestsService = {
     pmsOperationsClient.post<{ guestProfileId: string }>(
       await guestPath(`guests/${encodeURIComponent(guestProfileId)}/separate`, "separating a stay"),
       { bookingGuestId },
-      pmsOperationsRequestOptions,
+      writeOptions(),
     ),
 };
 

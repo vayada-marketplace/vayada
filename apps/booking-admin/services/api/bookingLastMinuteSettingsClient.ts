@@ -1,6 +1,11 @@
 import type { BookingPromotion } from "@vayada/domain-booking";
 export type { BookingPromotion };
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -84,7 +89,7 @@ export async function updateBookingLastMinuteSettings(
     return await client.put<BookingLastMinuteSettings>(
       buildBookingLastMinuteSettingsEndpoint(input),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingLastMinuteSettingsClientError(error, "write");
