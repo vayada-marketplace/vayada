@@ -13,7 +13,7 @@ import {
   worldContext,
   worldIdentity,
 } from "../actions/actionTestWorld.fixtures.js";
-import type { AiOperation } from "../executor/operationStore.js";
+import type { AiOperation, ProposedUndo } from "../executor/operationStore.js";
 import { createAiChangesRuntime } from "./runtime.js";
 
 type RuntimeConfig = Parameters<typeof createAiChangesRuntime>[0];
@@ -120,6 +120,8 @@ describe("AI changes in the API (VAY-2524)", () => {
       expect(app.hasRoute({ method: "POST", url: "/api/ai/pending-actions/:id/answer" })).toBe(
         false,
       );
+      expect(app.hasRoute({ method: "POST", url: "/api/ai/pending-actions/:id/undo" })).toBe(false);
+      expect(app.hasRoute({ method: "GET", url: "/api/ai/changes" })).toBe(false);
     } finally {
       await app.close();
     }
@@ -131,6 +133,13 @@ describe("AI changes in the API (VAY-2524)", () => {
     );
     expect(runtime.routes.allowedOrigins).toEqual(["https://pms.example.test"]);
     expect(() => runtime.routes.startAndRun(randomUUID())).toThrow("AI changes are not started");
+    // Undo (VAY-2559) goes to the same executor, from the same apps.
+    expect(runtime.undo.allowedOrigins).toEqual(["https://pms.example.test"]);
+    expect(runtime.undo.store).toBe(runtime.routes.store);
+    expect(() => runtime.undo.startUndo({} as ProposedUndo)).toThrow("AI changes are not started");
+    // The list of changes (VAY-2559) reads the same record, from the same apps.
+    expect(runtime.changeList.store).toBe(runtime.routes.store);
+    expect(runtime.changeList.allowedOrigins).toEqual(["https://pms.example.test"]);
 
     const app = Fastify({ logger: false });
     runtime.start(app);

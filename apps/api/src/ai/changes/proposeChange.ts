@@ -251,6 +251,8 @@ export function createAiChangeProposer(deps: {
         return unavailable();
       }
       asked.versions = current.values;
+      // What the record was before, for the change's Undo (VAY-2559): read with the versions.
+      if (current.undoState) asked.undoState = current.undoState;
     }
 
     const { operation, created } = await stored(() => deps.store.propose(asked, now()));

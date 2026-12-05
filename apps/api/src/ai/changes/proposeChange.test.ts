@@ -154,6 +154,23 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
     expect(log.rows).toEqual([expect.objectContaining({ outcome: "ok", operationId: OP })]);
 
+    // What the record was before, read with the version, is kept for its Undo (VAY-2559).
+    const before = setUp(undefined, false, {
+      ok: true,
+      values: { expectedVersion: "3" },
+      undoState: { status: "active" },
+    });
+    await before.propose(context, {
+      action: "room_block_release@1",
+      arguments: { propertyId: P1, blockId: BLOCK },
+      client: "vayada:pms",
+    });
+    expect(before.proposed[0]).toMatchObject({
+      versions: { expectedVersion: "3" },
+      undoState: { status: "active" },
+    });
+    expect(proposed[0]).not.toHaveProperty("undoState");
+
     // A version from the AI is no input at all.
     const sent = setUp();
     expect(
