@@ -5,6 +5,14 @@ import {
   type BookingAddonItemsRepository,
 } from "./bookingAddonItems.js";
 vi.mock("./policy.js", () => ({ enforceRoutePolicy: vi.fn() }));
+// VAY-2523: writes carry who is writing; the policy mock above has no signed-in person.
+vi.mock("@vayada/backend-auth", async (original) => ({
+  ...(await original<typeof import("@vayada/backend-auth")>()),
+  requireAuthContext: () => ({
+    actor: { internalUserId: null },
+    audit: { requestId: "request-1", source: "api" },
+  }),
+}));
 const photo = {
   mediaObjectId: "d3000000-0000-4000-8000-000000000684",
   imageUrl: "",

@@ -1,4 +1,9 @@
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -107,7 +112,7 @@ export async function createBookingPromoCode(
     return await client.post<BookingPromoCode>(
       buildBookingPromoCodesEndpoint(input.hotelId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");
@@ -122,7 +127,7 @@ export async function updateBookingPromoCode(
     return await client.patch<BookingPromoCode>(
       buildBookingPromoCodeEndpoint(input.hotelId, input.promoCodeId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");
@@ -136,7 +141,7 @@ export async function deleteBookingPromoCode(
   try {
     await client.delete<void>(
       buildBookingPromoCodeEndpoint(input.hotelId, input.promoCodeId),
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");
