@@ -1,8 +1,9 @@
 import { apiClient, omitHotelContext, type ApiClient } from "./client";
 
 /**
- * Concierge's Instagram connection (VAY-2539). The hotel logs in with Facebook; Meta sends it back
- * to /concierge/connect/callback with a code, which that page hands to next-api.
+ * Concierge's Instagram connection (VAY-2539) and on/off switch (VAY-2551). The hotel logs in with
+ * Facebook; Meta sends it back to /concierge/connect/callback with a code, which that page hands to
+ * next-api.
  */
 export type ConciergeConnection = {
   status: "active" | "disconnected" | "revoked";
@@ -13,11 +14,13 @@ export type ConciergeConnection = {
   endedAt: string | null;
 };
 
-type ConnectionResponse = { connection: ConciergeConnection | null };
-type Client = Pick<ApiClient, "get" | "post" | "delete">;
+/** `live`: the hotel's switch; Concierge answers only while it is on and Instagram is connected. */
+export type ConciergeState = { connection: ConciergeConnection | null; live: boolean };
+type ConnectionResponse = ConciergeState;
+type Client = Pick<ApiClient, "get" | "post" | "put" | "delete">;
 
-const path = (hotelId: string) =>
-  `/api/booking/hotels/${encodeURIComponent(hotelId)}/concierge/instagram`;
+const base = (hotelId: string) => `/api/booking/hotels/${encodeURIComponent(hotelId)}/concierge`;
+const path = (hotelId: string) => `${base(hotelId)}/instagram`;
 
 export function readConciergeConnection(hotelId: string, client: Client = apiClient) {
   return client.get<ConnectionResponse>(path(hotelId), omitHotelContext);
@@ -37,6 +40,11 @@ export function finishConciergeConnect(
 
 export function disconnectConcierge(hotelId: string, client: Client = apiClient) {
   return client.delete<ConnectionResponse>(path(hotelId), omitHotelContext);
+}
+
+/** Turning it on needs a connected account (409 instagram_not_connected otherwise). */
+export function setConciergeLive(hotelId: string, live: boolean, client: Client = apiClient) {
+  return client.put<ConciergeState>(`${base(hotelId)}/live`, { live }, omitHotelContext);
 }
 
 /** Sends the hotel to Facebook's login; the callback page finishes the connect. */

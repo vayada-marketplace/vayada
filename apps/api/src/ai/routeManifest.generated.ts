@@ -596,6 +596,7 @@ export const ROUTE_MANIFEST = [
   "POST /webhooks/xendit",
   "PUT /api/ai/settings",
   "PUT /api/booking/account-booking-page",
+  "PUT /api/booking/hotels/:hotelId/concierge/live",
   "PUT /api/booking/hotels/:hotelId/custom-domain",
   "PUT /api/booking/hotels/:hotelId/settings/addons",
   "PUT /api/booking/hotels/:hotelId/settings/benefits",

@@ -138,6 +138,11 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Concierge's Instagram connection",
   ),
+  // VAY-2551: switches automatic replies to guests on or off.
+  "PUT /api/booking/hotels/:hotelId/concierge/live": askLater(
+    "channel_connection",
+    "Concierge's on/off switch",
+  ),
   "DELETE /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "PUT /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),

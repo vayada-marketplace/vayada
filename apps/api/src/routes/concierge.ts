@@ -15,9 +15,10 @@ import { enforcePropertyRoutePolicy, enforceRoutePolicy } from "./policy.js";
 
 /**
  * Concierge's Instagram connection in Booking Admin (VAY-2539): start Facebook Login, finish it
- * with the code Booking Admin's callback page receives, read the connection, disconnect. Who may
- * do it: whoever may change the hotel's booking settings and reply in its PMS Inbox, because
- * Concierge's chats land in the Inbox (decision 243) and hotels without the PMS don't get v1.
+ * with the code Booking Admin's callback page receives, read the connection, disconnect; and the
+ * hotel's on/off switch (VAY-2551). Who may do it: whoever may change the hotel's booking settings
+ * and reply in its PMS Inbox, because Concierge's chats land in the Inbox (decision 243) and
+ * hotels without the PMS don't get v1.
  */
 export type ConciergeConnectRoutesOptions = {
   graph: Pick<
@@ -91,6 +92,7 @@ export async function registerConciergeConnectRoutes(
   const path = "/hotels/:hotelId/concierge/instagram";
   const summary = async (propertyId: string) => ({
     connection: await options.connections.summary(propertyId),
+    live: await options.connections.isLive(propertyId),
   });
 
   app.get(path, async (request) => summary(scopes.get(request)!.propertyId));
@@ -171,10 +173,22 @@ export async function registerConciergeConnectRoutes(
     }
   });
 
+  // VAY-2551: the hotel's switch. It turns on only while an Instagram account is connected.
+  app.put("/hotels/:hotelId/concierge/live", { bodyLimit: 1024 }, async (request, reply) => {
+    const parsed = z.strictObject({ live: z.boolean() }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ code: "invalid_live_request" });
+    const { propertyId, userId } = scopes.get(request)!;
+    if (!(await options.connections.setLive(propertyId, parsed.data.live, userId)))
+      return reply.code(409).send({ code: "instagram_not_connected" });
+    request.log.info({ propertyId, live: parsed.data.live }, "Concierge switched");
+    return summary(propertyId);
+  });
+
   app.delete(path, async (request) => {
     const { propertyId } = scopes.get(request)!;
     const active = await options.connections.activeForProperty(propertyId);
     // Ended first: if a reconnect changed the connection meanwhile, its Page stays subscribed.
+    // Ending it also turns the switch off.
     if (active && (await options.connections.end(active, "disconnected", "hotel_disconnected"))) {
       request.log.info({ propertyId }, "Concierge Instagram account disconnected");
       // Stop Meta sending this Page's messages to us; the connection is ended either way.
