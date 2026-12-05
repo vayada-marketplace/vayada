@@ -408,6 +408,10 @@ import {
   createPgAiActivityStore,
 } from "./ai/actionLog/aiActivity.js";
 import { startAiActionLogRetentionWorker } from "./jobs/aiActionLogRetention.js";
+import {
+  createPgConciergeRetentionStore,
+  startConciergeRetentionWorker,
+} from "./jobs/conciergeRetention.js";
 import { createAiChangesRuntime } from "./ai/changes/runtime.js";
 import { createPgAiBudgetAdmin } from "./ai/usage/budgetAdmin.js";
 import {
@@ -4421,6 +4425,18 @@ const aiActionLogRetentionWorker = startAiActionLogRetentionWorker({
 
 app.addHook("onClose", async () => {
   await aiActionLogRetentionWorker.close();
+});
+
+// VAY-2553: Instagram message text goes after 90 days, guest details after 12 months (privacy
+// page). Runs whether or not Concierge is on: data from before it was switched off still expires.
+const conciergeRetentionWorker = startConciergeRetentionWorker({
+  store: createPgConciergeRetentionStore({ connectionString: targetDatabaseUrl, max: 1 }),
+  enabled: config.backgroundWorkersEnabled,
+  logger: app.log,
+});
+
+app.addHook("onClose", async () => {
+  await conciergeRetentionWorker.close();
 });
 
 // VAY-2420: every booking guest gets one guest profile per person and account.

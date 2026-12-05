@@ -148,7 +148,7 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
 
   it("keeps one conversation per guest, and a late retry never moves the last message back", async () => {
     const { store, connection } = await connect(await newProperty());
-    const at = new Date("2026-12-04T10:00:00Z");
+    const at = new Date(); // never due for the retention suite on the same database
 
     const first = await store.recordGuestMessage(connection, "9000000000000001", at);
     const second = await store.recordGuestMessage(
@@ -173,7 +173,7 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
     const property = await newProperty();
     const { store, connection } = await connect(property);
     await goLive(property);
-    const at = new Date("2026-12-04T10:00:00Z");
+    const at = new Date();
 
     const taken = await store.recordTeamReply(connection, "9000000000000002", at);
     expect(taken.teamActiveUntil).toEqual(new Date(at.getTime() + 7 * DAY));

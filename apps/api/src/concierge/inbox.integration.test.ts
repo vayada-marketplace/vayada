@@ -15,8 +15,9 @@ import { createPgConciergeInbox, type InboxMessage } from "./inbox.js";
  * as in production, and kept out of the Inbox's reads until it can show them.
  */
 const url = process.env["TEST_DATABASE_URL"];
-const AT = new Date("2026-12-04T10:00:00Z");
 const HOUR = 60 * 60 * 1000;
+// Relative: the retention suite (jobs/conciergeRetention) runs on the same database by the real clock.
+const AT = new Date(Date.now() - 3 * HOUR);
 
 describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
   let admin: pg.Client;
@@ -127,7 +128,8 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
     const messages = (
       await admin.query(
         `SELECT source_message_id AS id, direction, sender_type, body, delivery_state, delivery_channel,
-                raw_payload, pii_retention_until::text AS keep_until
+                raw_payload, pii_retention_until::text AS keep_until,
+                (sent_at + interval '90 days')::date::text AS ninety_days
            FROM pms.messages WHERE thread_id = $1 ORDER BY sent_at`,
         [first.threadId],
       )
@@ -154,7 +156,7 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
       }),
     ]);
     // Instagram text is kept 90 days (decision 17).
-    expect(messages[0]!.keep_until).toBe("2027-03-04");
+    expect(messages[0]!.keep_until).toBe(messages[0]!.ninety_days);
   });
 
   it("keeps an unsent message's place without its text, and clears the preview it showed", async () => {
