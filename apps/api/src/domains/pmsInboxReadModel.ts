@@ -3,6 +3,8 @@ import pg, { type QueryResult, type QueryResultRow } from "pg";
 
 import type {
   PmsInboxAttachment,
+  PmsInboxConciergeState,
+  PmsInboxMessage,
   PmsInboxProviderActionOutcome,
   PmsInboxProviderAction,
   PmsInboxDirectBooking,
@@ -74,6 +76,10 @@ type ThreadRow = {
   otaThreadReplyable: boolean;
   providerActionAvailable: boolean;
   providerActions?: PmsInboxProviderActionOutcome[];
+  conciergeAnswering: PmsInboxConciergeState["answering"] | null;
+  conciergeTeamActiveUntil: Date | string | null;
+  conciergeGuestUsername: string | null;
+  conciergeAccountUsername: string | null;
 };
 
 type TimelineRow = {
@@ -81,12 +87,12 @@ type TimelineRow = {
   kind: "internal_note" | "message";
   occurredAt: string;
   direction: "inbound" | "outbound" | null;
-  senderType: "guest" | "property_user" | "channel" | "system" | null;
+  senderType: PmsInboxMessage["sender"]["type"] | null;
   senderName: string | null;
   text: string;
   readAt: Date | string | null;
   deliveryState: "queued" | "retrying" | "sent" | "held" | "failed" | null;
-  deliveryChannel: "ota" | "email" | null;
+  deliveryChannel: NonNullable<PmsInboxMessage["delivery"]>["channel"];
   deliveryReasonCode: string | null;
   providerAcknowledgedAt: Date | string | null;
   authorMembershipId: string | null;
@@ -112,13 +118,18 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
         thread.assigned_to_membership_id::text AS "assignedMembershipId",
         COALESCE(NULLIF(BTRIM(assigned_user.name), ''), assigned_user.email) AS "assignedDisplayName",
         thread.delivery_channel AS "deliveryChannel", thread.provider_channel AS "providerChannel",
-        COALESCE(NULLIF(BTRIM(thread.guest_display_name), ''), guest.display_name) AS "guestDisplayName",
+        -- An Instagram guest without a profile name is named by their username, which is contact data.
+        CASE WHEN NOT $2::boolean AND thread.delivery_channel = 'instagram'
+               AND thread.guest_display_name ~ '^@[A-Za-z0-9._]{1,30}$' THEN NULL
+             ELSE COALESCE(NULLIF(BTRIM(thread.guest_display_name), ''), guest.display_name)
+        END AS "guestDisplayName",
         CASE WHEN $2::boolean THEN COALESCE(NULLIF(BTRIM(thread.guest_email), ''), guest.email) END AS "guestEmail",
         CASE WHEN $2::boolean THEN guest.phone END AS "guestPhone",
         COALESCE(NULLIF(BTRIM(thread.guest_email), ''), guest.email) AS "replyEmail",
         thread.conversation_context_state AS "conversationContextState",
         thread.guest_booking_id::text AS "bookingId", booking.public_reference AS "bookingReference",
-        COALESCE(thread.source_booking_id, thread.source_thread_id) AS "sourceReference",
+        CASE WHEN thread.delivery_channel <> 'instagram'
+          THEN COALESCE(thread.source_booking_id, thread.source_thread_id) END AS "sourceReference",
         thread.inquiry_arrival_date::text AS "inquiryArrivalDate",
         thread.inquiry_departure_date::text AS "inquiryDepartureDate",
         thread.inquiry_adults AS "inquiryAdults", thread.inquiry_children AS "inquiryChildren",
@@ -150,11 +161,24 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
             AND job.resource_product = 'pms' AND job.resource_type = 'message_thread' AND job.resource_id = thread.id::text
             AND job.job_type = 'pms.inbox.provider-action.deliver' AND job.source_domain_event_id IS NOT NULL
           ORDER BY job.payload->>'action', job.created_at DESC, job.id DESC
-        ) result), '[]'::jsonb) AS "providerActions"`;
+        ) result), '[]'::jsonb) AS "providerActions",
+        CASE WHEN thread.delivery_channel = 'instagram' THEN
+          -- Off (disconnected or paused) comes first: then nothing answers automatically.
+          CASE WHEN NOT COALESCE(concierge.connection_active AND concierge.live, FALSE) THEN 'off'
+               WHEN concierge.team_active_until > now() THEN 'team'
+               ELSE 'concierge' END END AS "conciergeAnswering",
+        concierge.team_active_until AS "conciergeTeamActiveUntil",
+        -- The guest's Instagram username is contact data. Threads named before usernames were
+        -- stored (VAY-2553) carry it as their display name.
+        CASE WHEN $2::boolean AND thread.delivery_channel = 'instagram'
+          THEN COALESCE(concierge.guest_username,
+            CASE WHEN thread.guest_display_name ~ '^@[A-Za-z0-9._]{1,30}$'
+              THEN substr(thread.guest_display_name, 2) END) END AS "conciergeGuestUsername",
+        concierge.account_username AS "conciergeAccountUsername"`;
 
-// VAY-2540: Concierge's Instagram chats are written to the Inbox but stay out of it until the
-// Inbox can show and answer them (its Instagram view).
-const SHOWN_THREAD = "thread.delivery_channel IN ('ota', 'email')";
+// VAY-2496: Concierge's Instagram chats show with OTA and email conversations (decision 257). The
+// team answers them in the Instagram app, so they never take a reply here.
+const SHOWN_THREAD = "thread.delivery_channel IN ('ota', 'email', 'instagram')";
 
 const THREAD_FROM = `FROM pms.message_threads thread
   LEFT JOIN booking.guest_bookings booking
@@ -204,7 +228,24 @@ const THREAD_FROM = `FROM pms.message_threads thread
     FROM pms.messages message
     WHERE message.property_id = thread.property_id AND message.thread_id = thread.id
     ORDER BY message.sent_at DESC, message.id DESC LIMIT 1
-  ) last_message ON TRUE`;
+  ) last_message ON TRUE
+  LEFT JOIN LATERAL (
+    -- VAY-2496: Concierge's state for its Instagram chats, named '<hotel account>:<guest>' at this
+    -- property (a chat made anonymous matches nothing).
+    SELECT connection.username AS account_username,
+           connection.status = 'active' AS connection_active,
+           COALESCE(settings.live, FALSE) AS live,
+           conversation.team_active_until, conversation.guest_username
+    FROM booking.concierge_connections connection
+    LEFT JOIN booking.concierge_conversations conversation
+      ON conversation.connection_id = connection.id
+     AND conversation.property_id = connection.property_id
+     AND conversation.guest_external_id = split_part(thread.source_thread_id, ':', 2)
+    LEFT JOIN booking.concierge_settings settings ON settings.property_id = connection.property_id
+    WHERE thread.source = 'meta' AND thread.delivery_channel = 'instagram'
+      AND connection.property_id = thread.property_id AND connection.channel = 'instagram'
+      AND connection.external_account_id = split_part(thread.source_thread_id, ':', 1)
+  ) concierge ON TRUE`;
 
 export function createPgPmsInboxReadPort(config: {
   connectionString: string;
@@ -707,6 +748,15 @@ function toSummary(
       hasAttachments: row.lastMessageHasAttachments,
     },
     replyRoute: replyRoute(row, emailRoute, otaRepliesAllowed),
+    concierge:
+      row.deliveryChannel === "instagram"
+        ? {
+            answering: row.conciergeAnswering ?? "off",
+            teamActiveUntil: instant(row.conciergeTeamActiveUntil),
+            guestUsername: row.conciergeGuestUsername,
+            accountUsername: row.conciergeAccountUsername,
+          }
+        : null,
   };
 }
 
@@ -745,6 +795,13 @@ function replyRoute(
           reasonCode: "ota_replies_disabled",
         };
   }
+  if (row.deliveryChannel === "instagram")
+    return {
+      state: "held",
+      channel: null,
+      providerChannel: null,
+      reasonCode: "reply_in_instagram",
+    };
   if (!emailRoute) throw new Error("PMS Inbox email reply route is unavailable");
   return emailRoute;
 }

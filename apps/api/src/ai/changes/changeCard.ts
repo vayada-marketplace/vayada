@@ -42,7 +42,7 @@ export type CardReader = {
 export type CardThread = {
   version: number;
   guestName: string | null;
-  channel: "ota" | "email";
+  channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   lastMessageAt: string | null;
 };
@@ -430,7 +430,9 @@ function threadWriter(
     const channel =
       thread.channel === "email"
         ? "Email"
-        : (PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "Booking channel");
+        : thread.channel === "instagram"
+          ? "Instagram"
+          : (PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "Booking channel");
     return {
       ...text,
       details: [

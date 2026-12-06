@@ -37,6 +37,10 @@ export const INBOX_CHANNELS = {
     filterLabelKey: "inbox.channelEmail",
     badge: { label: "Email", letter: "E", className: "bg-emerald-600" },
   },
+  instagram: {
+    filterLabelKey: "inbox.channelInstagram",
+    badge: { label: "Instagram", letter: "I", className: "bg-[#E1306C]" },
+  },
 } as const satisfies Record<InboxChannel, InboxChannelEntry>;
 
 export function inboxChannelFilterValue(value: string | null): InboxChannel | "" {
@@ -62,7 +66,12 @@ export function inboxSourceLabel(thread: Pick<InboxThread, "channel" | "provider
   return inboxSourceBadge(thread).label;
 }
 
-export function inboxContextLabel(thread: Pick<InboxThread, "conversationContext">): string {
+export function inboxContextLabel(
+  thread: Pick<InboxThread, "conversationContext"> & Partial<Pick<InboxThread, "concierge">>,
+): string {
+  // An Instagram chat is named by the guest's username, when the reader may see it.
+  if (thread.concierge)
+    return thread.concierge.guestUsername ? `@${thread.concierge.guestUsername}` : "Direct message";
   const context = thread.conversationContext;
   if (context.state === "linked") return context.reference;
   if (context.state === "inquiry") return `Inquiry · ${context.sourceReference}`;
@@ -96,6 +105,8 @@ export function heldRouteReason(
       return "provider conversation is unavailable";
     case "ota_replies_disabled":
       return "answer in Booking.com or Airbnb for now";
+    case "reply_in_instagram":
+      return "reply to the guest in Instagram";
     case "guest_email_unavailable":
       return "guest email is unavailable";
     case "approved_sender_unavailable":
@@ -133,6 +144,19 @@ export function formatInboxDateTime(value: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** "11 Dec": the day Concierge may answer an Instagram chat again. */
+export function formatInboxDay(value: string): string {
+  return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/** The hotel's Instagram messages: "Open in Instagram" without the guest's username. */
+export const INSTAGRAM_INBOX_URL = "https://www.instagram.com/direct/inbox/";
+
+/** The guest's Instagram profile ("Open in Instagram", decision 14). */
+export function instagramProfileUrl(username: string): string {
+  return `https://www.instagram.com/${encodeURIComponent(username)}/`;
 }
 
 export function formatFileSize(bytes: number): string {

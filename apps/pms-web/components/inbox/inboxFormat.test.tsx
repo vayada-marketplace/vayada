@@ -14,12 +14,13 @@ import {
   inboxChannelFilterValue,
   inboxSourceBadge,
   inboxSourceLabel,
+  instagramProfileUrl,
   propertyLocalDateTimeToIso,
 } from "./inboxFormat";
 
 describe("Inbox presentation helpers", () => {
   it("draws every channel's badge and filter option from one map (VAY-2605)", () => {
-    expect(Object.keys(INBOX_CHANNELS)).toEqual(["ota", "email"]);
+    expect(Object.keys(INBOX_CHANNELS)).toEqual(["ota", "email", "instagram"]);
     expect(inboxSourceBadge({ channel: "ota", providerChannel: "booking_com" })).toEqual({
       label: "Booking.com",
       letter: "B",
@@ -42,11 +43,18 @@ describe("Inbox presentation helpers", () => {
       label: "Email",
       letter: "E",
     });
+    // VAY-2496: Concierge's Instagram chats.
+    expect(inboxSourceBadge({ channel: "instagram", providerChannel: null })).toEqual({
+      label: "Instagram",
+      letter: "I",
+      className: "bg-[#E1306C]",
+    });
     // A channel the map does not know yet still renders, on the neutral badge.
     expect(
-      inboxSourceBadge({ channel: "instagram" as InboxChannel, providerChannel: null }),
-    ).toEqual({ label: "instagram", letter: "i", className: "bg-gray-500" });
+      inboxSourceBadge({ channel: "whatsapp" as InboxChannel, providerChannel: null }),
+    ).toEqual({ label: "whatsapp", letter: "w", className: "bg-gray-500" });
     expect(inboxChannelFilterValue("email")).toBe("email");
+    expect(inboxChannelFilterValue("instagram")).toBe("instagram");
     expect(inboxChannelFilterValue("toString")).toBe("");
     expect(inboxChannelFilterValue(null)).toBe("");
   });
@@ -77,6 +85,25 @@ describe("Inbox presentation helpers", () => {
       }),
     ).toBe("Replying through Airbnb");
     expect(heldRouteReason("guest_email_unavailable")).toBe("guest email is unavailable");
+    expect(heldRouteReason("reply_in_instagram")).toBe("reply to the guest in Instagram");
+    // An Instagram chat is named by the guest's username, when the reader may see it.
+    const instagram = {
+      conversationContext: { state: "unlinked", bookingId: null, sourceReference: null },
+      concierge: {
+        answering: "concierge",
+        teamActiveUntil: null,
+        guestUsername: "anna.weber",
+        accountUsername: "examplevillas",
+      },
+    } as const;
+    expect(inboxContextLabel(instagram)).toBe("@anna.weber");
+    expect(
+      inboxContextLabel({
+        ...instagram,
+        concierge: { ...instagram.concierge, guestUsername: null },
+      }),
+    ).toBe("Direct message");
+    expect(instagramProfileUrl("anna.weber")).toBe("https://www.instagram.com/anna.weber/");
     expect(heldRouteReason("ota_replies_disabled")).toBe("answer in Booking.com or Airbnb for now");
   });
 

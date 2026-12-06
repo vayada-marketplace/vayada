@@ -57,6 +57,7 @@ import {
   type PmsInboxStartDirectEmailError,
   type PmsInboxStartDirectEmailPort,
   type PmsInboxStaffCommandPort,
+  type PmsInboxConciergePort,
   type PmsInboxThreadSummary,
   type PmsInboxTimelineItem,
   type PmsInboxTriageAction,
@@ -1124,6 +1125,8 @@ export type PmsOperationsRoutesOptions = {
   inboxAssistancePort?: PmsInboxAssistancePort;
   inboxReadPort?: PmsInboxReadPort;
   inboxMarkReadPort?: PmsInboxMarkReadPort;
+  /** VAY-2496: "Take over" on a Concierge chat. */
+  inboxConciergePort?: PmsInboxConciergePort;
   inboxProviderActionPort?: PmsInboxProviderActionPort;
   inboxQuickReplyPort?: PmsInboxQuickReplyPort;
   inboxReplyPort?: PmsInboxReplyPort;
@@ -1360,6 +1363,7 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/messaging/threads",
     "/properties/:propertyId/messaging/threads/:threadId",
     "/properties/:propertyId/messaging/threads/:threadId/read",
+    "/properties/:propertyId/messaging/threads/:threadId/concierge/take-over",
     "/properties/:propertyId/messaging/threads/:threadId/messages",
     "/properties/:propertyId/messaging/threads/:threadId/done",
     "/properties/:propertyId/messaging/threads/:threadId/follow-up",
@@ -2905,6 +2909,45 @@ export async function registerPmsOperationsRoutes(
         return { contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION, ...result.value };
       } catch {
         request.log.error("PMS Inbox mark-read failed");
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      }
+    },
+  );
+
+  // VAY-2496 (decision 257): the team takes an Instagram chat over from Concierge. Nothing is sent,
+  // so it works while Inbox sending is off.
+  app.post<{ Params: PmsInboxThreadParams; Body: unknown }>(
+    "/properties/:propertyId/messaging/threads/:threadId/concierge/take-over",
+    { onRequest: inboxStaffCommandAuthorization(options) },
+    async (request, reply) => {
+      if (!options.inboxConciergePort)
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      const { propertyId, threadId } = request.params;
+      const notFound = (): FastifyReply =>
+        sendInboxReadError(reply, {
+          code: "thread_not_found",
+          message: "No Concierge chat with this id at this property.",
+        });
+      if (!isUuid(threadId)) return notFound();
+      try {
+        const result = await options.inboxConciergePort.takeOver({ propertyId, threadId });
+        if (!result) return notFound();
+        request.log.info(
+          {
+            propertyId,
+            threadId,
+            actorMembershipId: request.authContext!.membership.membershipId,
+          },
+          "Concierge chat taken over by the team",
+        );
+        return {
+          contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
+          propertyId,
+          threadId,
+          teamActiveUntil: result.teamActiveUntil,
+        };
+      } catch {
+        request.log.error("PMS Inbox Concierge take-over failed");
         return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
       }
     },
@@ -6257,7 +6300,7 @@ function parseInboxListQuery(query: PmsInboxListQuery):
       value: {
         attentionState?: "needs_attention" | "follow_up" | "done";
         unread?: boolean;
-        channel?: "ota" | "email";
+        channel?: "ota" | "email" | "instagram";
         assignee?: string;
         search?: string;
         limit: number;
@@ -6281,7 +6324,7 @@ function parseInboxListQuery(query: PmsInboxListQuery):
     return { error: invalidQuery("Inbox unread filter is invalid.") };
   if (
     query.channel !== undefined &&
-    (typeof query.channel !== "string" || (query.channel !== "ota" && query.channel !== "email"))
+    (typeof query.channel !== "string" || !["ota", "email", "instagram"].includes(query.channel))
   )
     return { error: invalidQuery("Inbox channel filter is invalid.") };
   const limit =
@@ -6305,7 +6348,9 @@ function parseInboxListQuery(query: PmsInboxListQuery):
         ? { attentionState: query.attentionState as "needs_attention" | "follow_up" | "done" }
         : {}),
       ...(query.unread !== undefined ? { unread: query.unread === "true" } : {}),
-      ...(query.channel !== undefined ? { channel: query.channel as "ota" | "email" } : {}),
+      ...(query.channel !== undefined
+        ? { channel: query.channel as "ota" | "email" | "instagram" }
+        : {}),
       ...(assignee ? { assignee } : {}),
       ...(search ? { search } : {}),
       ...(cursor ? { cursor } : {}),
@@ -6737,7 +6782,12 @@ function redactInboxGuestContact(
 ): PmsInboxThreadSummary {
   return canReadGuestContact
     ? thread
-    : { ...thread, guest: { displayName: thread.guest.displayName } };
+    : {
+        ...thread,
+        guest: { displayName: thread.guest.displayName },
+        // The guest's Instagram username is a contact handle too.
+        concierge: thread.concierge && { ...thread.concierge, guestUsername: null },
+      };
 }
 
 function hasUnsafeInboxAttachment(item: PmsInboxTimelineItem): boolean {

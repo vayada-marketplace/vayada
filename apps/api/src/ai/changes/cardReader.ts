@@ -41,7 +41,7 @@ const linkedGroups = z.object({
 const thread = z.object({
   thread: z.object({
     version: z.number(),
-    channel: z.enum(["ota", "email"]),
+    channel: z.enum(["ota", "email", "instagram"]),
     providerChannel: z.string().nullable(),
     guest: z.object({ displayName: z.string().nullable() }),
     lastMessage: z.object({ at: z.string().nullable() }),
