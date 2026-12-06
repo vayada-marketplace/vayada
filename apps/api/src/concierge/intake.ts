@@ -155,7 +155,12 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
           }
         }
         void inChat(chat, async () => {
-          await deps.handle(event);
+          const outcome = await deps.handle(event);
+          if (outcome.outcome === "handed_over")
+            deps.log.warn(
+              { propertyId: connection.propertyId, reason: outcome.reason },
+              "Concierge reached a limit and handed a chat to the team",
+            );
         });
       }
     },

@@ -40,10 +40,32 @@ export type SilentReason =
   | "no_text"
   | "not_answered"
   | "superseded"
-  | "unsent";
+  | "unsent"
+  | "over_limit";
+
+/**
+ * Concierge's hard limits (VAY-2546, decision 256), set in code and never by the model. Over any
+ * of them Concierge stops and the team has the chat. They count what guests receive; the cost of
+ * model calls is capped by the provider layer's account budget (VAY-2504).
+ */
+export const CONCIERGE_LIMITS = {
+  offersPerConversation: 3,
+  repliesPerGuestDay: 20,
+  repliesPerHotelDay: 500,
+} as const;
+
+export type ConciergeLimit = "limit_offers" | "limit_guest_day" | "limit_hotel_day";
+
+// A chat Concierge is done with keeps its status when a limit is reached; Concierge just stays quiet.
+const FINISHED: ReadonlySet<ConversationState["status"]> = new Set([
+  "handed_over",
+  "booked",
+  "expired",
+]);
 
 export type EventOutcome =
   | { outcome: "replied"; conversationId: string }
+  | { outcome: "handed_over"; conversationId: string; reason: ConciergeLimit }
   | { outcome: "team_took_over"; conversationId: string }
   | { outcome: "silent"; reason: SilentReason }
   | {
@@ -72,6 +94,40 @@ export type ConciergeCoreDeps = {
 export function createConciergeCore(deps: ConciergeCoreDeps) {
   const now = deps.now ?? (() => new Date());
   const silent = (reason: SilentReason): EventOutcome => ({ outcome: "silent", reason });
+
+  async function overLimit(conversation: ConversationState): Promise<ConciergeLimit | null> {
+    if (conversation.offersSent >= CONCIERGE_LIMITS.offersPerConversation) return "limit_offers";
+    if (conversation.repliesToday >= CONCIERGE_LIMITS.repliesPerGuestDay) return "limit_guest_day";
+    // shortcut: read before the turn and not locked, so chats answered at the same moment can pass
+    // the hotel's limit by the number running at once. It caps cost; it isn't an exact count.
+    // (A chat's own counts are exact: its turns are claimed one version at a time.)
+    const hotelToday = await deps.store.hotelRepliesToday(conversation.propertyId);
+    return hotelToday >= CONCIERGE_LIMITS.repliesPerHotelDay ? "limit_hotel_day" : null;
+  }
+
+  /** Over a limit Concierge sends nothing more and the team has the chat. */
+  async function handOver(
+    conversation: ConversationState,
+    tokenRevision: number,
+    limit: ConciergeLimit,
+  ): Promise<EventOutcome> {
+    if (FINISHED.has(conversation.status)) return silent("over_limit");
+    const handedOver = await deps.store.updateConversation(
+      conversation.id,
+      conversation.version,
+      tokenRevision,
+      {
+        status: "handed_over",
+        statusReason: limit,
+        questionsAsked: conversation.questionsAsked,
+        request: conversation.request,
+      },
+      { reply: false, offers: 0 },
+    );
+    return handedOver
+      ? { outcome: "handed_over", conversationId: conversation.id, reason: limit }
+      : silent("superseded");
+  }
 
   async function handle(event: ChannelEvent): Promise<EventOutcome> {
     const adapter = deps.channels.find((channel) => channel.channel === event.channel);
@@ -114,8 +170,21 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
       return silent("superseded");
     if (event.kind === "guest_message" && !event.text?.trim()) return silent("no_text");
 
+    // Checked before the responder, so nothing is prepared (no model call) over a limit. A chat
+    // Concierge answered before told the guest the team replies there; a new chat that arrives
+    // over the hotel's limit gets no answer until the team writes (it shows in the PMS Inbox).
+    const limit = await overLimit(conversation);
+    if (limit) return handOver(conversation, connection.tokenRevision, limit);
+
     const turn = await deps.responder.respond({ conversation, event });
     if (!turn) return silent("not_answered");
+    const count = {
+      reply: turn.messages.some((message) => message.kind !== "typing"),
+      offers: turn.messages.filter((message) => message.kind === "offer_cards").length,
+    };
+    // The responder decides how many offers a turn holds; the limit still holds.
+    if (conversation.offersSent + count.offers > CONCIERGE_LIMITS.offersPerConversation)
+      return handOver(conversation, connection.tokenRevision, "limit_offers");
     let accessToken: string;
     try {
       accessToken = await deps.openToken(connection);
@@ -130,6 +199,7 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
         conversation.version,
         connection.tokenRevision,
         turn.update,
+        count,
       ))
     )
       return silent("superseded");
