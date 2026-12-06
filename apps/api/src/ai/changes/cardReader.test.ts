@@ -328,7 +328,11 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     const asked: { url: string; authorization?: string; body: unknown }[] = [];
     let answer: { status: number; body: unknown } = {
       status: 200,
-      body: { grandTotal: { amountDecimal: "360.00", currency: "EUR" }, stays: [] },
+      body: {
+        grandTotal: { amountDecimal: "360.00", currency: "EUR" },
+        pricingRevision: 3,
+        stays: [],
+      },
     };
     app = Fastify({ logger: false }) as unknown as ReturnType<typeof buildApp>;
     app.post("/api/pms/properties/:propertyId/manual-bookings/preview", async (request, reply) => {
@@ -344,6 +348,7 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     expect(await reader.bookingTotal!(P1, stay)).toEqual({
       amountDecimal: "360.00",
       currency: "EUR",
+      pricingRevision: 3,
     });
     expect(asked[0]).toMatchObject({
       url: `/api/pms/properties/${P1}/manual-bookings/preview`,

@@ -849,7 +849,7 @@ describe("the Yes/No card (VAY-2524)", () => {
           roomTypeId === DELUXE && ratePlanId === "flex" ? "Flexible" : null,
         bookingTotal: async (_property, stay) => {
           totals.push(stay);
-          return { amountDecimal: "360", currency: "EUR" };
+          return { amountDecimal: "360", currency: "EUR", pricingRevision: 3 };
         },
         autoRearrange: async () => false,
         ...overrides,
@@ -920,19 +920,22 @@ describe("the Yes/No card (VAY-2524)", () => {
       "Linked room types share these rooms, so their availability changes too: Garden Suite.",
       "If Auto-rearrange rooms is on, vayada may move this booking or other future ones of this room type to another room.",
     ]);
-    const yen = booking({
-      bookingTotal: async () => ({ amountDecimal: "36000", currency: "JPY" }),
-    });
-    expect((await write("booking_create@1", args, yen)).details[5]).toEqual({
-      label: "Total",
-      value: "JPY 36,000",
-    });
+    const priced = (amountDecimal: string, currency: string) =>
+      booking({ bookingTotal: async () => ({ amountDecimal, currency, pricingRevision: 3 }) });
+    for (const [amount, currency, text] of [
+      ["36000", "JPY", "JPY 36,000"],
+      // vayada prices forint in fillér, where Intl shows whole forints.
+      ["45000.5", "HUF", "HUF 45,000.50"],
+    ] as const) {
+      expect((await write("booking_create@1", args, priced(amount, currency))).details[5]).toEqual({
+        label: "Total",
+        value: text,
+      });
+    }
 
     // A changed price changes the card, so a Yes given to the old one no longer matches.
     const op = { id: "11111111-0000-4000-8000-000000000001", previewSha256: null };
-    const dearer = booking({
-      bookingTotal: async () => ({ amountDecimal: "380", currency: "EUR" }),
-    });
+    const dearer = priced("380", "EUR");
     expect(cardSha256(op, await write("booking_create@1", args, dearer))).not.toBe(
       cardSha256(op, await write("booking_create@1", args, booking())),
     );
@@ -963,11 +966,19 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
 
     // Refused: a room that isn't the property's, a rate plan that isn't the room type's published
-    // one, a stay the form can't price, no nights, or a guest without a name.
+    // one, a stay the form can't price or prices from a newer publication, no nights, or a guest
+    // without a name.
     const refused = [
       [{ ...args, stays: [{ ...stay, roomId: BLOCK }] }, booking()],
       [{ ...args, stays: [{ ...stay, ratePlanId: "gone" }] }, booking()],
       [args, booking({ bookingTotal: async () => null })],
+      // Priced from a newer publication than the one read when the AI asked.
+      [
+        args,
+        booking({
+          bookingTotal: async () => ({ amountDecimal: "360", currency: "EUR", pricingRevision: 4 }),
+        }),
+      ],
       [{ ...args, stays: [{ ...stay, checkOut: "2026-12-12" }] }, booking()],
       [{ ...args, guest: { ...args.guest, firstName: " ", lastName: "" } }, booking()],
       [{ ...args, stays: [stay, stay] }, booking()],

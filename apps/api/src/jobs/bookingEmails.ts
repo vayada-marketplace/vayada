@@ -601,11 +601,14 @@ export async function enqueueBookingTransitionNotifications(
     : snapshot;
   const enqueued: BookingLifecycleEmailEnqueueResult[] = [];
   for (const notification of notifications) {
-    if (notification.role === "host" && !normalizeEmail(booking.hostEmail)) {
+    const recipientEmail = notification.role === "guest" ? booking.guestEmail : booking.hostEmail;
+    // A booking an AI change made without a guest email (VAY-2525) has no guest to tell: record
+    // it as for a hotel without a reservations address, instead of a job that can never be sent.
+    if (!normalizeEmail(recipientEmail)) {
       const key = bookingLifecycleEmailJobKey(
         notification.kind,
         booking.guestBookingId,
-        "host",
+        notification.role,
         input.transition,
       );
       await queryable.query(
@@ -632,8 +635,8 @@ export async function enqueueBookingTransitionNotifications(
           input.causationId ?? null,
           JSON.stringify({
             outcome: "blocked",
-            reason: "host_recipient_missing",
-            recipientRole: "host",
+            reason: `${notification.role}_recipient_missing`,
+            recipientRole: notification.role,
             notificationType: notification.kind,
             transition: input.transition,
           }),
@@ -651,10 +654,7 @@ export async function enqueueBookingTransitionNotifications(
       actor: input.actor,
       paymentDeadlineAt: input.paymentDeadlineAt,
       source: input.source,
-      recipient: {
-        role: notification.role,
-        email: notification.role === "guest" ? booking.guestEmail : booking.hostEmail,
-      },
+      recipient: { role: notification.role, email: recipientEmail },
       transition: input.transition,
       booking,
     });

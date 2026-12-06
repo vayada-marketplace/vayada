@@ -1169,6 +1169,34 @@ describe("booking lifecycle email jobs", () => {
     expect(recipientQuery).not.toContain("contact.purpose = 'creator'");
   });
 
+  it("records a missing guest recipient without queuing an undeliverable job (VAY-2525)", async () => {
+    // A PMS booking an AI change made without a guest email, cancelled later.
+    const target = createTargetEmailStore({ guestEmail: null, paymentMethod: "cash" });
+    const enqueued = await enqueueBookingTransitionNotifications(target, {
+      propertyId: "f2000000-0000-0000-0000-000000000951",
+      guestBookingId: "book_bank_001",
+      occurredAt: "2026-09-01T10:00:00.000Z",
+      transition: {
+        eventType: "guest_booking.created",
+        fromStatus: null,
+        toStatus: "confirmed",
+        reason: PMS_MANUAL_BOOKING_CREATED_REASON,
+      },
+    });
+    expect(enqueued).toEqual([]);
+    expect(target.calls.some((call) => call.text.includes("INSERT INTO platform.jobs"))).toBe(
+      false,
+    );
+    const audit = target.requiredCall("'booking.notification.missing_recipient'");
+    expect(audit.values?.[0]).toContain(":recipient:guest:");
+    expect(JSON.parse(String(audit.values?.[8]))).toMatchObject({
+      reason: "guest_recipient_missing",
+      outcome: "blocked",
+      recipientRole: "guest",
+      notificationType: "final_confirmation",
+    });
+  });
+
   it("sends a PMS calendar booking's guest the booking page's confirmation and the hotel nothing (VAY-2492)", async () => {
     const created = async (reason?: string, toStatus = "confirmed") => {
       const target = createTargetEmailStore({

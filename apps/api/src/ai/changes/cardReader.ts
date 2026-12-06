@@ -39,6 +39,7 @@ const roomTypes = z.object({
 const calendarSettings = z.object({ autoRearrangeEnabled: z.boolean() });
 const bookingPreview = z.object({
   grandTotal: z.object({ amountDecimal: z.string(), currency: z.string() }),
+  pricingRevision: z.number().nullable(),
 });
 const roomBlocks = z.object({
   items: z.array(
@@ -204,7 +205,7 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
       if (response.statusCode !== 200) throw new CardReadError("unavailable");
       const parsed = bookingPreview.safeParse(response.json());
       if (!parsed.success) throw new CardReadError("unavailable");
-      return parsed.data.grandTotal;
+      return { ...parsed.data.grandTotal, pricingRevision: parsed.data.pricingRevision };
     },
     async autoRearrange(propertyId) {
       return (await list(`${property(propertyId)}/calendar-settings`, calendarSettings))

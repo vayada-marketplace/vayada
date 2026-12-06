@@ -5,6 +5,8 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { pricingCurrencyScale } from "@vayada/domain-pms";
+
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -38,8 +40,11 @@ export type CardReader = {
    * an active published rate plan of the room type, null when it is none.
    */
   ratePlanName?(propertyId: string, roomTypeId: string, ratePlanId: string): Promise<string | null>;
-  /** The price the booking form previews for one room; null when it can't be booked as asked. */
-  bookingTotal?(propertyId: string, stay: CardBookingStay): Promise<CardMoney | null>;
+  /**
+   * The price the booking form previews for one room and the price publication it comes from;
+   * null when it can't be booked as asked.
+   */
+  bookingTotal?(propertyId: string, stay: CardBookingStay): Promise<CardBookingPrice | null>;
   /** Whether the property moves future bookings between rooms by itself (Auto-rearrange rooms). */
   autoRearrange?(propertyId: string): Promise<boolean>;
 };
@@ -51,6 +56,7 @@ export type CardBookingStay = {
   ratePlanId: string;
 };
 export type CardMoney = { amountDecimal: string; currency: string };
+export type CardBookingPrice = CardMoney & { pricingRevision: number | null };
 export type CardThread = {
   version: number;
   guestName: string | null;
@@ -759,18 +765,11 @@ const REARRANGE_MAYBE =
   "If Auto-rearrange rooms is on, vayada may move this booking or other future ones of this " +
   "room type to another room.";
 
-/** "EUR 360.00", "IDR 500,000": the currency's own decimals, grouped as the PMS shows money. */
+/** "EUR 360.00", "IDR 500,000": in the currency's decimals as vayada prices it, grouped. */
 function moneyText({ amountDecimal, currency }: CardMoney): string {
   const amount = Number(amountDecimal);
-  if (!Number.isFinite(amount)) throw new CardTargetMissingError();
-  let digits = 2;
-  try {
-    digits =
-      new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions()
-        .maximumFractionDigits ?? 2;
-  } catch {
-    // An unknown code keeps two decimals.
-  }
+  const digits = pricingCurrencyScale(currency);
+  if (!Number.isFinite(amount) || digits === null) throw new CardTargetMissingError();
   const value = new Intl.NumberFormat("en-US", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
@@ -845,6 +844,11 @@ const bookingCreate: CardWriter = async (input) => {
     }),
   ]);
   if (!planName || !total) throw new CardTargetMissingError();
+  // Priced from a newer publication than the one read when the AI asked: the route would refuse
+  // the Yes, so the question is closed as changed.
+  if (total.pricingRevision !== input.arguments.expectedPricingRevision) {
+    throw new CardTargetMissingError();
+  }
   let rearrange: boolean | null;
   try {
     rearrange = await autoRearrange.call(input.reader, input.propertyId);
