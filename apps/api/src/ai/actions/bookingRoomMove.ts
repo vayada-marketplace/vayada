@@ -37,8 +37,11 @@ export const bookingRoomMove = defineChangeAction({
   // only manual bookings and moves to another room type always ask first).
   groupAfterUndo: "do",
   permission: "pms.reservation.update",
+  // The card shows room type names and the room list (rates read covers room status read); the
+  // route checks it on the AI change path.
+  alsoNeeds: ["pms.rooms_rates.read"],
   output: bookingRoomsOutput,
-  // Offered to AI apps (VAY-2525, coordinator yes 2026-12-06; released after Flamur's yes).
+  // Offered to AI apps (VAY-2525, decision 261).
   surfaces: ["mcp"],
   mcpReviewedFields: BOOKING_ROOMS_MCP_REVIEWED,
   contractVersion: "pms-operations.v1",

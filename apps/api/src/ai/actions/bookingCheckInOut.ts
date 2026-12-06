@@ -29,9 +29,14 @@ const shared = {
   reviewedBy: "VAY-2525",
 } as const;
 
-// Check-in and check-out are offered to AI apps (VAY-2525, coordinator yes 2026-12-06; released
-// after Flamur's yes); Undo's own reverse is offered to no AI.
-const onMcp = { surfaces: ["mcp"], mcpReviewedFields: BOOKING_ROOMS_MCP_REVIEWED } as const;
+// Check-in and check-out are offered to AI apps (VAY-2525, decision 261); Undo's own reverse is
+// offered to no AI. Their cards show room type names, which needs rates read (the route checks it
+// on the AI change path).
+const onMcp = {
+  surfaces: ["mcp"],
+  mcpReviewedFields: BOOKING_ROOMS_MCP_REVIEWED,
+  alsoNeeds: ["pms.rooms_rates.read"],
+} as const;
 
 export const bookingCheckIn = defineChangeAction({
   ...shared,

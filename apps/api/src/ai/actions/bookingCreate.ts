@@ -99,7 +99,7 @@ export const bookingCreate = defineChangeAction({
     /** Other bookings vayada moved to other rooms of the room type to fit this one. */
     rearrangedBookingCount: z.number().optional(),
   }),
-  // Offered to AI apps (VAY-2525, coordinator yes 2026-12-06; released after Flamur's yes).
+  // Offered to AI apps (VAY-2525, decision 261).
   surfaces: ["mcp"],
   mcpReviewedFields: { guestBookingId: "the booking's own id (a UUID), not guest data" },
   contractVersion: PMS_MANUAL_BOOKING_CONTRACT_VERSION,
