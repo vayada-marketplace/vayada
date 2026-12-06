@@ -185,6 +185,11 @@ export type UndoView = {
   /** Undo can be pressed until then; null while it can't. */
   until: string | null;
   undoneAt: string | null;
+  /**
+   * Once undone: its Redo (the Undo of that undo, once) in the same words, "undone" meaning
+   * redone; null when it has none.
+   */
+  redo?: UndoView | null;
 };
 
 /** Undo was refused before it ran: the person's role, or staff signed in as them. */
@@ -232,7 +237,8 @@ export type AiChangeListQuery = {
   cursor?: string | null;
 };
 
-const undoPath = (id: string) => `/api/ai/pending-actions/${encodeURIComponent(id)}/undo`;
+const undoPath = (id: string, redo = false) =>
+  `/api/ai/pending-actions/${encodeURIComponent(id)}/${redo ? "redo" : "undo"}`;
 
 const scopeQuery = (scope: AssistantScope) =>
   `propertyId=${encodeURIComponent(scope.propertyId)}&app=${encodeURIComponent(scope.app)}`;
@@ -240,6 +246,25 @@ const scopeQuery = (scope: AssistantScope) =>
 export type AssistantApi = ReturnType<typeof createAssistantApi>;
 
 export function createAssistantApi(http: AssistantHttp) {
+  /** One Undo or Redo press: the change's Undo as it is after, or the refusal. */
+  async function press(path: string): Promise<UndoView | null> {
+    try {
+      return (await http.post<{ id: string; undo: UndoView | null }>(path, {})).undo;
+    } catch (error) {
+      const status = statusOf(error);
+      const data = (error as { data?: { code?: unknown; undo?: UndoView | null } } | null)?.data;
+      if (status === 409 && data && "undo" in data) return data.undo ?? null;
+      const code = data?.code;
+      if (
+        status === 403 &&
+        (code === "not_allowed" || code === "impersonated" || code === "not_your_change")
+      ) {
+        throw new UndoRefusedError(code);
+      }
+      throw error;
+    }
+  }
+
   return {
     /** The person's own chats for the property. Throws AssistantUnavailableError while it is off. */
     list(scope: AssistantScope, cursor?: string, limit = 20) {
@@ -321,23 +346,13 @@ export function createAssistantApi(http: AssistantHttp) {
      * a refusal that names it (undone already, too late) resolves with that. A refusal of the
      * person throws UndoRefusedError; anything else throws, and nobody knows yet whether it ran.
      */
-    async undo(id: string): Promise<UndoView | null> {
-      try {
-        return (await http.post<{ id: string; undo: UndoView | null }>(undoPath(id), {})).undo;
-      } catch (error) {
-        const status = statusOf(error);
-        const data = (error as { data?: { code?: unknown; undo?: UndoView | null } } | null)?.data;
-        if (status === 409 && data && "undo" in data) return data.undo ?? null;
-        const code = data?.code;
-        if (
-          status === 403 &&
-          (code === "not_allowed" || code === "impersonated" || code === "not_your_change")
-        ) {
-          throw new UndoRefusedError(code);
-        }
-        throw error;
-      }
-    },
+    undo: (id: string) => press(undoPath(id)),
+
+    /**
+     * Redoes an undone change now: the Undo of its undo, once (one tap). Resolves with the change's
+     * Undo as it is after (its `redo` says how the Redo went), and refuses as undo() does.
+     */
+    redo: (id: string) => press(undoPath(id, true)),
 
     /**
      * The list of AI changes, newest first (Settings › AI changes). Throws

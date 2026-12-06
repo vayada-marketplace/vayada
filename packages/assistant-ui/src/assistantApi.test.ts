@@ -302,6 +302,27 @@ describe("Undo (VAY-2559)", () => {
     await expect(api.undo("p1")).rejects.toMatchObject({ status: 503 });
   });
 
+  it("redoes with one empty POST, refusing as Undo does", async () => {
+    const redone = {
+      state: "undone",
+      until: null,
+      undoneAt: "2026-12-09T14:20:00.000Z",
+      redo: { state: "undone", until: null, undoneAt: "2026-12-09T14:25:00.000Z" },
+    };
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "p1", undo: redone })
+      .mockRejectedValueOnce(
+        Object.assign(httpError(409), { data: { code: "already_redone", undo: redone } }),
+      )
+      .mockRejectedValueOnce(Object.assign(httpError(403), { data: { code: "not_allowed" } }));
+    const api = createAssistantApi(fakeHttp({ post: post as AssistantHttp["post"] }));
+    await expect(api.redo("p 1")).resolves.toEqual(redone);
+    expect(post).toHaveBeenCalledWith("/api/ai/pending-actions/p%201/redo", {});
+    await expect(api.redo("p1")).resolves.toEqual(redone);
+    await expect(api.redo("p1")).rejects.toEqual(new UndoRefusedError("not_allowed"));
+  });
+
   it("lists AI changes for the hotel and filter, and says when AI changes are off", async () => {
     const page = { items: [], nextCursor: null, owner: true };
     const get = vi

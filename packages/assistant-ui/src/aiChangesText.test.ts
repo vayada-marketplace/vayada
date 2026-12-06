@@ -57,6 +57,21 @@ describe("Settings › AI changes rows (VAY-2559)", () => {
       label: "Undone 09:30",
       tone: "grey",
     });
+    // Undone, then redone: done again, at the Redo's time.
+    const redoneAt = new Date(2026, 11, 4, 9, 45).toISOString();
+    const redo = { state: "undone" as const, until: null, undoneAt: redoneAt };
+    expect(
+      statusOf(item({ undo: { state: "undone", until: null, undoneAt, redo } }), m, "en"),
+    ).toEqual({ label: "Redone 09:45", tone: "green" });
+    expect(
+      statusOf(
+        item({
+          undo: { state: "undone", until: null, undoneAt, redo: { ...redo, state: "available" } },
+        }),
+        m,
+        "en",
+      ).label,
+    ).toBe("Undone 09:30");
     expect(statusOf(item({ state: "needs_answer", undo: null }), m, "en")).toEqual({
       label: "Waiting for an answer",
       tone: "amber",
@@ -88,12 +103,17 @@ describe("Settings › AI changes rows (VAY-2559)", () => {
     });
     expect(undoShortNote({ state: "changed", ...at }, m)?.text).toBe("Not undone: changed since");
     expect(undoShortNote({ state: "failed", ...at }, m)?.tone).toBe("red");
+    expect(undoShortNote({ state: "changed", ...at }, m, "redo")?.text).toBe(
+      "Not redone: changed since",
+    );
+    expect(undoShortNote({ state: "too_late", ...at }, m, "redo")?.text).toBe("Too late to redo");
   });
 
   it("has German words for every English one", () => {
     const de = aiChangesMessagesFor("de-DE");
     expect(de.title).toBe("KI-Änderungen");
     expect(Object.keys(de.status).sort()).toEqual(Object.keys(m.status).sort());
+    expect(Object.keys(de.redoShort).sort()).toEqual(Object.keys(m.redoShort).sort());
     expect(de.change.undo).toBe("Rückgängig");
     expect(aiChangesMessagesFor("fr").title).toBe("AI changes");
   });

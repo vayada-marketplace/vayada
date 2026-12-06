@@ -14,8 +14,8 @@ import {
 } from "../support/assistantMocks";
 
 // VAY-2559 (decision 254): Undo for AI changes. One tap, it runs at once; the change card gets an
-// Undo row, and Settings › AI changes lists what AI did or asked to do, with Undo. TEST ONLY data:
-// no real hotel or guest.
+// Undo row, and Settings › AI changes lists what AI did or asked to do, with Undo. Once undone,
+// Redo (the Undo of the undo, once). TEST ONLY data: no real hotel or guest.
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const ids = (n: number) => `${String(n).padStart(8, "0")}-7a8b-4c9d-8e0f-1a2b3c4d5e6f`;
@@ -108,6 +108,49 @@ for (const [name, viewport] of [
     await healthy();
   });
 }
+
+test("an undone card has Redo: one tap puts the AI's change back, once", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize(DESKTOP);
+  const healthy = watchPageHealth(page, testInfo);
+  const id = ids(4);
+  await openChat(page, "c-redo");
+  const seen = await routeAssistant(page, {
+    chats: [waitingChat("c-redo", id)],
+    pendingActions: { [id]: roomBlockAction(id, minutesFromNow(15)) },
+    onAnswer: () => ({
+      view: roomBlockAction(id, minutesFromNow(15), {
+        state: "done",
+        answerBy: null,
+        answeredAt: now(),
+        finishedAt: now(),
+        cardSha256: null,
+      }),
+    }),
+    undo: { [id]: available() },
+    onUndo: () => ({ undo: { ...undone(), redo: available() } }),
+    onRedo: () => ({ undo: { ...undone(), redo: undone() } }),
+  });
+  await page.goto("/dashboard");
+  const panel = page.getByRole("complementary", { name: "Assistant" });
+  await panel.getByRole("button", { name: "Yes, block room 12" }).click();
+  await panel.getByRole("region", { name: "Done" }).getByRole("button", { name: "Undo" }).click();
+  const back = panel.getByRole("region", { name: "Undone" });
+  await expect(back.getByText(/^until \w{3} \d{1,2} \w{3}, \d\d:\d\d$/)).toBeVisible();
+  await shot(page, testInfo, "redo-card");
+
+  // One tap: the block is made again, and nothing can be undone or redone after.
+  await back.getByRole("button", { name: "Redo" }).click();
+  const redone = panel.getByRole("region", { name: "Redone" });
+  await expect(redone.getByText("Blocked room 12 for 3 nights")).toBeVisible();
+  await expect(redone.getByText(/Redone at \d\d:\d\d\. The AI's change is back\./)).toBeVisible();
+  await expect(redone.getByRole("button", { name: /Undo|Redo/ })).toHaveCount(0);
+  expect(seen.undos).toEqual([{ id, body: {} }]);
+  expect(seen.redos).toEqual([{ id, body: {} }]);
+  await shot(page, testInfo, "redone-card");
+  await healthy();
+});
 
 test("a card says why Undo didn't change anything, and keeps Undo while it can be pressed", async ({
   page,
@@ -210,7 +253,7 @@ const list = () => [
     answerBy: null,
     finishedAt: minutesFromNow(-59),
     title: "Set room 7 to available",
-    undo: { state: "undone", until: null, undoneAt: minutesFromNow(-50) },
+    undo: { state: "undone", until: null, undoneAt: minutesFromNow(-50), redo: available() },
     mine: true,
   },
   {
@@ -285,7 +328,10 @@ test("the owner's list: everyone's changes, filters, and Undo on a staff member'
   const healthy = watchPageHealth(page, testInfo);
   await signedIn(page);
   const asked = await routeList(page);
-  const seen = await routeAssistant(page, { onUndo: () => ({ undo: undone() }) });
+  const seen = await routeAssistant(page, {
+    onUndo: () => ({ undo: undone() }),
+    onRedo: () => ({ undo: { ...undone(), redo: undone() } }),
+  });
   await page.goto("/settings/ai-changes");
   await expect(page.getByRole("heading", { level: 1, name: "AI changes" })).toBeVisible();
   await expect(
@@ -312,6 +358,13 @@ test("the owner's list: everyone's changes, filters, and Undo on a staff member'
   await expect(anna).toContainText(/Undone \d\d:\d\d/);
   await expect(anna.getByRole("button", { name: "Undo" })).toHaveCount(0);
   expect(seen.undos).toEqual([{ id: ids(12), body: {} }]);
+
+  // An undone change: Redo, one tap, once.
+  const room7 = row("Set room 7 to available");
+  await room7.getByRole("button", { name: "Redo" }).click();
+  await expect(room7).toContainText(/Redone \d\d:\d\d/);
+  await expect(room7.getByRole("button", { name: /Undo|Redo/ })).toHaveCount(0);
+  expect(seen.redos).toEqual([{ id: ids(13), body: {} }]);
 
   await page.getByRole("button", { name: "Can be undone" }).click();
   await expect(table.getByRole("row")).toHaveCount(3);
