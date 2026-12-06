@@ -45,7 +45,7 @@ export const UNDO_CHANGE_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-type UndoChangeState = Exclude<UndoState, "available"> | "not_undoable" | "not_done";
+type UndoChangeState = Exclude<UndoState, "available"> | "redone" | "not_undoable" | "not_done";
 
 /** What undo_change answers, as the AI app reads it. */
 export const UNDO_ANSWER = z.object({
@@ -60,6 +60,8 @@ export type UndoAnswer = z.infer<typeof UNDO_ANSWER>;
 /** For the AI app, by state. Never hotel data: the id, the state and what it means. */
 const MESSAGE: Record<UndoChangeState, string> = {
   undone: "Undone: vayada put back what this change changed.",
+  redone:
+    "Not undone: it was undone, and then a person in vayada made the change again. It stands now, and it can't be undone again. Nothing was changed.",
   running:
     "vayada is undoing this change now. Call undo_change again in a moment to learn how it ended; it never undoes twice.",
   changed:
@@ -76,6 +78,7 @@ const MESSAGE: Record<UndoChangeState, string> = {
 /** How each answer is logged: an undo that ran or is running is "ok", whatever it found. */
 const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
   undone: "ok",
+  redone: "ok",
   running: "ok",
   changed: "ok",
   failed: "ok",
@@ -194,10 +197,13 @@ export function createMcpUndoCalls(options: {
       if (own.status !== "done" || own.undoesOperationId) {
         return answer(own, own.status === "done" ? "not_undoable" : "not_done");
       }
-      // Undone or being undone: that undo, never a second one.
+      // Undone or being undone: that undo, never a second one. Redone (a person undid the undo in
+      // vayada): the change stands again, and it is undone only once.
       const latest = await options.undo.store.findUndo(own.id);
-      if (latest?.status === "running" || latest?.status === "done") {
-        return answer(own, latest.status === "done" ? "undone" : "running", latest);
+      if (latest?.status === "running") return answer(own, "running", latest);
+      if (latest?.status === "done") {
+        const redo = await options.undo.store.findUndo(latest.id);
+        return answer(own, redo?.status === "done" ? "redone" : "undone", latest);
       }
       const plan = undoPlan(own, now());
       if (!plan.ok) return answer(own, plan.reason);

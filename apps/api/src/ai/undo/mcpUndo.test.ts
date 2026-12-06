@@ -201,6 +201,40 @@ describe("undo_change (VAY-2559)", () => {
     expect(running.undo.startUndo).toHaveBeenCalledTimes(1);
   });
 
+  it("after a person's Redo in vayada, says redone and undoes nothing", async () => {
+    const change = made();
+    const { rows, undo, log, call } = setUp([change]);
+    await call({ pendingActionId: change.id });
+    const undone = [...rows.values()].find((row) => row.undoesOperationId === change.id)!;
+    // The person's Redo: the undo of that undo, still running, then done.
+    const redo = made({
+      id: randomUUID(),
+      surface: "in_app",
+      connectionId: null,
+      conversationId: CONVERSATION,
+      status: "running",
+      createdAt: "2026-12-09T09:50:00.000Z",
+      undoesOperationId: undone.id,
+    });
+    rows.set(redo.id, redo);
+    expect(await call({ pendingActionId: change.id })).toMatchObject({
+      data: { state: "undone" },
+    });
+    rows.set(redo.id, { ...redo, status: "done" });
+    expect(await call({ pendingActionId: change.id })).toEqual({
+      ok: true,
+      data: {
+        pendingActionId: change.id,
+        state: "redone",
+        undoneAt: null,
+        message:
+          "Not undone: it was undone, and then a person in vayada made the change again. It stands now, and it can't be undone again. Nothing was changed.",
+      },
+    });
+    expect(undo.startUndo).toHaveBeenCalledTimes(1);
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "ok", operationId: undone.id });
+  });
+
   it("finds nothing of another AI app, person, account or of the in-app assistant", async () => {
     const others = [
       made({ connectionId: randomUUID() }),
