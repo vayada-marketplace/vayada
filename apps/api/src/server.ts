@@ -2201,6 +2201,8 @@ const app = buildApp({
                   changesState: (organizationId: string) =>
                     aiSwitches.changesState("mcp", organizationId),
                   pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"],
+                  // VAY-2559: an AI app's Undo of its own change (undo_change).
+                  undo: aiChanges.undo,
                 },
               }
             : {}),

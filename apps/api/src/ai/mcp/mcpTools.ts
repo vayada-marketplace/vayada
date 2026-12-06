@@ -5,6 +5,7 @@
 // delegated context per tool call, the shared AI call limits and one action log row per call.
 // VAY-2528: with AI changes on, also the changes the person may ask for (mcpChanges.ts): the AI app
 // asks, and only the person's Yes on vayada's page makes the change.
+// VAY-2559: and undo_change, an AI app's Undo of its own change (ai/undo/mcpUndo.ts).
 import { randomUUID } from "node:crypto";
 
 import {
@@ -51,6 +52,14 @@ import {
   type McpChanges,
 } from "./mcpChanges.js";
 import type { McpTokenClaims } from "./mcpToken.js";
+import {
+  createMcpUndoCalls,
+  UNDO_ANSWER,
+  UNDO_CHANGE_ANNOTATIONS,
+  UNDO_CHANGE_DESCRIPTION,
+  UNDO_CHANGE_INPUT,
+  UNDO_CHANGE_TOOL,
+} from "../undo/mcpUndo.js";
 
 /** A read tool only reads (plan 3.8): explicit booleans, as clients treat a missing hint as risky. */
 const READ_ONLY = {
@@ -105,6 +114,8 @@ type McpSession = {
   status(input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
   /** A change tool's call back after its page was offered: how that change stands. */
   resume(action: ChangeAction, pendingActionId: string, jsonRpcId: unknown): Promise<ActionResult>;
+  /** VAY-2559: undo_change. */
+  undo(input: unknown, jsonRpcId: unknown): Promise<ActionResult>;
 };
 
 /** Why a connection may not call at all: the person reads this in their AI app. */
@@ -177,6 +188,15 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
   const changeCalls = options.changes
     ? createMcpChangeCalls({
         changes: options.changes,
+        limits: options.limits,
+        log: options.log,
+        onLogFailure: (error) => options.onError?.(error),
+      })
+    : null;
+  const undoCalls = options.changes?.undo
+    ? createMcpUndoCalls({
+        changes: options.changes,
+        undo: options.changes.undo,
         limits: options.limits,
         log: options.log,
         onLogFailure: (error) => options.onError?.(error),
@@ -264,6 +284,17 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
         },
         (input: unknown, ctx) => toolResult(() => session.status(input, ctx.mcpReq.id)),
       );
+    if (undoCalls && session.changes.length > 0)
+      server.registerTool(
+        UNDO_CHANGE_TOOL,
+        {
+          description: UNDO_CHANGE_DESCRIPTION,
+          inputSchema: listedInput(jsonInput(UNDO_CHANGE_INPUT)),
+          outputSchema: UNDO_ANSWER,
+          annotations: UNDO_CHANGE_ANNOTATIONS,
+        },
+        (input: unknown, ctx) => toolResult(() => session.undo(input, ctx.mcpReq.id)),
+      );
     return server;
   };
   const onerror = (error: Error) => options.onError?.(error);
@@ -344,6 +375,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       ask: refused,
       status: refused,
       resume: refused,
+      undo: refused,
     };
   }
 
@@ -466,6 +498,12 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
             { pendingActionId },
             externalCallIdOf(jsonRpcId),
             action.name,
+          ),
+        ),
+      undo: (input, jsonRpcId) =>
+        track(() =>
+          fresh((callContext) =>
+            undoCalls!.undo(callContext, connection, input, externalCallIdOf(jsonRpcId)),
           ),
         ),
     };

@@ -31,6 +31,7 @@ import type {
 import type { AiOperation } from "../executor/operationStore.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AiSwitchReading } from "../limits/aiSwitches.js";
+import type { McpUndo } from "../undo/mcpUndo.js";
 import type { CheckedConnection } from "./connections.js";
 
 /** What /mcp needs of AI changes; absent while AI_CHANGES_ENABLED is off. */
@@ -43,6 +44,8 @@ export type McpChanges = {
   changesState(organizationId: string): Promise<AiSwitchReading>;
   /** The PMS's origin: the one-tap page lives there (VAY-2528 #4257). */
   pmsOrigin: string;
+  /** VAY-2559: Undo, for undo_change (ai/undo/mcpUndo.ts). */
+  undo?: McpUndo;
 };
 
 export const CHANGE_STATUS_TOOL = "change_status";
