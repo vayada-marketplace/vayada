@@ -42,6 +42,8 @@ type Auth = Partial<{
   financeEntitlement: boolean;
   relationship: string;
   organizationKind: "hotel_group" | "platform";
+  /** An AI's request on the person's behalf: "change" only from the executor of AI changes. */
+  delegation: "read" | "change";
 }>;
 
 // VAY-2498: the account admin's grants hold the old broad keys and every staff key (0002, 0109).
@@ -363,6 +365,43 @@ describe("target manual-booking create route", () => {
     },
   );
 
+  it("requires the guest's email from staff; only an AI change may book without one (VAY-2525)", async () => {
+    const withEmail = (email: unknown) => {
+      const payload = command("unpaid", "pay_at_property");
+      return { ...payload, guest: { ...payload.guest, email } };
+    };
+    // Staff, and an AI only reading: an email is required, exactly as before.
+    for (const delegation of [undefined, "read"] as const) {
+      const state: State = { calls: [] };
+      app = await testApp(state, delegation ? { delegation } : {});
+      for (const email of [null, "", "   ", "not-an-email"]) {
+        const response = await request(app, withEmail(email));
+        expect([response.statusCode, response.json().code], `${delegation} ${email}`).toEqual([
+          400,
+          "invalid_body",
+        ]);
+      }
+      const { guest, ...rest } = command("unpaid", "pay_at_property");
+      const { email: _email, ...noEmail } = guest;
+      expect((await request(app, { ...rest, guest: noEmail })).statusCode).toBe(400);
+      expect(state.calls).toEqual([]);
+      await app.close();
+    }
+    // The executor of AI changes: null means no email, and so no confirmation.
+    const state: State = { calls: [] };
+    app = await testApp(state, { delegation: "change" });
+    expect((await request(app, withEmail(null))).statusCode).toBe(201);
+    expect(state.calls[0]?.guest.email).toBeNull();
+    // Anything else is still an email, and leaving it out is still invalid.
+    expect((await request(app, withEmail(""))).statusCode).toBe(400);
+    expect((await request(app, withEmail("not-an-email"))).statusCode).toBe(400);
+    const { guest, ...rest } = command("unpaid", "pay_at_property");
+    const { email: _email, ...noEmail } = guest;
+    expect((await request(app, { ...rest, guest: noEmail })).statusCode).toBe(400);
+    expect((await request(app, withEmail("guest@example.com"))).statusCode).toBe(201);
+    expect(state.calls.map((call) => call.guest.email)).toEqual([null, "guest@example.com"]);
+  });
+
   it("rejects an unsupported booker nationality as a validation error", async () => {
     const state: State = { calls: [] };
     app = await testApp(state);
@@ -537,6 +576,9 @@ async function testApp(state: State, auth: Auth = {}) {
         status: "active",
       })),
       audit: { requestId: "request-1", source: "api", receivedAt: now },
+      ...(auth.delegation
+        ? { delegation: { channel: "in_app", toolCallId: "call-1", access: auth.delegation } }
+        : {}),
     } as unknown as RequestContext;
   });
   const propertyAccessRepository = agencyPropertyAccessRepository;

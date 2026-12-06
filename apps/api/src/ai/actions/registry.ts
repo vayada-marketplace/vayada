@@ -12,6 +12,7 @@ import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookingCheckInOut.js";
+import { bookingCreate } from "./bookingCreate.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
@@ -72,6 +73,7 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingRoomMove,
     bookingCheckIn,
     bookingCheckOut,
+    bookingCreate,
     // VAY-2559: only Undo takes a check-in back.
     bookingCheckInReverse,
     // VAY-2527

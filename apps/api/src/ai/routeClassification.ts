@@ -444,7 +444,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "DELETE /api/pms/properties/:propertyId/linked-inventory-groups/:groupId": later(),
   "PUT /api/pms/properties/:propertyId/linked-inventory-groups/:groupId": later(),
   "GET /api/pms/properties/:propertyId/mandatory-charge-confirmation": notForAi("no_caller"),
-  "POST /api/pms/properties/:propertyId/manual-bookings": later(),
   "GET /api/pms/properties/:propertyId/manual-bookings/addons": later(),
   "GET /api/pms/properties/:propertyId/manual-bookings/capabilities": later(),
   "POST /api/pms/properties/:propertyId/manual-bookings/preview": later(),

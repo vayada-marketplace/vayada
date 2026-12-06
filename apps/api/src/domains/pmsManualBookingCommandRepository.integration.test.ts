@@ -449,6 +449,53 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
     ]);
   });
 
+  it("books without a guest email (AI changes only): no email stored, no confirmation sent (VAY-2525)", async () => {
+    const base = command("no-email", "unpaid", "pay_at_property", "2027-01-01", false);
+    const input: PmsManualBookingCreateCommand = { ...base, guest: { ...base.guest, email: null } };
+    const created = await repository.createManualBooking(input);
+    expect(created).toMatchObject({
+      outcome: "created",
+      paymentStatus: "unpaid",
+      sideEffects: ["calendar_refresh", "ari_changed", "audit_event"],
+    });
+    await expect(repository.createManualBooking(input)).resolves.toEqual({
+      ...created,
+      outcome: "replayed",
+    });
+    // The same retry key with an email is another booking request.
+    await expect(
+      repository.createManualBooking({ ...input, guest: base.guest }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
+    const guest = await admin.query(
+      `SELECT first_name AS "firstName", last_name AS "lastName", email
+       FROM booking.booking_guests
+       WHERE guest_booking_id = $1::uuid AND guest_role = 'booker'`,
+      [created.guestBookingId],
+    );
+    expect(guest.rows).toEqual([{ firstName: "Ada", lastName: "Lovelace", email: null }]);
+    // No confirmation is asked for: the booking's outbox holds the other three events only.
+    const outbox = await admin.query(
+      `SELECT event_type AS "eventType" FROM platform.outbox_events
+       WHERE property_id = $1::uuid AND resource_id = $2
+       ORDER BY event_type`,
+      [propertyId, created.guestBookingId],
+    );
+    expect(outbox.rows.map((row) => row.eventType)).toEqual(
+      expect.not.arrayContaining(["booking.guest_confirmation.requested.v1"]),
+    );
+    expect(outbox.rows.map((row) => row.eventType)).toEqual(
+      expect.arrayContaining([
+        "pms.ari.changed.v1",
+        "pms.calendar.refresh.requested.v1",
+        "pms.manual_booking.refresh.requested.v1",
+      ]),
+    );
+    await expect(bookingEmails(created.guestBookingId)).resolves.toEqual([]);
+    await expectOccupiedAriEvents(input, "manual_booking_created", [
+      [roomTypeId, "2027-01-01", "2027-01-03"],
+    ]);
+  });
+
   it("names the staff note author, also on notes saved without a name (VAY-2210)", async () => {
     const authors = async (guestBookingId: string) =>
       (await operations.listPrivateNotes(propertyId, guestBookingId))!.map(

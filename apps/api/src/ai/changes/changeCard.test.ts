@@ -888,6 +888,176 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("books a room for a guest, with today's price and whether the guest gets an email", async () => {
+    const totals: unknown[] = [];
+    const booking = (overrides: Partial<CardReader> = {}) =>
+      reader({
+        ratePlanName: async (_property, roomTypeId, ratePlanId) =>
+          roomTypeId === DELUXE && ratePlanId === "flex" ? "Flexible" : null,
+        bookingTotal: async (_property, stay) => {
+          totals.push(stay);
+          return { amountDecimal: "360", currency: "EUR", pricingRevision: 3 };
+        },
+        autoRearrange: async () => false,
+        ...overrides,
+      });
+    const stay = {
+      roomId: R12,
+      checkIn: "2026-12-12",
+      checkOut: "2026-12-14",
+      adults: 2,
+      ratePlanId: "flex",
+    };
+    const args = {
+      propertyId: P,
+      guest: { firstName: "Anna", lastName: "Keller", email: "anna@example.com" },
+      expectedPricingRevision: 3,
+      directSource: "email",
+      stays: [stay],
+      payment: { expectedMethod: "pay_at_property" },
+    };
+    expect(await write("booking_create@1", args, booking())).toEqual({
+      question: "Book Anna Keller into room 12, 2 nights from Sat 12 Dec?",
+      doneTitle: "Booked Anna Keller into room 12, 2 nights from Sat 12 Dec",
+      yesLabel: "Yes, book it",
+      details: [
+        { label: "Guest", value: "Anna Keller · 2 adults" },
+        { label: "Email", value: "anna@example.com" },
+        { label: "Stay", value: "2 nights, Sat 12 to Mon 14 Dec" },
+        { label: "Room", value: "12 · Deluxe Double" },
+        { label: "Rate plan", value: "Flexible" },
+        { label: "Total", value: "EUR 360.00" },
+        { label: "Payment", value: "Unpaid · pay at the hotel" },
+        { label: "Source", value: "Email" },
+      ],
+      effects: [
+        "vayada emails the booking confirmation to anna@example.com.",
+        "Room 12 is taken for these nights. If channels are connected, they get the new availability.",
+        "Nothing is charged: the booking is unpaid.",
+        "The total is today's price. If it changes before you answer, nothing is booked.",
+        "vayada can't undo a booking.",
+      ],
+    });
+    // The total is the booking form's preview of exactly this stay.
+    expect(totals.at(-1)).toEqual(stay);
+
+    // Without an email the guest is told nothing.
+    const noEmail = { ...args, guest: { ...args.guest, email: null } };
+    const quiet = await write("booking_create@1", noEmail, booking());
+    expect(quiet.details[1]).toEqual({ label: "Email", value: "None" });
+    expect(quiet.effects[0]).toBe("The guest gets no email: the booking has no email address.");
+
+    // Auto-rearrange may move it, or other bookings; a person who can't read the setting is
+    // told it may. Linked room types are named; money keeps its currency's decimals.
+    const effects = async (overrides: Partial<CardReader>) =>
+      (await write("booking_create@1", args, booking(overrides))).effects.slice(1, -3);
+    expect(await effects({ autoRearrange: async () => true })).toEqual([
+      "Room 12 is taken for these nights. If channels are connected, they get the new availability.",
+      "Auto-rearrange rooms is on: vayada may move this booking or other future ones of this room type to another room.",
+    ]);
+    expect(
+      await effects({
+        autoRearrange: async () => {
+          throw new CardReadError("not_allowed");
+        },
+        linkedRoomTypeIds: async () => [SUITE],
+      }),
+    ).toEqual([
+      "Room 12 is taken for these nights. If channels are connected, they get the new availability.",
+      "Linked room types share these rooms, so their availability changes too: Garden Suite.",
+      "If Auto-rearrange rooms is on, vayada may move this booking or other future ones of this room type to another room.",
+    ]);
+    const priced = (amountDecimal: string, currency: string) =>
+      booking({ bookingTotal: async () => ({ amountDecimal, currency, pricingRevision: 3 }) });
+    for (const [amount, currency, text] of [
+      ["36000", "JPY", "JPY 36,000"],
+      // vayada prices forint in fillér, where Intl shows whole forints.
+      ["45000.5", "HUF", "HUF 45,000.50"],
+    ] as const) {
+      expect((await write("booking_create@1", args, priced(amount, currency))).details[5]).toEqual({
+        label: "Total",
+        value: text,
+      });
+    }
+
+    // A changed price changes the card, so a Yes given to the old one no longer matches.
+    const op = { id: "11111111-0000-4000-8000-000000000001", previewSha256: null };
+    const dearer = priced("380", "EUR");
+    expect(cardSha256(op, await write("booking_create@1", args, dearer))).not.toBe(
+      cardSha256(op, await write("booking_create@1", args, booking())),
+    );
+
+    // After the answer the room is the booking's own: the card keeps who, when and where.
+    expect(
+      await write(
+        "booking_create@1",
+        args,
+        reader({
+          bookingTotal: async () => {
+            throw new Error("not read after the answer");
+          },
+        }),
+        false,
+      ),
+    ).toEqual({
+      question: "Book Anna Keller into room 12, 2 nights from Sat 12 Dec?",
+      doneTitle: "Booked Anna Keller into room 12, 2 nights from Sat 12 Dec",
+      yesLabel: "Yes, book it",
+      details: [
+        { label: "Guest", value: "Anna Keller · 2 adults" },
+        { label: "Email", value: "anna@example.com" },
+        { label: "Stay", value: "2 nights, Sat 12 to Mon 14 Dec" },
+        { label: "Room", value: "12 · Deluxe Double" },
+      ],
+      effects: [],
+    });
+
+    // Refused: a room that isn't the property's, a rate plan that isn't the room type's published
+    // one, a stay the form can't price or prices from a newer publication, no nights, or a guest
+    // without a name.
+    const refused = [
+      [{ ...args, stays: [{ ...stay, roomId: BLOCK }] }, booking()],
+      [{ ...args, stays: [{ ...stay, ratePlanId: "gone" }] }, booking()],
+      [args, booking({ bookingTotal: async () => null })],
+      // Priced from a newer publication than the one read when the AI asked.
+      [
+        args,
+        booking({
+          bookingTotal: async () => ({ amountDecimal: "360", currency: "EUR", pricingRevision: 4 }),
+        }),
+      ],
+      [{ ...args, stays: [{ ...stay, checkOut: "2026-12-12" }] }, booking()],
+      [{ ...args, guest: { ...args.guest, firstName: " ", lastName: "" } }, booking()],
+      [{ ...args, stays: [stay, stay] }, booking()],
+    ] as const;
+    for (const [changed, read] of refused) {
+      await expect(write("booking_create@1", changed, read)).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // A reader that can't price, or a failed setting read, can't write the card now.
+    await expect(write("booking_create@1", args, reader())).rejects.toThrow(CardReadError);
+    await expect(
+      write(
+        "booking_create@1",
+        args,
+        booking({
+          autoRearrange: async () => {
+            throw new CardReadError("unavailable");
+          },
+        }),
+      ),
+    ).rejects.toThrow(CardReadError);
+
+    // The AI is told at once about a stay of no nights or of more than 30.
+    const nights = (checkOut: string) =>
+      changeArgumentProblem("booking_create@1", { ...args, stays: [{ ...stay, checkOut }] });
+    expect(nights("2026-12-14")).toBeNull();
+    expect(nights("2027-01-11")).toBeNull();
+    expect(nights("2026-12-12")).toBe("stays[0].checkOut: must be after checkIn");
+    expect(nights("2027-01-12")).toBe("stays[0].checkOut: at most 30 nights");
+  });
+
   it("makes a promo code, switched off, with its limits on the card (VAY-2527)", async () => {
     const args = {
       propertyId: P,

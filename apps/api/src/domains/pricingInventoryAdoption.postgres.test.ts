@@ -1840,6 +1840,12 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
            SET booking_metadata=booking_metadata || '{"paymentMethod":"pay_at_property"}' WHERE id=$1`,
           [bookingId],
         );
+        // The guest who booked: a guest without an email gets no email at all (VAY-2525).
+        await db.query(
+          `INSERT INTO booking.booking_guests(guest_booking_id,guest_role,first_name,last_name,email)
+           VALUES($1,'booker','Jane','Guest','jane@example.test')`,
+          [bookingId],
+        );
         const actorUserId = randomUUID();
         await db.query("INSERT INTO identity.users(id,email,status) VALUES($1,$2,'active')", [
           actorUserId,

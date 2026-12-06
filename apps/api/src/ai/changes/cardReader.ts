@@ -19,7 +19,27 @@ const rooms = z.object({
   ),
 });
 const roomTypes = z.object({
-  items: z.array(z.object({ roomTypeId: z.string(), name: z.string() })),
+  items: z.array(
+    z.object({
+      roomTypeId: z.string(),
+      name: z.string(),
+      ratePlans: z
+        .array(
+          z.object({
+            ratePlanId: z.string(),
+            name: z.string(),
+            active: z.boolean(),
+            pricingContractVersion: z.string().nullish(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+});
+const calendarSettings = z.object({ autoRearrangeEnabled: z.boolean() });
+const bookingPreview = z.object({
+  grandTotal: z.object({ amountDecimal: z.string(), currency: z.string() }),
+  pricingRevision: z.number().nullable(),
 });
 const roomBlocks = z.object({
   items: z.array(
@@ -141,6 +161,55 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           lastMessageAt: value.thread.lastMessage.at,
         }
       );
+    },
+    async ratePlanName(propertyId, roomTypeId, ratePlanId) {
+      const { items } = await list(`${property(propertyId)}/room-types`, roomTypes);
+      const type = items.find((item) => item.roomTypeId.toLowerCase() === roomTypeId.toLowerCase());
+      // Manual bookings price only the active published pricing-v2 plans; their ids are exact.
+      const plan = type?.ratePlans?.find(
+        (item) =>
+          item.ratePlanId === ratePlanId &&
+          item.active &&
+          item.pricingContractVersion === "pricing.v2",
+      );
+      return plan?.name.trim() || null;
+    },
+    async bookingTotal(propertyId, stay) {
+      // The booking form's own price preview, as the person: the price the booking will have.
+      const response = await app.inject({
+        method: "POST",
+        url: `${property(propertyId)}/manual-bookings/preview`,
+        headers: { authorization },
+        payload: {
+          contractVersion: "pms-manual-booking.v1",
+          stays: [
+            {
+              position: 1,
+              roomId: stay.roomId,
+              checkIn: stay.checkIn,
+              checkOut: stay.checkOut,
+              adults: stay.adults,
+              children: 0,
+              ratePlanId: stay.ratePlanId,
+              pricing: { kind: "rate_plan", manualOverride: null },
+            },
+          ],
+          addOns: [],
+        },
+      });
+      if (response.statusCode === 401 || response.statusCode === 403) {
+        throw new CardReadError("not_allowed");
+      }
+      // Not bookable as asked: no such room or plan, no price, too many guests, wrong dates.
+      if ([400, 404, 409, 422].includes(response.statusCode)) return null;
+      if (response.statusCode !== 200) throw new CardReadError("unavailable");
+      const parsed = bookingPreview.safeParse(response.json());
+      if (!parsed.success) throw new CardReadError("unavailable");
+      return { ...parsed.data.grandTotal, pricingRevision: parsed.data.pricingRevision };
+    },
+    async autoRearrange(propertyId) {
+      return (await list(`${property(propertyId)}/calendar-settings`, calendarSettings))
+        .autoRearrangeEnabled;
     },
     async booking(propertyId, guestBookingId) {
       const value = await get(

@@ -5,12 +5,15 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { pricingCurrencyScale } from "@vayada/domain-pms";
+
 import {
   aiPromoLimitBreaches,
   aiPromoRefusal,
   promoDayText,
   utcDay,
 } from "../../domains/aiPromoLimits.js";
+import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { canonicalJson } from "../executor/operationStore.js";
 
@@ -38,7 +41,28 @@ export type CardReader = {
   thread(propertyId: string, threadId: string): Promise<CardThread | null>;
   /** Null when the booking is gone. */
   booking(propertyId: string, guestBookingId: string): Promise<CardBooking | null>;
+  /**
+   * The booking card's reads (VAY-2525); a reader without them can't write that card. The name of
+   * an active published rate plan of the room type, null when it is none.
+   */
+  ratePlanName?(propertyId: string, roomTypeId: string, ratePlanId: string): Promise<string | null>;
+  /**
+   * The price the booking form previews for one room and the price publication it comes from;
+   * null when it can't be booked as asked.
+   */
+  bookingTotal?(propertyId: string, stay: CardBookingStay): Promise<CardBookingPrice | null>;
+  /** Whether the property moves future bookings between rooms by itself (Auto-rearrange rooms). */
+  autoRearrange?(propertyId: string): Promise<boolean>;
 };
+export type CardBookingStay = {
+  roomId: string;
+  checkIn: string;
+  checkOut: string;
+  adults: number;
+  ratePlanId: string;
+};
+export type CardMoney = { amountDecimal: string; currency: string };
+export type CardBookingPrice = CardMoney & { pricingRevision: number | null };
 export type CardThread = {
   version: number;
   guestName: string | null;
@@ -746,6 +770,148 @@ const bookingCheckOut: CardWriter = async (input) => {
   };
 };
 
+/** How the guest asked, as the PMS booking form names it. */
+const SOURCE_TEXT: Readonly<Record<string, string>> = {
+  call: "Call",
+  email: "Email",
+  whatsapp: "WhatsApp",
+  walk_in: "Walk-in",
+  social_media: "Social media",
+  other: "Other",
+};
+/** How the guest will pay. */
+const PAYMENT_TEXT: Readonly<Record<string, string>> = {
+  pay_at_property: "pay at the hotel",
+  bank_transfer: "bank transfer",
+  manual_card: "manual card",
+  cash: "cash",
+  other: "other",
+};
+const REARRANGE =
+  "Auto-rearrange rooms is on: vayada may move this booking or other future ones of this room " +
+  "type to another room.";
+const REARRANGE_MAYBE =
+  "If Auto-rearrange rooms is on, vayada may move this booking or other future ones of this " +
+  "room type to another room.";
+
+/** "EUR 360.00", "IDR 500,000": in the currency's decimals as vayada prices it, grouped. */
+function moneyText({ amountDecimal, currency }: CardMoney): string {
+  const amount = Number(amountDecimal);
+  const digits = pricingCurrencyScale(currency);
+  if (!Number.isFinite(amount) || digits === null) throw new CardTargetMissingError();
+  const value = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(amount);
+  return `${currency} ${value}`;
+}
+
+/** "2 nights, Sat 12 to Mon 14 Dec"; across months "Wed 30 Dec to Sat 2 Jan 2027". */
+function stayText(checkIn: string, checkOut: string, now: Date): string {
+  const from = dayOf(checkIn);
+  const to = dayOf(checkOut);
+  const nights = Math.round((to.getTime() - from.getTime()) / DAY_MS);
+  if (!(nights >= 1)) throw new CardTargetMissingError();
+  const sameMonth =
+    from.getUTCMonth() === to.getUTCMonth() && from.getUTCFullYear() === to.getUTCFullYear();
+  return `${plural(nights, "night")}, ${dayText(from, now, !sameMonth)} to ${dayText(to, now, true)}`;
+}
+
+const record = (value: unknown): Readonly<Record<string, unknown>> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/**
+ * A guest's booking of one room at a published rate plan's price (VAY-2525, decision 258). While
+ * it waits, the card shows the price the booking form previews now: a Yes after the price changed
+ * no longer matches the card, so it isn't made.
+ */
+const bookingCreate: CardWriter = async (input) => {
+  const stays = Array.isArray(input.arguments.stays) ? input.arguments.stays : [];
+  const stay = record(stays[0]);
+  const guest = record(input.arguments.guest);
+  const roomId = str(stay.roomId);
+  const checkIn = str(stay.checkIn);
+  const checkOut = str(stay.checkOut);
+  const ratePlanId = str(stay.ratePlanId);
+  const adults = stay.adults;
+  const guestName = `${str(guest.firstName).trim()} ${str(guest.lastName).trim()}`.trim();
+  if (stays.length !== 1 || typeof adults !== "number" || !Number.isInteger(adults) || adults < 1) {
+    throw new CardTargetMissingError();
+  }
+  if (!guestName) throw new CardTargetMissingError();
+  const room = (await input.reader.rooms(input.propertyId)).find((candidate) =>
+    sameId(candidate.roomId, roomId),
+  );
+  if (!room) throw new CardTargetMissingError();
+  const typeName = await typeNameOf(input, room.roomTypeId);
+  const nights = Math.round((dayOf(checkOut).getTime() - dayOf(checkIn).getTime()) / DAY_MS);
+  if (!(nights >= 1)) throw new CardTargetMissingError();
+  const what = `${guestName} into room ${room.roomNumber}, ${plural(nights, "night")} from ${dayText(dayOf(checkIn), input.now, true)}`;
+  const email = typeof guest.email === "string" && guest.email.trim() ? guest.email.trim() : null;
+  const head = [
+    { label: "Guest", value: `${guestName} · ${plural(adults, "adult")}` },
+    { label: "Email", value: email ?? "None" },
+    { label: "Stay", value: stayText(checkIn, checkOut, input.now) },
+    { label: "Room", value: `${room.roomNumber} · ${typeName}` },
+  ];
+  const base = { question: `Book ${what}?`, doneTitle: `Booked ${what}`, yesLabel: "Yes, book it" };
+  // After the answer the room is the booking's own: the form can't price it again.
+  if (!input.waiting) return { ...base, details: head, effects: [] };
+
+  const { ratePlanName, bookingTotal, autoRearrange } = input.reader;
+  if (!ratePlanName || !bookingTotal || !autoRearrange) throw new CardReadError("unavailable");
+  const [planName, total] = await Promise.all([
+    ratePlanName.call(input.reader, input.propertyId, room.roomTypeId, ratePlanId),
+    bookingTotal.call(input.reader, input.propertyId, {
+      roomId: room.roomId,
+      checkIn,
+      checkOut,
+      adults,
+      ratePlanId,
+    }),
+  ]);
+  if (!planName || !total) throw new CardTargetMissingError();
+  // Priced from a newer publication than the one read when the AI asked: the route would refuse
+  // the Yes, so the question is closed as changed.
+  if (total.pricingRevision !== input.arguments.expectedPricingRevision) {
+    throw new CardTargetMissingError();
+  }
+  let rearrange: boolean | null;
+  try {
+    rearrange = await autoRearrange.call(input.reader, input.propertyId);
+  } catch (error) {
+    if (!(error instanceof CardReadError && error.reason === "not_allowed")) throw error;
+    rearrange = null;
+  }
+  const linked = await linkedEffect(input, room.roomTypeId);
+  const payment = record(input.arguments.payment);
+  const method = str(payment.expectedMethod);
+  const source = str(input.arguments.directSource);
+  return {
+    ...base,
+    details: [
+      ...head,
+      { label: "Rate plan", value: planName },
+      { label: "Total", value: moneyText(total) },
+      { label: "Payment", value: `Unpaid · ${PAYMENT_TEXT[method] ?? method}` },
+      { label: "Source", value: SOURCE_TEXT[source] ?? source },
+    ],
+    effects: [
+      email
+        ? `vayada emails the booking confirmation to ${email}.`
+        : "The guest gets no email: the booking has no email address.",
+      `Room ${room.roomNumber} is taken for these nights. ${CHANNELS}`,
+      ...linked,
+      ...(rearrange === true ? [REARRANGE] : rearrange === null ? [REARRANGE_MAYBE] : []),
+      "Nothing is charged: the booking is unpaid.",
+      "The total is today's price. If it changes before you answer, nothing is booked.",
+      "vayada can't undo a booking.",
+    ],
+  };
+};
+
 /** "15" for "15.00": the percentage as the person would write it. */
 const percentText = (value: unknown) => String(Number(str(value)));
 
@@ -809,6 +975,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_check_in@1": bookingCheckIn,
   "booking_check_in_reverse@1": bookingCheckInReverse,
   "booking_check_out@1": bookingCheckOut,
+  "booking_create@1": bookingCreate,
   "promo_code_create@1": promoCodeCreate,
 };
 
@@ -822,6 +989,16 @@ export function changeArgumentProblem(
 ): string | null {
   if (actionKey === "room_block_create@1" && str(args.endsOn) < str(args.startsOn)) {
     return "endsOn: must not be before startsOn";
+  }
+  if (actionKey === "booking_create@1" && Array.isArray(args.stays)) {
+    const stay = record(args.stays[0]);
+    const nights = Math.round(
+      (dayOf(str(stay.checkOut)).getTime() - dayOf(str(stay.checkIn)).getTime()) / DAY_MS,
+    );
+    if (!(nights >= 1)) return "stays[0].checkOut: must be after checkIn";
+    if (nights > BOOKING_CREATE_MAX_NIGHTS) {
+      return `stays[0].checkOut: at most ${BOOKING_CREATE_MAX_NIGHTS} nights`;
+    }
   }
   if (actionKey === "promo_code_create@1") {
     if (args.validFrom && args.validUntil && str(args.validUntil) < str(args.validFrom)) {
