@@ -766,13 +766,9 @@ function replyRoute(
   otaRepliesAllowed: boolean,
 ): PmsInboxReplyRoute {
   if (row.deliveryChannel === "ota") {
-    // The same checks as the reply command's route: an Airbnb inquiry, or a conversation without a
-    // Channex thread, cannot take a reply, so the box must not look ready.
-    if (
-      !row.providerChannel?.trim() ||
-      !row.otaThreadReplyable ||
-      row.conversationContextState === "inquiry"
-    )
+    // The same checks as the reply command's route: a conversation without a Channex thread cannot
+    // take a reply, so the box must not look ready. An Airbnb inquiry has a thread and can (VAY-2605).
+    if (!row.providerChannel?.trim() || !row.otaThreadReplyable)
       return {
         state: "held",
         channel: null,

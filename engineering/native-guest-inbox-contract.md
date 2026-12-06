@@ -605,6 +605,11 @@ is unavailable, the message is `held` with an explicit reason such as
 `channel_connection_inactive` or `provider_conversation_unavailable`. The
 system must not fall back to email.
 
+An Airbnb inquiry is a Channex thread without a booking. Channex's thread send
+(`POST /api/v1/message_threads/{id}/messages`) has no booking requirement, so an
+inquiry reply goes out through its thread like any other OTA reply (VAY-2605,
+2026-12-06). Pre-approval stays a separate provider action.
+
 Under the claimed Channex scope (VAY-2605) two next-api lists of owned hotels
 decide who takes part. `PMS_CHANNEX_MESSAGE_PROPERTY_IDS` imports a listed
 hotel's message webhooks while Channex webhook intake otherwise stays

@@ -160,7 +160,6 @@ type DeliveryRow = {
   source: string;
   sourceThreadId: string;
   providerChannel: string | null;
-  conversationContextState: string;
   bookingChannel: string | null;
   guestEmail: string | null;
   accessReady: boolean;
@@ -216,7 +215,6 @@ export async function preparePmsInboxDeliveryJob(
             message.delivery_channel AS "deliveryChannel", thread.source,
             thread.source_thread_id AS "sourceThreadId",
             thread.provider_channel AS "providerChannel",
-            thread.conversation_context_state AS "conversationContextState",
             booking.booking_channel AS "bookingChannel",
             guest.email AS "guestEmail",
             property.lifecycle_status = 'active' AS "accessReady",
@@ -389,7 +387,6 @@ function routeAdapter(row: DeliveryRow): "channex" | "resend" | null {
     return row.source === "channex" &&
       row.sourceThreadId.trim() &&
       row.providerChannel?.trim() &&
-      row.conversationContextState !== "inquiry" &&
       row.channexReady
       ? "channex"
       : null;
