@@ -7,6 +7,7 @@ import {
   type BookingHotelChangeRequestRepository,
 } from "./bookingWebPublic.js";
 import { enforceRoutePolicy } from "./policy.js";
+import { InvalidIdempotencyKeyError, readIdempotencyKeyHeader } from "../domains/retrySafeWrite.js";
 
 export type { BookingHotelChangeRequestRepository } from "./bookingWebPublic.js";
 
@@ -77,7 +78,7 @@ export async function registerBookingChangeRequestRoutes(
         request.params.hotelId,
         request.params.bookingId,
         request.params.changeRequestId,
-        decisionContext(request, context.actor.internalUserId, {
+        decisionContext(request, context, {
           propertyId: request.params.hotelId,
           bookingId: request.params.bookingId,
           changeRequestId: request.params.changeRequestId,
@@ -98,7 +99,7 @@ export async function registerBookingChangeRequestRoutes(
         request.params.bookingId,
         request.params.changeRequestId,
         note,
-        decisionContext(request, context.actor.internalUserId, {
+        decisionContext(request, context, {
           propertyId: request.params.hotelId,
           bookingId: request.params.bookingId,
           changeRequestId: request.params.changeRequestId,
@@ -138,7 +139,7 @@ export async function registerBookingChangeRequestRoutes(
           request.params.requestId,
           decision,
           note,
-          decisionContext(request, context.actor.internalUserId, {
+          decisionContext(request, context, {
             propertyId: request.params.hotelId,
             bookingId: request.params.bookingId,
             changeRequestId: request.params.requestId,
@@ -184,28 +185,41 @@ function enforceBookingChangePolicy(
   });
 }
 
+/** VAY-2523: a decision needs its own Idempotency-Key, so a retry never decides twice. */
 function decisionContext(
   request: FastifyRequest,
-  actorUserId: string,
+  context: { actor: { internalUserId: string }; audit: { correlationId?: string | null } },
   decision: BookingHotelChangeDecisionBinding,
 ): BookingHotelChangeDecisionContext {
   const requestId = String(request.id);
-  const idempotencyHeader = request.headers["idempotency-key"];
-  const idempotencyKey =
-    typeof idempotencyHeader === "string" && idempotencyHeader.trim()
-      ? idempotencyHeader.trim()
-      : `booking.change.${decision.decision}:${requestId}`;
+  const correlationHeader = request.headers["x-correlation-id"];
   return {
-    actorUserId,
+    actorUserId: context.actor.internalUserId,
     requestId,
     correlationId:
-      typeof request.headers["x-correlation-id"] === "string"
-        ? request.headers["x-correlation-id"]
-        : requestId,
-    idempotencyKey,
+      context.audit.correlationId ??
+      (typeof correlationHeader === "string" ? correlationHeader : requestId),
+    idempotencyKey: requireIdempotencyKey(request),
     fingerprint: bookingHotelChangeDecisionFingerprint(decision),
     occurredAt: new Date(),
   };
+}
+
+function requireIdempotencyKey(request: FastifyRequest): string {
+  let key: string | null = null;
+  try {
+    key = readIdempotencyKeyHeader(request);
+  } catch (error) {
+    if (!(error instanceof InvalidIdempotencyKeyError)) throw error;
+  }
+  if (key) return key;
+  const error = new Error("Send one Idempotency-Key header of 1 to 200 characters.") as Error & {
+    statusCode: number;
+    code: string;
+  };
+  error.statusCode = 400;
+  error.code = "idempotency_key_required";
+  throw error;
 }
 
 function optionalDecisionNote(value: unknown): string | null {

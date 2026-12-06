@@ -14,8 +14,15 @@ export type ConciergeConnection = {
   endedAt: string | null;
 };
 
-/** `live`: the hotel's switch; Concierge answers only while it is on and Instagram is connected. */
-export type ConciergeState = { connection: ConciergeConnection | null; live: boolean };
+/**
+ * `live`: the hotel's switch; Concierge answers only while it is on and Instagram is connected.
+ * `firstReply`: what a new chat gets, with the hotel's name; null when the hotel has no name.
+ */
+export type ConciergeState = {
+  connection: ConciergeConnection | null;
+  live: boolean;
+  firstReply: string | null;
+};
 type ConnectionResponse = ConciergeState;
 type Client = Pick<ApiClient, "get" | "post" | "put" | "delete">;
 

@@ -16,6 +16,7 @@ import {
   INTERNAL_ACTIONS,
   ROUTE_ACTIONS,
 } from "./registry.js";
+import { promoCodeCreate } from "./promoCodeCreate.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 
 const PROPERTY = "cccccccc-0000-4000-8000-000000000001";
@@ -188,6 +189,35 @@ describe("defineChangeAction (VAY-2522)", () => {
     ).not.toThrow();
   });
 
+  it("takes a Booking Admin route's :hotelId as the property, called propertyId (VAY-2527)", () => {
+    expect(promoCodeCreate).toMatchObject({
+      pathParamNames: ["hotelId"],
+      propertyParam: "hotelId",
+    });
+    const ask = {
+      propertyId: PROPERTY,
+      code: "WINTER15",
+      discountType: "percentage",
+      discountValue: "15",
+    };
+    expect(promoCodeCreate.input.safeParse(ask).success).toBe(true);
+    expect(promoCodeCreate.input.safeParse({ ...ask, hotelId: PROPERTY }).success).toBe(false);
+    const { propertyId: _, ...withoutProperty } = ask;
+    expect(promoCodeCreate.input.safeParse(withoutProperty).success).toBe(false);
+    // Switched off unless the AI says otherwise (and the limits refuse that).
+    expect(promoCodeCreate.input.parse(ask)).toMatchObject({ isActive: false });
+  });
+
+  it("refuses a :hotelId change that reads preconditions", () => {
+    expect(() =>
+      defineChangeAction({
+        ...base,
+        route: "DELETE /api/booking/hotels/:hotelId/promo-codes/:promoCodeId",
+        pathParams: { promoCodeId: z.uuid() },
+      } as never),
+    ).toThrow(/:hotelId/);
+  });
+
   it("keeps guest text off MCP until the owner turns it on (VAY-2529)", () => {
     const output = z.object({ note: z.object({ body: z.string() }) });
     expect(() => defineChangeAction({ ...base, surfaces: ["mcp"], output })).toThrow(/MCP/);
@@ -242,6 +272,34 @@ describe("changeRequest (VAY-2522)", () => {
         method: "PUT",
         body: { expectedRevision: 2, changes: { status: "out_of_order" } },
         idempotencyKey: `${KEY}:room_status_set`,
+      },
+    });
+  });
+
+  it("sends the property in a Booking Admin route's :hotelId, and the key as a header (VAY-2527)", () => {
+    const input = promoCodeCreate.input.parse({
+      propertyId: PROPERTY,
+      code: "WINTER15",
+      discountType: "percentage",
+      discountValue: "15",
+      validUntil: "2027-01-31",
+      maxUses: 10,
+    });
+    expect(changeRequest(promoCodeCreate, input, KEY)).toEqual({
+      ok: true,
+      request: {
+        method: "POST",
+        routeUrl: "/api/booking/hotels/:hotelId/promo-codes",
+        url: `/api/booking/hotels/${PROPERTY}/promo-codes`,
+        body: {
+          code: "WINTER15",
+          discountType: "percentage",
+          discountValue: "15",
+          validUntil: "2027-01-31",
+          maxUses: 10,
+          isActive: false,
+        },
+        idempotencyKey: `${KEY}:promo_code_create`,
       },
     });
   });
@@ -311,8 +369,8 @@ describe("the change registry (VAY-2522)", () => {
     // five internal reads of the combined actions (prices, rates not selling, unread count, stats,
     // bookings by source). VAY-2559 adds the note delete and its notes list read, and the
     // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out,
-    // and VAY-2559 the check-in's reversal (Undo only).
-    expect(reachable).toHaveLength(27);
+    // and VAY-2559 the check-in's reversal (Undo only). VAY-2527 adds a new promo code.
+    expect(reachable).toHaveLength(28);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -349,8 +407,8 @@ describe("the change registry (VAY-2522)", () => {
 
   it("offers the first changes to AI apps only, each counted as it will run once Undo exists (VAY-2528)", () => {
     const offered = CHANGE_ACTIONS.filter((action) => action.surfaces.length > 0);
-    expect(offered.map((action) => [action.name, action.surfaces, action.groupAfterUndo])).toEqual(
-      [
+    expect(offered.map((action) => [action.name, action.surfaces, action.groupAfterUndo])).toEqual([
+      ...[
         "booking_note_add",
         "room_block_create",
         "room_block_release",
@@ -359,7 +417,9 @@ describe("the change registry (VAY-2522)", () => {
         "thread_follow_up",
         "thread_reopen",
       ].map((name) => [name, ["mcp"], "do"]),
-    );
+      // VAY-2527: in the app too, and always Ask first (no Undo).
+      ["promo_code_create", ["mcp", "in_app"], "ask"],
+    ]);
     // Undo's own inverses are offered to no AI (nor, yet, change batch 1: VAY-2525).
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
@@ -441,6 +501,36 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
     ["a body that is not an object", { body: [1] }, /malformed/],
   ])("refuses %s", (_label, overrides, reason) => {
     expect(delegatedWriteProblem(write(overrides))).toMatch(reason);
+  });
+
+  it("holds a Booking Admin :hotelId write to its change, the property as propertyId (VAY-2527)", () => {
+    const promoKey = `${KEY}:promo_code_create`;
+    const promoWrite = (body: Record<string, unknown>, params = { hotelId: PROPERTY }) => ({
+      method: "POST",
+      routeUrl: promoCodeCreate.routeUrl,
+      params,
+      query: {},
+      body,
+      idempotencyKey: promoKey,
+    });
+    const body = {
+      code: "WINTER15",
+      discountType: "percentage",
+      discountValue: "15",
+      validUntil: "2027-01-31",
+      maxUses: 10,
+      isActive: false,
+    };
+    expect(delegatedWriteProblem(promoWrite(body))).toBeNull();
+    expect(delegatedWriteProblem(promoWrite({ ...body, propertyId: PROPERTY }))).toMatch(
+      /path parameter/,
+    );
+    expect(delegatedWriteProblem(promoWrite({ ...body, minBookingValue: "100" }))).toMatch(
+      NOT_THIS_CHANGE,
+    );
+    expect(delegatedWriteProblem(promoWrite(body, { hotelId: "not-a-property" }))).toMatch(
+      NOT_THIS_CHANGE,
+    );
   });
 
   it("holds a body retry key to the request's own", () => {

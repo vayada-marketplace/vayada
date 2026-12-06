@@ -149,7 +149,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/booking/hotels/:hotelId/custom-domain/check": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/policy-check": notForAi("no_caller"),
   "GET /api/booking/hotels/:hotelId/promo-codes": later(),
-  "POST /api/booking/hotels/:hotelId/promo-codes": later(),
   "DELETE /api/booking/hotels/:hotelId/promo-codes/:promoCodeId": later(),
   "PATCH /api/booking/hotels/:hotelId/promo-codes/:promoCodeId": later(),
   "GET /api/booking/hotels/:hotelId/property-link": notForAi(

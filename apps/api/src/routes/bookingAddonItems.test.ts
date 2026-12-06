@@ -360,7 +360,8 @@ describe("target booking add-on plan enforcement", () => {
     expect(
       queries.some((query) => query.text.includes("INSERT INTO booking.addon_definitions")),
     ).toBe(false);
-    expect(queries.at(-1)?.text).toBe("COMMIT");
+    // Nothing was written, so the transaction (and any Idempotency-Key) rolls back (VAY-2523).
+    expect(queries.at(-1)?.text).toBe("ROLLBACK");
     expect(released).toBe(true);
   });
 
@@ -389,6 +390,9 @@ describe("target booking add-on plan enforcement", () => {
             };
           }
           return { rows: [] as T[] };
+        },
+        async connect() {
+          return { query: this.query, release() {} };
         },
       },
     });
@@ -424,6 +428,9 @@ describe("target booking add-on plan enforcement", () => {
               ] as unknown as T[],
             };
           return { rows: [] as T[] };
+        },
+        async connect() {
+          return { query: this.query, release() {} };
         },
       },
     });

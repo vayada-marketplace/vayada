@@ -1,4 +1,9 @@
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -36,6 +41,8 @@ export interface BookingPromoCode {
   updatedAt: string;
   /** VAY-2437: the connected app that manages this code; the hotel changes it only in that app. */
   managedBy?: string | null;
+  /** VAY-2527: an AI change made this code; `approvedBy` is the name of who said yes. */
+  madeByAi?: { approvedBy: string | null };
 }
 
 export interface ListBookingPromoCodesResponse {
@@ -107,7 +114,7 @@ export async function createBookingPromoCode(
     return await client.post<BookingPromoCode>(
       buildBookingPromoCodesEndpoint(input.hotelId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");
@@ -122,7 +129,7 @@ export async function updateBookingPromoCode(
     return await client.patch<BookingPromoCode>(
       buildBookingPromoCodeEndpoint(input.hotelId, input.promoCodeId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");
@@ -136,7 +143,7 @@ export async function deleteBookingPromoCode(
   try {
     await client.delete<void>(
       buildBookingPromoCodeEndpoint(input.hotelId, input.promoCodeId),
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingPromoCodesClientError(error, "write");

@@ -106,6 +106,7 @@ export function createConciergeRuntime(options: {
       return connection && allowed.has(connection.propertyId) ? connection : null;
     },
   };
+  const hotelName = (propertyId: string) => readHotelName(pool, propertyId);
   const inbox = createPgConciergeInbox(pool);
   const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
   const openToken = (connection: ActiveConnection) =>
@@ -122,9 +123,7 @@ export function createConciergeRuntime(options: {
     channels: [instagram],
     openToken,
     // Fixed texts until Concierge understands requests (VAY-2542); only while the hotel is live.
-    responder: createTemplateResponder({
-      hotelName: (propertyId) => readHotelName(pool, propertyId),
-    }),
+    responder: createTemplateResponder({ hotelName }),
     async onSent(sent) {
       try {
         await inbox.record({
@@ -168,6 +167,7 @@ export function createConciergeRuntime(options: {
       connections,
       tokens,
       resolvePropertyId: options.resolvePropertyId,
+      hotelName,
       propertyIds: allowed,
       allowedOrigins: [config.redirectOrigin],
     } satisfies Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">,

@@ -8,6 +8,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildApp } from "./app.js";
+import { IdempotencyKeyConflictError } from "./domains/retrySafeWrite.js";
 import { agencyPropertyAccessRepository } from "./testAuthorization.js";
 import { DEFAULT_GUEST_DATA_SETTINGS } from "./platform/guestDataSettings.js";
 import type {
@@ -359,6 +360,33 @@ describe("PMS guest profile routes (VAY-2420)", () => {
     });
     expect(hidden.statusCode).toBe(403);
     expect(hidden.json()).toEqual({ code: "guest_contact_hidden" });
+  });
+
+  it("passes the Idempotency-Key to guest writes and answers a bad or reused key (VAY-2523)", async () => {
+    const { repository, calls } = createRepository();
+    repository.addNote = async () => {
+      throw new IdempotencyKeyConflictError();
+    };
+    app = buildAuthenticatedApp(repository);
+    const edit = (key: string) =>
+      app!.inject({
+        method: "PATCH",
+        url: `${base}/${guestProfileId}`,
+        headers: { ...headers, "idempotency-key": key },
+        payload: { firstName: "Tim" },
+      });
+    expect((await edit("edit-1")).statusCode).toBe(200);
+    expect(calls[0]?.args[3]).toMatchObject({ idempotencyKey: "edit-1" });
+    expect((await edit("x".repeat(201))).statusCode).toBe(400);
+    expect(calls).toHaveLength(1);
+
+    const reused = await app.inject({
+      method: "POST",
+      url: `${base}/${guestProfileId}/notes`,
+      headers: { ...headers, "idempotency-key": "note-1" },
+      payload: { body: "Late arrival" },
+    });
+    expect([reused.statusCode, reused.json()]).toEqual([409, { code: "idempotency_key_conflict" }]);
   });
 
   it("adds notes, and answers for missing notes, last stays and self-merges", async () => {

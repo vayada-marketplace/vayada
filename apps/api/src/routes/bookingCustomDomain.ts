@@ -1,3 +1,4 @@
+import { requireAuthContext } from "@vayada/backend-auth";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { AuthorizationError, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import { bookingCustomDomainLockKey } from "@vayada/domain-booking";
@@ -11,6 +12,15 @@ import {
   type BookingCustomDomainProofRecord,
   type BookingCustomDomainVerifier,
 } from "../domains/bookingCustomDomainVerification.js";
+import {
+  IdempotencyKeyConflictError,
+  InvalidIdempotencyKeyError,
+  retrySafeLogOf,
+  writeContextOf,
+  type RetryKeySpec,
+  type RetrySafeChange,
+  type RetrySafeLog,
+} from "../domains/retrySafeWrite.js";
 import { projectPropertyPublicProfile } from "../platform/propertyPublicProfileProjection.js";
 import { enforcePropertyRoutePolicy, enforceRoutePolicy } from "./policy.js";
 
@@ -75,6 +85,8 @@ export type BookingCustomDomainRepository = {
   listVerifiedHostnames(): Promise<string[]>;
   /** Re-projects the public profile read model, which carries the verified domain. */
   projectPublicProfile(propertyId: string): Promise<void>;
+  /** VAY-2523: Idempotency-Key results and audit rows for saving and removing the domain. */
+  retryLog?: RetrySafeLog;
   close?(): Promise<void>;
 };
 
@@ -89,6 +101,13 @@ export type BookingCustomDomainPool = {
     text: string,
     values?: readonly unknown[],
   ): Promise<Pick<QueryResult<T>, "rows">>;
+  connect?(): Promise<{
+    query<T extends QueryResultRow = QueryResultRow>(
+      text: string,
+      values?: readonly unknown[],
+    ): Promise<Pick<QueryResult<T>, "rows">>;
+    release(): void;
+  }>;
   end(): Promise<void>;
 };
 
@@ -165,14 +184,15 @@ export function createTargetBookingCustomDomainRepository(config: {
   }
 
   const ownsPool = !config.pool;
-  const pool =
+  const pool: BookingCustomDomainPool =
     config.pool ??
-    new pg.Pool({
+    (new pg.Pool({
       connectionString: config.connectionString,
       max: config.max,
-    });
+    }) as BookingCustomDomainPool);
 
   return {
+    retryLog: retrySafeLogOf(pool),
     async resolveCanonicalPropertyId(hotelId) {
       return findPropertyIdByBookingHotelId(pool, hotelId);
     },
@@ -437,6 +457,64 @@ export async function registerBookingCustomDomainRoutes(
     await repository.close?.();
   });
 
+  // VAY-2523: a save or removal with an Idempotency-Key runs once; each one leaves an audit row.
+  const startRetrySafe = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    propertyId: string,
+    operation: string,
+    body: unknown,
+  ): Promise<{ spec: RetryKeySpec | null } | { replied: unknown }> => {
+    if (!repository.retryLog) return { spec: null };
+    let spec: RetryKeySpec;
+    try {
+      const write = writeContextOf(request, requireAuthContext(request));
+      spec = { product: "booking", operation, write, request: body, propertyId };
+    } catch (error) {
+      if (!(error instanceof InvalidIdempotencyKeyError)) throw error;
+      return {
+        replied: sendBookingCustomDomainError(reply, {
+          statusCode: 422,
+          code: "invalid_payload",
+          category: "validation",
+          message: "Booking custom-domain payload is invalid.",
+          details: ["Idempotency-Key must be sent once, 1 to 200 characters."],
+        }),
+      };
+    }
+    try {
+      const replay = await repository.retryLog.findReplay(spec);
+      if (replay) return { replied: replay.stored ?? reply.code(204).send() };
+    } catch (error) {
+      if (!(error instanceof IdempotencyKeyConflictError)) throw error;
+      return {
+        replied: sendBookingCustomDomainError(reply, {
+          statusCode: 409,
+          code: "conflict",
+          category: "validation",
+          message: "The Idempotency-Key was already used for another custom-domain change.",
+        }),
+      };
+    }
+    return { spec };
+  };
+  const finishRetrySafe = async (
+    request: FastifyRequest,
+    spec: RetryKeySpec | null,
+    change: RetrySafeChange<unknown>,
+  ) => {
+    if (!spec || !repository.retryLog) return;
+    // The change is made; a retry with the same key makes the same change again.
+    await repository.retryLog
+      .record(spec, change)
+      .catch((error: unknown) =>
+        request.log.error(
+          { err: error, operation: spec.operation },
+          "Custom-domain audit row could not be written",
+        ),
+      );
+  };
+
   app.get<{ Params: BookingHotelParams }>(
     "/hotels/:hotelId/custom-domain",
     { onRequest: authorize },
@@ -486,6 +564,15 @@ export async function registerBookingCustomDomainRoutes(
           details: parsed.details,
         });
       }
+
+      const retry = await startRetrySafe(
+        request,
+        reply,
+        propertyId,
+        "booking.custom_domain.save",
+        parsed.value,
+      );
+      if ("replied" in retry) return retry.replied;
 
       // Saving the verified domain again keeps it verified (and on the live page) as it is. If the
       // current domain can't be read, nothing is saved: a re-save would otherwise reset a verified
@@ -544,7 +631,14 @@ export async function registerBookingCustomDomainRoutes(
       if (!previous || previous.verificationStatus === "verified") {
         refreshPublicPage(propertyId, request);
       }
-      return respond({ ...state, hotelId });
+      const response = respond({ ...state, hotelId });
+      await finishRetrySafe(request, retry.spec, {
+        value: response,
+        status: 200,
+        resource: { type: "custom_domain", id: propertyId },
+        auditPayload: { domain: state.domain, previousDomain: previous?.domain ?? null },
+      });
+      return response;
     },
   );
 
@@ -688,6 +782,15 @@ export async function registerBookingCustomDomainRoutes(
       const { hotelId } = request.params;
       const propertyId = authorizedPropertyIds.get(request)!;
 
+      const retry = await startRetrySafe(
+        request,
+        reply,
+        propertyId,
+        "booking.custom_domain.remove",
+        {},
+      );
+      if ("replied" in retry) return retry.replied;
+
       const previous = await repository.findByPropertyId(propertyId).catch(() => null);
       let deleted: boolean;
       try {
@@ -716,6 +819,12 @@ export async function registerBookingCustomDomainRoutes(
       if (!previous || previous.verificationStatus === "verified") {
         refreshPublicPage(propertyId, request);
       }
+      await finishRetrySafe(request, retry.spec, {
+        value: null,
+        status: 204,
+        resource: { type: "custom_domain", id: propertyId },
+        auditPayload: { previousDomain: previous?.domain ?? null },
+      });
       return reply.code(204).send();
     },
   );

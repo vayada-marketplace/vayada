@@ -1,5 +1,10 @@
 import type { AddonPhoto, AddonScheduleMode } from "@vayada/product-onboarding/AddonEditor";
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -149,7 +154,7 @@ export async function createBookingAddonItem(
     return await client.post<BookingAddonItem>(
       buildBookingAddonItemsEndpoint(input.hotelId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingAddonItemsClientError(error, "write");
@@ -164,7 +169,7 @@ export async function updateBookingAddonItem(
     return await client.patch<BookingAddonItem>(
       buildBookingAddonItemEndpoint(input.hotelId, input.addonItemId),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingAddonItemsClientError(error, "write");
@@ -178,7 +183,7 @@ export async function deleteBookingAddonItem(
   try {
     await client.delete<void>(
       buildBookingAddonItemEndpoint(input.hotelId, input.addonItemId),
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingAddonItemsClientError(error, "write");
