@@ -10,7 +10,7 @@ import {
 import { useTranslation } from "@/lib/i18n";
 import type { HostNotificationFeed } from "@/services/api/bookingNotificationsClient";
 import { notificationRow } from "@vayada/product-onboarding/notificationRows";
-import { TOAST_MS, nextToasts, type Toast } from "./notificationToasts";
+import { TOAST_MS, nextToasts, type Toast } from "./notificationToastQueue";
 import type { useNotificationActions } from "./useNotificationActions";
 
 type Actions = ReturnType<typeof useNotificationActions>;
