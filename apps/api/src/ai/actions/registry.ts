@@ -24,6 +24,7 @@ import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
+import { pricesChange } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
@@ -78,6 +79,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingCheckInReverse,
     // VAY-2527
     promoCodeCreate,
+    // VAY-2526
+    pricesChange,
   ],
   AI_ACTIONS,
 );

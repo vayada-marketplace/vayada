@@ -512,10 +512,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "no_caller",
     "recurring pricing",
   ),
-  // VAY-2526: the bulk price change (PR 2 makes the POST an Ask first action; the GET is its
-  // versions' read, which runs in the price lane like the other price reads).
+  // VAY-2526: the read prices_change@1 plans from when the AI asks (its POST is that change).
   "GET /api/pms/properties/:propertyId/pricing-v2/bulk-change": later(),
-  "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change": later(),
   "GET /api/pms/properties/:propertyId/pricing-v2/card-readiness": notForAi(
     "side_effect_read",
     PRICING_LOCK,

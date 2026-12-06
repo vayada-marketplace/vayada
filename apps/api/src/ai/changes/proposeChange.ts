@@ -259,6 +259,15 @@ export function createAiChangeProposer(deps: {
         if (current.reason === "not_allowed") {
           return refuse("not_allowed", "You can't make this change on this property.");
         }
+        // What vayada read says no (a limit, nothing to change): no card, vayada's words. A
+        // retry of an ask that already ran gets that outcome first: the change it made can be why
+        // nothing would change now (an AI price becomes its night's own price).
+        if (current.reason === "refused") {
+          const ran = await stored(() => deps.store.findRun(asked, now()));
+          if (ran) return answer(ran, false);
+          const { code, message, limits } = current.refusal;
+          return refuse(code, message, limits);
+        }
         return unavailable();
       }
       // Every precondition and nothing else, each of its declared shape.

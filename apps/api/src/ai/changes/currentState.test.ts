@@ -11,6 +11,7 @@ import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsRea
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { pricesBasis } from "../actions/pricesChange.fixtures.js";
 import { CHANGE_ACTIONS, findChangeAction } from "../actions/registry.js";
 import { readCurrentState } from "./currentState.js";
 
@@ -177,13 +178,20 @@ async function read(
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
     replacementPricing: {
-      commands: () => ({ read: async (propertyId: string) => pricingSnapshot(propertyId) }),
+      commands: () => ({
+        read: async (propertyId: string) => pricingSnapshot(propertyId),
+        bulkChangeBasis: async (propertyId: string) =>
+          unpublished ? null : pricesBasis(propertyId),
+      }),
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["replacementPricing"],
     auth: worldAuthorization(permissions).auth,
   });
   const context = await worldContext(user, ORG_A, permissions);
   return readCurrentState(app, context, change(key), input);
 }
+
+/** The property has never published prices: the bulk change's read answers 404. */
+let unpublished = false;
 
 const status = { propertyId: P1, roomTypeId: DELUXE, roomUnitId: R12 };
 
@@ -252,6 +260,58 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         payment: { expectedMethod: "pay_at_property" },
       }),
     ).toEqual({ ok: true, values: { expectedPricingRevision: 3 } });
+    // A bulk price change keeps the exact prices vayada planned from the published ones.
+    expect(
+      await read("prices_change@1", {
+        propertyId: P1,
+        from: "2026-12-20",
+        through: "2026-12-20",
+        change: { kind: "percent", basisPoints: 1000 },
+        rounding: "none",
+      }),
+    ).toEqual({
+      ok: true,
+      values: {
+        expectedRevision: 7,
+        prices: [
+          expect.objectContaining({ offerId: "flex", fromMinor: "14000", toMinor: "15400" }),
+          expect.objectContaining({ offerId: "nr", fromMinor: "12600", toMinor: "13860" }),
+          expect.objectContaining({ offerId: "flex", fromMinor: "26000", toMinor: "28600" }),
+          expect.objectContaining({ offerId: "nr", fromMinor: "23400", toMinor: "25740" }),
+        ],
+        minStay: [],
+        chargesStatement: true,
+      },
+    });
+    // ... or says no on what it read: no card.
+    expect(
+      await read("prices_change@1", {
+        propertyId: P1,
+        from: "2026-12-20",
+        through: "2026-12-31",
+        change: { kind: "percent", basisPoints: 1000 },
+        rounding: "none",
+      }),
+    ).toMatchObject({ ok: false, reason: "refused", refusal: { code: "outside_limits" } });
+    // ... and says why when the property has no published prices (its read's 404).
+    unpublished = true;
+    try {
+      expect(
+        await read("prices_change@1", {
+          propertyId: P1,
+          from: "2026-12-20",
+          through: "2026-12-21",
+          change: { kind: "percent", basisPoints: 1000 },
+          rounding: "none",
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "not_found", message: expect.stringContaining("no published prices") },
+      });
+    } finally {
+      unpublished = false;
+    }
     // A note is new: nothing to read.
     expect(
       await read("booking_note_add@1", { propertyId: P1, guestBookingId: R12, body: "x" }),
@@ -263,6 +323,7 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       expect.arrayContaining([
         "booking_create@1",
         "booking_room_move@1",
+        "prices_change@1",
         "room_block_release@1",
         "room_status_set@1",
         "thread_mark_done@1",

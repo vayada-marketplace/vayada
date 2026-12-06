@@ -1,6 +1,7 @@
 // Fake storage for every registered AI change (VAY-2522): the real routes run on it, as the
 // world's delegated users (actionTestWorld.fixtures.ts). Each records the commands its route
 // hands to storage, and plants FORBIDDEN in every answer field the change's allow-list drops.
+import { authorityNarrowing, type RequestContext } from "@vayada/backend-auth";
 import type {
   ManagePhysicalRoomCommand,
   PmsManualBookingCreateCommand,
@@ -189,6 +190,21 @@ const bookingPort: PmsManualBookingCreatePort = {
     };
   },
 };
+
+const priceCommands: { propertyId: string; command: unknown; narrowing: unknown }[] = [];
+type PricingCommands = ReturnType<NonNullable<AppOptions["replacementPricing"]>["commands"]>;
+/** Pricing storage for a bulk price change: the AI's limits as the rights check gets them. */
+const pricingRoutes = (): Partial<AppOptions> => ({
+  replacementPricing: {
+    commands: (context: RequestContext) =>
+      ({
+        async bulkChange(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return { revision: 8, replayed: false, prices: 2, minStay: 0, requestHash: FORBIDDEN };
+        },
+      }) as unknown as PricingCommands,
+  },
+});
 
 /** A booking after a room change: guest data and amounts in every field the change drops. */
 const changedReservation = (guestBookingId: string) => ({
@@ -412,6 +428,29 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       maxUses: 10,
     }),
     commands: () => promoCommands,
+  },
+  {
+    action: "prices_change@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      from: "2026-12-20",
+      through: "2026-12-21",
+      change: { kind: "percent", basisPoints: 1500 },
+      rounding: "whole",
+      expectedRevision: 7,
+      prices: ["2026-12-20", "2026-12-21"].map((date) => ({
+        roomTypeId: ROOM_TYPE,
+        offerId: "flex",
+        date,
+        fromMinor: "14000",
+        toMinor: "16100",
+      })),
+      minStay: [],
+      chargesStatement: true,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
   },
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),
