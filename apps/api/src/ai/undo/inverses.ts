@@ -173,6 +173,39 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
+  // The check-in taken back at the version it left: the line is assigned again and its check-in
+  // record goes. A person's change since (in the house, checked out, moved) changed that version,
+  // so the route refuses and what they did stays.
+  "booking_check_in@1": {
+    inverse(change) {
+      const answer = z
+        .object({
+          reservation: z.object({
+            assignments: z.array(
+              z.object({
+                assignmentId: z.string(),
+                assignmentStatus: z.string(),
+                version: z.string().min(1).optional(),
+              }),
+            ),
+          }),
+        })
+        .safeParse(change.result);
+      const line = answer.success
+        ? answer.data.reservation.assignments.find((room) =>
+            same(room.assignmentId, change.arguments.assignmentId),
+          )
+        : undefined;
+      if (!line?.version || line.assignmentStatus !== "checked_in") return NOT_UNDOABLE;
+      return run("booking_check_in_reverse@1", {
+        propertyId: change.arguments.propertyId,
+        guestBookingId: change.arguments.guestBookingId,
+        assignmentId: line.assignmentId,
+        expectedVersion: line.version,
+      });
+    },
+  },
+
   // The blocks it made (one per room), released at the versions it made them with: all of them
   // or none, so a block a person changed since stays, and so do the others.
   "room_block_create@1": {

@@ -147,6 +147,53 @@ describe("Undo's inverses (VAY-2559)", () => {
     });
   });
 
+  it("takes a check-in back at the version the check-in left", () => {
+    const line = (overrides: Record<string, unknown> = {}) => ({
+      assignmentId: LINE.toUpperCase(),
+      roomTypeId: ROOM_TYPE,
+      roomId: ROOM,
+      roomNumber: "12",
+      assignmentStatus: "checked_in",
+      version: "2026-12-10T11:00:02.000Z",
+      ...overrides,
+    });
+    const checkedIn = (lines: unknown[]) =>
+      change(
+        "booking_check_in@1",
+        {
+          guestBookingId: BOOKING,
+          assignmentId: LINE,
+          expectedVersion: "2026-12-01T08:00:00.000Z",
+        },
+        { propertyId: P, reservation: { guestBookingId: BOOKING, assignments: lines } },
+      );
+    const other = line({ assignmentId: NOTE, assignmentStatus: "canceled", version: "other-line" });
+    expect(plan(checkedIn([other, line()]))).toMatchObject({
+      action: "booking_check_in_reverse@1",
+      arguments: {
+        propertyId: P,
+        guestBookingId: BOOKING,
+        assignmentId: LINE.toUpperCase(),
+        // The version the check-in left: a person's change since makes the route refuse.
+        expectedVersion: "2026-12-10T11:00:02.000Z",
+      },
+    });
+    // No version, no line, or a line the check-in didn't leave checked in: nothing to take back.
+    for (const lines of [
+      [line({ version: undefined })],
+      [other],
+      [line({ assignmentStatus: "assigned" })],
+    ]) {
+      expect(plan(checkedIn(lines))).toEqual({ ok: false, reason: "not_undoable" });
+    }
+    expect(
+      plan(change("booking_check_in@1", { guestBookingId: BOOKING, assignmentId: LINE }, null)),
+    ).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+  });
+
   it("releases a made block at the version it was made, while its nights are to come", () => {
     const made = (items: unknown[]) =>
       change(
@@ -341,8 +388,9 @@ describe("Undo's inverses (VAY-2559)", () => {
     ).toBeNull();
   });
 
-  it("has an inverse for the first 7 changes and the room move, and none for an unknown one", () => {
+  it("has an inverse for the first 7 changes, the room move and the check-in, none for others", () => {
     expect(Object.keys(UNDO_SPECS).sort()).toEqual([
+      "booking_check_in@1",
       "booking_note_add@1",
       "booking_room_move@1",
       "room_block_create@1",
@@ -354,6 +402,9 @@ describe("Undo's inverses (VAY-2559)", () => {
     ]);
     expect(undoSpecOf("toString")).toBeUndefined();
     expect(undoSpecOf("booking_note_delete@1")).toBeUndefined();
+    // Undo's own changes, and a check-out (it records the add-ons for good).
+    expect(undoSpecOf("booking_check_in_reverse@1")).toBeUndefined();
+    expect(undoSpecOf("booking_check_out@1")).toBeUndefined();
   });
 
   it("undoes only a done change, for 7 days, on its own property, and not an undo yet", () => {
