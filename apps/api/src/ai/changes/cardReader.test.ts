@@ -2,11 +2,13 @@
 // each route answers today is what the card reader parses, as the person who answers, with their
 // own rights and property scope.
 import { createFakeVerifier, type PermissionKey } from "@vayada/backend-auth";
+import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildApp } from "../../app.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
+import { parseManualBookingPreviewCommand } from "../../routes/pmsManualBookingPreview.js";
 import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
 import { createCardReader } from "./cardReader.js";
 import { CardReadError } from "./changeCard.js";
@@ -26,6 +28,7 @@ const READS: PermissionKey[] = [
   "pms.operations.read",
   "pms.inbox.read",
   "pms.reservation.read",
+  "pms.settings.read",
 ];
 
 const repository = {
@@ -46,7 +49,25 @@ const repository = {
     };
   },
   async listRoomTypesByPropertyId() {
-    return { items: [{ roomTypeId: DELUXE, name: "Deluxe Double" }] };
+    return {
+      items: [
+        {
+          roomTypeId: DELUXE,
+          name: "Deluxe Double",
+          // A manual booking prices only an active published pricing-v2 plan.
+          ratePlans: [
+            {
+              ratePlanId: "flex",
+              name: " Flexible ",
+              active: true,
+              pricingContractVersion: "pricing.v2",
+            },
+            { ratePlanId: "legacy", name: "Old rate", active: true, pricingContractVersion: null },
+            { ratePlanId: "off", name: "Off", active: false, pricingContractVersion: "pricing.v2" },
+          ],
+        },
+      ],
+    };
   },
   async listLinkedInventoryGroupsByPropertyId() {
     return {
@@ -180,6 +201,11 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    pmsRoomAssignmentSettings: {
+      async find() {
+        return { autoRearrangeEnabled: true };
+      },
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsRoomAssignmentSettings"],
     auth: {
       ...world.auth,
       verifier: createFakeVerifier(new Map([[user, session(user)]])),
@@ -268,6 +294,81 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       READS.filter((key) => key !== "pms.room_status.read"),
     );
     await expect(withoutRooms.rooms(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+  });
+
+  it("reads a booking's rate plan name and the Auto-rearrange setting (VAY-2525)", async () => {
+    const reader = await readerAs(OWNER);
+    expect(await reader.ratePlanName!(P1, DELUXE.toUpperCase(), "flex")).toBe("Flexible");
+    // Ids are exact; an old or inactive plan is not a manual booking's.
+    for (const plan of ["FLEX", "legacy", "off", "none"]) {
+      expect(await reader.ratePlanName!(P1, DELUXE, plan), plan).toBeNull();
+    }
+    expect(await reader.ratePlanName!(P1, SUITE, "flex")).toBeNull();
+    expect(await reader.autoRearrange!(P1)).toBe(true);
+    await app!.close();
+    app = undefined;
+    // Only owners and operators read the hotel's settings: the card then says "If ... is on".
+    const withoutSettings = await readerAs(
+      OWNER,
+      READS.filter((key) => key !== "pms.settings.read"),
+    );
+    await expect(withoutSettings.autoRearrange!(P1)).rejects.toMatchObject({
+      reason: "not_allowed",
+    });
+  });
+
+  it("prices a booking with the booking form's own preview, as the person (VAY-2525)", async () => {
+    const stay = {
+      roomId: R12,
+      checkIn: "2026-12-12",
+      checkOut: "2026-12-14",
+      adults: 2,
+      ratePlanId: "flex",
+    };
+    const asked: { url: string; authorization?: string; body: unknown }[] = [];
+    let answer: { status: number; body: unknown } = {
+      status: 200,
+      body: { grandTotal: { amountDecimal: "360.00", currency: "EUR" }, stays: [] },
+    };
+    app = Fastify({ logger: false }) as unknown as ReturnType<typeof buildApp>;
+    app.post("/api/pms/properties/:propertyId/manual-bookings/preview", async (request, reply) => {
+      asked.push({
+        url: request.url,
+        authorization: request.headers.authorization,
+        body: request.body,
+      });
+      return reply.status(answer.status).send(answer.body);
+    });
+    await app.ready();
+    const reader = createCardReader(app, `Bearer ${OWNER}`);
+    expect(await reader.bookingTotal!(P1, stay)).toEqual({
+      amountDecimal: "360.00",
+      currency: "EUR",
+    });
+    expect(asked[0]).toMatchObject({
+      url: `/api/pms/properties/${P1}/manual-bookings/preview`,
+      authorization: `Bearer ${OWNER}`,
+    });
+    // What the booking form's preview route takes: one room at the rate plan's price.
+    expect(parseManualBookingPreviewCommand(asked[0]!.body)).toMatchObject({
+      stays: [{ ...stay, position: 1, children: 0, pricing: { kind: "rate_plan" } }],
+      addOns: [],
+    });
+    // Not bookable as asked: no card. Not the person's: not allowed. Anything else: unavailable.
+    for (const status of [400, 404, 409, 422]) {
+      answer = { status, body: { code: "room_unavailable" } };
+      expect(await reader.bookingTotal!(P1, stay), String(status)).toBeNull();
+    }
+    for (const [status, reason] of [
+      [401, "not_allowed"],
+      [403, "not_allowed"],
+      [500, "unavailable"],
+    ] as const) {
+      answer = { status, body: {} };
+      await expect(reader.bookingTotal!(P1, stay)).rejects.toMatchObject({ reason });
+    }
+    answer = { status: 200, body: { grandTotal: null } };
+    await expect(reader.bookingTotal!(P1, stay)).rejects.toMatchObject({ reason: "unavailable" });
   });
 
   it("is nobody without the person's token", async () => {

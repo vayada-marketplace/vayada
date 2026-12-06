@@ -1,7 +1,11 @@
 // Fake storage for every registered AI change (VAY-2522): the real routes run on it, as the
 // world's delegated users (actionTestWorld.fixtures.ts). Each records the commands its route
 // hands to storage, and plants FORBIDDEN in every answer field the change's allow-list drops.
-import type { ManagePhysicalRoomCommand } from "@vayada/domain-pms";
+import type {
+  ManagePhysicalRoomCommand,
+  PmsManualBookingCreateCommand,
+  PmsManualBookingCreatePort,
+} from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
 import type { PmsInboxTriagePort } from "../../domains/pmsInbox.js";
@@ -154,6 +158,33 @@ const opsRepository = {
   },
 } as unknown as PmsOperationsCommandRepository;
 
+const bookingCommands: PmsManualBookingCreateCommand[] = [];
+/** Manual booking storage: retry keys, the balance and the payment record in dropped fields. */
+const bookingPort: PmsManualBookingCreatePort = {
+  async createManualBooking(command) {
+    bookingCommands.push(command);
+    return {
+      contractVersion: command.contractVersion,
+      outcome: "created",
+      commandId: FORBIDDEN,
+      idempotencyKey: FORBIDDEN,
+      guestBookingId: BOOKING,
+      bookingReference: "VY-TEST-1",
+      bookingChannel: "direct",
+      directSource: command.directSource,
+      stayCount: 1,
+      checkIn: "2026-12-12",
+      checkOut: "2026-12-14",
+      total: { amountDecimal: "360.00", currency: "EUR" },
+      balance: { amountDecimal: FORBIDDEN, currency: "EUR" },
+      paymentStatus: "unpaid",
+      paymentEvidenceId: FORBIDDEN,
+      rearrangedBookingCount: 0,
+      sideEffects: ["calendar_refresh", "ari_changed", "audit_event"],
+    };
+  },
+};
+
 /** A booking after a room change: guest data and amounts in every field the change drops. */
 const changedReservation = (guestBookingId: string) => ({
   guestBookingId,
@@ -291,6 +322,27 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       expectedVersion: "2026-12-01T08:00:00.000Z",
     }),
     commands: () => opsCommands,
+  },
+  {
+    action: "booking_create@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsManualBookingCreate: { command: bookingPort } }),
+    input: (propertyId) => ({
+      propertyId,
+      guest: { firstName: "Anna", lastName: "Keller", email: null },
+      expectedPricingRevision: 3,
+      directSource: "email",
+      stays: [
+        {
+          roomId: ROOM,
+          checkIn: "2026-12-12",
+          checkOut: "2026-12-14",
+          adults: 2,
+          ratePlanId: "rp_flexible",
+        },
+      ],
+      payment: { expectedMethod: "pay_at_property" },
+    }),
+    commands: () => bookingCommands,
   },
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),

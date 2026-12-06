@@ -75,7 +75,11 @@ export type PmsManualBookingCreateCommand = Readonly<{
   guest: Readonly<{
     firstName: string;
     lastName: string;
-    email: string;
+    /**
+     * Null only for a booking an AI change makes without a guest email (VAY-2525): the staff
+     * route always requires one. Without it no guest confirmation is sent.
+     */
+    email: string | null;
     phoneE164: string | null;
     countryCode: string | null;
     specialRequests: string | null;
@@ -119,7 +123,10 @@ export type PmsManualBookingCreateResult = Readonly<{
   paymentStatus: "unpaid" | "paid";
   paymentEvidenceId: string | null;
   rearrangedBookingCount: number;
-  sideEffects: readonly ["calendar_refresh", "ari_changed", "guest_confirmation", "audit_event"];
+  /** Without a guest email (AI changes only, VAY-2525) there is no guest confirmation. */
+  sideEffects:
+    | readonly ["calendar_refresh", "ari_changed", "guest_confirmation", "audit_event"]
+    | readonly ["calendar_refresh", "ari_changed", "audit_event"];
 }>;
 
 export type PmsManualBookingCreateErrorCode =

@@ -362,8 +362,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
         message: "10 changes from this AI app are still waiting for an answer in vayada.",
       },
     });
-    // None of the first seven always asks first.
-    expect(asked).toEqual([[CONVERSATION, "room_block_release", []]]);
+    // Of the registered changes only a manual booking always asks first (VAY-2525).
+    expect(asked).toEqual([[CONVERSATION, "room_block_release", ["booking_create"]]]);
     expect(reads).toEqual([]);
     expect(proposed).toEqual([]);
     expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "limited" });

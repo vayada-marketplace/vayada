@@ -310,8 +310,9 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2509 adds the reservations list and detail and the Channel manager page's read, and the
     // five internal reads of the combined actions (prices, rates not selling, unread count, stats,
     // bookings by source). VAY-2559 adds the note delete and its notes list read, and the
-    // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out.
-    expect(reachable).toHaveLength(26);
+    // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out,
+    // and the manual booking (its version read is pricing_get's own).
+    expect(reachable).toHaveLength(27);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -369,6 +370,7 @@ describe("the change registry (VAY-2522)", () => {
         "booking_room_move",
         "booking_check_in",
         "booking_check_out",
+        "booking_create",
       ]),
     );
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });

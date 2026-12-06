@@ -269,6 +269,7 @@ it("queues the guest's confirmation after the desk payment and before the commit
     commandId: "create-1",
     idempotencyKey: "key-1",
     propertyId,
+    guest: { firstName: "Ada", lastName: "Lovelace", email: "ada@example.com" },
     directSource: "email",
     stays: [{ checkIn: "2026-08-20", checkOut: "2026-08-21" }],
     payment: { expectedMethod: "cash", settlement: { status: "paid", reference: null } },
@@ -298,4 +299,22 @@ it("queues the guest's confirmation after the desk payment and before the commit
     outcome: "replayed",
   });
   expect(enqueueGuestConfirmation).toHaveBeenCalledOnce();
+
+  // VAY-2525: a booking an AI change made without a guest email queues no confirmation.
+  steps.length = 0;
+  const withoutEmail = {
+    ...command,
+    commandId: "create-2",
+    idempotencyKey: "key-2",
+    guest: { ...command.guest, email: null },
+  } as PmsManualBookingCreateCommand;
+  const created = await repository.createManualBooking(withoutEmail);
+  expect(created).toMatchObject({ outcome: "created" });
+  expect(steps).toEqual(["settled", "paid", "evidence", "commit"]);
+  expect(enqueueGuestConfirmation).toHaveBeenCalledOnce();
+  expect(created.outcome === "created" && created.sideEffects).toEqual([
+    "calendar_refresh",
+    "ari_changed",
+    "audit_event",
+  ]);
 });

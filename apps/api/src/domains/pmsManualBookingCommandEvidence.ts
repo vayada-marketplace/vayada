@@ -363,7 +363,9 @@ function isStoredResult(
       ? balance["amountDecimal"] === "0.00"
       : balance["amountDecimal"] === total["amountDecimal"]) &&
     JSON.stringify(input["sideEffects"]) ===
-      '["calendar_refresh","ari_changed","guest_confirmation","audit_event"]'
+      (command.guest.email === null
+        ? '["calendar_refresh","ari_changed","audit_event"]'
+        : '["calendar_refresh","ari_changed","guest_confirmation","audit_event"]')
   );
 }
 

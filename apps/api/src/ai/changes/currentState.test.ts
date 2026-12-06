@@ -9,6 +9,7 @@ import { buildApp } from "../../app.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
+import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, findChangeAction } from "../actions/registry.js";
 import { readCurrentState } from "./currentState.js";
@@ -36,6 +37,7 @@ const READS: PermissionKey[] = [
   "pms.calendar.read",
   "pms.inbox.read",
   "pms.reservation.read",
+  "pms.rooms_rates.read",
 ];
 
 /** A booking's room line as the read model answers it. */
@@ -174,6 +176,9 @@ async function read(
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    replacementPricing: {
+      commands: () => ({ read: async (propertyId: string) => pricingSnapshot(propertyId) }),
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["replacementPricing"],
     auth: worldAuthorization(permissions).auth,
   });
   const context = await worldContext(user, ORG_A, permissions);
@@ -224,6 +229,24 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         status,
       ).toEqual(version);
     }
+    // A booking is new, but its price is read: a newer price publication refuses it.
+    expect(
+      await read("booking_create@1", {
+        propertyId: P1,
+        guest: { firstName: "Anna", lastName: "Keller", email: null },
+        directSource: "email",
+        stays: [
+          {
+            roomId: R12,
+            checkIn: "2026-12-12",
+            checkOut: "2026-12-14",
+            adults: 2,
+            ratePlanId: "flex",
+          },
+        ],
+        payment: { expectedMethod: "pay_at_property" },
+      }),
+    ).toEqual({ ok: true, values: { expectedPricingRevision: 3 } });
     // A note is new: nothing to read.
     expect(
       await read("booking_note_add@1", { propertyId: P1, guestBookingId: R12, body: "x" }),
@@ -233,6 +256,7 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       CHANGE_ACTIONS.filter((action) => action.currentState).map((action) => action.key),
     ).toEqual(
       expect.arrayContaining([
+        "booking_create@1",
         "booking_room_move@1",
         "room_block_release@1",
         "room_status_set@1",

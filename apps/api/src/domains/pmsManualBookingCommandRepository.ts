@@ -160,13 +160,15 @@ export function createPgPmsManualBookingCommandRepository(config: {
           },
           occupiedChanges,
         );
-        // VAY-2492: after the payment, so the email shows the balance the booking ends with.
-        await config.dependencies.booking.enqueueGuestConfirmation({
-          transaction,
-          command,
-          guestBookingId,
-          acceptedAt: acceptedAt.toISOString(),
-        });
+        // VAY-2492: after the payment, so the email shows the balance the booking ends with. A
+        // booking an AI change made without a guest email sends none (VAY-2525).
+        if (command.guest.email !== null)
+          await config.dependencies.booking.enqueueGuestConfirmation({
+            transaction,
+            command,
+            guestBookingId,
+            acceptedAt: acceptedAt.toISOString(),
+          });
         const result = createResult(command, accepted, paymentEvidenceId, rearrangedBookingCount);
         await config.dependencies.platform.writeEvidence({
           transaction,
@@ -267,7 +269,10 @@ function createResult(
     paymentStatus: paid ? "paid" : "unpaid",
     paymentEvidenceId,
     rearrangedBookingCount,
-    sideEffects: ["calendar_refresh", "ari_changed", "guest_confirmation", "audit_event"],
+    sideEffects:
+      command.guest.email === null
+        ? ["calendar_refresh", "ari_changed", "audit_event"]
+        : ["calendar_refresh", "ari_changed", "guest_confirmation", "audit_event"],
   };
 }
 

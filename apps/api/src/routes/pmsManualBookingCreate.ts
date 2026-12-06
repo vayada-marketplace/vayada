@@ -110,6 +110,13 @@ const bodySchema = z.strictObject({
     ]),
   }),
 });
+/**
+ * An AI change may book without a guest email (VAY-2525): then no confirmation is sent. Only the
+ * one executor of AI changes runs a route with change access; staff always give an email.
+ */
+const aiChangeBodySchema = bodySchema.extend({
+  guest: bodySchema.shape.guest.extend({ email: email.nullable() }),
+});
 
 export type PmsManualBookingCreateRoutesOptions = {
   command: PmsManualBookingCreatePort;
@@ -173,7 +180,8 @@ export async function registerPmsManualBookingCreateRoutes(
           requestsPaidSettlement(request.body),
           options.propertyAccessRepository,
         );
-        const command = parseCreateCommand(request.query, request.body, scope);
+        const aiChange = request.authContext?.delegation?.access === "change";
+        const command = parseCreateCommand(request.query, request.body, scope, aiChange);
         const result = await options.command.createManualBooking(command);
         return reply.status(result.outcome === "created" ? 201 : 200).send(result);
       } catch (error) {
@@ -212,6 +220,7 @@ function parseCreateCommand(
   query: unknown,
   value: unknown,
   scope: AuthorizedScope,
+  aiChange: boolean,
 ): PmsManualBookingCreateCommand {
   if (!query || typeof query !== "object" || Array.isArray(query) || Object.keys(query).length)
     throw new PmsManualBookingCreateError("unknown_field");
@@ -234,7 +243,7 @@ function parseCreateCommand(
       !PMS_MANUAL_BOOKING_PAYMENT_METHODS.includes(payment["expectedMethod"] as never))
   )
     throw new PmsManualBookingCreateError("invalid_payment_method", "expectedMethod");
-  const parsed = bodySchema.safeParse(value);
+  const parsed = (aiChange ? aiChangeBodySchema : bodySchema).safeParse(value);
   if (!parsed.success) {
     if (parsed.error.issues.some((issue) => issue.code === "unrecognized_keys"))
       throw new PmsManualBookingCreateError("unknown_field");
