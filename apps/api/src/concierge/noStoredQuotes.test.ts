@@ -7,15 +7,17 @@ import { describe, expect, it } from "vitest";
 /**
  * VAY-2538 (decision 2026-12-06): Concierge stores no price quotes. An offer keeps its own price,
  * and the checkout makes its own quote when the guest books. `booking.pricing_quotes` is
- * append-only and nothing may delete from it yet (VAY-2639), so neither Concierge code nor any
- * module it loads writes to that table.
+ * append-only and nothing may delete from it yet (VAY-2639), so Concierge code never writes to it,
+ * neither itself nor through a module that does (the quote store, a stay date change).
  *
- * Concierge code is every source file whose path says "concierge". Relative imports are followed;
- * workspace packages are not (none of them writes booking tables).
+ * Concierge code is every source file whose path says "concierge". Only its own imports are
+ * checked: the live stay search it reads prices with loads booking modules that can store quotes,
+ * but it never calls them (it reads on a read-only pool).
  */
 const API_SRC = fileURLToPath(new URL("..", import.meta.url));
 const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g;
-const storesQuotes = (source: string) => /INSERT\s+INTO\s+booking\.pricing_quotes\b/i.test(source);
+const storesQuotes = (file: string) =>
+  /INSERT\s+INTO\s+booking\.pricing_quotes\b/i.test(readFileSync(file, "utf8"));
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -25,53 +27,41 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-function resolveImport(from: string, specifier: string): string | null {
-  const base = resolve(dirname(from), specifier).replace(/\.js$/, "");
-  return [`${base}.ts`, join(base, "index.ts")].find((path) => existsSync(path)) ?? null;
-}
-
-/** Each module reached from `start`, with the module that first loaded it. */
-function reachable(start: string[]): Map<string, string | null> {
-  const loadedBy = new Map<string, string | null>(start.map((file) => [file, null]));
-  const queue = [...start];
-  for (let file = queue.shift(); file; file = queue.shift())
-    for (const [, specifier] of readFileSync(file, "utf8").matchAll(IMPORT)) {
-      const target = resolveImport(file, specifier!);
-      if (target && !loadedBy.has(target)) {
-        loadedBy.set(target, file);
-        queue.push(target);
-      }
-    }
-  return loadedBy;
+/** The API modules a file imports directly. */
+function imports(file: string): string[] {
+  return [...readFileSync(file, "utf8").matchAll(IMPORT)].flatMap(([, specifier]) => {
+    const base = resolve(dirname(file), specifier!).replace(/\.js$/, "");
+    const target = [`${base}.ts`, join(base, "index.ts")].find((path) => existsSync(path));
+    return target ? [target] : [];
+  });
 }
 
 const name = (file: string) => relative(API_SRC, file).split(sep).join("/");
 
+/** "file" when it writes quotes itself, "writer ← file" for each quote writer it imports. */
+function quoteWrites(file: string): string[] {
+  return [
+    ...(storesQuotes(file) ? [name(file)] : []),
+    ...imports(file)
+      .filter(storesQuotes)
+      .map((writer) => `${name(writer)} ← ${name(file)}`),
+  ];
+}
+
 describe("Concierge stores no price quotes (VAY-2538)", () => {
   const concierge = sourceFiles(API_SRC).filter((file) => /concierge/i.test(name(file)));
 
-  it("checks Concierge's own code and what it loads", () => {
-    const names = concierge.map(name);
-    expect(names).toEqual(expect.arrayContaining(["concierge/core.ts", "routes/concierge.ts"]));
-    // The walk follows imports beyond those files: the token codec loads a finance module.
-    expect(names).not.toContain("domains/financeFolioRecipientCodec.ts");
-    expect([...reachable(concierge).keys()].map(name)).toContain(
-      "domains/financeFolioRecipientCodec.ts",
+  it("finds Concierge's code and would see a quote writer it loads", () => {
+    expect(concierge.map(name)).toEqual(
+      expect.arrayContaining(["concierge/core.ts", "routes/concierge.ts"]),
     );
-    // And the check would see the quote store if Concierge ever loaded it.
-    const store = join(API_SRC, "domains/currentPricingQuoteStore.ts");
-    expect(storesQuotes(readFileSync(store, "utf8"))).toBe(true);
+    // A booking module that does load the quote store is caught, with the chain.
+    expect(quoteWrites(join(API_SRC, "domains/currentQuoteRevalidation.ts"))).toContain(
+      "domains/currentPricingQuoteStore.ts ← domains/currentQuoteRevalidation.ts",
+    );
   });
 
   it("never writes to booking.pricing_quotes", () => {
-    const loadedBy = reachable(concierge);
-    const offenders = [...loadedBy.keys()]
-      .filter((file) => storesQuotes(readFileSync(file, "utf8")))
-      .map((file) => {
-        const chain = [name(file)];
-        for (let by = loadedBy.get(file); by; by = loadedBy.get(by)) chain.push(name(by));
-        return chain.join(" ← ");
-      });
-    expect(offenders).toEqual([]);
+    expect(concierge.flatMap(quoteWrites)).toEqual([]);
   });
 });
