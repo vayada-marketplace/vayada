@@ -1,9 +1,16 @@
 import { parseBookingPricingOfferTerms } from "../domains/bookingPricingOfferTerms.js";
+import {
+  parsePricingBulkChangeRequest,
+  type PricingBulkChangeCell,
+  type PricingBulkChangeMinStay,
+} from "../domains/pricingBulkChange.js";
 import { UnauthorizedError, type RequestContext } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
+  isMinorAmount,
   parsePricingConfiguration,
   pricingCurrencyScale,
+  pricingDate,
   pricingInteger,
   pricingKeys,
   pricingObject,
@@ -66,6 +73,33 @@ const snapshot = (v: unknown): v is PricingStorageSnapshot =>
   v.rooms.length > 0 &&
   v.rooms.every((r) => parsePricingConfiguration(r) !== null) &&
   owners(v.ownerReferences);
+const offerId = (v: unknown): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= 200 && v.trim() === v;
+/** The prices and minimum stays a bulk change shows (VAY-2526); the change compares them exactly. */
+const cells = <T>(
+  v: unknown,
+  keys: string[],
+  fields: (cell: Record<string, unknown>) => boolean,
+): v is T[] =>
+  Array.isArray(v) &&
+  v.length <= 5000 &&
+  v.every(
+    (cell) =>
+      exact(cell, keys) &&
+      uuid(cell.roomTypeId) &&
+      offerId(cell.offerId) &&
+      pricingDate(cell.date) &&
+      fields(cell),
+  );
+const BULK_REQUEST_KEYS = [
+  "roomTypeIds",
+  "from",
+  "through",
+  "weekdays",
+  "change",
+  "rounding",
+  "minStayNights",
+];
 /** Terms the hotel can fix: they break a payment rule (VAY-2280, VAY-2205). */
 const payloadRule = (code: string): boolean =>
   code === "non_refundable_pay_at_property" ||
@@ -180,7 +214,9 @@ export async function registerReplacementPricingRoutes(
             refused(request, error.code, error.reason);
             return reply
               .code(
-                error.code === "invalid" || payloadRule(error.code)
+                error.code === "invalid" ||
+                  payloadRule(error.code) ||
+                  error.code === "outside_limits"
                   ? 400
                   : error.code === "denied"
                     ? 403
@@ -422,6 +458,51 @@ export async function registerReplacementPricingRoutes(
       declaration: body.declaration,
       ...(body.declaredVia === "save_prices" ? { declaredVia: "save_prices" as const } : {}),
       requestId,
+    });
+  });
+  // VAY-2526: a change across many prices. GET: the published prices it is planned from, today on
+  // the property's calendar and whether the change needs the charges statement. POST: the change,
+  // published only if it still gives exactly the prices sent (the ones the person saw).
+  route("GET", "/bulk-change", (commands, id) => commands.bulkChangeBasis(id));
+  route("POST", "/bulk-change", (commands, id, request) => {
+    const requestId = key(request),
+      body = request.body;
+    if (!pricingObject(body)) return invalid();
+    const fields = Object.keys(body);
+    const preconditions = ["expectedRevision", "prices", "minStay", "chargesStatement"];
+    if (
+      fields.some(
+        (field) => !BULK_REQUEST_KEYS.includes(field) && !preconditions.includes(field),
+      ) ||
+      !preconditions.every((field) => Object.hasOwn(body, field)) ||
+      !revision(body.expectedRevision) ||
+      body.expectedRevision === 0 ||
+      typeof body.chargesStatement !== "boolean" ||
+      !cells<PricingBulkChangeCell>(
+        body.prices,
+        ["roomTypeId", "offerId", "date", "fromMinor", "toMinor"],
+        (cell) => isMinorAmount(cell.fromMinor) && isMinorAmount(cell.toMinor),
+      ) ||
+      !cells<PricingBulkChangeMinStay>(
+        body.minStay,
+        ["roomTypeId", "offerId", "date", "fromNights", "toNights"],
+        (cell) => pricingInteger(cell.fromNights, 1) && pricingInteger(cell.toNights, 1),
+      )
+    )
+      return invalid();
+    const bulk = parsePricingBulkChangeRequest(
+      Object.fromEntries(
+        Object.entries(body).filter(([field]) => BULK_REQUEST_KEYS.includes(field)),
+      ),
+    );
+    if (!bulk) return invalid();
+    return commands.bulkChange(id, {
+      requestId,
+      expectedRevision: body.expectedRevision as number,
+      request: bulk,
+      prices: body.prices,
+      minStay: body.minStay,
+      chargesStatement: body.chargesStatement,
     });
   });
   route("POST", "/publish", (commands, id, request) => {

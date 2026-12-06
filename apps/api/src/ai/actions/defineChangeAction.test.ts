@@ -229,7 +229,12 @@ describe("defineChangeAction (VAY-2522)", () => {
         .filter(([, site]) => site.threaded)
         .map(([name]) => name)
         .sort(),
-    ).toEqual(["pms_calendar_room_follow_up", "pms_inbox_triage_scope", "pms_physical_room_scope"]);
+    ).toEqual([
+      "pms_calendar_room_follow_up",
+      "pms_inbox_triage_scope",
+      "pms_physical_room_scope",
+      "replacement_pricing",
+    ]);
   });
 });
 
