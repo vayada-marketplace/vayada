@@ -144,6 +144,7 @@ const ERROR_CODE: Record<ProposeChangeError, ActionErrorCode> = {
   not_found: "not_found",
   unavailable: "unavailable",
   limited: "rate_limited",
+  outside_limits: "invalid_input",
 };
 
 /** The one-tap page of a change, in its hotel. */

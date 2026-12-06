@@ -205,6 +205,62 @@ describe("transcriptOf", () => {
     ]);
   });
 
+  it("lists the limits of a change vayada refused, after the turn's text (VAY-2527)", () => {
+    const limits = ["30% off: at most 20% off.", "No use limit: it needs one, at most 20 uses."];
+    const refusal = (value: unknown) =>
+      transcriptOf(
+        view(
+          [{}],
+          [
+            { turnId: "t1", message: { role: "user", content: "Make WINTER30, 30% off" } },
+            {
+              turnId: "t1",
+              message: {
+                role: "assistant",
+                content: [
+                  { type: "tool-call", toolCallId: "a", toolName: "promo_code_create", input: {} },
+                ],
+              },
+            },
+            {
+              turnId: "t1",
+              message: {
+                role: "tool",
+                content: [
+                  {
+                    type: "tool-result",
+                    toolCallId: "a",
+                    toolName: "promo_code_create",
+                    output: { type: "error-json", value },
+                  },
+                ],
+              },
+            },
+            {
+              turnId: "t1",
+              message: { role: "assistant", content: "I can't make that code." },
+            },
+          ],
+        ),
+      );
+    expect(
+      refusal({ code: "outside_limits", message: "vayada can't make this code.", limits }),
+    ).toEqual([
+      { kind: "question", key: "q-1", text: "Make WINTER30, 30% off" },
+      { kind: "progress", key: "t-a", tool: "promo_code_create", status: "failed" },
+      { kind: "answer", key: "a-4", text: "I can't make that code.", at: AT },
+      { kind: "refused", key: "r-a", tool: "promo_code_create", limits },
+    ]);
+    // Another refusal, or one without limits to list: only its failed line.
+    for (const value of [
+      { code: "not_allowed", message: "No.", limits },
+      { code: "outside_limits", message: "vayada can't make this code." },
+      { code: "outside_limits", message: "", limits: [1, " "] },
+    ]) {
+      expect(refusal(value).map((item) => item.kind)).toEqual(["question", "progress", "answer"]);
+    }
+  });
+
   it("puts a turn's card after its text, also when the text was stored after the result", () => {
     const pendingActionId = "8f3c2a10-1b2c-4d5e-8f90-123456789abc";
     const items = transcriptOf(

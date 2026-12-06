@@ -13,7 +13,7 @@ import { changeTools, inAppChangeActions, type AssistantChangeProposer } from ".
  * turn to wait for the person's Yes.
  */
 const MODEL = "bedrock:eu-west-1:eu.anthropic.claude-sonnet-5-5";
-// No change action has a surface yet (the registry refuses one before Ask first): one as it will be.
+// A room block as it would be in the app.
 const blockInApp = { ...roomBlockCreate, surfaces: ["in_app" as const] };
 const BLOCK_RIGHTS: PermissionKey[] = [
   roomBlockCreate.permission,
@@ -38,8 +38,12 @@ describe("in-app change tools (VAY-2518, VAY-2524)", () => {
     expect(inAppChangeActions(holder, [blockInApp]).map((action) => action.key)).toEqual([
       blockInApp.key,
     ]);
-    // Today's registry: no change action is on a surface, so nothing is offered.
+    // Today's registry: only the promo code is in the app (VAY-2527), and only with its right.
     expect(inAppChangeActions(holder, CHANGE_ACTIONS)).toEqual([]);
+    const promos = await worldContext(WORLD.OWNER, WORLD.ORG_A, ["booking.promos.manage"]);
+    expect(inAppChangeActions(promos, CHANGE_ACTIONS).map((action) => action.key)).toEqual([
+      "promo_code_create@1",
+    ]);
     // Missing a right, or on MCP: not offered.
     const without = await worldContext(WORLD.OWNER, WORLD.ORG_A, ["pms.room_status.read"]);
     expect(inAppChangeActions(without, [blockInApp])).toEqual([]);
@@ -171,6 +175,24 @@ describe("in-app change tools (VAY-2518, VAY-2524)", () => {
   it("passes a refusal on as the tool's error", async () => {
     const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, BLOCK_RIGHTS);
     const error = { code: "not_allowed", message: "You may not make this change." };
+    const [tool] = changeTools({
+      limits: testLimits(),
+      context,
+      contextFor: async () => context,
+      propose: async () => ({ ok: false, error }),
+      model: MODEL,
+      actions: [blockInApp],
+    });
+    expect(await tool!.run({}, call())).toEqual({ ok: false, error });
+  });
+
+  it("passes on each limit a refused promo code goes past, for the chat to list (VAY-2527)", async () => {
+    const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, BLOCK_RIGHTS);
+    const error = {
+      code: "outside_limits",
+      message: "vayada can't make this code.",
+      limits: ["50% off: at most 20% off."],
+    };
     const [tool] = changeTools({
       limits: testLimits(),
       context,
