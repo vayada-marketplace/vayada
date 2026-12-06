@@ -3,7 +3,7 @@ import type {
   HostNotification,
   HostNotificationFeed,
 } from "@/services/api/bookingNotificationsClient";
-import { MAX_TOASTS, nextToasts, toastCandidates } from "./notificationToasts";
+import { MAX_TOASTS, nextToasts, toastCandidates } from "./notificationToastQueue";
 
 // VAY-2349 part 3: which notifications get a toast, and when.
 function item(key: string, kind: HostNotification["kind"], read = false): HostNotification {
