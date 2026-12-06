@@ -599,6 +599,7 @@ export const ROUTE_MANIFEST = [
   "POST /webhooks/stripe/vayada-payment-live",
   "POST /webhooks/xendit",
   "PUT /api/ai/settings",
+  "PUT /api/ai/settings/guest-data",
   "PUT /api/booking/account-booking-page",
   "PUT /api/booking/hotels/:hotelId/concierge/live",
   "PUT /api/booking/hotels/:hotelId/custom-domain",

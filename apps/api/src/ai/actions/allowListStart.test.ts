@@ -2,7 +2,7 @@
 // action key that has a fixture, this also runs the action's route on its test data and prints
 // the starting file for the author:
 //
-//   AI_ALLOWLIST_START=bookings_get@1 npm --workspace vayada-api run test -- src/ai/actions/allowListStart.test.ts
+//   AI_ALLOWLIST_START=bookings_get@2 npm --workspace vayada-api run test -- src/ai/actions/allowListStart.test.ts
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 

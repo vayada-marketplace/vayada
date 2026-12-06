@@ -1,6 +1,6 @@
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/services/api/client";
 import type { AiAppConnection, AiAppsOverview } from "@/services/api/aiAppsClient";
 
@@ -9,12 +9,15 @@ const api = vi.hoisted(() => ({
   removeOne: vi.fn(),
   removeAll: vi.fn(),
   setEnabled: vi.fn(),
+  setGuestData: vi.fn(),
 }));
 vi.mock("@/services/api/aiAppsClient", () => ({
   getAiApps: api.get,
   removeAiApp: api.removeOne,
   removeAllAiApps: api.removeAll,
   setAiAppsEnabled: api.setEnabled,
+  setGuestData: api.setGuestData,
+  GUEST_DATA_KINDS: ["finance", "guest_names", "guest_text", "contact_details"],
 }));
 vi.mock("@/components/Modal", () => ({
   default: ({ children, footer }: { children: React.ReactNode; footer: React.ReactNode }) => (
@@ -69,6 +72,7 @@ beforeEach(() => {
   api.removeOne.mockResolvedValue({ revoked: 1 });
   api.removeAll.mockResolvedValue({ revoked: 2 });
   api.setEnabled.mockResolvedValue({ connectionsEnabled: false });
+  api.setGuestData.mockResolvedValue({ kind: "guest_names", on: true, switch: null });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -224,4 +228,128 @@ it("says why a change was refused, and shows the list as it is when the app was 
   expect(text(view)).toContain("That AI app was already removed.");
   expect(api.get).toHaveBeenCalledTimes(2);
   view.unmount();
+});
+
+describe("guest data for AI apps (VAY-2529)", () => {
+  const OFF = { finance: null, guest_names: null, guest_text: null, contact_details: null };
+  const byYou = { at: "2026-12-05T09:00:00Z", byMe: true, byName: "Anna Weber" };
+  const withGuestData = (
+    guestData: NonNullable<AiAppsOverview["guestData"]>,
+    patch: Partial<AiAppsOverview> = {},
+  ) => api.get.mockResolvedValue({ ...ownerView, guestData, ...patch });
+  const guestSwitch = (view: ReactTestRenderer, kind: string) =>
+    view.root.findByProps({ role: "switch", "aria-labelledby": `guest-data-${kind}` });
+
+  it("shows the owner four kinds, all off, and turns one on only after the dialog", async () => {
+    withGuestData(OFF);
+    const view = await render();
+    const page = text(view);
+    expect(page).toContain("Guest data for AI apps");
+    expect(page).toContain("All off");
+    expect(page).toContain("This counts for every AI app in Hotel Alpenrose.");
+    expect(page).toContain("Only one of these two can be on.");
+    // The AI apps switch plus one per kind.
+    expect(view.root.findAllByProps({ role: "switch" })).toHaveLength(5);
+
+    await act(async () => {
+      guestSwitch(view, "guest_names").props.onClick();
+    });
+    expect(api.setGuestData).not.toHaveBeenCalled();
+    expect(text(view)).toContain("Let AI apps see guest names?");
+    expect(text(view)).toContain(
+      "Every AI app in Hotel Alpenrose will see guest names, as far as its person may see them in vayada.",
+    );
+    await click(view, "Turn on guest names");
+    expect(api.setGuestData).toHaveBeenCalledWith("guest_names", true);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(view.root.findAllByProps({ "data-modal": true })).toHaveLength(0);
+    view.unmount();
+  });
+
+  it("turns a kind off in one tap and says so", async () => {
+    withGuestData({ ...OFF, guest_names: byYou });
+    const view = await render();
+    expect(text(view)).toContain("1 of 4 on");
+    expect(text(view)).toContain("Turned on by you on 5 Dec.");
+    api.get.mockResolvedValue({ ...ownerView, guestData: OFF });
+    await act(async () => {
+      guestSwitch(view, "guest_names").props.onClick();
+    });
+    expect(api.setGuestData).toHaveBeenCalledWith("guest_names", false);
+    expect(view.root.findAllByProps({ "data-modal": true })).toHaveLength(0);
+    expect(text(view)).toContain(
+      "Guest names are off. AI apps stop seeing them on their next call.",
+    );
+    expect(text(view)).toContain("All off");
+    view.unmount();
+  });
+
+  it("locks contact details while guest-written text is on, and says why", async () => {
+    withGuestData({ ...OFF, guest_names: byYou, guest_text: byYou });
+    const view = await render();
+    expect(text(view)).toContain("2 of 4 on");
+    expect(guestSwitch(view, "contact_details").props.disabled).toBe(true);
+    expect(text(view)).toContain("Off while guest-written text is on. Turn that off first.");
+    expect(guestSwitch(view, "guest_text").props.disabled).toBe(false);
+    // The list says once what every app also sees.
+    const page = text(view);
+    expect(page).toContain("Every app here also sees:");
+    expect(page).toContain("Set above.");
+    view.unmount();
+  });
+
+  it("explains a refusal when the other kind went on meanwhile", async () => {
+    withGuestData(OFF);
+    const view = await render();
+    api.setGuestData.mockRejectedValueOnce(
+      new ApiErrorResponse(409, { code: "guest_data_locked" }),
+    );
+    await act(async () => {
+      guestSwitch(view, "contact_details").props.onClick();
+    });
+    await click(view, "Turn on contact details");
+    expect(text(view)).toContain("Guest-written text and contact details can't both be on.");
+    expect(view.root.findAllByProps({ "data-modal": true })).toHaveLength(0);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it("shows staff what is on and who turned it on, without switches", async () => {
+    withGuestData(
+      { ...OFF, guest_names: { at: "2026-12-05T09:00:00Z", byMe: false, byName: "Test Owner" } },
+      { owner: false, connections: [connection({ roleKey: "front_desk" })] },
+    );
+    const view = await render();
+    const page = text(view);
+    expect(page).toContain("The account owner decides what AI apps may see");
+    expect(page).toContain("Turned on by Test Owner on 5 Dec.");
+    expect(page).toContain("Only the account owner can change these.");
+    expect(view.root.findAllByProps({ role: "switch" })).toHaveLength(0);
+    // What their own apps get, by their own rights (the server works it out).
+    expect(page).not.toContain("Your AI apps also see:");
+    view.unmount();
+
+    withGuestData(
+      { ...OFF, guest_names: byYou, finance: byYou },
+      {
+        owner: false,
+        connections: [connection({ roleKey: "front_desk" })],
+        guestDataForMe: ["guest_names"],
+      },
+    );
+    const second = await render();
+    expect(text(second)).toContain("Your AI apps also see:");
+    expect(text(second)).not.toContain("Every app here also sees:");
+    second.unmount();
+  });
+
+  it("tells the owner that apps see nothing while AI apps are off", async () => {
+    withGuestData({ ...OFF, guest_names: byYou }, { connectionsEnabled: false });
+    const view = await render();
+    expect(text(view)).toContain("AI apps are off, so they see nothing right now.");
+    // The owner can still change them; the list doesn't claim apps see anything.
+    expect(guestSwitch(view, "finance").props.disabled).toBe(false);
+    expect(text(view)).not.toContain("Every app here also sees:");
+    view.unmount();
+  });
 });

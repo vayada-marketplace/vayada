@@ -359,6 +359,11 @@ const REFERENCES = [
   // 0559 (VAY-2510): staff's AI switch for an account goes with it; who set one clears.
   "identity.organizations <- platform.ai_switches(organization_id) c",
   "identity.users <- platform.ai_switches(updated_by_user_id) n",
+  // 0568 (VAY-2529): who turned a guest data kind on for AI apps clears; the kind stays on.
+  "identity.users <- platform.ai_account_settings(contact_details_on_by) n",
+  "identity.users <- platform.ai_account_settings(finance_on_by) n",
+  "identity.users <- platform.ai_account_settings(guest_names_on_by) n",
+  "identity.users <- platform.ai_account_settings(guest_text_on_by) n",
   // 0540 (VAY-2457): the agency page's header image clears with its media.
   "platform.media_objects <- booking.account_booking_pages(header_image_media_object_id) n",
   "platform.media_objects <- booking.booking_settings(header_logo_media_object_id) n",

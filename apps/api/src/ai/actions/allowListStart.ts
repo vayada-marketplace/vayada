@@ -3,7 +3,7 @@
 // keeps it. The author then uncomments only what the action's job needs, and tightens types
 // (enums instead of strings). Run it with allowListStart.test.ts:
 //
-//   AI_ALLOWLIST_START=bookings_get@1 npm --workspace vayada-api run test -- src/ai/actions/allowListStart.test.ts
+//   AI_ALLOWLIST_START=bookings_get@2 npm --workspace vayada-api run test -- src/ai/actions/allowListStart.test.ts
 //
 // which runs the action's route on its fixture's test data and prints the file.
 

@@ -8,6 +8,8 @@
 import type { PermissionKey } from "@vayada/backend-auth";
 import { z } from "zod";
 
+import { untrustedTextSchema } from "../guestText/guestText.js";
+import type { GuestDataKind } from "../guestData/guestData.js";
 import type { RouteKey } from "../routeManifest.generated.js";
 
 /** Read tiers: what data leaves vayada (AI actions design note §3.1). */
@@ -45,6 +47,17 @@ export type RouteActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * or money, each with the reason (e.g. a property's own public name).
    */
   mcpReviewedFields?: Readonly<Record<string, string>>;
+  /**
+   * VAY-2529: output fields that carry guest data, each tagged with its kind, which leave only
+   * when the account owner turned that kind on (and the person may see it; mcpTools passes the
+   * account's kinds, every other caller none). `project` builds them from the route's answer
+   * before the allow-list, on every call; the runner then drops each kind that is off. Each field
+   * is optional; guest names and guest-written text are wrapped as untrusted text.
+   */
+  guestData?: {
+    fields: Readonly<Record<string, GuestDataKind>>;
+    project: (body: unknown) => unknown;
+  };
   /**
    * "pricing": the route takes the property's inventory lock or the account row while it reads
    * (the price reads), so its calls run one at a time in their own lane (VAY-2510).
@@ -114,9 +127,11 @@ export function defineRouteAction<Output extends z.ZodType>(
   }
 
   assertAllowList(definition.output, key);
+  const guestFields = definition.guestData?.fields ?? {};
+  assertGuestDataFields(definition.output, key, guestFields);
   // An internal read feeds combined actions on MCP, so it keeps the same safe slice.
   if (definition.surfaces.includes("mcp") || definition.internal) {
-    assertMcpSafeSlice(definition.output, key, definition.mcpReviewedFields ?? {});
+    assertMcpSafeSlice(definition.output, key, definition.mcpReviewedFields ?? {}, guestFields);
   }
 
   const check = definition.check;
@@ -252,30 +267,39 @@ export function allowListPaths(schema: z.ZodType, path = ""): string[] {
 }
 
 /**
- * Outside AI apps get no guest names, contact details or money until the owner turns them on
- * (VAY-2529; Flamur 2026-11-20). Until that opt-in exists, an MCP action may not keep a field
- * whose name says it is one. Sell prices are not money in this sense (design note §3.2).
+ * Outside AI apps get no guest names, contact details or money unless the owner turned that kind
+ * on (VAY-2529; Flamur 2026-11-20). An MCP action may keep a field whose name says it is one only
+ * inside a field tagged with that kind, or as a reviewed path. Sell prices are not money in this
+ * sense (design note §3.2).
  */
-const MCP_BLOCKED_KEY = new RegExp(
-  [
-    // guest data and guest-written text
-    "guest|passport|document|birth|nationality|countryCode|specialRequest|request$|requests$",
-    "note|message|body|text|comment|review|author|sender|recipient|participant|assignee",
-    // contact details
-    "email|phone|contact|address",
-    // money (sell prices are not money here; per-booking amounts are)
-    "amount|balance|revenue|payment|payout|fee|commission|refund|adr$|invoice|folio|pricing",
-    "^totals?$|applied|rateSummary|nightlyRate|avgNightly|cancellationOutcome|charge|Minor$",
-  ].join("|"),
-  "i",
-);
-/** Any name (guest, staff, reviewer): only a reviewed path may keep one on MCP. */
-const NAME_KEY = /name$/i;
+const KEY_KINDS = {
+  /** Identity documents: never on MCP, whatever the owner turned on. */
+  never: /passport|document|birth|nationality|countryCode/i,
+  /** Guest-written text (a name is wrapped as untrusted text too). */
+  text: /specialRequest|request$|requests$|note|message|body|text|comment|review|author|sender|recipient|participant|assignee/i,
+  contact: /email|phone|contact|address/i,
+  /** Money (sell prices are not money here; per-booking amounts are). */
+  money:
+    /amount|balance|revenue|payment|payout|fee|commission|refund|adr$|invoice|folio|pricing|^totals?$|applied|rateSummary|nightlyRate|avgNightly|cancellationOutcome|charge|Minor$/i,
+  /** Any name (guest, staff, reviewer). */
+  name: /name$/i,
+} as const;
+const GUEST_KEY = /guest/i;
+
+/** The opt-in kinds that may carry a key of each sort inside a tagged field (VAY-2529). */
+const KINDS_FOR: Readonly<Record<keyof typeof KEY_KINDS, readonly GuestDataKind[]>> = {
+  never: [],
+  text: ["guest_text", "guest_names"],
+  contact: ["contact_details"],
+  money: ["finance"],
+  name: ["guest_names"],
+};
 
 export function assertMcpSafeSlice(
   schema: z.ZodType,
   action: string,
   reviewed: Readonly<Record<string, string>> = {},
+  guestFields: Readonly<Record<string, GuestDataKind>> = {},
 ): void {
   const paths = allowListPaths(schema);
   for (const path of Object.keys(reviewed)) {
@@ -283,13 +307,75 @@ export function assertMcpSafeSlice(
       throw new ActionDefinitionError(action, `mcpReviewedFields.${path} is not in the output`);
     }
   }
+  // The kind of the tagged field a path is, or sits inside (VAY-2529).
+  const kindOf = (path: string): GuestDataKind | undefined =>
+    Object.entries(guestFields).find(
+      ([field]) => path === field || path.startsWith(`${field}.`),
+    )?.[1];
   for (const path of paths) {
     const key = path.split(".").pop()!.replace("[]", "");
-    if ((MCP_BLOCKED_KEY.test(key) || NAME_KEY.test(key)) && !reviewed[path]) {
-      throw new ActionDefinitionError(
-        action,
-        `MCP may not return ${path} without the owner's opt-in`,
-      );
+    const sorts = (Object.keys(KEY_KINDS) as (keyof typeof KEY_KINDS)[]).filter((sort) =>
+      KEY_KINDS[sort].test(key),
+    );
+    if (sorts.length === 0 && !GUEST_KEY.test(key)) continue;
+    if (reviewed[path]) continue;
+    const kind = kindOf(path);
+    // Inside a tagged field, a key passes only if its kind may carry every sort the key names:
+    // contact keys only as contact details, money only as finance, and so on.
+    if (kind && sorts.every((sort) => KINDS_FOR[sort].includes(kind))) continue;
+    throw new ActionDefinitionError(
+      action,
+      kind
+        ? `MCP may not return ${path} as ${kind}`
+        : `MCP may not return ${path} without the owner's opt-in`,
+    );
+  }
+}
+
+/** The schema of one allow-list field, e.g. "items[].guestName" (with its wrappers). */
+function fieldSchema(schema: z.ZodType, path: string): z.ZodType | null {
+  let current: z.ZodType | undefined = schema;
+  for (const part of path.split(".")) {
+    const array = part.endsWith("[]");
+    const key = array ? part.slice(0, -2) : part;
+    current = unwrapped(current!);
+    const def = defOf(current);
+    if (def.type !== "object") return null;
+    current = def.shape?.[key];
+    if (!current) return null;
+    if (array) {
+      const inner = defOf(unwrapped(current));
+      if (inner.type !== "array") return null;
+      current = inner.element;
+    }
+  }
+  return current ?? null;
+}
+
+function unwrapped(schema: z.ZodType): z.ZodType {
+  let current = schema;
+  while (WRAPPER_TYPES.has(defOf(current).type)) current = defOf(current).innerType!;
+  return current;
+}
+
+/** Guest-written kinds leave only as labelled untrusted text (VAY-2503). */
+const WRAPPED_KINDS: ReadonlySet<GuestDataKind> = new Set(["guest_names", "guest_text"]);
+
+/** VAY-2529: every tagged field is in the output, optional, and wrapped where it must be. */
+export function assertGuestDataFields(
+  schema: z.ZodType,
+  action: string,
+  fields: Readonly<Record<string, GuestDataKind>>,
+): void {
+  for (const [path, kind] of Object.entries(fields)) {
+    const field = fieldSchema(schema, path);
+    if (!field) throw new ActionDefinitionError(action, `guestData.${path} is not in the output`);
+    // Dropped when its kind is off, so the output must still be whole without it.
+    if (!field.safeParse(undefined).success) {
+      throw new ActionDefinitionError(action, `guestData.${path} must be optional`);
+    }
+    if (WRAPPED_KINDS.has(kind) && unwrapped(field) !== untrustedTextSchema) {
+      throw new ActionDefinitionError(action, `guestData.${path} must be untrusted text`);
     }
   }
 }

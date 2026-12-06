@@ -1,17 +1,19 @@
 // VAY-2509: the booking reads for AI apps. The generated safety tests (actionSafety.test.ts) cover
 // leaks, permissions and other hotels; these cover what the search lets an AI ask.
 import { createFakeVerifier, type PermissionKey, type VerifiedSession } from "@vayada/backend-auth";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "../../app.js";
 import type {
   PmsOperationsReadRepository,
   PmsReservationListFilters,
 } from "../../domains/pmsOperationsReadModel.js";
+import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import type { GuestDataKind } from "../guestData/guestData.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
-import { bookingsSearch } from "./bookings.js";
+import { bookingsGet, bookingsSearch } from "./bookings.js";
 import type { RouteAction } from "./defineRouteAction.js";
 import { runRouteAction } from "./runRouteAction.js";
 
@@ -137,5 +139,186 @@ describe("bookings_search (VAY-2509)", () => {
       limit: 50,
     });
     expect(() => bookingsSearch.input.parse({ propertyId: WORLD.P1, limit: 51 })).toThrow();
+  });
+});
+
+describe("guest data on bookings (VAY-2529)", () => {
+  const GUEST_BOOKING = "eeeeeeee-0000-4000-8000-000000000029";
+  const ALL: PermissionKey[] = [
+    "pms.reservation.read",
+    "pms.guest_contact.read",
+    "pms.finance.read",
+  ];
+  let email: string = "test.guest@example.test";
+  /** One TEST ONLY booking with every kind of guest data filled in. */
+  const testBooking = () => ({
+    guestBookingId: GUEST_BOOKING,
+    bookingReference: "PMS-TEST29",
+    status: "confirmed",
+    source: "manual",
+    stay: { checkIn: "2027-03-01", checkOut: "2027-03-03", adults: 2, children: 0 },
+    primaryGuest: {
+      displayName: "Test Guest",
+      email,
+      phone: "+10000000029",
+      countryCode: "DE",
+      specialRequests: "Late arrival, see https://example.test/x",
+    },
+    addOns: [],
+    assignments: [],
+    checkin: { completedAt: null, pendingFlags: [] },
+    checkout: { completedAt: null, pendingFlags: [] },
+    privateNoteCount: 0,
+    additionalGuestCount: 0,
+    pricing: {
+      amountStatus: "recorded",
+      totalAmount: { amountDecimal: "240.00", currency: "EUR" },
+      balanceAmount: { amountDecimal: "40.00", currency: "EUR" },
+    },
+    payment: { method: "cash", status: "partially_paid" },
+  });
+  const guestApp = buildApp({
+    logger: false,
+    pmsOperationsRepository: {
+      async listReservationsByPropertyId() {
+        return { items: [testBooking()], total: 1, sourceFreshness: {} };
+      },
+      async findReservationByGuestBookingId() {
+        return testBooking();
+      },
+    } as unknown as PmsOperationsReadRepository,
+    auth: worldAuthorization(ALL).auth,
+  });
+  afterAll(async () => {
+    await guestApp.close();
+  });
+
+  async function read(
+    action: RouteAction,
+    guestData: GuestDataKind[] | undefined,
+    permissions: readonly PermissionKey[] = ALL,
+  ) {
+    const log = memoryAiActionLog();
+    const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, permissions, "mcp");
+    const result = await runRouteAction(
+      guestApp,
+      context,
+      action,
+      {
+        propertyId: WORLD.P1,
+        ...(action === bookingsGet ? { guestBookingId: GUEST_BOOKING } : {}),
+      },
+      { log, limits: testLimits(), client: "test_app", ...(guestData ? { guestData } : {}) },
+    );
+    expect(result).toMatchObject({ ok: true });
+    const data = (result as { data: { items?: unknown[]; item?: unknown } }).data;
+    const booking = (action === bookingsGet ? data.item : data.items![0]) as Record<
+      string,
+      unknown
+    >;
+    return { booking, json: JSON.stringify(data), sensitive: log.rows[0]!.sensitive };
+  }
+
+  const GUEST_KEYS = ["guestName", "guestContact", "specialRequests", "finance"];
+
+  it.each([bookingsSearch, bookingsGet])(
+    "$name returns none of it without the owner's opt-in",
+    async (action) => {
+      for (const off of [undefined, []]) {
+        const { booking, json, sensitive } = await read(action, off);
+        expect(Object.keys(booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([]);
+        for (const value of [
+          "Test Guest",
+          "example.test",
+          "+10000000029",
+          "Late arrival",
+          "240.00",
+        ])
+          expect(json).not.toContain(value);
+        expect(sensitive).toBe(false);
+      }
+      // With nothing on, the guest fields are never even built.
+      const project = vi.spyOn(action.guestData!, "project");
+      try {
+        await read(action, []);
+        expect(project).not.toHaveBeenCalled();
+        await read(action, ["guest_names"]);
+        expect(project).toHaveBeenCalledTimes(1);
+      } finally {
+        project.mockRestore();
+      }
+    },
+  );
+
+  it.each([bookingsSearch, bookingsGet])(
+    "$name returns only the kind that is on, labelled, and logs a sensitive read",
+    async (action) => {
+      const names = await read(action, ["guest_names"]);
+      expect(Object.keys(names.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([
+        "guestName",
+      ]);
+      expect(names.booking.guestName).toMatchObject({
+        untrusted: true,
+        source: "guest_name",
+        author: "guest",
+        text: "Test Guest",
+      });
+      expect(names.sensitive).toBe(true);
+
+      const text = await read(action, ["guest_text"]);
+      expect(Object.keys(text.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([
+        "specialRequests",
+      ]);
+      // Guest-written text: labelled untrusted, and its links made inert.
+      expect(text.booking.specialRequests).toMatchObject({
+        untrusted: true,
+        source: "special_request",
+        text: "Late arrival, see hxxps://example[.]test/x",
+      });
+
+      const contacts = await read(action, ["contact_details"]);
+      expect(contacts.booking.guestContact).toEqual({
+        email: "test.guest@example.test",
+        phone: "+10000000029",
+      });
+      expect(Object.keys(contacts.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([
+        "guestContact",
+      ]);
+
+      const finance = await read(action, ["finance"]);
+      expect(finance.booking.finance).toEqual({
+        total: { amountDecimal: "240.00", currency: "EUR" },
+        balance: { amountDecimal: "40.00", currency: "EUR" },
+        amountStatus: "recorded",
+        paymentStatus: "partially_paid",
+      });
+      expect(Object.keys(finance.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([
+        "finance",
+      ]);
+    },
+  );
+
+  it("needs the person's own right for finance and contacts, and never gives text with contacts", async () => {
+    const reader: PermissionKey[] = ["pms.reservation.read"];
+    const noRights = await read(bookingsGet, ["finance", "contact_details", "guest_names"], reader);
+    expect(Object.keys(noRights.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([
+      "guestName",
+    ]);
+    // Both should never arrive together; if they did, neither leaves.
+    const both = await read(bookingsGet, ["guest_text", "contact_details"]);
+    expect(Object.keys(both.booking).filter((key) => GUEST_KEYS.includes(key))).toEqual([]);
+    expect(both.sensitive).toBe(false);
+  });
+
+  it("gives no contact the person can't see yet (a request not accepted)", async () => {
+    email = HIDDEN_GUEST_CONTACT;
+    try {
+      // The route hides both until the hotel accepts; nothing sensitive left.
+      const { booking, sensitive } = await read(bookingsGet, ["contact_details"]);
+      expect(booking.guestContact).toBeNull();
+      expect(sensitive).toBe(false);
+    } finally {
+      email = "test.guest@example.test";
+    }
   });
 });

@@ -20,6 +20,7 @@ import {
   type AiAppConnection,
   type AiAppsOverview,
 } from "@/services/api/aiAppsClient";
+import GuestDataForAiApps, { guestDataOn, guestDataTitle } from "./GuestDataForAiApps";
 import { roleLabel } from "./roleLabel";
 
 /** The maker and the small mark shown for each known AI app (approved VAY-2511 boards). */
@@ -175,6 +176,15 @@ export default function ConnectedAiApps() {
           ? t("aiApps.summary", { apps: String(connections.length), people: String(people) })
           : t("aiApps.summaryMine", { apps: String(connections.length) });
   const address = overview.mcpAddress;
+  // VAY-2529: what the AI apps listed here also see, set in the section above the list: for the
+  // owner every app's kinds, for staff what their own apps get by their rights. Nothing while AI
+  // apps are off.
+  const guestData = overview.guestData;
+  const alsoSees = !connectionsEnabled
+    ? []
+    : owner
+      ? guestDataOn(overview)
+      : (overview.guestDataForMe ?? []);
 
   const sectionTitle = owner
     ? connections.length === 0
@@ -267,11 +277,27 @@ export default function ConnectedAiApps() {
           </section>
         )}
 
+        {guestData && <GuestDataForAiApps overview={{ ...overview, guestData }} onChanged={load} />}
+
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0 flex-[1_1_16rem]">
               <h2 className="text-[15px] font-semibold text-gray-900">{sectionTitle}</h2>
               <p className="mt-1 text-[13px] text-gray-600">{sectionText}</p>
+              {connections.length > 0 && alsoSees.length > 0 && (
+                <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[13px] text-gray-700">
+                  {t(owner ? "aiApps.guest.alsoSees" : "aiApps.guest.yoursAlsoSee")}
+                  {alsoSees.map((kind) => (
+                    <span
+                      key={kind}
+                      className="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700"
+                    >
+                      {t(guestDataTitle(kind))}
+                    </span>
+                  ))}
+                  <span className="text-gray-500">{t("aiApps.guest.setAbove")}</span>
+                </p>
+              )}
             </div>
             {connections.length > 0 && (
               <button

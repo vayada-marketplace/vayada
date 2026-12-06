@@ -1,5 +1,6 @@
 import pg from "pg";
 
+import { GUEST_DATA_KINDS, isGuestDataKind, type GuestDataKind } from "../guestData/guestData.js";
 import { KNOWN_AI_APPS } from "./knownAiApps.js";
 
 /**
@@ -46,6 +47,8 @@ export type CheckedConnection = {
   workosOrgId: string;
   userId: string;
   clientId: string;
+  /** VAY-2529: the guest data kinds the owner turned on for AI apps, read on every call. */
+  guestData?: readonly GuestDataKind[];
 };
 
 export type ConnectionCheck =
@@ -68,6 +71,9 @@ export type AiConnectionItem = {
   roleKey: string;
 };
 
+/** One guest data kind that is on: who turned it on and when (VAY-2529). */
+export type GuestDataSwitch = { at: string; byUserId: string | null; byName: string | null };
+
 /** The account's AI settings, as "Connected AI apps" shows them (VAY-2514). */
 export type AiAccountSettings = {
   accountName: string;
@@ -76,6 +82,8 @@ export type AiAccountSettings = {
   updatedAt: string | null;
   updatedByUserId: string | null;
   updatedByName: string | null;
+  /** VAY-2529: what AI apps may also see; null for a kind that is off. */
+  guestData: Record<GuestDataKind, GuestDataSwitch | null>;
 };
 
 /** Which connections a revoke ends, always inside one account. */
@@ -152,6 +160,17 @@ export type AiConnectionStore = {
     enabled: boolean;
     actorUserId: string;
   }): Promise<void>;
+  /**
+   * VAY-2529: turns one guest data kind on or off for the account's AI apps. Turning on keeps
+   * who first turned it on; "locked" while the kind it never goes with is on (guest-written
+   * text and contact details).
+   */
+  setGuestData(input: {
+    organizationId: string;
+    kind: GuestDataKind;
+    on: boolean;
+    actorUserId: string;
+  }): Promise<"saved" | "locked">;
 };
 
 type Queryable = {
@@ -171,6 +190,18 @@ type ConnectionRow = {
   expired: boolean;
   member: boolean;
   enabled: boolean;
+  guest_data: string[] | null;
+};
+
+/** The guest data kinds that are on, from the settings row `s` (VAY-2529). */
+const GUEST_DATA_ON = `ARRAY_REMOVE(ARRAY[${GUEST_DATA_KINDS.map(
+  (kind) => `CASE WHEN s.${kind}_on_at IS NOT NULL THEN '${kind}' END`,
+).join(", ")}], NULL)::text[]`;
+
+/** The kind a guest data kind never goes with (EXCLUSIVE_GUEST_DATA), as a column prefix. */
+const NEVER_WITH: Partial<Record<GuestDataKind, GuestDataKind>> = {
+  guest_text: "contact_details",
+  contact_details: "guest_text",
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -194,7 +225,8 @@ const CONNECTION_ROW = `
             SELECT 1 FROM identity.external_identities e
              WHERE e.user_id = c.user_id AND e.provider = 'workos'
                AND e.provider_user_id = c.workos_user_id)) AS member,
-         COALESCE(s.connections_enabled, true) AS enabled
+         COALESCE(s.connections_enabled, true) AS enabled,
+         ${GUEST_DATA_ON} AS guest_data
     FROM platform.ai_connections c
     JOIN identity.organizations o ON o.id = c.organization_id
     JOIN identity.users u ON u.id = c.user_id
@@ -316,6 +348,7 @@ export function createPgAiConnectionStore(config: {
           workosOrgId: row.workos_org_id!,
           userId: row.user_id,
           clientId: token.clientId,
+          guestData: (row.guest_data ?? []).filter(isGuestDataKind),
         },
       };
     },
@@ -451,19 +484,75 @@ export function createPgAiConnectionStore(config: {
     },
 
     async accountSettings(organizationId) {
-      const result = await db.query<AiAccountSettings>(
+      const result = await db.query<
+        Omit<AiAccountSettings, "guestData"> & Record<GuestDataKind, GuestDataSwitch | null>
+      >(
         `SELECT o.name AS "accountName",
                 COALESCE(s.connections_enabled, true) AS "connectionsEnabled",
                 to_json(s.updated_at) #>> '{}' AS "updatedAt",
                 s.updated_by_user_id::text AS "updatedByUserId",
-                NULLIF(btrim(u.name), '') AS "updatedByName"
+                NULLIF(btrim(u.name), '') AS "updatedByName",
+                ${GUEST_DATA_KINDS.map(
+                  (kind) => `CASE WHEN s.${kind}_on_at IS NOT NULL THEN json_build_object(
+                    'at', to_json(s.${kind}_on_at) #>> '{}',
+                    'byUserId', s.${kind}_on_by::text,
+                    'byName', (SELECT NULLIF(btrim(name), '') FROM identity.users
+                                WHERE id = s.${kind}_on_by)) END AS "${kind}"`,
+                ).join(",\n")}
            FROM identity.organizations o
            LEFT JOIN platform.ai_account_settings s ON s.organization_id = o.id
            LEFT JOIN identity.users u ON u.id = s.updated_by_user_id
           WHERE o.id = $1::uuid`,
         [organizationId],
       );
-      return result.rows[0] ?? null;
+      const row = result.rows[0];
+      if (!row) return null;
+      const { accountName, connectionsEnabled, updatedAt, updatedByUserId, updatedByName } = row;
+      return {
+        accountName,
+        connectionsEnabled,
+        updatedAt,
+        updatedByUserId,
+        updatedByName,
+        guestData: Object.fromEntries(
+          GUEST_DATA_KINDS.map((kind) => [kind, row[kind] ?? null]),
+        ) as AiAccountSettings["guestData"],
+      };
+    },
+
+    async setGuestData(input) {
+      // Only a known kind becomes part of a column name.
+      if (!isGuestDataKind(input.kind)) throw new TypeError("Unknown guest data kind");
+      const kind = input.kind;
+      if (!input.on) {
+        await db.query(
+          `UPDATE platform.ai_account_settings SET ${kind}_on_at = NULL, ${kind}_on_by = NULL
+            WHERE organization_id = $1::uuid`,
+          [input.organizationId],
+        );
+        return "saved";
+      }
+      const other = NEVER_WITH[kind];
+      try {
+        // Already on: who turned it on first stays. The row's lock orders two owners' clicks.
+        const result = await db.query(
+          `INSERT INTO platform.ai_account_settings AS s
+             (organization_id, ${kind}_on_at, ${kind}_on_by)
+           VALUES ($1::uuid, now(), $2::uuid)
+           ON CONFLICT (organization_id) DO UPDATE
+              SET ${kind}_on_at = COALESCE(s.${kind}_on_at, now()),
+                  ${kind}_on_by = CASE WHEN s.${kind}_on_at IS NULL
+                                       THEN EXCLUDED.${kind}_on_by ELSE s.${kind}_on_by END
+            WHERE ${other ? `s.${other}_on_at IS NULL` : "true"}
+           RETURNING 1`,
+          [input.organizationId, input.actorUserId],
+        );
+        return result.rowCount ? "saved" : "locked";
+      } catch (error) {
+        // The database's own check, should two clicks ever pass each other.
+        if ((error as { code?: unknown }).code === "23514") return "locked";
+        throw error;
+      }
     },
 
     async setConnectionsEnabled(input) {

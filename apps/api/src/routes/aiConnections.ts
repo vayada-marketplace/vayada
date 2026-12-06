@@ -2,6 +2,11 @@ import { requireAuthContext } from "@vayada/backend-auth";
 import type { HttpErrorEnvelope } from "@vayada/backend-http";
 import type { FastifyInstance, FastifyPluginOptions, FastifyReply, FastifyRequest } from "fastify";
 
+import {
+  GUEST_DATA_KINDS,
+  GUEST_DATA_PERMISSION,
+  isGuestDataKind,
+} from "../ai/guestData/guestData.js";
 import type { AiConnectionStore } from "../ai/mcp/connections.js";
 
 /**
@@ -10,6 +15,8 @@ import type { AiConnectionStore } from "../ai/mcp/connections.js";
  * - `POST /api/ai/connections/:connectionId/revoke`: yours, or any as the owner.
  * - `POST /api/ai/connections/revoke-all`: all of yours; the owner may pass `scope: "account"`.
  * - `GET|PUT /api/ai/settings`: the owner's switch "AI connections: on (default) / off".
+ * - `PUT /api/ai/settings/guest-data`: the owner turns one kind of guest data on or off for every
+ *   AI app in the account (VAY-2529); "Connected AI apps" lists them for everyone.
  * - `GET /api/ai/connect/preview` and `POST /api/ai/connect`: the connect page, WorkOS's Login URI
  *   page (VAY-2512). The Yes records an approval for this account, then WorkOS completes the
  *   AI app's sign-in and answers where the browser goes next. Asked on every new connection.
@@ -46,7 +53,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 function sendError(
   reply: FastifyReply,
-  statusCode: 403 | 404 | 422,
+  statusCode: 403 | 404 | 409 | 422,
   code: string,
   message: string,
 ): FastifyReply {
@@ -54,7 +61,13 @@ function sendError(
     statusCode,
     code,
     category:
-      statusCode === 403 ? "authorization" : statusCode === 404 ? "not_found" : "validation",
+      statusCode === 403
+        ? "authorization"
+        : statusCode === 404
+          ? "not_found"
+          : statusCode === 409
+            ? "conflict"
+            : "validation",
     message,
   };
   return reply.status(statusCode).send(body);
@@ -92,6 +105,7 @@ export async function registerAiConnectionRoutes(
       workosUserId: context.actor.providerIdentity.providerUserId,
       email: context.actor.email,
       owner: context.membership.roleKey === "hotel_owner",
+      permissions: context.membership.permissions,
     };
   }
 
@@ -202,6 +216,19 @@ export async function registerAiConnectionRoutes(
               byName: settings.updatedByName,
             }
           : null,
+      // VAY-2529: what every AI app here also sees; null for a kind that is off.
+      guestData: Object.fromEntries(
+        Object.entries(settings?.guestData ?? {}).map(([kind, on]) => [
+          kind,
+          on ? { at: on.at, byMe: on.byUserId === person.userId, byName: on.byName } : null,
+        ]),
+      ),
+      // The kinds this person's own AI apps get: those on that the person may also see in vayada
+      // (finance further needs finance access to the property it asks about).
+      guestDataForMe: GUEST_DATA_KINDS.filter((kind) => {
+        const needs = GUEST_DATA_PERMISSION[kind];
+        return settings?.guestData[kind] && (!needs || person.permissions.includes(needs));
+      }),
       // Whether AI apps may connect to this account now (the test-week gate), and where to.
       available,
       mcpAddress: available ? (mcpAddress ?? null) : null,
@@ -292,6 +319,56 @@ export async function registerAiConnectionRoutes(
         actorUserId: person.userId,
       });
       return reply.send({ connectionsEnabled: enabled });
+    },
+  );
+
+  app.put<{ Body: { kind?: unknown; on?: unknown } | undefined }>(
+    "/settings/guest-data",
+    async (request, reply) => {
+      const person = personOf(request, reply, true);
+      if (!person) return reply;
+      if (!person.owner)
+        return sendError(
+          reply,
+          403,
+          "forbidden",
+          "Only the account owner decides what AI apps may see.",
+        );
+      const { kind, on } = request.body ?? {};
+      if (!isGuestDataKind(kind) || typeof on !== "boolean")
+        return sendError(
+          reply,
+          422,
+          "invalid_setting",
+          "kind must be finance, guest_names, guest_text or contact_details; on true or false.",
+        );
+      const saved = await store.setGuestData({
+        organizationId: person.organizationId,
+        kind,
+        on,
+        actorUserId: person.userId,
+      });
+      if (saved === "locked")
+        return sendError(
+          reply,
+          409,
+          "guest_data_locked",
+          "Guest-written text and contact details can't both be on. Turn the other one off first.",
+        );
+      // Ids and the kind only: who let AI apps see what, and when.
+      request.log.info(
+        { organizationId: person.organizationId, userId: person.userId, kind, on },
+        "AI apps guest data setting changed",
+      );
+      const settings = await store.accountSettings(person.organizationId);
+      const now = settings?.guestData[kind] ?? null;
+      return reply.send({
+        kind,
+        on: now !== null,
+        switch: now
+          ? { at: now.at, byMe: now.byUserId === person.userId, byName: now.byName }
+          : null,
+      });
     },
   );
 }

@@ -30,6 +30,11 @@ import {
 } from "../actionLog/actionLog.js";
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { DEFAULT_PROPERTY_PARAMS, runDelegatedRead } from "../delegatedRead.js";
+import {
+  guestDataForCall,
+  keepAllowedGuestData,
+  type GuestDataKind,
+} from "../guestData/guestData.js";
 import type { Admission, AiCallLimits } from "../limits/aiCallLimits.js";
 import {
   isComposedAction,
@@ -82,6 +87,11 @@ export type RunRouteActionOptions = {
   externalCallId?: string | null;
   /** provider/model/region when vayada pays for the model (in-app). */
   model?: string | null;
+  /**
+   * VAY-2529: the guest data kinds the account owner turned on for AI apps (MCP passes the
+   * connection's account settings). Absent: none, so every guest data field is dropped.
+   */
+  guestData?: readonly GuestDataKind[];
   /** Told when a row could not be written; defaults to the app's error log. */
   onLogFailure?: (error: unknown) => void;
   clock?: () => number;
@@ -161,6 +171,9 @@ export async function runRouteAction(
   const propertyId = parsed.success ? propertyInScope(context, parsed.data) : null;
   // The id the route sees as its request id, so the row joins the route's own audit rows.
   const requestId = randomUUID();
+  // VAY-2529: what this call may return besides the safe slice, and what it did return.
+  const allowed = guestDataForCall(options.guestData, context, propertyId);
+  const returned = new Set<GuestDataKind>();
   let ran = false;
   try {
     return await withAiActionLog<ActionResult>(
@@ -190,15 +203,11 @@ export async function runRouteAction(
         ran = true;
         let result: ActionResult;
         try {
-          result = await runChecked(
-            app,
-            context,
-            action,
-            surface,
-            parsed,
-            requestId,
-            options.limits,
-          );
+          result = await runChecked(app, context, action, surface, parsed, requestId, {
+            limits: options.limits,
+            allowed,
+            returned,
+          });
         } catch {
           result = failure("failed", "The request did not succeed.");
         }
@@ -210,7 +219,8 @@ export async function runRouteAction(
           };
         }
         const recordsRead = propertyId ? [{ type: "property", id: propertyId }] : [];
-        return { value: result, recordsRead };
+        // Guest data that left is a security event (VAY-2529), whatever the action's tier.
+        return { value: result, recordsRead, ...(returned.size > 0 ? { sensitive: true } : {}) };
       },
       { clock: options.clock },
     );
@@ -239,6 +249,12 @@ function propertyInScope(context: RequestContext, input: Record<string, unknown>
 
 const loggable = (id: string | undefined): string | null => (isLoggableUuid(id) ? id : null);
 
+/** The guest data one call may return, and the kinds it did return (VAY-2529). */
+type GuestDataScope = {
+  allowed: ReadonlySet<GuestDataKind>;
+  returned: Set<GuestDataKind>;
+};
+
 async function runChecked(
   app: FastifyInstance,
   context: RequestContext,
@@ -246,7 +262,7 @@ async function runChecked(
   surface: AiSurface,
   parsed: ParsedInput,
   requestId: string,
-  limits: AiCallLimits,
+  { limits, ...guestData }: GuestDataScope & { limits: AiCallLimits },
 ): Promise<ActionResult> {
   if (!action.surfaces.includes(surface)) {
     return failure("not_allowed", "This action is not available here.");
@@ -271,7 +287,7 @@ async function runChecked(
   try {
     result = isComposedAction(action)
       ? await runComposed(app, context, action, parsed.data, requestId)
-      : await callRoute(app, context, action, parsed.data, requestId);
+      : await callRoute(app, context, action, parsed.data, requestId, guestData);
   } finally {
     release();
   }
@@ -301,7 +317,11 @@ export async function runBaseRead(
   if (!context.membership.permissions.includes(base.permission)) {
     return failure("not_allowed", "You do not have access to this.");
   }
-  return callRoute(app, context, base, parsed.data, requestId ?? randomUUID());
+  // A combined action's part never hands guest data on (VAY-2529).
+  return callRoute(app, context, base, parsed.data, requestId ?? randomUUID(), {
+    allowed: new Set(),
+    returned: new Set(),
+  });
 }
 
 async function runComposed(
@@ -337,6 +357,7 @@ async function callRoute(
   action: RouteAction,
   data: Record<string, unknown>,
   requestId: string,
+  guestData: GuestDataScope,
 ): Promise<ActionResult> {
   const params: Record<string, string> = {};
   const query: Record<string, string | number | boolean> = {};
@@ -383,9 +404,25 @@ async function callRoute(
       return failure("unexpected_response", "The answer changed shape; the action needs review.");
     }
   }
-  const output = action.output.safeParse(body);
+  let projected = body;
+  if (action.guestData && guestData.allowed.size === 0) {
+    // Nothing is on for this call: guest data is never built, and a route field that happens to
+    // sit at a tagged path goes before the parse (the body is this call's own copy).
+    keepAllowedGuestData(body, action.guestData.fields, guestData.allowed);
+  } else if (action.guestData) {
+    try {
+      projected = action.guestData.project(body);
+    } catch {
+      return failure("unexpected_response", "The answer changed shape; the action needs review.");
+    }
+  }
+  const output = action.output.safeParse(projected);
   if (!output.success) {
     return failure("unexpected_response", "The answer changed shape; the action needs review.");
+  }
+  if (action.guestData) {
+    const kinds = keepAllowedGuestData(output.data, action.guestData.fields, guestData.allowed);
+    for (const kind of kinds) guestData.returned.add(kind);
   }
   return { ok: true, data: output.data };
 }
