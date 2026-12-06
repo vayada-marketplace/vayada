@@ -233,11 +233,16 @@ async function insertOutbox(
       payload: bookingPayload,
     },
     { destination: "pms.ari", eventType: "pms.ari.changed.v1", payload: bookingPayload },
-    {
-      destination: "booking.guest-communication",
-      eventType: "booking.guest_confirmation.requested.v1",
-      payload: guestConfirmationPayload,
-    },
+    // A booking an AI change made without a guest email asks for no confirmation (VAY-2525).
+    ...(command.guest.email === null
+      ? []
+      : [
+          {
+            destination: "booking.guest-communication",
+            eventType: "booking.guest_confirmation.requested.v1",
+            payload: guestConfirmationPayload,
+          },
+        ]),
     {
       destination: "pms.read-model",
       eventType: "pms.manual_booking.refresh.requested.v1",

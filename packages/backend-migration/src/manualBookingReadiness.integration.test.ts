@@ -2,6 +2,7 @@ import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  MANUAL_BOOKING_READINESS_SQL,
   type ManualBookingEvidenceManifest,
   runManualBookingReadiness,
 } from "./manualBookingReadiness.js";
@@ -55,6 +56,7 @@ describe.skipIf(!TEST_DATABASE_URL)("manual-booking readiness (PostgreSQL)", () 
       await client.query("DELETE FROM booking.booking_addon_selections WHERE property_id=$1", [
         PROPERTY,
       ]);
+      await client.query("DELETE FROM booking.booking_guests WHERE guest_booking_id=$1", [BOOKING]);
       await client.query("DELETE FROM booking.guest_bookings WHERE id=$1", [BOOKING]);
       await client.query("DELETE FROM booking.addon_definitions WHERE id=$1", [ADDON]);
       await client.query("DELETE FROM hotel_catalog.properties WHERE id=$1", [PROPERTY]);
@@ -106,6 +108,25 @@ describe.skipIf(!TEST_DATABASE_URL)("manual-booking readiness (PostgreSQL)", () 
       reviewedSha256: SHA,
     });
     expect(report.findings.map(({ code }) => code)).toContain("ADDON_SNAPSHOT_INVALID");
+  });
+
+  it("expects a guest confirmation only for a booker with an email (VAY-2525)", async () => {
+    const confirmationMatches = async () =>
+      (await client.query(MANUAL_BOOKING_READINESS_SQL, [[BOOKING]])).rows[0]
+        ?.guestConfirmationMatches;
+    // An AI change may book without a guest email: no confirmation is asked for, and none is due.
+    await client.query(
+      `INSERT INTO booking.booking_guests (guest_booking_id, guest_role, first_name, last_name, email)
+       VALUES ($1, 'booker', 'Ada', 'Lovelace', NULL)`,
+      [BOOKING],
+    );
+    expect(await confirmationMatches()).toBe(true);
+    // With an email the confirmation is due: missing, it is a finding.
+    await client.query(
+      "UPDATE booking.booking_guests SET email = 'ada@example.test' WHERE guest_booking_id = $1",
+      [BOOKING],
+    );
+    expect(await confirmationMatches()).toBe(false);
   });
 
   async function seedAddonSelection(snapshot: string) {

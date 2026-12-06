@@ -473,13 +473,23 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
       [created.guestBookingId],
     );
     expect(guest.rows).toEqual([{ firstName: "Ada", lastName: "Lovelace", email: null }]);
-    const confirmation = await admin.query(
-      `SELECT count(*)::int AS count FROM platform.outbox_events
-       WHERE property_id = $1::uuid
-         AND event_type = 'booking.guest_confirmation.requested.v1'`,
-      [propertyId],
+    // No confirmation is asked for: the booking's outbox holds the other three events only.
+    const outbox = await admin.query(
+      `SELECT event_type AS "eventType" FROM platform.outbox_events
+       WHERE property_id = $1::uuid AND resource_id = $2
+       ORDER BY event_type`,
+      [propertyId, created.guestBookingId],
     );
-    expect(confirmation.rows[0]).toEqual({ count: 0 });
+    expect(outbox.rows.map((row) => row.eventType)).toEqual(
+      expect.not.arrayContaining(["booking.guest_confirmation.requested.v1"]),
+    );
+    expect(outbox.rows.map((row) => row.eventType)).toEqual(
+      expect.arrayContaining([
+        "pms.ari.changed.v1",
+        "pms.calendar.refresh.requested.v1",
+        "pms.manual_booking.refresh.requested.v1",
+      ]),
+    );
     await expect(bookingEmails(created.guestBookingId)).resolves.toEqual([]);
     await expectOccupiedAriEvents(input, "manual_booking_created", [
       [roomTypeId, "2027-01-01", "2027-01-03"],
