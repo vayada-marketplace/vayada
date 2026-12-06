@@ -18,6 +18,7 @@ const KEY = "arn:aws:kms:eu-west-1:269416271598:key/test";
 const DAY = 24 * 60 * 60 * 1000;
 // Strings, not numbers: Instagram ids are past JavaScript's safe integer range.
 const RUN = String(Date.now());
+const NO_COUNT = { reply: false, offers: 0 };
 let accountSeq = 0;
 
 describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
@@ -222,12 +223,18 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
 
     const guest = await store.recordGuestMessage(connection, "9000000000000003", at);
     expect(
-      await store.updateConversation(guest.id, guest.version, connection.tokenRevision, {
-        status: "handed_over",
-        statusReason: "group_too_large",
-        questionsAsked: 1,
-        request: { adults: 8 },
-      }),
+      await store.updateConversation(
+        guest.id,
+        guest.version,
+        connection.tokenRevision,
+        {
+          status: "handed_over",
+          statusReason: "group_too_large",
+          questionsAsked: 1,
+          request: { adults: 8 },
+        },
+        NO_COUNT,
+      ),
     ).toBe(true);
     const { rows } = await admin.query<{ until: Date; request: unknown; status: string }>(
       "SELECT team_active_until AS until, request, status FROM booking.concierge_conversations WHERE id = $1",
@@ -250,7 +257,7 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
 
     const read = await store.recordGuestMessage(connection, "9000000000000004", new Date());
     await store.recordTeamReply(connection, "9000000000000004", new Date());
-    expect(await store.updateConversation(read.id, read.version, 1, turn)).toBe(false);
+    expect(await store.updateConversation(read.id, read.version, 1, turn, NO_COUNT)).toBe(false);
 
     const fresh = await store.recordGuestMessage(connection, "9000000000000005", new Date());
     const setLive = (live: boolean) =>
@@ -259,13 +266,13 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
         live,
       ]);
     await setLive(false);
-    expect(await store.updateConversation(fresh.id, fresh.version, 1, turn)).toBe(false);
+    expect(await store.updateConversation(fresh.id, fresh.version, 1, turn, NO_COUNT)).toBe(false);
     await setLive(true);
     await pool.query("UPDATE booking.concierge_connections SET token_revision = 2 WHERE id = $1", [
       id,
     ]);
-    expect(await store.updateConversation(fresh.id, fresh.version, 1, turn)).toBe(false);
-    expect(await store.updateConversation(fresh.id, fresh.version, 2, turn)).toBe(true);
+    expect(await store.updateConversation(fresh.id, fresh.version, 1, turn, NO_COUNT)).toBe(false);
+    expect(await store.updateConversation(fresh.id, fresh.version, 2, turn, NO_COUNT)).toBe(true);
 
     await store.noteSendFailed(fresh.id);
     const { rows } = await pool.query<{ reason: string; version: number }>(
@@ -273,6 +280,62 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
       [fresh.id],
     );
     expect(rows[0]).toEqual({ reason: "send_failed", version: fresh.version + 2 });
+  });
+
+  it("counts Concierge's replies per day and its offers, per chat and for the hotel (VAY-2546)", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    await goLive(property);
+    const turn = {
+      status: "asking",
+      statusReason: null,
+      questionsAsked: 1,
+      request: null,
+    } as const;
+    const claim = async (guest: string, count: { reply: boolean; offers: number }) => {
+      const chat = await store.recordGuestMessage(connection, guest, new Date());
+      expect(
+        await store.updateConversation(
+          chat.id,
+          chat.version,
+          connection.tokenRevision,
+          turn,
+          count,
+        ),
+      ).toBe(true);
+      return store.recordGuestMessage(connection, guest, new Date());
+    };
+
+    expect(await claim("9000000000000011", { reply: true, offers: 1 })).toMatchObject({
+      repliesToday: 1,
+      offersSent: 1,
+    });
+    expect(await claim("9000000000000011", { reply: true, offers: 0 })).toMatchObject({
+      repliesToday: 2,
+      offersSent: 1,
+    });
+    // A handover that sends nothing doesn't count.
+    const chat = await claim("9000000000000011", NO_COUNT);
+    expect(chat).toMatchObject({ repliesToday: 2, offersSent: 1 });
+    await claim("9000000000000012", { reply: true, offers: 0 });
+    expect(await store.hotelRepliesToday(property)).toBe(3);
+
+    // Yesterday's replies don't count today; the next reply starts the day at 1. Offers stay.
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET replies_day = replies_day - 1 WHERE id = $1",
+      [chat.id],
+    );
+    expect(
+      await store.recordGuestMessage(connection, "9000000000000011", new Date()),
+    ).toMatchObject({ repliesToday: 0, offersSent: 1 });
+    expect(await store.hotelRepliesToday(property)).toBe(1);
+    expect(await claim("9000000000000011", { reply: true, offers: 0 })).toMatchObject({
+      repliesToday: 1,
+      offersSent: 1,
+    });
+    expect(await store.hotelRepliesToday(property)).toBe(2);
+    // Another hotel's chats are its own.
+    expect(await store.hotelRepliesToday(await newProperty())).toBe(0);
   });
 
   it("records each message id once per connection, with who sent it", async () => {

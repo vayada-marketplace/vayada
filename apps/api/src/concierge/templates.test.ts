@@ -16,6 +16,8 @@ const NEW: ConversationState = {
   request: null,
   lastGuestMessageAt: new Date("2026-12-04T10:00:00Z"),
   teamActiveUntil: null,
+  repliesToday: 0,
+  offersSent: 0,
   version: 1,
 };
 const base = {

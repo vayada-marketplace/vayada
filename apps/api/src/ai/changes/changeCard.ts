@@ -160,6 +160,8 @@ const MOVABLE_ROOM_LINES = new Set(["pending", "assigned"]);
 /** Check-in takes a room line that has its room; check-out one checked in (VAY-2631). */
 const CHECK_IN_ROOM_LINES = new Set(["assigned"]);
 const CHECK_OUT_ROOM_LINES = new Set(["checked_in", "in_house"]);
+/** Undo takes back a check-in only while its line is still checked in (VAY-2559). */
+const CHECKED_IN_ROOM_LINES = new Set(["checked_in"]);
 const LINKED = "Linked room types share these rooms, so their availability changes too.";
 const LINKED_MAYBE = "If linked room types share these rooms, their availability changes too.";
 const PROVIDERS: Readonly<Record<string, string>> = {
@@ -692,7 +694,26 @@ const bookingCheckIn: CardWriter = async (input) => {
         ? [`The guest arrives on ${arrival}, not today.`]
         : []),
       "The check-in checklist is not ticked.",
-      "vayada can't undo a check-in yet.",
+    ],
+  };
+};
+
+/** Undo of a check-in (VAY-2559): no AI asks for it. */
+const bookingCheckInReverse: CardWriter = async (input) => {
+  const { booking, line } = await bookingRoomLine(input, CHECKED_IN_ROOM_LINES, true);
+  const { room, type } = await lineRoom(input, line);
+  const { whose, value } = bookingText(booking, input.now, line);
+  return {
+    question: `Take back the check-in of ${whose}, ${room}?`,
+    doneTitle: `Took back the check-in of ${whose}, ${room}`,
+    yesLabel: "Yes, take back the check-in",
+    details: [
+      { label: "Booking", value },
+      { label: "Room", value: `${line.roomNumber} · ${type}` },
+    ],
+    effects: [
+      "The booking is back to not checked in, and its check-in record is deleted.",
+      "Only if nobody changed the booking since.",
     ],
   };
 };
@@ -952,6 +973,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,
   "booking_check_in@1": bookingCheckIn,
+  "booking_check_in_reverse@1": bookingCheckInReverse,
   "booking_check_out@1": bookingCheckOut,
   "booking_create@1": bookingCreate,
   "promo_code_create@1": promoCodeCreate,

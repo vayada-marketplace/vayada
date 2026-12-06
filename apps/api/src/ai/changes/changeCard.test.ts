@@ -645,7 +645,7 @@ describe("the Yes/No card (VAY-2524)", () => {
       room.assignmentId === LINE ? change(room) : { ...room, status: "canceled" },
     );
 
-  it("checks a guest in, saying the checklist is not ticked and it can't be undone", async () => {
+  it("checks a guest in, saying the checklist is not ticked", async () => {
     const args = {
       propertyId: P,
       guestBookingId: BOOKING,
@@ -664,7 +664,6 @@ describe("the Yes/No card (VAY-2524)", () => {
       effects: [
         "The guest arrives on Sat 12 Dec, not today.",
         "The check-in checklist is not ticked.",
-        "vayada can't undo a check-in yet.",
       ],
     });
     // On the day of arrival somewhere on earth, no warning.
@@ -720,8 +719,55 @@ describe("the Yes/No card (VAY-2524)", () => {
       ),
     ).toMatchObject({
       doneTitle: "Checked in Anna Keller's booking, room 12",
-      effects: ["The check-in checklist is not ticked.", "vayada can't undo a check-in yet."],
+      effects: ["The check-in checklist is not ticked."],
     });
+  });
+
+  it("takes a check-in back (Undo's own change), only while the line is still checked in", async () => {
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      assignmentId: LINE,
+      expectedVersion: LINE_VERSION,
+    };
+    const checkedIn = oneRoom((room) => ({ ...room, status: "checked_in" }));
+    expect(await write("booking_check_in_reverse@1", args, checkedIn)).toEqual({
+      question: "Take back the check-in of Anna Keller's booking, room 12?",
+      doneTitle: "Took back the check-in of Anna Keller's booking, room 12",
+      yesLabel: "Yes, take back the check-in",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "12 · Deluxe Double" },
+      ],
+      effects: [
+        "The booking is back to not checked in, and its check-in record is deleted.",
+        "Only if nobody changed the booking since.",
+      ],
+    });
+    // Not checked in (any more), in the house, a booking with more rooms, or a version that moved on.
+    const refused = [
+      [args, oneRoom()],
+      [args, oneRoom((room) => ({ ...room, status: "in_house" }))],
+      [args, bookingRooms((room) => ({ ...room, status: "checked_in" }))],
+      [
+        args,
+        oneRoom((room) => ({ ...room, status: "checked_in", version: "2026-12-08T10:05:00.000Z" })),
+      ],
+    ] as const;
+    for (const [changed, read] of refused) {
+      await expect(write("booking_check_in_reverse@1", changed, read)).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // After it ran the line is assigned again: the card still reads.
+    expect(
+      await write(
+        "booking_check_in_reverse@1",
+        args,
+        oneRoom((room) => ({ ...room, version: "2026-12-09T09:45:00.000Z" })),
+        false,
+      ),
+    ).toMatchObject({ doneTitle: "Took back the check-in of Anna Keller's booking, room 12" });
   });
 
   it("checks a guest out, recording which add-ons were delivered", async () => {
