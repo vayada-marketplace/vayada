@@ -26,7 +26,8 @@ const CONNECTION: ActiveConnection = {
 function memoryStore(live = true) {
   const conversations = new Map<string, ConversationState>();
   const messageIds = new Map<string, MessageSender>();
-  const state = { live, tokenRevision: CONNECTION.tokenRevision };
+  // otherChatsToday: replies the hotel's other chats sent today.
+  const state = { live, tokenRevision: CONNECTION.tokenRevision, otherChatsToday: 0 };
   const latest = (a: Date | null, b: Date) => (a && a > b ? a : b);
   const current = (guest: string): ConversationState =>
     conversations.get(guest) ?? {
@@ -40,6 +41,8 @@ function memoryStore(live = true) {
       request: null,
       lastGuestMessageAt: null,
       teamActiveUntil: null,
+      repliesToday: 0,
+      offersSent: 0,
       version: 1,
     };
   const save = (next: ConversationState) => (conversations.set(next.guestExternalId, next), next);
@@ -62,6 +65,9 @@ function memoryStore(live = true) {
       return { isNew: true, sentBy };
     },
     isLive: async () => state.live,
+    hotelRepliesToday: async () =>
+      state.otherChatsToday +
+      [...conversations.values()].reduce((sum, chat) => sum + chat.repliesToday, 0),
     recordGuestMessage: async (_connection, guest, at) => {
       const was = current(guest);
       return save({ ...was, lastGuestMessageAt: latest(was.lastGuestMessageAt, at) });
@@ -74,13 +80,15 @@ function memoryStore(live = true) {
         version: was.version + 1,
       });
     },
-    updateConversation: async (id, version, tokenRevision, update) => {
+    updateConversation: async (id, version, tokenRevision, update, count) => {
       const was = [...conversations.values()].find((conversation) => conversation.id === id);
       if (!was || was.version !== version || !state.live || tokenRevision !== state.tokenRevision)
         return false;
       save({
         ...was,
         ...update,
+        repliesToday: was.repliesToday + (count.reply ? 1 : 0),
+        offersSent: was.offersSent + count.offers,
         version: version + 1,
         teamActiveUntil:
           update.status === "handed_over"
@@ -355,5 +363,176 @@ describe("Concierge core (VAY-2537)", () => {
     });
     expect(await core2.handle(guestMessage("Hi"))).toMatchObject({ outcome: "send_failed" });
     expect(noToken.store.conversations.get(base.guestExternalId)?.status).toBe("new");
+  });
+});
+
+describe("Concierge limits (VAY-2546, decision 256)", () => {
+  // A reply with an offer each time, and how often Concierge asked for one.
+  function offering() {
+    const calls = { count: 0 };
+    const responder: ConciergeResponder = {
+      respond: async ({ conversation }) => {
+        calls.count++;
+        return {
+          messages: [
+            { kind: "typing" },
+            { kind: "text", text: "Here is Villa Five for your dates:" },
+            {
+              kind: "offer_cards",
+              cards: [
+                {
+                  title: "Villa Five",
+                  subtitle: "12-15 Dec",
+                  imageUrl: null,
+                  url: "https://example.com/offer",
+                  buttonLabel: "View offer",
+                },
+              ],
+            },
+          ],
+          update: {
+            status: "offer_sent",
+            statusReason: null,
+            questionsAsked: conversation.questionsAsked,
+            request: { adults: 2 },
+          },
+        };
+      },
+    };
+    return { calls, responder };
+  }
+
+  it("counts each reply and offer, and after 3 offers hands the chat to the team without preparing a 4th", async () => {
+    const { calls, responder } = offering();
+    const { store, channel, core } = setup({ responder });
+    for (const id of ["e1", "e2", "e3"])
+      expect(await core.handle(guestMessage("Other dates?", id))).toMatchObject({
+        outcome: "replied",
+      });
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({
+      repliesToday: 3,
+      offersSent: 3,
+    });
+    const sent = channel.sent.length;
+
+    expect(await core.handle(guestMessage("And in January?", "e4"))).toEqual({
+      outcome: "handed_over",
+      conversationId: "conversation-9000000000000001",
+      reason: "limit_offers",
+    });
+    expect(calls.count).toBe(3);
+    expect(channel.sent).toHaveLength(sent);
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({
+      status: "handed_over",
+      statusReason: "limit_offers",
+      request: { adults: 2 },
+      teamActiveUntil: new Date(NOW.getTime() + 7 * DAY),
+      repliesToday: 3,
+    });
+    // The team has the chat now.
+    expect(await core.handle(guestMessage("Hello?", "e5"))).toEqual({
+      outcome: "silent",
+      reason: "team_active",
+    });
+  });
+
+  it("hands the chat over after 20 replies to the guest today", async () => {
+    const { calls, responder } = offering();
+    const { store, channel, core } = setup({ responder });
+    await core.handle(guestMessage("Hi", "e1"));
+    const chat = store.conversations.get(base.guestExternalId)!;
+    store.conversations.set(base.guestExternalId, { ...chat, repliesToday: 19, offersSent: 0 });
+    expect(await core.handle(guestMessage("And now?", "e2"))).toMatchObject({
+      outcome: "replied",
+    });
+
+    expect(await core.handle(guestMessage("And now?", "e3"))).toMatchObject({
+      outcome: "handed_over",
+      reason: "limit_guest_day",
+    });
+    expect(calls.count).toBe(2);
+    expect(channel.sent).toHaveLength(6);
+  });
+
+  it("hands the chat over once the hotel's chats got 500 replies today", async () => {
+    const { calls, responder } = offering();
+    const { store, channel, core } = setup({ responder });
+    store.state.otherChatsToday = 499;
+    expect(await core.handle(guestMessage("Hi", "e1"))).toMatchObject({ outcome: "replied" });
+
+    // This chat's own reply made it 500.
+    const other = { ...guestMessage("Hi", "e2"), guestExternalId: "9000000000000002" };
+    expect(await core.handle(other)).toMatchObject({
+      outcome: "handed_over",
+      reason: "limit_hotel_day",
+    });
+    expect(calls.count).toBe(1);
+    expect(channel.sent).toHaveLength(3);
+    expect(store.conversations.get("9000000000000002")).toMatchObject({
+      status: "handed_over",
+      statusReason: "limit_hotel_day",
+      repliesToday: 0,
+    });
+  });
+
+  it("hands over instead of sending a turn that would pass 3 offers", async () => {
+    const { calls, responder } = offering();
+    const twoOffers: ConciergeResponder = {
+      respond: async (input) => {
+        const turn = (await responder.respond(input))!;
+        return { ...turn, messages: [...turn.messages, turn.messages[2]!] };
+      },
+    };
+    const { store, channel, core } = setup({ responder: twoOffers });
+    await core.handle(guestMessage("Hi", "e1"));
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({ offersSent: 2 });
+    const sent = channel.sent.length;
+
+    expect(await core.handle(guestMessage("Other dates?", "e2"))).toMatchObject({
+      outcome: "handed_over",
+      reason: "limit_offers",
+    });
+    expect(calls.count).toBe(2);
+    expect(channel.sent).toHaveLength(sent);
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({ offersSent: 2 });
+  });
+
+  it("leaves a chat it is done with as it is, and sends nothing when the handover can't be claimed", async () => {
+    const { store, channel, core } = setup();
+    store.state.otherChatsToday = 500;
+    const done = {
+      ...(await store.recordGuestMessage(CONNECTION, base.guestExternalId, NOW)),
+      status: "booked" as const,
+      statusReason: null,
+    };
+    store.conversations.set(base.guestExternalId, done);
+    expect(await core.handle(guestMessage("Thanks!"))).toEqual({
+      outcome: "silent",
+      reason: "over_limit",
+    });
+    expect(store.conversations.get(base.guestExternalId)).toEqual(done);
+
+    // The hotel reconnected meanwhile: the handover's claim is refused.
+    store.state.tokenRevision = 2;
+    const other = { ...guestMessage("Hi", "e2"), guestExternalId: "9000000000000002" };
+    expect(await core.handle(other)).toEqual({ outcome: "silent", reason: "superseded" });
+    expect(store.conversations.get("9000000000000002")).toMatchObject({ status: "new" });
+    expect(channel.sent).toHaveLength(0);
+  });
+
+  it("doesn't count a turn that only shows typing as a reply", async () => {
+    const { store, core } = setup({
+      responder: {
+        respond: async () => ({
+          messages: [{ kind: "typing" }],
+          update: { status: "asking", statusReason: null, questionsAsked: 0, request: null },
+        }),
+      },
+    });
+    await core.handle(guestMessage("Hi"));
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({
+      repliesToday: 0,
+      offersSent: 0,
+    });
   });
 });

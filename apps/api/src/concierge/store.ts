@@ -44,6 +44,9 @@ export type ConversationState = {
   request: ConciergeRequest | null;
   lastGuestMessageAt: Date | null;
   teamActiveUntil: Date | null;
+  /** Replies Concierge sent in this chat today (UTC) and offers so far: its limits (VAY-2546). */
+  repliesToday: number;
+  offersSent: number;
   version: number;
 };
 
@@ -53,6 +56,9 @@ export type ConversationUpdate = {
   questionsAsked: number;
   request: ConciergeRequest | null;
 };
+
+/** What a claimed turn sends, counted against Concierge's limits. */
+export type TurnCount = { reply: boolean; offers: number };
 
 export type MessageSender = "guest" | "team" | "concierge";
 
@@ -72,6 +78,8 @@ export type ConciergeStore = {
   ): Promise<{ isNew: boolean; sentBy: MessageSender | null }>;
   /** True only when the hotel finished setup and its switch is on. */
   isLive(propertyId: string): Promise<boolean>;
+  /** Replies Concierge sent today (UTC) in all the hotel's chats. */
+  hotelRepliesToday(propertyId: string): Promise<number>;
   recordGuestMessage(
     connection: ActiveConnection,
     guestExternalId: string,
@@ -83,14 +91,16 @@ export type ConciergeStore = {
     at: Date,
   ): Promise<ConversationState>;
   /**
-   * Claims Concierge's turn. False when the conversation changed since `expectedVersion` was read,
-   * or the hotel switched Concierge off or disconnected / reconnected the account meanwhile.
+   * Claims Concierge's turn and counts what it sends. False when the conversation changed since
+   * `expectedVersion` was read, or the hotel switched Concierge off or disconnected / reconnected
+   * the account meanwhile.
    */
   updateConversation(
     id: string,
     expectedVersion: number,
     tokenRevision: number,
     update: ConversationUpdate,
+    count: TurnCount,
   ): Promise<boolean>;
   /** The claimed turn's messages did not all go out. */
   noteSendFailed(id: string): Promise<void>;
@@ -107,11 +117,16 @@ export type ConciergeStore = {
   needsGuestName(connection: ActiveConnection, guestExternalId: string): Promise<boolean>;
 };
 
+// Concierge's day for its limits (VAY-2546).
+const TODAY = "(now() AT TIME ZONE 'UTC')::date";
+
 const CONVERSATION_COLUMNS = `
   id, property_id AS "propertyId", connection_id AS "connectionId",
   guest_external_id AS "guestExternalId", status, status_reason AS "statusReason",
   questions_asked AS "questionsAsked", request,
-  last_guest_message_at AS "lastGuestMessageAt", team_active_until AS "teamActiveUntil", version`;
+  last_guest_message_at AS "lastGuestMessageAt", team_active_until AS "teamActiveUntil",
+  CASE WHEN replies_day = ${TODAY} THEN replies_on_day ELSE 0 END AS "repliesToday",
+  offers_sent AS "offersSent", version`;
 
 const FIND_ACTIVE_CONNECTION = `
   SELECT id, property_id AS "propertyId", channel, external_account_id AS "externalAccountId",
@@ -171,12 +186,17 @@ const RECORD_TEAM_REPLY = `
 
 // Handing a chat over to the team also starts the team's quiet period, so Concierge sends its
 // handover line once and then stays silent there. The connection and the hotel's switch are
-// checked again here, so Off or Disconnect stops a reply that was still being prepared.
+// checked again here, so Off or Disconnect stops a reply that was still being prepared. A reply
+// counts on its day (the old day's count starts again at 1), an offer for good.
 const UPDATE_CONVERSATION = `
   UPDATE booking.concierge_conversations conversation
      SET status = $3, status_reason = $4, questions_asked = $5, request = $6::jsonb,
          team_active_until = CASE WHEN $3 = 'handed_over'
            THEN GREATEST(team_active_until, now() + $7::interval) ELSE team_active_until END,
+         replies_on_day = CASE WHEN NOT $9::boolean THEN replies_on_day
+           WHEN replies_day = ${TODAY} THEN replies_on_day + 1 ELSE 1 END,
+         replies_day = CASE WHEN $9::boolean THEN ${TODAY} ELSE replies_day END,
+         offers_sent = offers_sent + $10::integer,
          version = version + 1, updated_at = now()
    WHERE id = $1 AND version = $2
      AND EXISTS (SELECT 1 FROM booking.concierge_connections connection
@@ -215,6 +235,14 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
       );
       return rows[0]?.live === true;
     },
+    async hotelRepliesToday(propertyId) {
+      const { rows } = await pool.query<{ replies: string }>(
+        `SELECT COALESCE(sum(replies_on_day), 0) AS replies FROM booking.concierge_conversations
+          WHERE property_id = $1 AND replies_day = ${TODAY}`,
+        [propertyId],
+      );
+      return Number(rows[0]!.replies);
+    },
     recordGuestMessage: (connection, guestExternalId, at) =>
       conversation(RECORD_GUEST_MESSAGE, [
         connection.propertyId,
@@ -230,7 +258,7 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
         at,
         TEAM_TAKEOVER,
       ]),
-    async updateConversation(id, expectedVersion, tokenRevision, update) {
+    async updateConversation(id, expectedVersion, tokenRevision, update, count) {
       const result = await pool.query(UPDATE_CONVERSATION, [
         id,
         expectedVersion,
@@ -240,6 +268,8 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
         update.request === null ? null : JSON.stringify(update.request),
         TEAM_TAKEOVER,
         tokenRevision,
+        count.reply,
+        count.offers,
       ]);
       return result.rowCount === 1;
     },
