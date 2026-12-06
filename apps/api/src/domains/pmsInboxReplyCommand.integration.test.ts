@@ -726,27 +726,37 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
     expect((await state(messageId)).message).toMatchObject({ deliveryState: "sent" });
   });
 
-  it("holds an inquiry reply at acceptance because inquiry sending is out of scope", async () => {
+  it("sends an Airbnb inquiry reply through its Channex thread (VAY-2605)", async () => {
     await admin.query(
-      `UPDATE pms.message_threads SET conversation_context_state = 'inquiry',
+      `UPDATE pms.message_threads SET provider_channel = 'airbnb',
+         conversation_context_state = 'inquiry', guest_booking_id = NULL,
          inquiry_arrival_date = '2026-09-04', inquiry_departure_date = '2026-09-05',
          inquiry_adults = 2, inquiry_children = 0
        WHERE property_id = $1::uuid AND id = $2::uuid`,
       [PROPERTY, THREAD],
     );
-    const accepted = await reply.reply(command("inquiry-held"));
+    const accepted = await reply.reply(command("inquiry-reply", { attachmentMediaIds: [] }));
     expect(accepted).toMatchObject({
       ok: true,
-      value: {
-        delivery: {
-          state: "held",
-          channel: null,
-          reasonCode: "provider_conversation_unavailable",
-        },
-      },
+      value: { delivery: { state: "queued", channel: "ota", reasonCode: null } },
+    });
+    const send = vi.fn<PmsInboxDeliveryProvider["send"]>(async () => ({
+      ok: true,
+      providerReference: "ota-inquiry-1",
+    }));
+
+    await expect(
+      deliver(send, approvedEmailRoutes, approvedDeliveryEmailRoutes, undefined, undefined, [
+        PROPERTY,
+      ]),
+    ).resolves.toMatchObject({ processed: 1, sent: 1 });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      channel: "ota",
+      providerConversationId: "provider-thread",
     });
     const messageId = accepted.ok ? accepted.value.messageId : "";
-    expect((await state(messageId)).counts.outbox).toBe(0);
+    expect((await state(messageId)).message).toMatchObject({ deliveryState: "sent" });
   });
 
   it("rejects stale versions and cross-property attachments without side effects", async () => {

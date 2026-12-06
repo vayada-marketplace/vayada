@@ -114,7 +114,7 @@ describe("PostgreSQL PMS Inbox delivery store", () => {
       },
     });
     expect(read).not.toHaveBeenCalled();
-    expect(queries.some((sql) => sql.includes("conversation_context_state"))).toBe(true);
+    expect(queries.some((sql) => sql.includes("thread.source_thread_id"))).toBe(true);
     expect(queries.some((sql) => sql.includes("current_delivery_attempt_id"))).toBe(true);
   });
 
@@ -252,7 +252,6 @@ function delivery() {
     source: "channex",
     sourceThreadId: "provider-thread-1",
     providerChannel: "booking.com",
-    conversationContextState: "linked",
     bookingChannel: "booking_com",
     guestEmail: "guest@example.test",
     accessReady: true,

@@ -273,7 +273,7 @@ describe("PostgreSQL PMS Inbox list read model", () => {
     });
   });
 
-  it("holds the reply box on an Airbnb inquiry or a conversation without a Channex thread, as the reply command does (VAY-2605)", async () => {
+  it("holds the reply box on a conversation without a Channex thread and opens it on an Airbnb inquiry, as the reply command does (VAY-2605)", async () => {
     const route = async (overrides: Record<string, unknown>) => {
       const { pool } = recordingPool(() => ({ rows: [{ ...row, ...overrides }], rowCount: 1 }));
       const read = createPgPmsInboxReadPort({
@@ -299,7 +299,12 @@ describe("PostgreSQL PMS Inbox list read model", () => {
 
     await expect(
       route({ providerChannel: "airbnb", conversationContextState: "inquiry" }),
-    ).resolves.toEqual(held("airbnb"));
+    ).resolves.toEqual({
+      state: "ready",
+      channel: "ota",
+      providerChannel: "airbnb",
+      reasonCode: null,
+    });
     await expect(route({ otaThreadReplyable: false })).resolves.toEqual(held("booking.com"));
     await expect(route({ providerChannel: "  " })).resolves.toEqual(held(null));
   });

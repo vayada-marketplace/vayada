@@ -478,12 +478,9 @@ async function resolveRoute(
 ): Promise<PmsInboxReplyRoute> {
   if (thread.deliveryChannel === "ota") {
     const providerChannel = trimmed(thread.providerChannel);
-    if (
-      thread.source !== "channex" ||
-      !providerChannel ||
-      !thread.sourceThreadId.trim() ||
-      thread.conversationContextState === "inquiry"
-    )
+    // VAY-2605: an Airbnb inquiry is an ordinary Channex thread without a booking, and Channex's
+    // thread send takes it like any other, so an inquiry reply goes out through its thread.
+    if (thread.source !== "channex" || !providerChannel || !thread.sourceThreadId.trim())
       return {
         state: "held",
         channel: null,
