@@ -435,6 +435,7 @@ import { WorkOS } from "@workos-inc/node";
 import { createMcpTokenVerifier } from "./ai/mcp/mcpToken.js";
 import { createPgAiConnectionStore } from "./ai/mcp/connections.js";
 import { createAiConnectionUpkeep } from "./ai/mcp/connectionUpkeep.js";
+import { createAiChangeDailyEmail } from "./ai/undo/dailyEmail.js";
 import { createWorkOSAuthorizedAppRevoker } from "./ai/mcp/workosAuthorizedApps.js";
 import {
   createPgGuestProfileLinkStore,
@@ -3643,10 +3644,41 @@ const aiConnectionUpkeepStart = aiConnectionUpkeep
   ? setTimeout(runAiConnectionUpkeep, 60_000)
   : undefined;
 aiConnectionUpkeepStart?.unref();
+// VAY-2559: the owner's daily email of AI changes (decision 262), every 5 minutes on the same pool:
+// at 07:00 hotel time, once per owner and day (0571).
+const aiChangeDailyEmail =
+  aiConnectionUpkeepPool && config.bookingEmailDelivery
+    ? createAiChangeDailyEmail({
+        pool: aiConnectionUpkeepPool,
+        delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        ...(config.authSession
+          ? { pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"] }
+          : {}),
+        log: app.log,
+      })
+    : undefined;
+let activeAiChangeDailyEmail: Promise<void> | undefined;
+const runAiChangeDailyEmail = () => {
+  if (!aiChangeDailyEmail || activeAiChangeDailyEmail) return;
+  activeAiChangeDailyEmail = aiChangeDailyEmail()
+    .then((result) => {
+      if (result.emails > 0 || result.failed > 0) app.log.info(result, "AI change daily email ran");
+    })
+    .catch((error: unknown) => app.log.warn({ err: error }, "AI change daily email failed"))
+    .finally(() => {
+      activeAiChangeDailyEmail = undefined;
+    });
+};
+const aiChangeDailyEmailTimer = aiChangeDailyEmail
+  ? setInterval(runAiChangeDailyEmail, 5 * 60_000)
+  : undefined;
+aiChangeDailyEmailTimer?.unref();
 app.addHook("onClose", async () => {
   if (aiConnectionUpkeepTimer) clearInterval(aiConnectionUpkeepTimer);
   if (aiConnectionUpkeepStart) clearTimeout(aiConnectionUpkeepStart);
+  if (aiChangeDailyEmailTimer) clearInterval(aiChangeDailyEmailTimer);
   await activeAiConnectionUpkeep;
+  await activeAiChangeDailyEmail;
   await aiConnectionUpkeepPool?.end();
 });
 
