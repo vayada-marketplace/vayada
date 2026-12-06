@@ -49,9 +49,22 @@ describe("Undo's words (VAY-2559)", () => {
     expect(undoProblemText("failed", en)).toBe(en.undoFailed);
   });
 
-  it("has every Undo word in English and German", () => {
-    const keys = Object.keys(en).filter((key) => key.startsWith("undo"));
-    expect(keys.length).toBeGreaterThan(10);
+  it("says the same for a Redo in its own words", () => {
+    expect(undoNote(view("available"), en, "redo")).toBeNull();
+    expect(undoNote(view("changed"), en, "redo")).toEqual({
+      text: en.redoChanged,
+      tone: "warning",
+    });
+    expect(undoNote(view("too_late"), en, "redo")?.text).toBe(en.redoTooLate);
+    expect(undoProblemText("unknown", en, "redo")).toBe(en.redoUnknown);
+    expect(undoProblemText("not_allowed", en, "redo")).toBe(en.redoNotAllowed);
+    expect(undoProblemText("impersonated", en, "redo")).toBe(en.redoImpersonated);
+    expect(undoProblemText("failed", en, "redo")).toBe(en.redoFailed);
+  });
+
+  it("has every Undo and Redo word in English and German", () => {
+    const keys = Object.keys(en).filter((key) => key.startsWith("undo") || key.startsWith("redo"));
+    expect(keys.length).toBeGreaterThan(20);
     for (const key of keys) {
       expect(de[key as keyof typeof de], key).toBeTruthy();
       expect(de[key as keyof typeof de], key).not.toBe(en[key as keyof typeof en]);

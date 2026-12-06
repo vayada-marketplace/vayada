@@ -121,6 +121,18 @@ export type ChangeMessages = {
   undoUnknown: string;
   undoNotAllowed: string;
   undoImpersonated: string;
+  /** Redo of an undone change (VAY-2559): the Undo of the undo, once, one tap. */
+  redo: string;
+  redoing: string;
+  redone: string;
+  redoneBody: string;
+  redoChanged: string;
+  redoFailed: string;
+  redoUnsure: string;
+  redoTooLate: string;
+  redoUnknown: string;
+  redoNotAllowed: string;
+  redoImpersonated: string;
 };
 
 export const assistantEnglish: AssistantMessages = {
@@ -263,6 +275,20 @@ export const assistantEnglish: AssistantMessages = {
       "We couldn't tell whether this was undone. Look at this card again in a moment before you try again.",
     undoNotAllowed: "Your access doesn't allow undoing this. Nothing changed.",
     undoImpersonated: "You're signed in as someone else. Only they can undo this.",
+    redo: "Redo",
+    redoing: "Redoing...",
+    redone: "Redone",
+    redoneBody: "Redone at {time}. The AI's change is back.",
+    redoChanged:
+      "Not redone. Someone changed this after it was undone, so vayada left it as they set it.",
+    redoFailed: "Couldn't redo. Nothing changed. Try again.",
+    redoUnsure:
+      "vayada can't tell whether this was redone. Check it in vayada before you try again.",
+    redoTooLate: "Too late to redo: 7 days have passed, or the nights are over.",
+    redoUnknown:
+      "We couldn't tell whether this was redone. Look at this card again in a moment before you try again.",
+    redoNotAllowed: "Your access doesn't allow redoing this. Nothing changed.",
+    redoImpersonated: "You're signed in as someone else. Only they can redo this.",
   },
 };
 
@@ -413,6 +439,22 @@ export const assistantGerman: AssistantMessages = {
       "Ihr Zugang erlaubt es nicht, das rückgängig zu machen. Es wurde nichts geändert.",
     undoImpersonated:
       "Sie sind als jemand anderes angemeldet. Nur diese Person kann das rückgängig machen.",
+    redo: "Wiederholen",
+    redoing: "Wird wiederholt...",
+    redone: "Wiederholt",
+    redoneBody: "Um {time} wiederholt. Die Änderung der KI gilt wieder.",
+    redoChanged:
+      "Nicht wiederholt. Jemand hat das nach dem Rückgängigmachen geändert, daher hat vayada es so gelassen.",
+    redoFailed:
+      "Konnte nicht wiederholt werden. Es wurde nichts geändert. Versuchen Sie es nochmal.",
+    redoUnsure:
+      "vayada kann nicht sagen, ob das wiederholt wurde. Prüfen Sie es in vayada, bevor Sie es nochmal versuchen.",
+    redoTooLate: "Zu spät zum Wiederholen: 7 Tage sind vergangen oder die Nächte sind vorbei.",
+    redoUnknown:
+      "Wir konnten nicht feststellen, ob das wiederholt wurde. Schauen Sie gleich nochmal auf diese Karte, bevor Sie es erneut versuchen.",
+    redoNotAllowed: "Ihr Zugang erlaubt es nicht, das zu wiederholen. Es wurde nichts geändert.",
+    redoImpersonated:
+      "Sie sind als jemand anderes angemeldet. Nur diese Person kann das wiederholen.",
   },
 };
 

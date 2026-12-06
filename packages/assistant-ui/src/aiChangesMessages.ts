@@ -32,6 +32,7 @@ export type AiChangesMessages = {
     running: string;
     done: string;
     undone: string;
+    redone: string;
     declinedMine: string;
     declined: string;
     expired: string;
@@ -43,6 +44,8 @@ export type AiChangesMessages = {
   };
   /** Undo's short notes for a row (the card says more). */
   undoShort: { changed: string; failed: string; unsure: string; tooLate: string };
+  /** Redo's, the same (VAY-2559). */
+  redoShort: { changed: string; failed: string; unsure: string; tooLate: string };
   empty: string;
   emptyFiltered: string;
   more: string;
@@ -83,6 +86,7 @@ const english: Words = {
     running: "Being made",
     done: "Done",
     undone: "Undone {time}",
+    redone: "Redone {time}",
     declinedMine: "Not done: you said no",
     declined: "Not done: the answer was no",
     expired: "Not done: nobody answered",
@@ -97,6 +101,12 @@ const english: Words = {
     failed: "Couldn't undo. Try again.",
     unsure: "Not sure it was undone. Check before you try again.",
     tooLate: "Too late to undo",
+  },
+  redoShort: {
+    changed: "Not redone: changed since",
+    failed: "Couldn't redo. Try again.",
+    unsure: "Not sure it was redone. Check before you try again.",
+    tooLate: "Too late to redo",
   },
   empty: "No AI changes yet. When AI changes something in this hotel, or asks to, it shows here.",
   emptyFiltered: "Nothing to show here.",
@@ -134,6 +144,7 @@ const german: Words = {
     running: "Wird ausgeführt",
     done: "Erledigt",
     undone: "Rückgängig gemacht {time}",
+    redone: "Wiederholt {time}",
     declinedMine: "Nicht ausgeführt: Sie haben Nein gesagt",
     declined: "Nicht ausgeführt: die Antwort war Nein",
     expired: "Nicht ausgeführt: niemand hat geantwortet",
@@ -148,6 +159,12 @@ const german: Words = {
     failed: "Konnte nicht rückgängig gemacht werden. Nochmal versuchen.",
     unsure: "Unklar, ob es rückgängig gemacht wurde. Prüfen Sie es vorher.",
     tooLate: "Zu spät zum Rückgängigmachen",
+  },
+  redoShort: {
+    changed: "Nicht wiederholt: hat sich inzwischen geändert",
+    failed: "Konnte nicht wiederholt werden. Nochmal versuchen.",
+    unsure: "Unklar, ob es wiederholt wurde. Prüfen Sie es vorher.",
+    tooLate: "Zu spät zum Wiederholen",
   },
   empty:
     "Noch keine KI-Änderungen. Wenn KI in diesem Hotel etwas ändert oder darum bittet, steht es hier.",
