@@ -121,6 +121,7 @@ import type {
   PmsInboxReplyPort,
   PmsInboxStartDirectEmailPort,
   PmsInboxStaffCommandPort,
+  PmsInboxConciergePort,
   PmsInboxThreadSummary,
   PmsInboxTriagePort,
 } from "./domains/pmsInbox.js";
@@ -2651,6 +2652,7 @@ function buildAuthenticatedApp(
     pmsInboxSendingEnabled?: boolean;
     pmsInboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
     pmsInboxTriagePort?: PmsInboxTriagePort;
+    pmsInboxConciergePort?: PmsInboxConciergePort;
     pmsInboxStaffCommandPort?: PmsInboxStaffCommandPort;
     pmsCheckoutChargeMarkPaidFreezeEnabled?: boolean;
     pmsOperationsCommandRepository?: PmsOperationsCommandRepository;
@@ -2707,6 +2709,7 @@ function buildAuthenticatedApp(
     pmsInboxSendingEnabled: options.pmsInboxSendingEnabled,
     pmsInboxStartDirectEmailPort: options.pmsInboxStartDirectEmailPort,
     pmsInboxTriagePort: options.pmsInboxTriagePort,
+    pmsInboxConciergePort: options.pmsInboxConciergePort,
     pmsInboxStaffCommandPort: options.pmsInboxStaffCommandPort,
     bookingAcceptanceSettings: options.bookingAcceptanceSettings,
     sameDayBookingSettings: options.sameDayBookingSettings,
@@ -12606,6 +12609,7 @@ describe("vayada-api", () => {
         providerChannel: "booking.com",
         reasonCode: null,
       },
+      concierge: null,
     };
     const port: PmsInboxReadPort = {
       async listThreads(input) {
@@ -12722,6 +12726,18 @@ describe("vayada-api", () => {
     });
     expect(JSON.stringify(redacted.body)).not.toContain("alex@example.com");
     expect(logs.join("\n")).not.toContain("private");
+    // VAY-2496: Concierge's Instagram chats have their own filter.
+    const instagram = await injectJson(app, {
+      method: "GET",
+      url: `${base}/threads?channel=instagram`,
+      headers,
+    });
+    expect(instagram.statusCode).toBe(200);
+    expect(calls.at(-1)?.input).toMatchObject({ channel: "instagram" });
+    expect(
+      (await injectJson(app, { method: "GET", url: `${base}/threads?channel=whatsapp`, headers }))
+        .body,
+    ).toMatchObject({ code: "invalid_query" });
   });
 
   it("serves scoped Inbox detail with protected staff-only timeline data", async () => {
@@ -12761,6 +12777,7 @@ describe("vayada-api", () => {
         providerChannel: "booking.com",
         reasonCode: null,
       },
+      concierge: null,
     };
     const readPort: PmsInboxReadPort = {
       async listThreads() {
@@ -14252,6 +14269,76 @@ describe("vayada-api", () => {
         app = null;
       }
     expect(dispatches).toHaveLength(0);
+  });
+
+  it("lets Inbox staff take an Instagram chat over from Concierge (VAY-2496)", async () => {
+    const thread = "13736000-0000-4000-8000-0000000000aa";
+    const takeOvers: Parameters<PmsInboxConciergePort["takeOver"]>[0][] = [];
+    let answer: Awaited<ReturnType<PmsInboxConciergePort["takeOver"]>> | Error = {
+      teamActiveUntil: "2026-12-12T10:00:00.000Z",
+    };
+    const port: PmsInboxConciergePort = {
+      async takeOver(input) {
+        takeOvers.push(input);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    };
+    const build = (permissions: PermissionKey[]) =>
+      buildAuthenticatedApp({
+        permissions,
+        entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+        pmsInboxConciergePort: port,
+        pmsOperationsAllowedOrigins: ["https://pms.localhost"],
+      });
+    const takeOver = (id = thread, propertyId = pmsPropertyId) =>
+      injectJson(app!, {
+        method: "POST",
+        url: `/api/pms/properties/${propertyId}/messaging/threads/${id}/concierge/take-over`,
+        headers: { authorization: "Bearer valid-token" },
+      });
+
+    app = build(["pms.inbox.read", "pms.inbox.reply"]);
+    await expect(
+      app.inject({
+        method: "OPTIONS",
+        url: `/api/pms/properties/${pmsPropertyId}/messaging/threads/${thread}/concierge/take-over`,
+        headers: { origin: "https://pms.localhost" },
+      }),
+    ).resolves.toMatchObject({ statusCode: 204 });
+    expect(await takeOver()).toMatchObject({
+      statusCode: 200,
+      body: {
+        contractVersion: "native-guest-inbox.v2",
+        propertyId: pmsPropertyId,
+        threadId: thread,
+        teamActiveUntil: "2026-12-12T10:00:00.000Z",
+      },
+    });
+    expect(takeOvers).toEqual([{ propertyId: pmsPropertyId, threadId: thread }]);
+    expect(await takeOver("thread_1")).toMatchObject({
+      statusCode: 404,
+      body: { code: "thread_not_found" },
+    });
+    answer = null;
+    expect(await takeOver()).toMatchObject({ statusCode: 404, body: { code: "thread_not_found" } });
+    answer = new Error("database down");
+    expect((await takeOver()).body).toMatchObject({ code: "read_model_unavailable" });
+    expect(takeOvers).toHaveLength(3);
+    await app.close();
+
+    // Only staff who may reply in the Inbox, at their own property.
+    for (const [permissions, propertyId] of [
+      [["pms.inbox.read"], pmsPropertyId],
+      [["pms.inbox.reply"], pmsPropertyId],
+      [["pms.inbox.read", "pms.inbox.reply"], "f6853000-0000-0000-0000-000000000099"],
+    ] as const) {
+      app = build([...permissions]);
+      expect((await takeOver(thread, propertyId)).statusCode).toBe(403);
+      await app.close();
+    }
+    app = null;
+    expect(takeOvers).toHaveLength(3);
   });
 
   it("accepts protected Inbox assignment and internal-note commands", async () => {

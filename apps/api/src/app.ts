@@ -265,6 +265,7 @@ import {
 import { registerPmsOperationsRoutes } from "./routes/pmsOperations.js";
 import type {
   PmsInboxAssistancePort,
+  PmsInboxConciergePort,
   PmsInboxMarkReadPort,
   PmsInboxProviderActionPort,
   PmsInboxQuickReplyPort,
@@ -438,6 +439,7 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   pmsOperationsRepository?: PmsOperationsReadRepository;
   pmsInboxAssistancePort?: PmsInboxAssistancePort;
   pmsInboxReadPort?: PmsInboxReadPort;
+  pmsInboxConciergePort?: PmsInboxConciergePort;
   pmsInboxMarkReadPort?: PmsInboxMarkReadPort;
   pmsInboxProviderActionPort?: PmsInboxProviderActionPort;
   pmsInboxQuickReplyPort?: PmsInboxQuickReplyPort;
@@ -1220,6 +1222,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       roomAssignmentHistory: options.pmsRoomAssignmentHistory,
       inboxAssistancePort: options.pmsInboxAssistancePort,
       inboxReadPort: options.pmsInboxReadPort,
+      inboxConciergePort: options.pmsInboxConciergePort,
       inboxMarkReadPort: options.pmsInboxMarkReadPort,
       inboxProviderActionPort: options.pmsInboxProviderActionPort,
       inboxQuickReplyPort: options.pmsInboxQuickReplyPort,

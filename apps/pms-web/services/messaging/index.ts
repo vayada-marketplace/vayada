@@ -4,13 +4,14 @@ import { pmsOperationsClient, pmsOperationsRequestOptions } from "../api/pmsOper
 export const INBOX_CONTRACT_VERSION = "native-guest-inbox.v2" as const;
 
 export type InboxAttentionState = "needs_attention" | "follow_up" | "done";
-export type InboxChannel = "ota" | "email";
+/** VAY-2496: Concierge's Instagram chats; the team answers them in the Instagram app. */
+export type InboxChannel = "ota" | "email" | "instagram";
 export type InboxDeliveryState = "queued" | "retrying" | "sent" | "held" | "failed";
 
 export type InboxReplyRoute =
   | {
       state: "ready";
-      channel: InboxChannel;
+      channel: "ota" | "email";
       providerChannel: string | null;
       reasonCode: null;
     }
@@ -22,6 +23,7 @@ export type InboxReplyRoute =
         | "channel_connection_inactive"
         | "provider_conversation_unavailable"
         | "ota_replies_disabled"
+        | "reply_in_instagram"
         | "guest_email_unavailable"
         | "approved_sender_unavailable"
         | "email_policy_disallowed";
@@ -69,6 +71,19 @@ export type InboxThread = {
   activityAt: string;
   lastMessage: { preview: string | null; at: string | null; hasAttachments: boolean };
   replyRoute: InboxReplyRoute;
+  /** Who answers an Instagram chat (decision 257); null on other channels. */
+  concierge: InboxConciergeState | null;
+};
+
+/**
+ * `concierge`: Concierge answers. `team`: taken over; Concierge stays quiet until
+ * `teamActiveUntil`. `off`: Concierge doesn't answer here. `guestUsername` needs guest-contact access.
+ */
+export type InboxConciergeState = {
+  answering: "concierge" | "team" | "off";
+  teamActiveUntil: string | null;
+  guestUsername: string | null;
+  accountUsername: string | null;
 };
 
 export type InboxAttachment =
@@ -94,7 +109,10 @@ export type InboxAttachment =
 export type InboxMessage = {
   id: string;
   direction: "inbound" | "outbound";
-  sender: { type: "guest" | "property_user" | "channel" | "system"; name: string | null };
+  sender: {
+    type: "guest" | "property_user" | "channel" | "system" | "concierge";
+    name: string | null;
+  };
   text: string | null;
   occurredAt: string;
   readAt: string | null;
@@ -310,6 +328,17 @@ export const messagingService = {
     return pmsOperationsClient.get<InboxThreadDetailResponse>(
       `${endpoint(propertyId, `threads/${encodeURIComponent(threadId)}`)}?${query}`,
       pmsOperationsRequestOptions,
+    );
+  },
+
+  /** VAY-2496: the team takes an Instagram chat over from Concierge for 7 days. */
+  takeOver(propertyId: string, threadId: string) {
+    return postCommand<
+      ContractResponse<{ propertyId: string; threadId: string; teamActiveUntil: string }>
+    >(
+      "concierge-take-over",
+      endpoint(propertyId, `threads/${encodeURIComponent(threadId)}/concierge/take-over`),
+      {},
     );
   },
 

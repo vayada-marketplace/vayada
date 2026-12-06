@@ -245,6 +245,7 @@ export const pmsWebInboxThread = {
     providerChannel: "booking_com",
     reasonCode: null,
   },
+  concierge: null,
 };
 
 export async function mockPmsWebAuthenticatedSession(

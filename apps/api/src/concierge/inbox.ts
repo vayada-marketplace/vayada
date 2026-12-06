@@ -4,7 +4,7 @@ import type pg from "pg";
  * Concierge's chats in the PMS Inbox (VAY-2540, decision 243): one thread per guest and hotel
  * account (source 'meta', channel 'instagram', not linked to a booking), with the guest's
  * messages, Concierge's answers and what the team wrote in the Instagram app. Instagram text is
- * kept 90 days (decision 17). The Inbox doesn't show these threads until its Instagram view ships.
+ * kept 90 days (decision 17). The Inbox shows them since VAY-2496 (decision 257).
  */
 
 export type InboxMessage = {

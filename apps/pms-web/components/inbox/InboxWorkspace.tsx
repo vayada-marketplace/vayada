@@ -63,6 +63,7 @@ import {
   formatFileSize,
   formatInboxDate,
   formatInboxDateTime,
+  formatInboxDay,
   formatInboxTime,
   formatPropertyDateTimeInput,
   inboxContextLabel,
@@ -73,6 +74,8 @@ import {
   inboxSourceLabel,
   inboxChannelFilterValue,
   INBOX_CHANNELS,
+  INSTAGRAM_INBOX_URL,
+  instagramProfileUrl,
   propertyLocalDateTimeToIso,
 } from "./inboxFormat";
 import { useTranslation } from "@/lib/i18n";
@@ -842,6 +845,24 @@ export default function InboxWorkspace() {
     );
   }
 
+  async function takeOver() {
+    if (!propertyId || !detail?.thread.concierge) return;
+    const thread = detail.thread;
+    const concierge = detail.thread.concierge;
+    await handleMutation(
+      "take-over",
+      async () => {
+        const result = await messagingService.takeOver(propertyId, thread.id);
+        if (selectedThreadIdRef.current !== thread.id) return;
+        applyThreadUpdate({
+          concierge: { ...concierge, answering: "team", teamActiveUntil: result.teamActiveUntil },
+        });
+      },
+      t("inbox.errorTakeOver"),
+      thread.id,
+    );
+  }
+
   async function undoDone() {
     if (!propertyId || !toast) return;
     const current = toast;
@@ -1419,8 +1440,20 @@ export default function InboxWorkspace() {
                 }
                 onTranslate={(message) => void assist("translate_message", message)}
                 onCopyToDraft={(text) => updateDraft({ reply: text })}
+                guestName={
+                  activeDetail.thread.concierge ? inboxGuestName(activeDetail.thread) : undefined
+                }
               />
-              {canReply === false ? (
+              {activeDetail.thread.concierge ? (
+                // Instagram (decision 257): no reply box; the team answers in the Instagram app.
+                <ConciergeBar
+                  concierge={activeDetail.thread.concierge}
+                  canTakeOver={canReply === true}
+                  busy={mutationBusy === "take-over"}
+                  error={composerError}
+                  onTakeOver={() => void takeOver()}
+                />
+              ) : canReply === false ? (
                 <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3 text-sm text-gray-600">
                   <LockClosedIcon className="mr-2 inline h-4 w-4" />
                   {t("inbox.replyAccessRequired")}
@@ -1832,6 +1865,15 @@ const ThreadQueue = function ThreadQueue(
               {thread.assignedTo && (
                 <span className="truncate">{thread.assignedTo.displayName}</span>
               )}
+              {thread.concierge && thread.concierge.answering !== "off" && (
+                <span className="rounded-full bg-gray-100 px-1.5 py-0.5 font-semibold text-gray-700">
+                  {t(
+                    thread.concierge.answering === "concierge"
+                      ? "inbox.answeredByConcierge"
+                      : "inbox.answeredByTeam",
+                  )}
+                </span>
+              )}
               {thread.lastMessage.hasAttachments && (
                 <PaperClipIcon
                   className="ml-auto h-3.5 w-3.5"
@@ -1904,16 +1946,32 @@ function ConversationHeader(
             <span>{inboxSourceLabel(props.thread)}</span>
             <span>·</span>
             <span>{inboxContextLabel(props.thread)}</span>
-            <span>·</span>
-            <span
-              className={
-                props.thread.replyRoute.state === "ready" ? "text-emerald-700" : "text-amber-700"
-              }
-            >
-              {props.thread.replyRoute.state === "ready"
-                ? t("inbox.replyReady")
-                : t("inbox.replyHeld")}
-            </span>
+            {props.thread.concierge ? (
+              // Instagram: the bar under the chat says who answers; no reply state here.
+              props.thread.concierge.accountUsername && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {t("inbox.instagramTo", { account: props.thread.concierge.accountUsername })}
+                  </span>
+                </>
+              )
+            ) : (
+              <>
+                <span>·</span>
+                <span
+                  className={
+                    props.thread.replyRoute.state === "ready"
+                      ? "text-emerald-700"
+                      : "text-amber-700"
+                  }
+                >
+                  {props.thread.replyRoute.state === "ready"
+                    ? t("inbox.replyReady")
+                    : t("inbox.replyHeld")}
+                </span>
+              </>
+            )}
           </p>
         </div>
         <button
@@ -2078,6 +2136,8 @@ function ConversationTimeline(
     onDismissTranslation: (id: string) => void;
     onTranslate: (message: InboxMessage) => void;
     onCopyToDraft: (text: string) => void;
+    /** Instagram chats: the guest's name on their messages (they carry none). */
+    guestName?: string;
   },
   ref: ForwardedRef<HTMLDivElement>,
 ) {
@@ -2153,6 +2213,7 @@ function ConversationTimeline(
               ) : (
                 <MessageItem
                   message={item.message}
+                  guestName={props.guestName}
                   translation={props.translations[item.message.id]}
                   translateBusy={props.assistBusy === `translate_message-${item.message.id}`}
                   canTranslate={props.canAssist}
@@ -2172,6 +2233,7 @@ const ForwardedConversationTimeline = forwardRef(ConversationTimeline);
 
 function MessageItem({
   message,
+  guestName,
   translation,
   translateBusy,
   canTranslate,
@@ -2180,6 +2242,7 @@ function MessageItem({
   onCopyToDraft,
 }: {
   message: InboxMessage;
+  guestName?: string;
   translation?: InboxAssistanceResponse;
   translateBusy: boolean;
   canTranslate: boolean;
@@ -2202,9 +2265,14 @@ function MessageItem({
         >
           <div className="mb-1 flex items-center gap-2 text-[11px] text-gray-500">
             <span className="font-semibold">
-              {message.sender.name === "You"
-                ? t("inbox.you")
-                : message.sender.name || (outbound ? t("inbox.property") : t("inbox.guest"))}
+              {message.sender.type === "concierge"
+                ? t("inbox.senderConcierge")
+                : message.delivery?.channel === "instagram"
+                  ? t("inbox.senderTeamInInstagram")
+                  : message.sender.name === "You"
+                    ? t("inbox.you")
+                    : message.sender.name ||
+                      (outbound ? t("inbox.property") : guestName || t("inbox.guest"))}
             </span>
             <span>{formatInboxDateTime(message.occurredAt)}</span>
           </div>
@@ -2260,7 +2328,10 @@ function MessageItem({
         {message.delivery && (
           <DeliveryLabel
             delivery={message.delivery}
-            onCopy={message.text ? onCopyToDraft : undefined}
+            // Instagram chats have no reply box to copy into.
+            onCopy={
+              message.text && message.delivery.channel !== "instagram" ? onCopyToDraft : undefined
+            }
           />
         )}
         {translation && (
@@ -2293,6 +2364,55 @@ function InternalNoteItem({
       <p className="whitespace-pre-wrap leading-6">{note.text}</p>
       <p className="mt-1 text-[10px] text-amber-700">{t("inbox.staffOnlyVisibility")}</p>
     </article>
+  );
+}
+
+/** VAY-2496 (decision 257): who answers an Instagram chat, instead of the reply box. */
+function ConciergeBar(props: {
+  concierge: NonNullable<InboxThread["concierge"]>;
+  canTakeOver: boolean;
+  busy: boolean;
+  error: string | null;
+  onTakeOver: () => void;
+}) {
+  const { t } = useTranslation();
+  const { answering, teamActiveUntil, guestUsername } = props.concierge;
+  return (
+    <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3">
+      {props.error && (
+        <p role="alert" className="mb-2 text-xs text-red-700">
+          {props.error}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="min-w-0 flex-1 text-sm text-gray-700">
+          {answering === "concierge"
+            ? t("inbox.conciergeAnswers")
+            : answering === "team" && teamActiveUntil
+              ? t("inbox.conciergeTeamHasChat", { date: formatInboxDay(teamActiveUntil) })
+              : t("inbox.conciergeReplyInInstagram")}
+        </p>
+        {answering === "concierge" && props.canTakeOver && (
+          <button
+            type="button"
+            disabled={props.busy}
+            onClick={props.onTakeOver}
+            className="min-h-11 rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2442D8] disabled:opacity-50"
+          >
+            {t("inbox.takeOver")}
+          </button>
+        )}
+        {/* The guest's profile when we may show it, otherwise the hotel's Instagram messages. */}
+        <a
+          href={guestUsername ? instagramProfileUrl(guestUsername) : INSTAGRAM_INBOX_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex min-h-11 items-center rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:border-[#2F52F5]"
+        >
+          {t("inbox.openInInstagram")}
+        </a>
+      </div>
+    </div>
   );
 }
 

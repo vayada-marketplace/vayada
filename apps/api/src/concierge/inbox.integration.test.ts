@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { createPgPmsInboxConciergePort } from "../domains/pmsInboxConcierge.js";
 import { createPgPmsInboxReadPort } from "../domains/pmsInboxReadModel.js";
 import {
   createHotelSetupOrdinaryLoginFixture,
@@ -12,7 +13,7 @@ import { createPgConciergeInbox, type InboxMessage } from "./inbox.js";
 
 /**
  * VAY-2540: Concierge's Instagram chats in the PMS Inbox tables, written by the ordinary API login
- * as in production, and kept out of the Inbox's reads until it can show them.
+ * as in production; VAY-2496: the Inbox shows them and the team can take them over.
  */
 const url = process.env["TEST_DATABASE_URL"];
 const HOUR = 60 * 60 * 1000;
@@ -192,39 +193,166 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
     ]);
   });
 
-  it("stays out of the Inbox's list, thread and unread count until the Inbox can show it", async () => {
+  it("shows in the Inbox with who answers it, takes no reply there, and the team can take it over (VAY-2496)", async () => {
     const propertyId = await newProperty();
-    const { threadId } = await createPgConciergeInbox(pool).record({
+    // Unique per run: an account is active for one hotel at a time, across suites on this database.
+    const account = `1784${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const guest = "9000000000000002";
+    const { rows } = await admin.query<{ id: string }>(
+      `INSERT INTO booking.concierge_connections
+         (property_id, channel, external_account_id, username, status, token_ciphertext, token_key_arn)
+       VALUES ($1, 'instagram', $2, 'examplevillas', 'active', $3, 'arn:aws:kms:eu-west-1:000000000000:key/test')
+       RETURNING id`,
+      [propertyId, account, randomBytes(64)],
+    );
+    const connectionId = rows[0]!.id;
+    await admin.query(
+      "INSERT INTO booking.concierge_settings (property_id, live, went_live_at) VALUES ($1, true, now())",
+      [propertyId],
+    );
+    await admin.query(
+      `INSERT INTO booking.concierge_conversations
+         (property_id, connection_id, guest_external_id, guest_username, last_guest_message_at)
+       VALUES ($1, $2, $3, 'anna.weber', $4)`,
+      [propertyId, connectionId, guest, AT],
+    );
+    const inbox = createPgConciergeInbox(pool);
+    const message = (overrides: Partial<InboxMessage>): InboxMessage => ({
       propertyId,
-      accountId: "17841400000000001",
-      guestId: "9000000000000002",
+      accountId: account,
+      guestId: guest,
       messageId: "m1",
       sender: "guest",
-      text: "Hi",
+      text: "Hi! Is the villa free 12-15 Dec?",
       sentAt: AT,
+      ...overrides,
     });
+    const { threadId } = await inbox.record(message({}));
+    const later = (minutes: number) => new Date(AT.getTime() + minutes * 60_000);
+    await inbox.record(
+      message({ messageId: "m2", sender: "concierge", text: "Hi! I'm the...", sentAt: later(1) }),
+    );
+    await inbox.record(
+      message({ messageId: "m3", sender: "team", text: "See you!", sentAt: later(2) }),
+    );
     const read = createPgPmsInboxReadPort({
       connectionString: url!,
       pool,
       attachmentMediaAccessEnabled: false,
       emailReplyRoutes: { resolveReplyRoutes: async () => [] },
     });
-
-    expect(
-      await read.listThreads({
+    const list = (overrides: { canReadGuestContact?: boolean; channel?: "ota" | "instagram" }) =>
+      read.listThreads({
         propertyId,
         actorMembershipId: randomUUID(),
         canReadGuestContact: true,
         limit: 20,
+        ...overrides,
+      });
+    const concierge = (answering: string, teamActiveUntil: unknown = null) => ({
+      answering,
+      teamActiveUntil,
+      guestUsername: "anna.weber",
+      accountUsername: "examplevillas",
+    });
+
+    expect(await list({ channel: "instagram" })).toMatchObject({
+      ok: true,
+      value: {
+        items: [
+          {
+            thread: {
+              id: threadId,
+              channel: "instagram",
+              conversationContext: { state: "unlinked", sourceReference: null },
+              replyRoute: { state: "held", reasonCode: "reply_in_instagram" },
+              concierge: concierge("concierge"),
+            },
+          },
+        ],
+      },
+    });
+    expect(await list({ channel: "ota" })).toMatchObject({ ok: true, value: { items: [] } });
+    expect(await list({ canReadGuestContact: false })).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { concierge: { guestUsername: null } } }] },
+    });
+    // A guest without a profile name is named by their username: contact data too.
+    await admin.query(
+      "UPDATE pms.message_threads SET guest_display_name = '@anna.weber' WHERE id = $1",
+      [threadId],
+    );
+    expect(await list({ canReadGuestContact: false })).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { guest: { displayName: null } } }] },
+    });
+    expect(await list({})).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { guest: { displayName: "@anna.weber" } } }] },
+    });
+    const detail = await read.getThread({
+      propertyId,
+      threadId,
+      canReadGuestContact: true,
+      messageLimit: 20,
+    });
+    expect(detail.ok && detail.value.timeline.map(({ item }) => item)).toEqual([
+      expect.objectContaining({
+        message: expect.objectContaining({ sender: { type: "guest", name: null } }),
       }),
-    ).toMatchObject({ ok: true, value: { items: [] } });
-    expect(
-      await read.getThread({ propertyId, threadId, canReadGuestContact: true, messageLimit: 20 }),
-    ).toMatchObject({ ok: false, error: { code: "thread_not_found" } });
+      expect.objectContaining({
+        message: expect.objectContaining({ sender: { type: "concierge", name: null } }),
+      }),
+      expect.objectContaining({
+        message: expect.objectContaining({
+          sender: { type: "property_user", name: null },
+          delivery: expect.objectContaining({ channel: "instagram" }),
+        }),
+      }),
+    ]);
     expect(await read.unreadCount(propertyId)).toEqual({
       propertyId,
-      threadCount: 0,
-      messageCount: 0,
+      threadCount: 1,
+      messageCount: 1,
     });
+
+    // Take over: Concierge stays quiet for 7 days and a reply it is still preparing is cancelled.
+    const takeOver = createPgPmsInboxConciergePort({ pool });
+    const versionBefore = await conversationVersion(connectionId, guest);
+    const taken = await takeOver.takeOver({ propertyId, threadId });
+    const inSevenDays = Date.now() + 7 * 24 * HOUR;
+    expect(Math.abs(Date.parse(taken!.teamActiveUntil) - inSevenDays)).toBeLessThan(60_000);
+    expect(await conversationVersion(connectionId, guest)).toBe(versionBefore + 1);
+    expect(await list({})).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { concierge: concierge("team", taken!.teamActiveUntil) } }] },
+    });
+    // Only this property's Concierge chats.
+    const elsewhere = await newProperty();
+    await expect(takeOver.takeOver({ propertyId: elsewhere, threadId })).resolves.toBeNull();
+    await expect(takeOver.takeOver({ propertyId, threadId: randomUUID() })).resolves.toBeNull();
+
+    // Disconnected: nobody automatic answers any more, even inside the team's quiet period, and
+    // there is nothing to take over.
+    await admin.query(
+      `UPDATE booking.concierge_connections
+          SET status = 'disconnected', status_reason = 'hotel_disconnected', ended_at = now(),
+              token_ciphertext = NULL, token_key_arn = NULL
+        WHERE id = $1`,
+      [connectionId],
+    );
+    expect(await list({})).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { concierge: concierge("off", taken!.teamActiveUntil) } }] },
+    });
+    await expect(takeOver.takeOver({ propertyId, threadId })).resolves.toBeNull();
   });
+
+  async function conversationVersion(connectionId: string, guest: string): Promise<number> {
+    const { rows } = await admin.query<{ version: number }>(
+      "SELECT version FROM booking.concierge_conversations WHERE connection_id = $1 AND guest_external_id = $2",
+      [connectionId, guest],
+    );
+    return Number(rows[0]!.version);
+  }
 });
