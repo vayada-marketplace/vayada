@@ -1,4 +1,8 @@
-import type { RequestContext } from "@vayada/backend-auth";
+import {
+  authorityNarrowing,
+  narrowingAllowsChange,
+  type RequestContext,
+} from "@vayada/backend-auth";
 import {
   hasActiveEntitlement,
   hasActiveLinkedResource,
@@ -10,7 +14,9 @@ import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import type { PricingStorageScope } from "./replacementPricingStore.js";
 
 /** Call within the pricing transaction, before owner-source reads. Context must come from
- * authentication/route policy, never request JSON. This is identity authorization only. */
+ * authentication/route policy, never request JSON. This is identity authorization only.
+ * An AI request is also held to its limits, which the database's rights know nothing of
+ * (VAY-2526): it reads only its properties, and changes one only with change access. */
 export async function lockReplacementPricingAuthorization(
   client: PoolClient,
   context: RequestContext | null,
@@ -37,6 +43,14 @@ export async function lockReplacementPricingAuthorization(
   )
     return false;
   const propertyId = scope.propertyId.toLowerCase();
+  const narrowing = authorityNarrowing(context);
+  if (
+    narrowing !== null &&
+    (operation === "manage"
+      ? !narrowingAllowsChange(narrowing, propertyId)
+      : !narrowing.propertyIds.some((id) => id.toLowerCase() === propertyId))
+  )
+    return false;
   const required =
     operation === "preview"
       ? (["pms.rooms_rates.read", "pms.operations.read"] as const)

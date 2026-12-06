@@ -30,7 +30,9 @@ export class PricingStorageError extends Error {
       /** A changed payment breaks the "Paid when booking" write rules (VAY-2205). */
       | PricingPaymentWriteProblem
       /** A new deposit while this hotel can't take deposits yet (card off or deposits switched off). */
-      | "deposits_unavailable",
+      | "deposits_unavailable"
+      /** A bulk price change an AI asked for goes past the AI's limits (VAY-2526); the reason says which. */
+      | "outside_limits",
     /** Owner readiness reason the caller may act on (Finance readiness on prepare). */
     readonly reason?: string,
   ) {

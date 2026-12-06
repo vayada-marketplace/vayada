@@ -241,7 +241,11 @@ Threaded with the delegation's narrowing (VAY-2522 PR2; design note §5.2):
   `pmsOperatingCalendarRoomRefresh.ts`): its impact preview (`lockAuthorizedScope` in
   `pmsOperatingCalendarImpact.ts`), calendar save (`lockPmsManageScope`) and inventory build
   (`pmsInventoryMaterializationAuthorization.ts`) check the user's rights without the narrowing, on
-  the command's property only, so the follow-up runs only where the narrowing allows a change.
+  the command's property only, so the follow-up runs only where the narrowing allows a change;
+- `lockReplacementPricingAuthorization` (VAY-2526), for every pricing-v2 read and save: an AI
+  request reads only the properties its narrowing lists and changes one only with change access
+  there. Its other callers (last-minute setting, offer terms, charge declarations, offer owners)
+  get the same check.
 
 The operational-label and reconcile routes share the room lock but refuse AI requests until their
 commands carry the narrowing.

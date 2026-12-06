@@ -66,6 +66,21 @@ const snapshot = {
 };
 const sources = { room: "room", terms: "terms", finance: "finance" };
 const publish = { expectedRevision: 0, sources, snapshot, draft: { id: draftId, revision: 2 } };
+const bulkRequest = {
+  from: "2026-12-20",
+  through: "2026-12-21",
+  change: { kind: "percent", basisPoints: 1500 },
+  rounding: "whole",
+};
+const bulk = {
+  ...bulkRequest,
+  expectedRevision: 3,
+  prices: [
+    { roomTypeId: id, offerId: "flex", date: "2026-12-20", fromMinor: "14000", toMinor: "16100" },
+  ],
+  minStay: [],
+  chargesStatement: true,
+};
 const endpoints = [
   ["GET", "", undefined],
   ["GET", `/drafts/${draftId}`, undefined],
@@ -95,7 +110,10 @@ const endpoints = [
   ],
   ["GET", `/drafts/${draftId}/charge-review`, undefined],
   ["GET", `/drafts/${draftId}/rooms/${id}/offers/flex/terms?revision=1`, undefined],
+  ["GET", "/bulk-change", undefined],
+  ["POST", "/bulk-change", bulk],
 ] as const;
+const BULK_POST = endpoints.length - 1;
 const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
@@ -129,6 +147,14 @@ async function fixture(
     confirmCharges: vi.fn().mockResolvedValue({ id: draftId }),
     publish: vi.fn().mockResolvedValue({ revision: 1, replayed: false }),
     authorizeRead: vi.fn().mockResolvedValue(true),
+    bulkChangeBasis: vi.fn().mockResolvedValue({
+      revision: 3,
+      currency: "EUR",
+      rooms: snapshot.rooms,
+      today: "2026-12-06",
+      charges: "statement",
+    }),
+    bulkChange: vi.fn().mockResolvedValue({ revision: 4, replayed: false, prices: 1, minStay: 0 }),
   };
   const factory = vi.fn(
     () => commands as unknown as ReturnType<ReplacementPricingRoutesOptions["commands"]>,
@@ -452,9 +478,65 @@ describe("replacement pricing HTTP boundary", () => {
       declaredVia: "save_prices",
       requestId: "request-1",
     });
-    for (const declaredVia of ["checkbox", null, ""])
+    // An AI change's declaration is made by the bulk change itself, never claimed over HTTP.
+    for (const declaredVia of ["checkbox", null, "", "ai_price_change"])
       expect((await f.inject(4, { ...endpoints[4][2], declaredVia })).statusCode).toBe(400);
     expect(f.commands.confirmCharges).toHaveBeenCalledTimes(1);
+  });
+  it("forwards a bulk price change with exactly the prices it shows, and refuses anything else (VAY-2526)", async () => {
+    const f = await fixture();
+    const basis = await f.inject(BULK_POST - 1);
+    expect(basis.statusCode).toBe(200);
+    expect(basis.json()).toMatchObject({ revision: 3, today: "2026-12-06", charges: "statement" });
+    expect(f.commands.bulkChangeBasis).toHaveBeenCalledWith(id);
+    const done = await f.inject(BULK_POST);
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toEqual({ revision: 4, replayed: false, prices: 1, minStay: 0 });
+    expect(f.commands.bulkChange).toHaveBeenCalledWith(id, {
+      requestId: "request-1",
+      expectedRevision: 3,
+      request: bulkRequest,
+      prices: bulk.prices,
+      minStay: [],
+      chargesStatement: true,
+    });
+    const cell = bulk.prices[0];
+    for (const body of [
+      { ...bulk, actorUserId: id },
+      { ...bulk, chargesStatement: undefined },
+      { ...bulk, chargesStatement: "yes" },
+      { ...bulk, expectedRevision: 0 },
+      { ...bulk, prices: undefined },
+      { ...bulk, prices: [{ ...cell, extra: true }] },
+      { ...bulk, prices: [{ ...cell, toMinor: "-1" }] },
+      { ...bulk, prices: [{ ...cell, roomTypeId: "room" }] },
+      { ...bulk, minStay: [{ ...cell }] },
+      { ...bulk, from: "2026-12-22" },
+      { ...bulk, change: { kind: "percent", basisPoints: "15" } },
+      { ...bulk, weekdays: [8] },
+    ])
+      expect((await f.inject(BULK_POST, body)).statusCode, JSON.stringify(body)).toBe(400);
+    expect((await f.inject(BULK_POST, bulk, { "idempotency-key": "" })).statusCode).toBe(400);
+    expect(f.commands.bulkChange).toHaveBeenCalledTimes(1);
+    // Reading rates is enough for the basis, not for the change.
+    const reader = await fixture({
+      ...context,
+      membership: { ...context.membership!, permissions: ["pms.rooms_rates.read"] },
+    });
+    expect((await reader.inject(BULK_POST - 1)).statusCode).toBe(200);
+    expect((await reader.inject(BULK_POST)).statusCode).toBe(403);
+    // Past the AI's limits: 400 with the words the AI gets; a change since the card: 409.
+    const words = "AI can move a price by 15% at most. Make bigger changes in Rooms & Rates.";
+    f.commands.bulkChange.mockRejectedValueOnce(new PricingStorageError("outside_limits", words));
+    const limited = await f.inject(BULK_POST);
+    expect(limited.statusCode).toBe(400);
+    expect(limited.json()).toEqual({ code: "outside_limits", reason: words });
+    f.commands.bulkChange.mockRejectedValueOnce(new PricingStorageError("stale", "prices_changed"));
+    const moved = await f.inject(BULK_POST);
+    expect(moved.statusCode).toBe(409);
+    expect(moved.json()).toEqual({ code: "stale", reason: "prices_changed" });
+    f.commands.bulkChangeBasis.mockResolvedValueOnce(null);
+    expect((await f.inject(BULK_POST - 1)).statusCode).toBe(404);
   });
   it("maps domain failures and sanitizes unexpected failures", async () => {
     const f = await fixture();

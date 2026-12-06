@@ -34,6 +34,12 @@ import {
   type PricingStorageSnapshot,
 } from "./replacementPricingStore.js";
 import { readCurrentPricingSnapshot } from "./replacementPricingSnapshot.js";
+import {
+  applyPricingBulkChange,
+  readPricingBulkChangeBasis,
+  type PricingBulkChangeBasis,
+  type PricingBulkChangeCommand,
+} from "./replacementPricingBulkChange.js";
 
 type Store = ReturnType<typeof createReplacementPricingStore>;
 type Publication = Parameters<Store["save"]>[1] & { draft: { id: string; revision: number } };
@@ -51,23 +57,61 @@ const fail = (code: "invalid" | "denied"): never => {
  * Route policy enforcement is still required at the HTTP boundary. */
 export function createReplacementPricingCommands(pool: Pool, context: RequestContext | null) {
   const trustedContext = structuredClone(context);
+  const commands = createReplacementPricingCoreCommands(pool, trustedContext);
+  return {
+    ...commands,
+    /** What a bulk price change is planned from (VAY-2526); null when nothing is published. */
+    async bulkChangeBasis(propertyId: string): Promise<PricingBulkChangeBasis | null> {
+      const basis = await readPricingBulkChangeBasis(
+        pool,
+        trustedContext,
+        pricingScope(trustedContext, propertyId),
+      );
+      if (!basis) return null;
+      const { chargesReference: _reference, ...answer } = basis;
+      return answer;
+    },
+    /** One bulk price change, published as "Save prices" would (VAY-2526). */
+    async bulkChange(propertyId: string, command: PricingBulkChangeCommand) {
+      return applyPricingBulkChange(
+        commands,
+        pool,
+        trustedContext,
+        pricingScope(trustedContext, propertyId),
+        command,
+      );
+    },
+  };
+}
+
+/** The scope of a command on one property: the context's own user and account, never the body's. */
+function pricingScope(
+  trustedContext: RequestContext | null,
+  propertyId: string,
+): PricingStorageScope {
+  if (!uuid(propertyId)) return fail("invalid");
+  const actorUserId = trustedContext?.actor.internalUserId,
+    organizationId = trustedContext?.selectedOrganization?.organizationId;
+  if (!uuid(actorUserId) || !uuid(organizationId)) return fail("denied");
+  return {
+    propertyId: propertyId.toLowerCase(),
+    actorUserId: actorUserId.toLowerCase(),
+    organizationId: organizationId.toLowerCase(),
+  };
+}
+
+export type ReplacementPricingCoreCommands = ReturnType<
+  typeof createReplacementPricingCoreCommands
+>;
+
+function createReplacementPricingCoreCommands(pool: Pool, trustedContext: RequestContext | null) {
   const store = createReplacementPricingStore(
     pool,
     createReplacementPricingStorageGuard(trustedContext),
   );
   const booking = createBookingPricingOfferTermsStore(pool);
   const charges = createReplacementChargeDeclarationStore(pool);
-  function scope(propertyId: string): PricingStorageScope {
-    if (!uuid(propertyId)) return fail("invalid");
-    const actorUserId = trustedContext?.actor.internalUserId,
-      organizationId = trustedContext?.selectedOrganization?.organizationId;
-    if (!uuid(actorUserId) || !uuid(organizationId)) return fail("denied");
-    return {
-      propertyId: propertyId.toLowerCase(),
-      actorUserId: actorUserId.toLowerCase(),
-      organizationId: organizationId.toLowerCase(),
-    };
-  }
+  const scope = (propertyId: string) => pricingScope(trustedContext, propertyId);
   return {
     /** The Prices tab's read check alone (staff property access included), for reads that
      * carry no pricing data, such as which payment methods the pickers may offer (VAY-2139). */

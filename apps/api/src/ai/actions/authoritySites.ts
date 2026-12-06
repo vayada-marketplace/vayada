@@ -19,6 +19,12 @@ export const AUTHORITY_SITES = {
       "followRoomChangesInCalendar: impact preview, lockPmsManageScope and the inventory build, " +
       "on the command's property, only where the narrowing allows a change",
   },
+  replacement_pricing: {
+    threaded: true,
+    where:
+      "lockReplacementPricingAuthorization: every pricing-v2 read and save, on the command's " +
+      "property, reads only where the narrowing lists it and changes only where it allows a change",
+  },
   // Not threaded yet: an action that passes through one of these can not be registered.
   pms_inbox_role_permissions: {
     threaded: false,
@@ -32,10 +38,6 @@ export const AUTHORITY_SITES = {
   member_permissions: {
     threaded: false,
     where: "lockMemberPermissions: booking page, setup, physical rooms for staff",
-  },
-  replacement_pricing: {
-    threaded: false,
-    where: "lockReplacementPricingAuthorization: pricing-v2",
   },
 } as const satisfies Record<string, { threaded: boolean; where: string }>;
 
