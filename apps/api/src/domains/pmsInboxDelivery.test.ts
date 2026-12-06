@@ -37,6 +37,7 @@ describe("PMS Inbox delivery contract", () => {
     ["ambiguous_provider_outcome", "held", "ambiguous_provider_outcome", false],
     ["access_unavailable", "held", "access_unavailable", false],
     ["provider_configuration_unavailable", "held", "provider_configuration_unavailable", false],
+    ["ota_replies_disabled", "held", "ota_replies_disabled", false],
     ["resource_deleted", null, "resource_deleted", true],
     ["invalid_delivery_payload", "failed", "invalid_delivery_payload", false],
     ["provider_rejected", "failed", "provider_rejected", false],

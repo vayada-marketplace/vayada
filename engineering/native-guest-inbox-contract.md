@@ -665,6 +665,7 @@ correlation and causation IDs. Failure mapping is normative:
 | ambiguous outcome that cannot be reconciled                  | `held/ambiguous_provider_outcome`                                  | no              |
 | entitlement/resource access suspended or revoked before send | `held/access_unavailable`                                          | no              |
 | provider configuration or approved sender disappears         | `held/provider_configuration_unavailable`                          | no              |
+| hotel taken off the claimed OTA reply list after acceptance  | `held/ota_replies_disabled`                                        | no              |
 | property or thread deleted before send                       | audit/dead-letter `resource_deleted`; no Inbox projection survives | no              |
 | invalid payload or attachment at execution                   | `failed/invalid_delivery_payload`                                  | no              |
 | non-retryable provider rejection                             | `failed/provider_rejected`                                         | no              |
