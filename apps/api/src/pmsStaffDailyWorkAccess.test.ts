@@ -209,6 +209,32 @@ describe("PMS daily work for staff roles (VAY-2498)", () => {
     }
   });
 
+  // VAY-2525: an AI change's card for these shows room type names, so the change also needs rates
+  // read. Staff and an AI only reading are not asked for it.
+  it.each(
+    dailyWork.filter((route) =>
+      ["/check-in", "/check-out", "/assignments"].some((end) => route.url.endsWith(end)),
+    ),
+  )("$method $url: an AI change also needs rates read", async (route) => {
+    const deskWithoutRates = without(frontDesk, "pms.rooms_rates.read");
+    for (const delegation of [undefined, "read"] as const) {
+      app = await testApp(deskWithoutRates, { calls: [] }, delegation ? { delegation } : {});
+      expectAllowed(await send(app, route));
+      await app.close();
+    }
+    const refused = { calls: [] as string[] };
+    app = await testApp(deskWithoutRates, refused, { delegation: "change" });
+    const response = await send(app, route);
+    expect([response.statusCode, response.json().code, refused.calls]).toEqual([
+      403,
+      "missing_permission",
+      [],
+    ]);
+    await app.close();
+    app = await testApp(frontDesk, { calls: [] }, { delegation: "change" });
+    expectAllowed(await send(app, route));
+  });
+
   it.each(dailyWork.filter((route) => route.method !== "GET"))(
     "$method $url: housekeeping is refused",
     async (route) => {
@@ -375,7 +401,7 @@ function recordingStub<T>(calls: string[], overrides: Record<string, unknown> = 
 async function testApp(
   actor: Actor,
   state: { calls: string[]; contactReads?: boolean[] },
-  scope: { assignedPropertyIds?: string[] } = {},
+  scope: { assignedPropertyIds?: string[]; delegation?: "read" | "change" } = {},
   commandOverrides: Record<string, unknown> = {},
 ) {
   const app = Fastify({ logger: false });
@@ -423,6 +449,9 @@ async function testApp(
         })),
       ),
       audit: { requestId: "request-1", source: "api", receivedAt: "2026-11-15T10:00:00.000Z" },
+      ...(scope.delegation
+        ? { delegation: { channel: "mcp", toolCallId: "call-1", access: scope.delegation } }
+        : {}),
     } as unknown as RequestContext;
   });
   const guest = { displayName: "Ada", email: "ada@example.test", phone: "+43 1 234" };

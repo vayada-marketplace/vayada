@@ -423,23 +423,20 @@ describe("the change registry (VAY-2522)", () => {
         "thread_follow_up",
         "thread_reopen",
       ].map((name) => [name, ["mcp"], "do"]),
+      // VAY-2525: change batch 1 on MCP; a manual booking always asks first.
+      ...["booking_room_move", "booking_check_in", "booking_check_out"].map((name) => [
+        name,
+        ["mcp"],
+        "do",
+      ]),
+      ["booking_create", ["mcp"], "ask"],
       // VAY-2527: in the app too, and always Ask first (no Undo).
       ["promo_code_create", ["mcp", "in_app"], "ask"],
     ]);
-    // Undo's own inverses are offered to no AI (nor, yet, change batch 1: VAY-2525).
+    // Undo's own inverses are offered to no AI.
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
-    ).toEqual(
-      expect.arrayContaining([
-        "booking_note_delete",
-        "room_block_release_many",
-        "booking_room_move",
-        "booking_check_in",
-        "booking_check_out",
-        "booking_create",
-        "booking_check_in_reverse",
-      ]),
-    );
+    ).toEqual(["booking_note_delete", "room_block_release_many", "booking_check_in_reverse"]);
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });

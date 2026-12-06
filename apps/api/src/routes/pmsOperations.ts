@@ -4010,6 +4010,15 @@ export async function registerPmsOperationsRoutes(
           ))
         )
           return reply;
+        if (
+          !(await enforceAiChangeCardReads(
+            request,
+            reply,
+            propertyId,
+            options.propertyAccessRepository,
+          ))
+        )
+          return reply;
 
         const command = toCheckOutCommand(propertyId, guestBookingId, request);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
@@ -4332,6 +4341,15 @@ export async function registerPmsOperationsRoutes(
           ))
         )
           return reply;
+        if (
+          !(await enforceAiChangeCardReads(
+            request,
+            reply,
+            propertyId,
+            options.propertyAccessRepository,
+          ))
+        )
+          return reply;
 
         const command = toAssignmentCommand(propertyId, guestBookingId, request.body);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
@@ -4502,6 +4520,15 @@ export async function registerPmsOperationsRoutes(
             reply,
             propertyId,
             "pms.reservation.update",
+            options.propertyAccessRepository,
+          ))
+        )
+          return reply;
+        if (
+          !(await enforceAiChangeCardReads(
+            request,
+            reply,
+            propertyId,
             options.propertyAccessRepository,
           ))
         )
@@ -4847,6 +4874,29 @@ async function enforcePmsPropertyAccessPolicy(
     );
     return null;
   }
+}
+
+/**
+ * VAY-2525: the AI change card for a check-in, check-out or room move shows room type names, so
+ * an AI change (only the change executor mints that delegation) also needs rates read. Staff
+ * requests are unchanged.
+ */
+async function enforceAiChangeCardReads(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  propertyId: string,
+  repository: PropertyAccessRepository | undefined,
+): Promise<boolean> {
+  if (request.authContext?.delegation?.access !== "change") return true;
+  return (
+    (await enforcePmsPropertyAccessPolicy(
+      request,
+      reply,
+      propertyId,
+      "pms.rooms_rates.read",
+      repository,
+    )) !== null
+  );
 }
 
 function enforcePmsOperationsListPolicy(request: FastifyRequest, reply: FastifyReply): boolean {

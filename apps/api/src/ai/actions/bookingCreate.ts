@@ -86,18 +86,22 @@ export const bookingCreate = defineChangeAction({
   // A booking always asks first, also once Undo exists (decision 245 row 4).
   groupAfterUndo: "ask",
   permission: "pms.reservation.update",
+  // The price version is read from pricing-v2 when the AI asks; the route checks it on this path.
+  alsoNeeds: ["pms.rooms_rates.read"],
+  // No total or payment status: AI apps get no money until the owner turns it on (VAY-2529).
+  // The person sees both on the card.
   output: z.object({
     outcome: z.enum(["created", "replayed"]),
     guestBookingId: z.string(),
     bookingReference: z.string(),
     checkIn: z.string(),
     checkOut: z.string(),
-    total: z.object({ amountDecimal: z.string(), currency: z.string() }),
-    paymentStatus: z.literal("unpaid"),
     /** Other bookings vayada moved to other rooms of the room type to fit this one. */
     rearrangedBookingCount: z.number().optional(),
   }),
-  surfaces: [],
+  // Offered to AI apps (VAY-2525, decision 261).
+  surfaces: ["mcp"],
+  mcpReviewedFields: { guestBookingId: "the booking's own id (a UUID), not guest data" },
   contractVersion: PMS_MANUAL_BOOKING_CONTRACT_VERSION,
   reviewedBy: "VAY-2525",
 });
