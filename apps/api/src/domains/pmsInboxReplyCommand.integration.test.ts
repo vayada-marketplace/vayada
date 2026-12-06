@@ -704,7 +704,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
     const messageId = accepted.ok ? accepted.value.messageId : "";
     expect((await state(messageId)).message).toMatchObject({
       deliveryState: "held",
-      deliveryReasonCode: "provider_configuration_unavailable",
+      deliveryReasonCode: "ota_replies_disabled",
     });
   });
 

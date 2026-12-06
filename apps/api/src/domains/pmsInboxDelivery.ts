@@ -7,6 +7,8 @@ export type PmsInboxDeliveryFailure =
   | "ambiguous_provider_outcome"
   | "access_unavailable"
   | "provider_configuration_unavailable"
+  /** VAY-2605: the hotel is off the claimed Booking.com/Airbnb reply list (taken off after acceptance). */
+  | "ota_replies_disabled"
   | "resource_deleted"
   | "invalid_delivery_payload"
   | "provider_rejected";
@@ -118,6 +120,7 @@ export type PmsInboxDeliveryProjection =
         | "ambiguous_provider_outcome"
         | "access_unavailable"
         | "provider_configuration_unavailable"
+        | "ota_replies_disabled"
         | "invalid_delivery_payload"
         | "provider_rejected"
         | "retry_exhausted";
@@ -167,6 +170,7 @@ export function projectPmsInboxDeliveryFailure(
   if (failure === "ambiguous_provider_outcome") return terminal("held", failure, false);
   if (failure === "access_unavailable") return terminal("held", failure, false);
   if (failure === "provider_configuration_unavailable") return terminal("held", failure, false);
+  if (failure === "ota_replies_disabled") return terminal("held", failure, false);
   return terminal("failed", failure, false);
 }
 

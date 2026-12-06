@@ -306,12 +306,13 @@ export async function preparePmsInboxDeliveryJob(
     return { state: "blocked", failure: "ambiguous_provider_outcome" };
   const adapter = routeAdapter(row);
   if (!adapter) return { state: "blocked", failure: "provider_configuration_unavailable" };
-  if (
-    !options.providers[adapter] ||
-    (adapter === "channex" &&
-      !pmsInboxOtaRepliesAllowed(options.otaReplyPropertyIds, job.propertyId))
-  )
+  if (!options.providers[adapter])
     return { state: "blocked", failure: "provider_configuration_unavailable" };
+  if (
+    adapter === "channex" &&
+    !pmsInboxOtaRepliesAllowed(options.otaReplyPropertyIds, job.propertyId)
+  )
+    return { state: "blocked", failure: "ota_replies_disabled" };
   if (adapter === "resend") {
     const routes = await resolvePmsInboxEmailReplyRoutes(options.emailReplyRoutes, job.propertyId, [
       { threadId: row.threadId, guestEmail: row.guestEmail },
