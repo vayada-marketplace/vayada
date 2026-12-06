@@ -42,12 +42,13 @@ describe.skipIf(!url)("Concierge retention (VAY-2553)", () => {
     await admin?.end();
   });
 
-  it("removes Instagram text after 90 days and makes conversations anonymous after 12 months, on time and only on Instagram", async () => {
+  it("removes Instagram text after 90 days and makes conversations anonymous after 12 months (offers with them), on time and only on Instagram", async () => {
     const {
       hotel,
       thread,
       message,
       conversation,
+      offer,
       seen,
       messages,
       threadRow,
@@ -79,7 +80,13 @@ describe.skipIf(!url)("Concierge retention (VAY-2553)", () => {
     await seen(h.connectionId, "mid.89", ago(89));
     const stale = await conversation(h, "9100000000000002", ago(370));
     const recent = await conversation(h, "9100000000000001", ago(300));
+    // VAY-2543: an offer goes with its conversation's guest details, or 12 months after it was made.
+    await offer(stale, ago(300));
+    await offer(recent, ago(366));
+    const active = await conversation(h, "9100000000000004", ago(5));
+    const kept = await offer(active, ago(5));
     const before = await everything(h);
+    expect(before.offers).toHaveLength(3);
 
     // Fake clock ten days back: the 91-day text is 81 days old then, the 370-day thread and
     // conversation 360 days. Nothing is due yet.
@@ -117,6 +124,7 @@ describe.skipIf(!url)("Concierge retention (VAY-2553)", () => {
       anonymised_at: null,
     });
     const after = await everything(h);
+    expect(after.offers).toEqual([kept]);
     // The Concierge page's numbers count conversations by status: anonymising keeps them.
     expect(after.conversations.map((row) => row.status)).toEqual(
       before.conversations.map((row) => row.status),

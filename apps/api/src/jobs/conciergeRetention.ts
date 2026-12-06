@@ -26,6 +26,8 @@ export type ConciergeRetentionBatch = {
   messageIds: number;
   conversations: number;
   threads: number;
+  /** Concierge offers (VAY-2543): their dates and party go with the guest's details. */
+  offers: number;
 };
 
 export type ConciergeRetentionStore = {
@@ -120,6 +122,20 @@ const PURGE: Record<keyof ConciergeRetentionBatch, [string, string]> = {
     SELECT count(*)::int AS n FROM purged`,
     CONCIERGE_ANONYMISE_AFTER,
   ],
+  // After the conversations, as its own statement: it also sees the offers of a conversation made
+  // anonymous above, and of one a deletion request made anonymous.
+  offers: [
+    `
+    WITH expired AS (
+      SELECT o.id FROM booking.concierge_offers o
+        JOIN booking.concierge_conversations c ON c.id = o.conversation_id
+       WHERE c.anonymised_at IS NOT NULL OR o.created_at < ${CUTOFF}
+       ORDER BY o.created_at LIMIT $2 FOR UPDATE OF o SKIP LOCKED),
+    purged AS (
+      DELETE FROM booking.concierge_offers o USING expired WHERE o.id = expired.id RETURNING 1)
+    SELECT count(*)::int AS n FROM purged`,
+    CONCIERGE_ANONYMISE_AFTER,
+  ],
 };
 
 export function createPgConciergeRetentionStore(config: {
@@ -170,6 +186,7 @@ export function startConciergeRetentionWorker(options: {
       messageIds: 0,
       conversations: 0,
       threads: 0,
+      offers: 0,
     };
     for (;;) {
       const batch = await options.store.purgeExpiredBatch(at, batchSize);

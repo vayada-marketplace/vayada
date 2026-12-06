@@ -66,6 +66,7 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
       thread,
       message,
       conversation,
+      offer,
       seen,
       assist,
       messages,
@@ -96,6 +97,10 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
     const asked = await conversation(h, "9200000000000001", ago(2), username);
     const untouched = await conversation(h, "9200000000000002", ago(2), unique("someone_else"));
     const theirsConversation = await conversation(elsewhere, "9200000000000001", ago(1), username);
+    // VAY-2543: the chat's offer holds the guest's dates and party.
+    await offer(asked, ago(2));
+    const otherOffer = await offer(untouched, ago(2));
+    await offer(theirsConversation, ago(1));
     const translation = await assist(h.propertyId, guest);
     const note = async (threadId: string) =>
       admin.query(
@@ -167,6 +172,7 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
     expect((await messages(other))[0]!.body).toBe("Free 5-8 Dec for 2?");
     expect((await messages(ota))[0]!.body).toBe("Free 5-8 Dec for 2?");
     expect(await conversationRow(untouched)).toMatchObject({ anonymised_at: null });
+    expect((await everything(h)).offers).toEqual([otherOffer]);
     expect(await everything(elsewhere)).toEqual(elsewhereBefore);
     expect((await deletion.find(username)).map((chat) => chat.conversationId)).toEqual([
       theirsConversation,

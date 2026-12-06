@@ -820,6 +820,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
         "concierge_connections",
         "concierge_conversations",
         "concierge_message_ids",
+        "concierge_offers",
         "concierge_settings",
         "current_working_design_revisions",
         "current_working_guest_policy_revisions",
