@@ -36,6 +36,20 @@ it("shows Connected AI apps only while AI apps are open, to every role (VAY-2514
   expect(cards.map((card) => [card.id, card.href])).toContainEqual(["aiApps", "/settings/ai-apps"]);
 });
 
+it("shows AI changes while AI changes are on, to every role, also without AI apps (VAY-2559)", () => {
+  const access = { membershipId: "desk", roleKey: "front_desk", permissions: [] };
+  expect(getPmsSettingsCards(t, access).cards.map((card) => card.id)).not.toContain("aiChanges");
+  const cards = getPmsSettingsCards(t, access, { aiChanges: true }).cards;
+  expect(cards.map((card) => [card.id, card.href])).toContainEqual([
+    "aiChanges",
+    "/settings/ai-changes",
+  ]);
+  expect(cards.map((card) => card.id)).not.toContain("aiApps");
+  // Next to Connected AI apps when both show.
+  const both = getPmsSettingsCards(t, access, { aiApps: true, aiChanges: true }).cards;
+  expect(both.map((card) => card.id).slice(-2)).toEqual(["aiApps", "aiChanges"]);
+});
+
 it("keeps billing exclusive to the account administrator", () => {
   const permissions = ["pms.settings.read"];
   const ids = (roleKey: string) =>

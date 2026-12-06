@@ -4864,6 +4864,8 @@
   "aiApps.retry": "Erneut versuchen",
   "settings.navigation.aiApps": "Verbundene KI-Apps",
   "settings.cards.aiApps.description": "KI-Apps wie Claude oder ChatGPT, die mit vayada verbunden sind, und wer sie verbunden hat.",
+  "settings.navigation.aiChanges": "KI-Änderungen",
+  "settings.cards.aiChanges.description": "Was KI getan hat oder tun wollte, mit Rückgängig.",
   "aiApps.reloadError": "Erledigt, aber die Liste konnte nicht aktualisiert werden. Laden Sie die Seite neu.",
   "aiApps.gone": "Diese KI-App wurde bereits entfernt.",
   "aiApps.forbidden": "Sie können das hier nicht ändern. Mitarbeitende, die als jemand anderes angemeldet sind, können nur ansehen.",

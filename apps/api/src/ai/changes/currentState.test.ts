@@ -216,7 +216,12 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         assignmentId: LINE.toUpperCase(),
         roomId: R12,
       }),
-    ).toEqual({ ok: true, values: { expectedVersion: "2026-12-08T10:00:00.123Z" } });
+    ).toEqual({
+      ok: true,
+      values: { expectedVersion: "2026-12-08T10:00:00.123Z" },
+      // The room the line is in now: where Undo moves it back to (VAY-2559).
+      undoState: { roomId: R12 },
+    });
     // Check-in takes a booking's one room with its room; check-out it checked in or in the house.
     const solo = { propertyId: P1, guestBookingId: ONE_ROOM, assignmentId: SOLO };
     const version = { ok: true, values: { expectedVersion: "2026-12-08T10:00:00.555Z" } };

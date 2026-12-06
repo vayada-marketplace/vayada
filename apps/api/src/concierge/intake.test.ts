@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelEvent } from "./channel.js";
+import type { ChannelEvent, GuestProfile } from "./channel.js";
 import type { EventOutcome } from "./core.js";
 import type { InboxMessage } from "./inbox.js";
 import { createConciergeIntake } from "./intake.js";
@@ -39,17 +39,27 @@ const team = (id: string): ChannelEvent => ({
 
 function setup(
   handle: (event: ChannelEvent) => Promise<EventOutcome>,
-  options: { echoDelayMs?: number; refuse?: (message: InboxMessage) => Error | null } = {},
+  options: {
+    echoDelayMs?: number;
+    refuse?: (message: InboxMessage) => Error | null;
+    /** One per read, the last one repeating. */
+    profiles?: Array<GuestProfile | null>;
+    nameRetryMs?: number;
+  } = {},
 ) {
   const recorded: InboxMessage[] = [];
   const forgotten: unknown[] = [];
   const named: string[] = [];
+  const profiles: Array<{ guest: string; profile: GuestProfile }> = [];
+  const reads = [...(options.profiles ?? [{ name: "Ana", username: "ana.travels" }])];
   const log = { warn: vi.fn() };
   const handled = vi.fn(handle);
   const intake = createConciergeIntake({
     connections: {
       findActiveConnection: async (_channel, account) =>
         account === CONNECTION.externalAccountId ? CONNECTION : null,
+      nameGuest: async (_connection, guest, profile) => void profiles.push({ guest, profile }),
+      needsGuestName: async () => !profiles.some((named) => named.profile.username),
     },
     inbox: {
       record: async (message) => {
@@ -62,11 +72,12 @@ function setup(
       forget: async (message) => void forgotten.push(message),
     },
     handle: handled,
-    guestName: async () => "Ana",
+    guestProfile: async () => (reads.length > 1 ? reads.shift()! : reads[0]!),
     log,
     echoDelayMs: options.echoDelayMs ?? 0,
+    nameRetryMs: options.nameRetryMs,
   });
-  return { intake, recorded, forgotten, named, log, handled };
+  return { intake, recorded, forgotten, named, profiles, log, handled };
 }
 
 const replied = async (): Promise<EventOutcome> => ({ outcome: "replied", conversationId: "c" });
@@ -77,7 +88,7 @@ const settle = async (intake: { idle(): Promise<void> }) => {
 
 describe("Concierge intake (VAY-2540)", () => {
   it("puts a guest's message in the Inbox before answering, and names the guest once", async () => {
-    const { intake, recorded, named, handled } = setup(replied);
+    const { intake, recorded, named, profiles, handled } = setup(replied);
 
     await intake.accept([guest("m1"), guest("m2", null)]);
     // In the Inbox before Meta gets its answer; Concierge may still be busy.
@@ -99,6 +110,43 @@ describe("Concierge intake (VAY-2540)", () => {
     await settle(intake);
     expect(handled).toHaveBeenCalledTimes(2);
     expect(named).toEqual(["Ana"]);
+    // The conversation keeps the username too: staff find a chat by it for a deletion request.
+    expect(profiles).toEqual([
+      { guest: base.guestExternalId, profile: { name: "Ana", username: "ana.travels" } },
+    ]);
+  });
+
+  it("names the guest by @username without a name, and not at all without a profile", async () => {
+    const onlyUsername = setup(replied, { profiles: [{ name: null, username: "ana.travels" }] });
+    await onlyUsername.intake.accept([guest("m1")]);
+    await settle(onlyUsername.intake);
+    expect(onlyUsername.named).toEqual(["@ana.travels"]);
+    expect(onlyUsername.profiles).toHaveLength(1);
+
+    const none = setup(replied, { profiles: [null] });
+    await none.intake.accept([guest("m1")]);
+    await settle(none.intake);
+    expect([none.named, none.profiles]).toEqual([[], []]);
+  });
+
+  it("reads the profile again on a later message until the username is stored", async () => {
+    // The first read fails; the chat already has a thread by the second message.
+    const { intake, named, profiles } = setup(replied, {
+      profiles: [null, { name: "Ana", username: "ana.travels" }],
+      nameRetryMs: 0,
+    });
+    await intake.accept([guest("m1")]);
+    await settle(intake);
+    expect(profiles).toEqual([]);
+
+    await intake.accept([guest("m2")]);
+    await settle(intake);
+    await intake.accept([guest("m3")]); // named now: no further read
+    await settle(intake);
+    expect(named).toEqual(["Ana"]);
+    expect(profiles).toEqual([
+      { guest: base.guestExternalId, profile: { name: "Ana", username: "ana.travels" } },
+    ]);
   });
 
   it("answers one message at a time per chat", async () => {

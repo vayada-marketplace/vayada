@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowPathIcon,
+  ArrowUturnLeftIcon,
   CheckIcon,
   ClockIcon,
   ExclamationTriangleIcon,
@@ -21,11 +22,13 @@ import {
   type PendingActionView,
 } from "./assistantApi";
 import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
+import { UndoRow, useUndo } from "./UndoRow";
 
 /**
  * vayada's Yes/No card for a change the AI asked for (VAY-2519 part 2; boards 03, 04 and 07). Its
  * words come from the API (VAY-2524), written by vayada from the stored change, never by the model.
- * Only its Yes button makes the change; after the answer the card changes in place.
+ * Only its Yes button makes the change; after the answer the card changes in place. Once done, it
+ * has an Undo row while the change can be undone (VAY-2559), and turns "Undone" after it.
  */
 
 /** A change being made is read again this often (then less often), and a failed read after RETRY_MS. */
@@ -88,6 +91,8 @@ export function ChangeCard({
   const polls = useRef(0);
   const frame = useRef<HTMLDivElement>(null);
   const answered = useRef(false);
+  // Undo is read once the change is done; the API says whether it has one.
+  const undo = useUndo(api, id, view?.state === "done");
 
   const read = useCallback(async (): Promise<CardStatus | "failed"> => {
     const mine = ++latest.current;
@@ -281,10 +286,16 @@ export function ChangeCard({
     );
   }
 
-  const outcome = OUTCOMES[view.state as keyof typeof OUTCOMES] as Outcome | undefined;
+  const undone = view.state === "done" && undo.undo?.state === "undone";
+  const outcome = (undone ? UNDONE : OUTCOMES[view.state as keyof typeof OUTCOMES]) as
+    | Outcome
+    | undefined;
   // A state this panel doesn't know yet (a later API): say only that it can't be shown.
   if (!outcome) return <Quiet text={m.unavailable} />;
-  const at = timeOf(outcome.time === "answered" ? view.answeredAt : view.finishedAt, locale);
+  const at = timeOf(
+    undone ? undo.undo!.undoneAt : outcome.time === "answered" ? view.answeredAt : view.finishedAt,
+    locale,
+  );
   return (
     <section
       id={`change-${view.id}`}
@@ -310,6 +321,7 @@ export function ChangeCard({
           </h4>
         )}
         <p className="mt-1 text-sm text-gray-600">{fill(m[outcome.body], { time: at })}</p>
+        {view.state === "done" && !undone && <UndoRow control={undo} m={m} locale={locale} />}
         {outcome.askAgain && onAskAgain && (
           <button
             type="button"
@@ -348,6 +360,15 @@ type Outcome = {
 
 const GREY = { frame: "border-gray-200", head: "bg-gray-50 text-gray-700" };
 const icon = (Icon: typeof CheckIcon) => <Icon className="h-4 w-4" aria-hidden="true" />;
+
+/** A done change that was undone (VAY-2559): the time in its header is when it was undone. */
+const UNDONE: Outcome = {
+  label: "undone",
+  body: "undoneBody",
+  icon: icon(ArrowUturnLeftIcon),
+  ...GREY,
+  time: "finished",
+};
 
 const OUTCOMES: Record<Exclude<PendingActionState, "needs_answer" | "running">, Outcome> = {
   done: {

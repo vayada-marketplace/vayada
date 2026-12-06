@@ -163,6 +163,77 @@ const refusedWith = (error: unknown): PendingActionView | undefined => {
   return view && typeof view.id === "string" && typeof view.state === "string" ? view : undefined;
 };
 
+/**
+ * Undo of a done AI change (VAY-2559, apps/api ai/undo/undoRoutes.ts): one tap, it runs at once.
+ * It goes through only if nobody changed the record since, so it never overwrites a person.
+ */
+export type UndoState =
+  | "available"
+  | "running"
+  | "undone"
+  /** The last Undo changed nothing: someone changed it since, and it stays as they left it. */
+  | "changed"
+  /** The last Undo changed nothing; it can be pressed again. */
+  | "failed"
+  /** vayada can't tell whether the last Undo happened. */
+  | "unsure"
+  /** 7 days, or its nights, have passed. */
+  | "too_late";
+
+export type UndoView = {
+  state: UndoState;
+  /** Undo can be pressed until then; null while it can't. */
+  until: string | null;
+  undoneAt: string | null;
+};
+
+/** Undo was refused before it ran: the person's role, or staff signed in as them. */
+export class UndoRefusedError extends Error {
+  constructor(readonly code: "not_allowed" | "impersonated" | "not_your_change") {
+    super(`Undo was refused (${code})`);
+    this.name = "UndoRefusedError";
+  }
+}
+
+/** One row of the list of AI changes (VAY-2559, GET /api/ai/changes). */
+export type AiChangeListItem = {
+  id: string;
+  state: PendingActionState;
+  surface: "in_app" | "mcp";
+  propertyId: string;
+  userId: string;
+  /** The person's name or email; null when it can't be read. */
+  userName: string | null;
+  /** The AI app on MCP ("Claude", "ChatGPT"); null for Ask AI. */
+  appName: string | null;
+  action: string;
+  createdAt: string;
+  answerBy: string | null;
+  finishedAt: string | null;
+  /** vayada's words; null when they can't be written now. */
+  title: string | null;
+  undo: UndoView | null;
+  /** The viewer is the person the AI acted for. */
+  mine: boolean;
+};
+
+export type AiChangeList = {
+  items: AiChangeListItem[];
+  nextCursor: string | null;
+  /** The viewer owns the account: everyone's changes, and Undo on each. */
+  owner: boolean;
+};
+
+export type AiChangeListQuery = {
+  propertyId?: string | null;
+  show?: "all" | "undoable" | "waiting";
+  /** The owner's "Only mine". */
+  mine?: boolean;
+  cursor?: string | null;
+};
+
+const undoPath = (id: string) => `/api/ai/pending-actions/${encodeURIComponent(id)}/undo`;
+
 const scopeQuery = (scope: AssistantScope) =>
   `propertyId=${encodeURIComponent(scope.propertyId)}&app=${encodeURIComponent(scope.app)}`;
 
@@ -233,6 +304,55 @@ export function createAssistantApi(http: AssistantHttp) {
         if (current) return current;
         throw error;
       }
+    },
+
+    /** A done change's Undo; null when it has none (or Undo isn't on: no such route). */
+    async undoOf(id: string): Promise<UndoView | null> {
+      try {
+        return (await http.get<{ id: string; undo: UndoView | null }>(undoPath(id))).undo ?? null;
+      } catch (error) {
+        if (statusOf(error) === 404) return null;
+        throw error;
+      }
+    },
+
+    /**
+     * Undoes the change now (one tap: nothing asks first). Resolves with its Undo as it is after;
+     * a refusal that names it (undone already, too late) resolves with that. A refusal of the
+     * person throws UndoRefusedError; anything else throws, and nobody knows yet whether it ran.
+     */
+    async undo(id: string): Promise<UndoView | null> {
+      try {
+        return (await http.post<{ id: string; undo: UndoView | null }>(undoPath(id), {})).undo;
+      } catch (error) {
+        const status = statusOf(error);
+        const data = (error as { data?: { code?: unknown; undo?: UndoView | null } } | null)?.data;
+        if (status === 409 && data && "undo" in data) return data.undo ?? null;
+        const code = data?.code;
+        if (
+          status === 403 &&
+          (code === "not_allowed" || code === "impersonated" || code === "not_your_change")
+        ) {
+          throw new UndoRefusedError(code);
+        }
+        throw error;
+      }
+    },
+
+    /**
+     * The list of AI changes, newest first (Settings › AI changes). Throws
+     * AssistantUnavailableError while AI changes are off (no such route).
+     */
+    changes(query: AiChangeListQuery = {}) {
+      const params = new URLSearchParams();
+      if (query.propertyId) params.set("propertyId", query.propertyId);
+      if (query.show && query.show !== "all") params.set("show", query.show);
+      if (query.mine) params.set("mine", "true");
+      if (query.cursor) params.set("cursor", query.cursor);
+      const search = params.toString();
+      return unlessUnmounted(
+        http.get<AiChangeList>(`/api/ai/changes${search ? `?${search}` : ""}`),
+      );
     },
 
     stop(scope: AssistantScope, conversationId: string, turnId?: string) {

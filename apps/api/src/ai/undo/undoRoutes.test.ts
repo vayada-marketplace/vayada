@@ -247,6 +247,27 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect((await get(op.id, "member")).json()).toMatchObject({ code: "not_your_change" });
   });
 
+  it("lets the account's owner undo a staff member's change, with the owner's own rights", async () => {
+    // MEMBER (a hotel manager) asked; OWNER (the account's owner) presses Undo.
+    const theirs = made({ userId: MEMBER });
+    const { get, undo, undos } = await setUp([theirs]);
+    expect((await get(theirs.id)).json()).toMatchObject({ undo: { state: "available" } });
+    const response = await undo(theirs.id);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ id: theirs.id, undo: { state: "undone" } });
+    expect(undos).toHaveLength(1);
+    // The undo is the owner's: it runs as them, and the audit names them.
+    expect(undos[0]).toMatchObject({ userId: OWNER, client: "vayada_app" });
+
+    // A staff member can't undo the owner's change, nor anyone else's.
+    const owners = made();
+    const second = await setUp([owners]);
+    expect((await second.undo(owners.id, "member")).json()).toMatchObject({
+      code: "not_your_change",
+    });
+    expect(second.undos).toEqual([]);
+  });
+
   it("refuses a change of another account", async () => {
     const op = made({ organizationId: WORLD.ORG_B });
     const { undo, undos } = await setUp([op]);

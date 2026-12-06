@@ -153,6 +153,13 @@ async function setUp(operations: AiOperation[], options: { reader?: CardReader }
               operations
                 .filter((undo) => undo.undoesOperationId === row.id)
                 .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null,
+            // The store names people from identity.users; MEMBER has no name, only an email.
+            person:
+              row.userId === OWNER
+                ? { name: "Olivia Owner", email: "owner@example.test" }
+                : row.userId === MEMBER
+                  ? { name: null, email: "member@example.test" }
+                  : null,
             cursor: { createdAt: row.createdAt, id: row.id },
           }));
       },
@@ -214,9 +221,33 @@ describe("GET /api/ai/changes (VAY-2559)", () => {
       client: "in_app_assistant",
       propertyId: P1,
       userId: OWNER,
+      userName: "Olivia Owner",
+      appName: null,
       action: "room_block_create",
     });
     expect(body.nextCursor).toBeNull();
+    expect(body.owner).toBe(true);
+  });
+
+  it("names the person by name or email, and the AI app a change came from", async () => {
+    const claude = change({
+      userId: MEMBER,
+      surface: "mcp",
+      client: "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    });
+    const unknownApp = change({ surface: "mcp", client: "https://unknown.example.test/app" });
+    const unnamed = change({ userId: OTHER });
+    const { list } = await setUp([claude, unknownApp, unnamed]);
+    const items = (await list()).json<AiChangeListAnswer>().items;
+    const byId = new Map(items.map((item) => [item.id, item]));
+    expect(byId.get(claude.id)).toMatchObject({
+      userName: "member@example.test",
+      appName: "Claude",
+    });
+    expect(byId.get(unknownApp.id)).toMatchObject({ userName: "Olivia Owner", appName: null });
+    expect(byId.get(unnamed.id)).toMatchObject({ userName: null });
+    // A staff member's list says they don't own the account.
+    expect((await list("", "member")).json<AiChangeListAnswer>().owner).toBe(false);
   });
 
   it("shows the owner everyone's changes, and everyone else only their own", async () => {
@@ -231,6 +262,12 @@ describe("GET /api/ai/changes (VAY-2559)", () => {
       [mine.id, true],
     ]);
     expect((await list(`?userId=${MEMBER}`)).json<AiChangeListAnswer>().items).toHaveLength(1);
+    // The owner's "Only mine".
+    expect(
+      (await list("?mine=true")).json<AiChangeListAnswer>().items.map((item) => item.id),
+    ).toEqual([mine.id]);
+    expect(queries.at(-1)).toMatchObject({ userId: OWNER });
+    expect((await list("?mine=yes")).statusCode).toBe(422);
 
     const member = (await list("", "member")).json<AiChangeListAnswer>();
     expect(member.items.map((item) => item.id)).toEqual([members.id]);

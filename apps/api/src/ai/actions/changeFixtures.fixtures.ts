@@ -211,7 +211,8 @@ const changedReservation = (guestBookingId: string) => ({
       assignmentStatus: "assigned",
       channel: "direct",
       assignedAt: NOW,
-      version: FORBIDDEN,
+      // Kept: Undo moves the room back at the version the move left (VAY-2559).
+      version: "2026-12-10T08:00:00.000Z",
       nightly: [
         { serviceDate: "2026-12-10", applied: { amountDecimal: FORBIDDEN, currency: "EUR" } },
       ],
