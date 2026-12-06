@@ -34,8 +34,11 @@ import {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
-/** Route refusals that mean "this changed since": a person edited it meanwhile. */
-const CHANGED = /(^|_)conflict$|_changed$/;
+/**
+ * Route refusals that mean "this changed since": a person edited it meanwhile. The pricing routes
+ * answer `stale` when the prices published moved past what the change was planned from (VAY-2526).
+ */
+const CHANGED = /(^|_)conflict$|_changed$|^stale$/;
 
 export type PendingActionState =
   /** Waiting for the person's Yes or No. */

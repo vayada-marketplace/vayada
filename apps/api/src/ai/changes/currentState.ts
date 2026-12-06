@@ -10,7 +10,7 @@
 import { DelegationRefusedError, type RequestContext } from "@vayada/backend-auth";
 import type { FastifyInstance } from "fastify";
 
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import type { ChangeAction, ChangeRefusal } from "../actions/defineChangeAction.js";
 import { splitRouteKey } from "../actions/defineRouteAction.js";
 import { runDelegatedRead } from "../delegatedRead.js";
 import { undoSpecOf } from "../undo/inverses.js";
@@ -23,7 +23,9 @@ export type CurrentState =
       undoState?: Readonly<Record<string, unknown>>;
     }
   /** missing: the record is not there (any more); not_allowed: the person can't read it. */
-  | { ok: false; reason: "missing" | "not_allowed" | "unavailable" };
+  | { ok: false; reason: "missing" | "not_allowed" | "unavailable" }
+  /** vayada refuses the change on what it read (the action's `currentState.refusal`). */
+  | { ok: false; reason: "refused"; refusal: ChangeRefusal };
 
 export type CurrentStateReader = (
   context: RequestContext,
@@ -59,13 +61,19 @@ export async function readCurrentState(
     if (error instanceof DelegationRefusedError) return { ok: false, reason: "not_allowed" };
     throw error;
   }
-  if (answer.statusCode === 404) return { ok: false, reason: "missing" };
+  if (answer.statusCode === 404) {
+    return read.missing
+      ? { ok: false, reason: "refused", refusal: read.missing }
+      : { ok: false, reason: "missing" };
+  }
   if (answer.statusCode === 401 || answer.statusCode === 403) {
     return { ok: false, reason: "not_allowed" };
   }
   if (answer.statusCode !== 200) return { ok: false, reason: "unavailable" };
   let values: Readonly<Record<string, unknown>> | null;
   try {
+    const refusal = read.refusal?.(answer.body, input) ?? null;
+    if (refusal) return { ok: false, reason: "refused", refusal };
     values = read.pick(answer.body, input);
   } catch {
     // An answer of another shape: nothing to compare with, so nothing to ask.

@@ -10,6 +10,7 @@ import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { parseManualBookingPreviewCommand } from "../../routes/pmsManualBookingPreview.js";
 import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
+import { pricesBasis } from "../actions/pricesChange.fixtures.js";
 import { createCardReader } from "./cardReader.js";
 import { CardReadError } from "./changeCard.js";
 
@@ -189,10 +190,14 @@ const session = (user: string) => ({
   expiresAt: Math.floor(Date.now() / 1000) + 3600,
 });
 
+/** What the bulk price change read answers for P1 (VAY-2526); P2 has nothing published. */
+let basisAnswer: unknown = null;
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
   app = undefined;
+  basisAnswer = null;
 });
 
 async function readerAs(user: string, permissions: PermissionKey[] = READS) {
@@ -206,6 +211,11 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
         return { autoRearrangeEnabled: true };
       },
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsRoomAssignmentSettings"],
+    replacementPricing: {
+      commands: () => ({
+        bulkChangeBasis: async (propertyId: string) => (propertyId === P1 ? basisAnswer : null),
+      }),
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["replacementPricing"],
     auth: {
       ...world.auth,
       verifier: createFakeVerifier(new Map([[user, session(user)]])),
@@ -315,6 +325,22 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     await expect(withoutSettings.autoRearrange!(P1)).rejects.toMatchObject({
       reason: "not_allowed",
     });
+  });
+
+  it("reads the published prices a bulk price change is planned from (VAY-2526)", async () => {
+    basisAnswer = pricesBasis(P1);
+    const reader = await readerAs(OWNER);
+    expect(await reader.pricesChangeBasis!(P1)).toEqual(pricesBasis(P1));
+    // Nothing published.
+    expect(await reader.pricesChangeBasis!(P2)).toBeNull();
+    basisAnswer = { ...pricesBasis(P1), revision: "7" };
+    await expect(reader.pricesChangeBasis!(P1.toUpperCase())).rejects.toMatchObject({
+      reason: "unavailable",
+    });
+    await app!.close();
+    app = undefined;
+    const member = await readerAs(MEMBER);
+    await expect(member.pricesChangeBasis!(P2)).rejects.toMatchObject({ reason: "not_allowed" });
   });
 
   it("prices a booking with the booking form's own preview, as the person (VAY-2525)", async () => {

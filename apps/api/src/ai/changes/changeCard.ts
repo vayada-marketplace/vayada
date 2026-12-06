@@ -7,14 +7,24 @@ import { createHash } from "node:crypto";
 
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
+import { aiPriceRefusal, aiPriceRequestBreaches } from "../../domains/aiPriceLimits.js";
 import {
   aiPromoLimitBreaches,
   aiPromoRefusal,
   promoDayText,
   utcDay,
 } from "../../domains/aiPromoLimits.js";
+import {
+  parsePricingBulkChangeRequest,
+  planPricingBulkChange,
+  PRICING_BULK_CHANGE_MAX_NIGHTS,
+  pricingBulkChangeNights,
+  type PricingBulkChangeKept,
+  type PricingBulkChangeKeptReason,
+} from "../../domains/pricingBulkChange.js";
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
+import { pricesChangeRequest, type PricesChangeBasis } from "../actions/pricesChange.js";
 import { canonicalJson } from "../executor/operationStore.js";
 
 export type ChangeCard = {
@@ -53,6 +63,11 @@ export type CardReader = {
   bookingTotal?(propertyId: string, stay: CardBookingStay): Promise<CardBookingPrice | null>;
   /** Whether the property moves future bookings between rooms by itself (Auto-rearrange rooms). */
   autoRearrange?(propertyId: string): Promise<boolean>;
+  /**
+   * The price card's read (VAY-2526): the published prices a bulk price change is planned from,
+   * null when none are published.
+   */
+  pricesChangeBasis?(propertyId: string): Promise<PricesChangeBasis | null>;
 };
 export type CardBookingStay = {
   roomId: string;
@@ -960,6 +975,253 @@ const promoCodeCreate: CardWriter = async (input) => {
   };
 };
 
+/** "EUR 161.00" from minor units, in the currency's decimals. */
+function minorMoneyText(minor: bigint, currency: string): string {
+  const scale = pricingCurrencyScale(currency);
+  if (scale === null) throw new CardTargetMissingError();
+  const magnitude = minor < 0n ? -minor : minor;
+  const unit = 10n ** BigInt(scale);
+  const decimal =
+    scale === 0
+      ? magnitude.toString()
+      : `${magnitude / unit}.${(magnitude % unit).toString().padStart(scale, "0")}`;
+  return moneyText({ amountDecimal: `${minor < 0n ? "-" : ""}${decimal}`, currency });
+}
+
+const MINUS = "−";
+const WEEKDAYS_FROM_MONDAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** "rounded to whole euros"; other currencies by their code. */
+const WHOLE_UNITS: Readonly<Record<string, string>> = {
+  EUR: "euros",
+  USD: "dollars",
+  GBP: "pounds",
+  CHF: "francs",
+  IDR: "rupiah",
+};
+const KEPT_TEXT: Readonly<Record<PricingBulkChangeKeptReason, string>> = {
+  passed: "the night has passed",
+  closed: "closed",
+  own_price: "own price, set by hand or by an earlier change",
+  guest_pricing: "priced per guest, changed only in Rooms & Rates",
+  same_price: "the price stays the same",
+};
+// Word for word the confirmation staff give with Save prices (pricing.editor.saveDeclaration).
+const CHARGES_STATEMENT =
+  "By saving, you confirm these prices include all mandatory taxes and fees.";
+const OWN_PRICES =
+  "Each new price becomes its night's own price, so a later price change for these nights " +
+  "leaves it as it is.";
+
+type PriceCell = {
+  roomTypeId: string;
+  offerId: string;
+  date: string;
+  fromMinor: string;
+  toMinor: string;
+};
+const priceCells = (value: unknown): PriceCell[] =>
+  Array.isArray(value) ? value.map((cell) => record(cell) as PriceCell) : [];
+
+/** The nights left as they are, per room type and reason: "Pool Villa, Thu 24 Dec: closed (2 prices)". */
+function keptText(
+  kept: readonly PricingBulkChangeKept[],
+  names: ReadonlyMap<string, string>,
+  now: Date,
+): string {
+  const groups = new Map<
+    string,
+    { name: string; reason: PricingBulkChangeKeptReason; dates: Set<string>; count: number }
+  >();
+  for (const cell of kept) {
+    const key = `${cell.roomTypeId.toLowerCase()}|${cell.reason}`;
+    const group = groups.get(key) ?? {
+      name: names.get(cell.roomTypeId.toLowerCase()) ?? "",
+      reason: cell.reason,
+      dates: new Set<string>(),
+      count: 0,
+    };
+    group.dates.add(cell.date);
+    group.count += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .map((group) => {
+      const days = [...group.dates].sort().map((date) => dayText(dayOf(date), now, true));
+      return `${group.name}, ${listText(days, 4)}: ${KEPT_TEXT[group.reason]} (${plural(group.count, "price")})`;
+    })
+    .join("; ");
+}
+
+/**
+ * Many prices changed at once (VAY-2526, design page §1 and §7). While it waits, vayada plans the
+ * change again from the prices published now: anything other than the prices and minimum stays
+ * the change keeps (a price saved meanwhile, a night that passed) closes the question as changed.
+ */
+const pricesChange: CardWriter = async (input) => {
+  const args = input.arguments;
+  const request = parsePricingBulkChangeRequest(pricesChangeRequest(args));
+  if (!request) throw new CardTargetMissingError();
+  const prices = priceCells(args.prices);
+  const minStayCount = Array.isArray(args.minStay) ? args.minStay.length : 0;
+  const read = input.reader.pricesChangeBasis;
+  if (!read) throw new CardReadError("unavailable");
+  const basis = await read.call(input.reader, input.propertyId);
+  if (!basis) throw new CardTargetMissingError();
+  const currency = basis.currency;
+
+  const range = nightsText(request.from, request.through, input.now);
+  const nightCount = pricingBulkChangeNights(request).length;
+  const days = request.weekdays
+    ? `only ${listText(
+        [...request.weekdays].sort().map((day) => WEEKDAYS_FROM_MONDAY[day]!),
+        7,
+      )}`
+    : "every day";
+  const change = request.change;
+  const delta = change.kind === "percent" ? BigInt(change.basisPoints) : BigInt(change.deltaMinor);
+  const magnitude =
+    change.kind === "percent"
+      ? `${Math.abs(change.basisPoints) / 100}%`
+      : minorMoneyText(delta < 0n ? -delta : delta, currency);
+  const rounding =
+    request.rounding === "whole"
+      ? `, rounded to whole ${WHOLE_UNITS[currency] ?? `${currency} units`}`
+      : "";
+  const stay =
+    request.minStayNights !== undefined
+      ? [
+          {
+            label: "Min stay",
+            value: `${plural(request.minStayNights, "night")} for arrivals on these dates`,
+          },
+        ]
+      : [];
+  const oneRoom =
+    request.roomTypeIds?.length === 1 ? await typeNameOf(input, request.roomTypeIds[0]!) : null;
+
+  // Only a minimum stay changes (no price moves, or none of them changes).
+  const base =
+    prices.length === 0
+      ? {
+          question: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}?`,
+          doneTitle: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}`,
+          yesLabel: "Yes, set the minimum stay",
+        }
+      : {
+          question: `${delta > 0n ? "Raise" : "Lower"} ${oneRoom ?? "prices"} ${change.kind === "amount" ? "by " : ""}${magnitude} for ${range}?`,
+          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${prices.length} ${oneRoom ? `${oneRoom} ` : ""}${prices.length === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
+          yesLabel: `Yes, change ${plural(prices.length, "price")}`,
+        };
+  const changeRow =
+    prices.length === 0
+      ? []
+      : [{ label: "Change", value: `${delta > 0n ? "+" : MINUS}${magnitude}${rounding}` }];
+  const nightsRow = {
+    label: "Nights",
+    value: `${range}, ${days} (${plural(nightCount, "night")})`,
+  };
+  if (!input.waiting) return { ...base, details: [nightsRow, ...changeRow, ...stay], effects: [] };
+
+  // The prices published now must still give exactly what the change keeps.
+  if (movedSince(input, basis.revision, "expectedRevision")) throw new CardTargetMissingError();
+  const planned = planPricingBulkChange(basis.rooms, request, basis.today);
+  if (
+    !planned.ok ||
+    canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
+    canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay) ||
+    (basis.charges === "statement") !== args.chargesStatement
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const plan = planned.plan;
+
+  const names = new Map<string, string>();
+  for (const room of basis.rooms) {
+    names.set(room.roomTypeId.toLowerCase(), await typeNameOf(input, room.roomTypeId));
+  }
+  const rooms = request.roomTypeIds
+    ? listText(request.roomTypeIds.map((id) => names.get(id.toLowerCase()) ?? ""))
+    : `All: ${listText([...names.values()])}`;
+  const rateNames: string[] = [];
+  let unnamed = 0;
+  const { ratePlanName } = input.reader;
+  if (prices.length > 0 && !ratePlanName) throw new CardReadError("unavailable");
+  const seen = new Set<string>();
+  for (const cell of prices) {
+    const key = `${cell.roomTypeId.toLowerCase()}|${cell.offerId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = await ratePlanName!.call(
+      input.reader,
+      input.propertyId,
+      cell.roomTypeId,
+      cell.offerId,
+    );
+    if (!name) unnamed += 1;
+    else if (!rateNames.includes(name)) rateNames.push(name);
+  }
+  if (unnamed > 0) rateNames.push(plural(unnamed, "other rate"));
+
+  const from = prices.map((cell) => BigInt(cell.fromMinor));
+  const to = prices.map((cell) => BigInt(cell.toMinor));
+  const lowest = (values: bigint[]) => values.reduce((a, b) => (b < a ? b : a));
+  const highest = (values: bigint[]) => values.reduce((a, b) => (b > a ? b : a));
+  const average = (values: bigint[]) => {
+    const sum = values.reduce((a, b) => a + b, 0n);
+    const count = BigInt(values.length);
+    return (sum * 2n + count) / (2n * count);
+  };
+  const summary =
+    prices.length === 0
+      ? []
+      : [
+          ["Lowest", lowest],
+          ["Average", average],
+          ["Highest", highest],
+        ].map(([label, of]) => {
+          const pick = of as (values: bigint[]) => bigint;
+          return {
+            label: label as string,
+            value: `${minorMoneyText(pick(to), currency)} (was ${minorMoneyText(pick(from), currency)})`,
+          };
+        });
+  const counts = [
+    prices.length > 0 ? `${plural(prices.length, "price")} change` : null,
+    minStayCount > 0 ? `${plural(minStayCount, "minimum stay")} change` : null,
+    plan.kept.length > 0 ? `${plan.kept.length} stay as they are` : null,
+  ].filter((part): part is string => part !== null);
+
+  return {
+    ...base,
+    details: [
+      { label: request.roomTypeIds?.length === 1 ? "Room" : "Rooms", value: rooms },
+      ...(rateNames.length > 0 ? [{ label: "Rates", value: listText(rateNames) }] : []),
+      nightsRow,
+      ...changeRow,
+      ...stay,
+      { label: "Prices", value: counts.join(" · ") },
+      ...summary,
+      ...(plan.kept.length > 0
+        ? [{ label: "Left as they are", value: keptText(plan.kept, names, input.now) }]
+        : []),
+    ],
+    effects: [
+      ...(prices.length > 0
+        ? [
+            "If channels are connected, they get the new prices.",
+            "Guests who already booked keep the price they booked.",
+            OWN_PRICES,
+          ]
+        : [
+            "If channels are connected, they get the new minimum stay.",
+            "Bookings already made stay as they are.",
+          ]),
+      ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
+      "vayada can't undo a price change yet.",
+    ],
+  };
+};
+
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
@@ -977,6 +1239,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_check_out@1": bookingCheckOut,
   "booking_create@1": bookingCreate,
   "promo_code_create@1": promoCodeCreate,
+  "prices_change@1": pricesChange,
 };
 
 /**
@@ -1012,6 +1275,29 @@ export function changeArgumentProblem(
       return "stayDateUntil: must not be before stayDateFrom";
     }
   }
+  if (actionKey === "prices_change@1") {
+    if (str(args.through) < str(args.from)) return "through: must not be before from";
+    const nights =
+      Math.round((dayOf(str(args.through)).getTime() - dayOf(str(args.from)).getTime()) / DAY_MS) +
+      1;
+    if (nights > PRICING_BULK_CHANGE_MAX_NIGHTS) {
+      return `through: at most ${PRICING_BULK_CHANGE_MAX_NIGHTS} nights from from`;
+    }
+    const ids = Array.isArray(args.roomTypeIds)
+      ? args.roomTypeIds.map((id) => str(id).toLowerCase())
+      : [];
+    if (new Set(ids).size !== ids.length) return "roomTypeIds: a room type is named twice";
+    const days = Array.isArray(args.weekdays) ? args.weekdays : [];
+    if (new Set(days).size !== days.length) return "weekdays: a day is named twice";
+    if (!parsePricingBulkChangeRequest(pricesChangeRequest(args)))
+      return "input: not a price change";
+    // Rounding alone would move prices both ways under a card that says "Raise" or "Lower".
+    const change = args.change as { kind?: unknown; basisPoints?: unknown; deltaMinor?: unknown };
+    const zero = change.kind === "percent" ? change.basisPoints === 0 : change.deltaMinor === "0";
+    if (zero && args.rounding === "whole") {
+      return "rounding: a change of 0 (a minimum stay alone) takes rounding none";
+    }
+  }
   if (actionKey === "booking_check_out@1" && Array.isArray(args.fulfilledAddonSelectionIds)) {
     const ids = args.fulfilledAddonSelectionIds.map((id) => str(id).toLowerCase());
     if (new Set(ids).size !== ids.length) {
@@ -1030,6 +1316,11 @@ export function changeLimitProblem(
   args: Readonly<Record<string, unknown>>,
   now: Date,
 ): { message: string; limits: string[] } | null {
+  if (actionKey === "prices_change@1") {
+    // What the request alone goes past; the rest needs the prices (prices_change@1's read).
+    const limits = aiPriceRequestBreaches(args, now);
+    return limits.length > 0 ? { message: aiPriceRefusal(limits), limits } : null;
+  }
   if (actionKey !== "promo_code_create@1") return null;
   const limits = aiPromoLimitBreaches(args, utcDay(now));
   return limits.length > 0 ? { message: aiPromoRefusal(limits), limits } : null;

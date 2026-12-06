@@ -100,6 +100,24 @@ export type ChangeCurrentState = {
     answer: unknown,
     input: Readonly<Record<string, unknown>>,
   ): Readonly<Record<string, unknown>> | null;
+  /**
+   * Why vayada refuses the change on what the read found, before any card is made: e.g. a bulk
+   * price change past the AI's limits, or one that would change nothing (VAY-2526). Told only to
+   * someone who may make the change; null when it may be asked.
+   */
+  refusal?(answer: unknown, input: Readonly<Record<string, unknown>>): ChangeRefusal | null;
+  /** vayada's words when the read answers 404, instead of "not there any more" (VAY-2526). */
+  missing?: ChangeRefusal;
+};
+
+const REFUSAL_CODES = ["invalid_input", "not_found", "outside_limits"] as const;
+
+/** vayada's no to a change, in its words, when the AI asks for it. */
+export type ChangeRefusal = {
+  code: (typeof REFUSAL_CODES)[number];
+  message: string;
+  /** outside_limits: each limit the change goes past. */
+  limits?: readonly string[];
 };
 
 export type ChangeAction<Output extends z.ZodType = z.ZodType> = Readonly<
@@ -225,6 +243,18 @@ export function defineChangeAction<Output extends z.ZodType>(
       if (!pathParamNames.includes(name)) fail(`the preconditions' read takes :${name}`);
     }
     if (typeof current.pick !== "function") fail("the preconditions' read needs pick");
+    if (current.refusal !== undefined && typeof current.refusal !== "function") {
+      fail("the preconditions' refusal must be a function");
+    }
+    const missing = current.missing as Partial<ChangeRefusal> | undefined;
+    if (
+      missing !== undefined &&
+      (!REFUSAL_CODES.includes(missing.code as ChangeRefusal["code"]) ||
+        typeof missing.message !== "string" ||
+        !missing.message.trim())
+    ) {
+      fail("the preconditions' missing must be a refusal with a code and a message");
+    }
   }
   const requestShape: Record<string, z.ZodType> = { ...shape };
   for (const field of bodyFields) {

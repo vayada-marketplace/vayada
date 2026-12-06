@@ -139,6 +139,18 @@ describe("defineChangeAction (VAY-2522)", () => {
       { currentState: { route: base.currentState.route } },
     ],
     [
+      "a refusal on the read that is not a function (VAY-2526)",
+      { currentState: { ...base.currentState, refusal: "outside_limits" as never } },
+    ],
+    [
+      "words for a 404 that are not a refusal (VAY-2526)",
+      { currentState: { ...base.currentState, missing: { code: "gone", message: "x" } as never } },
+    ],
+    [
+      "words for a 404 without a message (VAY-2526)",
+      { currentState: { ...base.currentState, missing: { code: "not_found", message: " " } } },
+    ],
+    [
       "a rule across body fields, which the input would lose",
       {
         body: z
@@ -375,8 +387,9 @@ describe("the change registry (VAY-2522)", () => {
     // bookings by source). VAY-2559 adds the note delete and its notes list read, and the
     // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out,
     // and the manual booking (its version read is pricing_get's own); VAY-2559 the check-in's
-    // reversal (Undo only). VAY-2527 adds a new promo code.
-    expect(reachable).toHaveLength(29);
+    // reversal (Undo only). VAY-2527 adds a new promo code. VAY-2526 adds the bulk price change
+    // and the read it is planned from.
+    expect(reachable).toHaveLength(31);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -433,10 +446,16 @@ describe("the change registry (VAY-2522)", () => {
       // VAY-2527: in the app too, and always Ask first (no Undo).
       ["promo_code_create", ["mcp", "in_app"], "ask"],
     ]);
-    // Undo's own inverses are offered to no AI.
+    // Undo's own inverses are offered to no AI; a bulk price change waits for its MCP part
+    // (VAY-2526 part 3).
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
-    ).toEqual(["booking_note_delete", "room_block_release_many", "booking_check_in_reverse"]);
+    ).toEqual([
+      "booking_note_delete",
+      "room_block_release_many",
+      "booking_check_in_reverse",
+      "prices_change",
+    ]);
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });

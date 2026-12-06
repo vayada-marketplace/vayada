@@ -4,6 +4,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
+import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
 const rooms = z.object({
@@ -86,6 +87,16 @@ const booking = z.object({
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
   }),
+});
+
+// The published prices a bulk price change is planned from (VAY-2526), as prices_change@1 reads them.
+const pricesChangeBasis = z.unknown().transform((value, context) => {
+  const basis = parsePricesChangeBasis(value);
+  if (!basis) {
+    context.addIssue({ code: "custom", message: "not a bulk price change's read" });
+    return z.NEVER;
+  }
+  return basis;
 });
 
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
@@ -206,6 +217,10 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
       const parsed = bookingPreview.safeParse(response.json());
       if (!parsed.success) throw new CardReadError("unavailable");
       return { ...parsed.data.grandTotal, pricingRevision: parsed.data.pricingRevision };
+    },
+    async pricesChangeBasis(propertyId) {
+      // Nothing published: null (404), as the read answers it.
+      return get(`${property(propertyId)}/pricing-v2/bulk-change`, pricesChangeBasis);
     },
     async autoRearrange(propertyId) {
       return (await list(`${property(propertyId)}/calendar-settings`, calendarSettings))

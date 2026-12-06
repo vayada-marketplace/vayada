@@ -403,6 +403,65 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
   });
 
+  it("refuses on what vayada read, in its words, and makes no card (VAY-2526)", async () => {
+    const limits = ["This is 34 prices. AI can change 30 at once."];
+    const { propose, proposed, log, reads } = setUp(undefined, false, {
+      ok: false,
+      reason: "refused",
+      refusal: { code: "outside_limits", message: "vayada can't make this change.", limits },
+    });
+    const result = await propose(await worldContext(OWNER, ORG_A, CALENDAR), {
+      action: "room_block_release@1",
+      arguments: { propertyId: P1, blockId: BLOCK },
+      client: "vayada:pms",
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "outside_limits", message: "vayada can't make this change.", limits },
+    });
+    expect(reads).toHaveLength(1);
+    expect(proposed).toEqual([]);
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "outside_limits" });
+    // Nothing to change: invalid input, without limits.
+    const nothing = setUp(undefined, false, {
+      ok: false,
+      reason: "refused",
+      refusal: { code: "invalid_input", message: "These nights have already passed." },
+    });
+    expect(
+      await nothing.propose(await worldContext(OWNER, ORG_A, CALENDAR), {
+        action: "room_block_release@1",
+        arguments: { propertyId: P1, blockId: BLOCK },
+        client: "vayada:pms",
+      }),
+    ).toEqual({
+      ok: false,
+      error: { code: "invalid_input", message: "These nights have already passed." },
+    });
+    // A retry of an ask that already ran gets that run: its own prices are why nothing would
+    // change now.
+    const done = { id: OP, status: "done", expiresAt: null } as AiOperation;
+    const retry = setUp(
+      undefined,
+      false,
+      {
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message: "Nothing would change." },
+      },
+      done,
+    );
+    expect(
+      await retry.propose(await worldContext(OWNER, ORG_A, CALENDAR), {
+        action: "room_block_release@1",
+        arguments: { propertyId: P1, blockId: BLOCK },
+        client: "vayada:pms",
+      }),
+    ).toEqual({ ok: true, pendingActionId: OP, status: "done", expiresAt: null, created: false });
+    expect(retry.runsLookedUp).toHaveLength(1);
+    expect(retry.proposed).toEqual([]);
+  });
+
   it("refuses an AI app's change over its caps before reading anything, and records nothing (VAY-2528)", async () => {
     const onMcp = { ...roomBlockRelease, surfaces: ["mcp"] } as ChangeAction;
     const asked: unknown[][] = [];
@@ -423,10 +482,14 @@ describe("an AI asking for a change (VAY-2524)", () => {
         message: "10 changes from this AI app are still waiting for an answer in vayada.",
       },
     });
-    // Of the registered changes only a manual booking (VAY-2525) and a promo code (VAY-2527)
-    // always ask first.
+    // Of the registered changes only a manual booking (VAY-2525), a promo code (VAY-2527) and a
+    // bulk price change (VAY-2526) always ask first.
     expect(asked).toEqual([
-      [CONVERSATION, "room_block_release", ["booking_create", "promo_code_create"]],
+      [
+        CONVERSATION,
+        "room_block_release",
+        ["booking_create", "promo_code_create", "prices_change"],
+      ],
     ]);
     expect(reads).toEqual([]);
     expect(proposed).toEqual([]);
