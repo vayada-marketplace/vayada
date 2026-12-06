@@ -1,0 +1,246 @@
+// The MCP endpoint's undo_change tool (VAY-2559; plan 3.6, decision 254): an AI app undoes a change
+// it made, when its person says "undo that". The same checks as the Undo button (undoRoutes.ts),
+// and it runs at once through the one executor, as the person, like the button: only this AI app's
+// own done change for its own person and account, within 7 days, only if the person may make the
+// undo, and the route it calls refuses it if a person changed the record since (undoPlan.ts).
+// Unlike the button, only while staff's AI changes switch is on: an AI app changes nothing while
+// it is off. The AI app gets the undo's state only, never hotel data.
+import { randomUUID } from "node:crypto";
+
+import type { RequestContext } from "@vayada/backend-auth";
+import { z } from "zod";
+
+import type { AiActionLog, AiActionOutcome } from "../actionLog/actionLog.js";
+import { admissionError, type ActionResult } from "../actions/runRouteAction.js";
+import { mayMakeChange } from "../changes/pendingActions.js";
+import type { AiOperation, AiOperationStore, ProposedUndo } from "../executor/operationStore.js";
+import type { AiCallLimits } from "../limits/aiCallLimits.js";
+import type { CheckedConnection } from "../mcp/connections.js";
+import type { McpChanges } from "../mcp/mcpChanges.js";
+import { undoPlan } from "./undoPlan.js";
+import { undoView, type UndoState } from "./undoRoutes.js";
+
+/** What undo_change needs of AI changes: Undo's own store and executor (runtime.ts `undo`). */
+export type McpUndo = {
+  store: Pick<AiOperationStore, "findUndo">;
+  startUndo(undo: ProposedUndo): Promise<AiOperation>;
+};
+
+export const UNDO_CHANGE_TOOL = "undo_change";
+
+export const UNDO_CHANGE_INPUT = z.strictObject({
+  pendingActionId: z.uuid().describe("The pendingActionId of the change to undo."),
+});
+
+export const UNDO_CHANGE_DESCRIPTION =
+  "Undoes a change this AI app asked for and the person said yes to in vayada: vayada puts back " +
+  "what it changed, at once, as the Undo button in vayada does. Only within 7 days, and only if " +
+  "nobody changed it in vayada since. Use it only when the person asks to undo that change.";
+
+/** Honest labels: it changes something, and calling it again never undoes twice. */
+export const UNDO_CHANGE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+type UndoChangeState = Exclude<UndoState, "available"> | "not_undoable" | "not_done";
+
+/** What undo_change answers, as the AI app reads it. */
+export const UNDO_ANSWER = z.object({
+  pendingActionId: z.string(),
+  state: z.string(),
+  /** When it was undone; null until then. */
+  undoneAt: z.string().nullable(),
+  message: z.string(),
+});
+export type UndoAnswer = z.infer<typeof UNDO_ANSWER>;
+
+/** For the AI app, by state. Never hotel data: the id, the state and what it means. */
+const MESSAGE: Record<UndoChangeState, string> = {
+  undone: "Undone: vayada put back what this change changed.",
+  running:
+    "vayada is undoing this change now. Call undo_change again in a moment to learn how it ended; it never undoes twice.",
+  changed:
+    "Not undone: a person changed this in vayada since, and it stays as they left it. Nothing was changed.",
+  failed: "vayada tried to undo this change and nothing was changed.",
+  unsure:
+    "vayada tried several times and can't tell whether this change was undone. The person should check in vayada.",
+  too_late: "It's too late to undo this change. Nothing was changed.",
+  not_undoable: "vayada can't undo this change. Nothing was changed.",
+  not_done:
+    "This change was not made, so there is nothing to undo. change_status tells how it stands.",
+};
+
+/** How each answer is logged: an undo that ran or is running is "ok", whatever it found. */
+const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
+  undone: "ok",
+  running: "ok",
+  changed: "ok",
+  failed: "ok",
+  unsure: "ok",
+  too_late: "refused",
+  not_undoable: "refused",
+  not_done: "refused",
+};
+
+export function createMcpUndoCalls(options: {
+  changes: Pick<McpChanges, "find" | "changesState">;
+  undo: McpUndo;
+  limits: Pick<AiCallLimits, "admit" | "slot">;
+  log: AiActionLog;
+  onLogFailure?: (error: unknown) => void;
+  now?: () => Date;
+}) {
+  const now = options.now ?? (() => new Date());
+
+  return {
+    /** undo_change: undoes one of this AI app's done changes now, with the button's checks. */
+    async undo(
+      context: RequestContext,
+      connection: CheckedConnection,
+      input: unknown,
+      externalCallId: string | null,
+    ): Promise<ActionResult> {
+      const admission = await options.limits.admit({
+        surface: "mcp",
+        organizationId: connection.organizationId,
+        userId: connection.userId,
+        connectionId: connection.id,
+      });
+      if (!admission.ok) return { ok: false, error: admissionError(admission) };
+      if ((await options.changes.changesState(connection.organizationId)) !== "on") {
+        return {
+          ok: false,
+          error: {
+            code: "switched_off",
+            message: "AI changes are not available for this vayada account right now.",
+          },
+        };
+      }
+      const started = performance.now();
+      const parsed = UNDO_CHANGE_INPUT.safeParse(input ?? {});
+      const id = parsed.success ? parsed.data.pendingActionId.toLowerCase() : null;
+      const operation = id ? await options.changes.find(id) : null;
+      // Only this AI app's own changes, for its own person and account (as change_status).
+      const own =
+        operation &&
+        operation.surface === "mcp" &&
+        operation.connectionId === connection.id &&
+        operation.userId === connection.userId &&
+        operation.organizationId === connection.organizationId
+          ? operation
+          : null;
+      const log = (
+        outcome: AiActionOutcome,
+        errorCode: string | null,
+        undoId: string | null = null,
+      ) =>
+        options.log
+          .record({
+            organizationId: connection.organizationId,
+            propertyId: own?.propertyId ?? null,
+            userId: connection.userId,
+            surface: "mcp",
+            client: connection.clientId,
+            connectionId: connection.id,
+            conversationId: null,
+            action: UNDO_CHANGE_TOOL,
+            actionVersion: 1,
+            group: "do",
+            arguments: own ? { pendingActionId: own.id } : undefined,
+            argumentKinds: { pendingActionId: "id" },
+            outcome,
+            errorCode,
+            latencyMs: performance.now() - started,
+            requestId: `mcp-${randomUUID()}`,
+            correlationId: own ? `op_${own.id}` : null,
+            operationId: undoId ?? own?.id ?? null,
+            externalCallId,
+            model: null,
+          })
+          .catch((error: unknown) => options.onLogFailure?.(error));
+      const answer = async (
+        change: AiOperation,
+        state: UndoChangeState,
+        undo: AiOperation | null = null,
+      ): Promise<ActionResult> => {
+        await log(OUTCOME[state], OUTCOME[state] === "ok" ? null : state, undo?.id ?? null);
+        const data: UndoAnswer = {
+          pendingActionId: change.id,
+          state,
+          undoneAt: state === "undone" ? (undo?.finishedAt ?? null) : null,
+          message: MESSAGE[state],
+        };
+        return { ok: true, data };
+      };
+
+      if (!parsed.success) {
+        await log("invalid", "invalid_input");
+        return {
+          ok: false,
+          error: { code: "invalid_input", message: "Send the pendingActionId a change tool gave." },
+        };
+      }
+      if (!own) {
+        await log("invalid", "not_found");
+        return {
+          ok: false,
+          error: { code: "not_found", message: "This AI app made no change with this id." },
+        };
+      }
+      // An undo is not undone itself here (Redo is the person's, in vayada).
+      if (own.status !== "done" || own.undoesOperationId) {
+        return answer(own, own.status === "done" ? "not_undoable" : "not_done");
+      }
+      // Undone or being undone: that undo, never a second one.
+      const latest = await options.undo.store.findUndo(own.id);
+      if (latest?.status === "running" || latest?.status === "done") {
+        return answer(own, latest.status === "done" ? "undone" : "running", latest);
+      }
+      const plan = undoPlan(own, now());
+      if (!plan.ok) return answer(own, plan.reason);
+      if (!mayMakeChange(context, plan.action, own.propertyId)) {
+        await log("denied", "not_allowed");
+        return {
+          ok: false,
+          error: {
+            code: "not_allowed",
+            message: "The person's vayada access doesn't allow undoing this. Nothing was changed.",
+          },
+        };
+      }
+      // Running the undo's request holds a slot, as a read does.
+      const release = await options.limits.slot("general");
+      if (!release) {
+        return {
+          ok: false,
+          error: {
+            code: "busy",
+            message: "Too many AI requests are running right now. Try again in a moment.",
+            retryAfterSeconds: 2,
+          },
+        };
+      }
+      let ran: AiOperation;
+      try {
+        // One winner runs it; a second call gets that undo, running or done. A refused undo (a
+        // person changed the record since) comes back as "changed".
+        ran = await options.undo.startUndo({
+          undoes: own,
+          userId: connection.userId,
+          client: connection.clientId,
+          action: plan.action,
+          arguments: plan.arguments,
+        });
+      } finally {
+        release();
+      }
+      const view = undoView(own, ran, now());
+      const state: UndoChangeState =
+        !view || view.state === "available" ? "failed" : (view.state as UndoChangeState);
+      return answer(own, state, ran);
+    },
+  };
+}
