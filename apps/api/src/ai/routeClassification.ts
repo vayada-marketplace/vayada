@@ -149,7 +149,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/booking/hotels/:hotelId/custom-domain/check": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/policy-check": notForAi("no_caller"),
   "GET /api/booking/hotels/:hotelId/promo-codes": later(),
-  "POST /api/booking/hotels/:hotelId/promo-codes": later(),
   "DELETE /api/booking/hotels/:hotelId/promo-codes/:promoCodeId": later(),
   "PATCH /api/booking/hotels/:hotelId/promo-codes/:promoCodeId": later(),
   "GET /api/booking/hotels/:hotelId/property-link": notForAi(
@@ -463,6 +462,7 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/assignment": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/assist":
     notForAi("ai_calling_ai"),
+  "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/concierge/take-over": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/notes": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/provider-actions/close":

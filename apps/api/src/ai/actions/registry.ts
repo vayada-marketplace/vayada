@@ -26,6 +26,7 @@ import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
+import { promoCodeCreate } from "./promoCodeCreate.js";
 import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
@@ -73,6 +74,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingCheckIn,
     bookingCheckOut,
     bookingCreate,
+    // VAY-2527
+    promoCodeCreate,
   ],
   AI_ACTIONS,
 );
@@ -135,6 +138,11 @@ export function delegatedWriteProblem(write: DelegatedWrite): string | null {
   const keyFields: readonly string[] =
     action.idempotency.in === "body" ? action.idempotency.fields : [];
   const input: Record<string, unknown> = { ...write.params };
+  // The change names the property propertyId, whatever the route calls it (VAY-2527).
+  if (action.propertyParam !== "propertyId") {
+    input.propertyId = input[action.propertyParam];
+    delete input[action.propertyParam];
+  }
   for (const [field, value] of Object.entries(write.body)) {
     if (keyFields.includes(field)) continue;
     if (Object.hasOwn(input, field)) return "a body field stands in for a path parameter";

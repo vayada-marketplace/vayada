@@ -17,6 +17,9 @@ const active = {
   endedAt: null,
 };
 
+const REPLY =
+  "Hi! I'm the automated booking assistant of Test Villas. Thanks for your message! Our team will reply here in this chat as soon as they can.";
+
 const headers = (route: Route) => ({
   "access-control-allow-credentials": "true",
   "access-control-allow-headers":
@@ -28,7 +31,7 @@ const headers = (route: Route) => ({
 
 async function mockConcierge(
   page: Page,
-  initial: { connection: typeof active | null; live: boolean },
+  initial: { connection: typeof active | null; live: boolean; firstReply: string | null },
 ) {
   let state = initial;
   const calls: { method: string; path: string; body: unknown }[] = [];
@@ -44,6 +47,7 @@ async function mockConcierge(
       state = {
         connection: { ...active, status: "disconnected", endedAt: "2026-12-04T10:00:00.000Z" },
         live: false,
+        firstReply: REPLY,
       } as never;
     if (request.method() === "POST" && path === "/instagram/connect/start")
       return route.fulfill({
@@ -74,7 +78,7 @@ test.beforeEach(async ({ page }) => {
 test("a hotel without Instagram connects through Facebook; a failed connect says why above the button", async ({
   page,
 }, testInfo) => {
-  const calls = await mockConcierge(page, { connection: null, live: false });
+  const calls = await mockConcierge(page, { connection: null, live: false, firstReply: REPLY });
   await page.route("https://www.facebook.com/**", (route) =>
     route.fulfill({ contentType: "text/html", body: "<h1>Facebook login</h1>" }),
   );
@@ -83,6 +87,10 @@ test("a hotel without Instagram connects through Facebook; a failed connect says
 
   await expect(page.getByRole("heading", { name: "Connect your Instagram" })).toBeVisible();
   await expect(page.getByText("professional account", { exact: true })).toBeVisible();
+  // Decision 257: Facebook login only finds Instagram accounts linked to a Facebook Page.
+  await expect(page.getByText("Facebook Page", { exact: true })).toBeVisible();
+  // The guest preview shows only once Instagram is connected.
+  await expect(page.getByText("What guests get")).toHaveCount(0);
   // Next's route announcer is an alert too.
   const error = page
     .getByRole("alert")
@@ -108,7 +116,7 @@ test("a hotel without Instagram connects through Facebook; a failed connect says
 test("Facebook's callback hands the code to next-api and returns to the page with the reason it failed", async ({
   page,
 }) => {
-  const calls = await mockConcierge(page, { connection: null, live: false });
+  const calls = await mockConcierge(page, { connection: null, live: false, firstReply: REPLY });
   const state = `${Buffer.from(JSON.stringify({ hotelId: BOOKING_ADMIN_HOTEL_ID })).toString("base64url")}.signature`;
 
   await page.goto(`/concierge/connect/callback?code=meta-code&state=${state}`);
@@ -127,7 +135,7 @@ test("Facebook's callback hands the code to next-api and returns to the page wit
 test("a connected hotel turns Concierge on, and disconnecting asks first and pauses it", async ({
   page,
 }, testInfo) => {
-  const calls = await mockConcierge(page, { connection: active, live: false });
+  const calls = await mockConcierge(page, { connection: active, live: false, firstReply: REPLY });
 
   await page.goto("/concierge");
 
@@ -139,6 +147,23 @@ test("a connected hotel turns Concierge on, and disconnecting asks first and pau
   await expect(page.getByText("Connected since 14 Nov 2026 · via Facebook login")).toBeVisible();
   const toggle = page.getByRole("switch", { name: "Concierge is paused" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
+  // Decision 257: under the switch, the reply a new chat gets, from next-api with the hotel's name.
+  const preview = page.getByRole("region", { name: "What guests get" });
+  await expect(preview.getByText(REPLY)).toBeVisible();
+  await expect(preview.getByText("Hi! Is the villa free 12–15 Dec?")).toBeVisible();
+  await expect(
+    page.getByText("One reply per new chat. After it, your team answers."),
+  ).toBeVisible();
+  // Beside the cards on a laptop; on a phone under the switch, above the account card.
+  const account = page.getByText("Instagram account", { exact: true });
+  expect((await preview.boundingBox())!.x).toBeGreaterThan((await account.boundingBox())!.x);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const switchBox = (await toggle.boundingBox())!;
+  const previewBox = (await preview.boundingBox())!;
+  expect(previewBox.y).toBeGreaterThan(switchBox.y);
+  expect(previewBox.y).toBeLessThan((await account.boundingBox())!.y);
+  await page.screenshot({ path: testInfo.outputPath("concierge-phone.png"), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await toggle.click();
   await expect(page.getByRole("switch", { name: "Concierge is live" })).toHaveAttribute(

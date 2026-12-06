@@ -71,6 +71,19 @@ describe("Promos page: a connected app's codes (VAY-2437)", () => {
     expect(labels(view).filter((label) => String(label).includes("MIA10"))).toEqual([]);
   });
 
+  it("marks a code an AI change made, with who said yes, and keeps it editable (VAY-2527)", () => {
+    const view = render({
+      promoCodes: [
+        { ...base, promoCodeId: "promo-ai", code: "WINTER15", madeByAi: { approvedBy: "Anna" } },
+        { ...base, promoCodeId: "promo-ai-2", code: "SPRING10", madeByAi: { approvedBy: null } },
+      ],
+    });
+    const text = JSON.stringify(view.toJSON());
+    expect(text).toContain("Made by AI · Anna said yes");
+    expect(text).toContain('"Made by AI"');
+    expect(labels(view)).toEqual(expect.arrayContaining(["Edit WINTER15", "Delete WINTER15"]));
+  });
+
   it("doesn't open a partner app's code from a notification link", () => {
     const onPromoCodeOpened = vi.fn();
     const view = render({ openPromoCodeId: "promo-partner", onPromoCodeOpened });

@@ -1,4 +1,9 @@
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -107,7 +112,7 @@ export async function upsertBookingCustomDomain(
     return await client.put<BookingCustomDomainResponse>(
       buildBookingCustomDomainEndpoint(input),
       { domain: input.domain },
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingCustomDomainClientError(error, "write");
@@ -135,7 +140,10 @@ export async function deleteBookingCustomDomain(
   client: BookingCustomDomainWriteApiClient = apiClient,
 ): Promise<void> {
   try {
-    await client.delete<void>(buildBookingCustomDomainEndpoint(input), omitHotelContext);
+    await client.delete<void>(
+      buildBookingCustomDomainEndpoint(input),
+      omitHotelContextWithIdempotencyKey(),
+    );
   } catch (error) {
     throw toBookingCustomDomainClientError(error, "write");
   }

@@ -195,6 +195,84 @@ describe("PostgreSQL PMS Inbox list read model", () => {
     });
   });
 
+  it("lists Concierge's Instagram chats with who answers them and no reply box (VAY-2496)", async () => {
+    const instagram = {
+      ...row,
+      deliveryChannel: "instagram",
+      providerChannel: null,
+      guestEmail: null,
+      guestPhone: null,
+      replyEmail: null,
+      conversationContextState: "unlinked",
+      bookingId: null,
+      bookingReference: null,
+      sourceReference: null,
+      conciergeAnswering: "team",
+      conciergeTeamActiveUntil: new Date("2026-12-12T10:00:00.000Z"),
+      conciergeGuestUsername: "anna.weber",
+      conciergeAccountUsername: "examplevillas",
+    };
+    const { pool, calls } = recordingPool(() => ({ rows: [instagram, row], rowCount: 2 }));
+    const read = createPgPmsInboxReadPort({
+      connectionString: "",
+      attachmentMediaAccessEnabled: true,
+      pool,
+      emailReplyRoutes: {
+        async resolveReplyRoutes() {
+          throw new Error("Instagram chats need no email route");
+        },
+      },
+    });
+
+    const result = await read.listThreads(input({ channel: "instagram", limit: 2 }));
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        items: [
+          {
+            thread: {
+              channel: "instagram",
+              conversationContext: { state: "unlinked", sourceReference: null },
+              replyRoute: {
+                state: "held",
+                channel: null,
+                providerChannel: null,
+                reasonCode: "reply_in_instagram",
+              },
+              concierge: {
+                answering: "team",
+                teamActiveUntil: "2026-12-12T10:00:00.000Z",
+                guestUsername: "anna.weber",
+                accountUsername: "examplevillas",
+              },
+            },
+          },
+          { thread: { channel: "ota", concierge: null } },
+        ],
+      },
+    });
+    const [sql, values] = calls[0]!;
+    expect(sql).toContain("thread.delivery_channel IN ('ota', 'email', 'instagram')");
+    expect(sql).toContain("connection.property_id = thread.property_id");
+    expect(values).toEqual(expect.arrayContaining(["instagram"]));
+    // A chat whose Concierge state can't be found reads as Concierge not answering.
+    const { pool: bare } = recordingPool(() => ({
+      rows: [{ ...instagram, conciergeAnswering: null, conciergeTeamActiveUntil: null }],
+      rowCount: 1,
+    }));
+    const unmatched = await createPgPmsInboxReadPort({
+      connectionString: "",
+      attachmentMediaAccessEnabled: true,
+      pool: bare,
+      emailReplyRoutes: { resolveReplyRoutes: async () => [] },
+    }).listThreads(input());
+    expect(unmatched).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { concierge: { answering: "off", teamActiveUntil: null } } }] },
+    });
+  });
+
   it("holds the reply box on an Airbnb inquiry or a conversation without a Channex thread, as the reply command does (VAY-2605)", async () => {
     const route = async (overrides: Record<string, unknown>) => {
       const { pool } = recordingPool(() => ({ rows: [{ ...row, ...overrides }], rowCount: 1 }));

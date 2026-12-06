@@ -7,6 +7,12 @@ import { createHash } from "node:crypto";
 
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
+import {
+  aiPromoLimitBreaches,
+  aiPromoRefusal,
+  promoDayText,
+  utcDay,
+} from "../../domains/aiPromoLimits.js";
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -60,7 +66,7 @@ export type CardBookingPrice = CardMoney & { pricingRevision: number | null };
 export type CardThread = {
   version: number;
   guestName: string | null;
-  channel: "ota" | "email";
+  channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   lastMessageAt: string | null;
 };
@@ -448,7 +454,9 @@ function threadWriter(
     const channel =
       thread.channel === "email"
         ? "Email"
-        : (PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "Booking channel");
+        : thread.channel === "instagram"
+          ? "Instagram"
+          : (PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "Booking channel");
     return {
       ...text,
       details: [
@@ -883,6 +891,54 @@ const bookingCreate: CardWriter = async (input) => {
   };
 };
 
+/** "15" for "15.00": the percentage as the person would write it. */
+const percentText = (value: unknown) => String(Number(str(value)));
+
+/** A promo code made by AI (VAY-2527): it always starts switched off. */
+const promoCodeCreate: CardWriter = async (input) => {
+  const args = input.arguments;
+  const code = str(args.code);
+  const roomTypeIds = Array.isArray(args.applicableRoomIds) ? args.applicableRoomIds.map(str) : [];
+  const rooms =
+    roomTypeIds.length === 0
+      ? "All rooms"
+      : listText(await Promise.all(roomTypeIds.map((id) => typeNameOf(input, id))));
+  const validFrom = str(args.validFrom);
+  const validUntil = str(args.validUntil);
+  if (!validUntil) throw new CardTargetMissingError();
+  const valid = validFrom
+    ? `${promoDayText(validFrom)} to ${promoDayText(validUntil)}`
+    : `Until ${promoDayText(validUntil)}`;
+  const stayFrom = str(args.stayDateFrom);
+  const stayUntil = str(args.stayDateUntil);
+  const stays =
+    stayFrom && stayUntil
+      ? `${promoDayText(stayFrom)} to ${promoDayText(stayUntil)}`
+      : stayFrom
+        ? `From ${promoDayText(stayFrom)}`
+        : stayUntil
+          ? `Until ${promoDayText(stayUntil)}`
+          : "Any dates";
+  return {
+    question: `Create the promo code ${code}?`,
+    doneTitle: `Created the promo code ${code}`,
+    yesLabel: "Yes, create the code",
+    details: [
+      { label: "Code", value: code },
+      { label: "Discount", value: `${percentText(args.discountValue)}% off` },
+      { label: "Valid", value: valid },
+      { label: "Uses", value: `${plural(Number(args.maxUses), "booking")} at most` },
+      { label: "Rooms", value: rooms },
+      { label: "Stays", value: stays },
+    ],
+    effects: [
+      "The code starts switched off. Guests can use it only after someone turns it on in " +
+        "Booking Admin › Promos.",
+      "Guests aren't told anything.",
+    ],
+  };
+};
+
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
@@ -898,6 +954,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_check_in@1": bookingCheckIn,
   "booking_check_out@1": bookingCheckOut,
   "booking_create@1": bookingCreate,
+  "promo_code_create@1": promoCodeCreate,
 };
 
 /**
@@ -921,6 +978,18 @@ export function changeArgumentProblem(
       return `stays[0].checkOut: at most ${BOOKING_CREATE_MAX_NIGHTS} nights`;
     }
   }
+  if (actionKey === "promo_code_create@1") {
+    if (args.validFrom && args.validUntil && str(args.validUntil) < str(args.validFrom)) {
+      return "validUntil: must not be before validFrom";
+    }
+    if (
+      args.stayDateFrom &&
+      args.stayDateUntil &&
+      str(args.stayDateUntil) < str(args.stayDateFrom)
+    ) {
+      return "stayDateUntil: must not be before stayDateFrom";
+    }
+  }
   if (actionKey === "booking_check_out@1" && Array.isArray(args.fulfilledAddonSelectionIds)) {
     const ids = args.fulfilledAddonSelectionIds.map((id) => str(id).toLowerCase());
     if (new Set(ids).size !== ids.length) {
@@ -928,6 +997,20 @@ export function changeArgumentProblem(
     }
   }
   return null;
+}
+
+/**
+ * vayada's words when a change goes past a limit AI changes keep (VAY-2527: a promo code's), and
+ * each limit it goes past, or null. No card is made; a person can make it by hand.
+ */
+export function changeLimitProblem(
+  actionKey: string,
+  args: Readonly<Record<string, unknown>>,
+  now: Date,
+): { message: string; limits: string[] } | null {
+  if (actionKey !== "promo_code_create@1") return null;
+  const limits = aiPromoLimitBreaches(args, utcDay(now));
+  return limits.length > 0 ? { message: aiPromoRefusal(limits), limits } : null;
 }
 
 /**

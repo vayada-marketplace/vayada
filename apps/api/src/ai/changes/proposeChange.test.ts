@@ -325,9 +325,12 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
   });
 
-  it("offers no change in the app yet: the assistant stays off", async () => {
+  it("offers in the app only the changes made for it: a promo code (VAY-2527)", async () => {
+    const inTheApp = CHANGE_ACTIONS.filter((action) => action.surfaces.includes("in_app"));
+    expect(inTheApp.map((action) => action.key)).toEqual(["promo_code_create@1"]);
+    const notInTheApp = CHANGE_ACTIONS.filter((action) => !action.surfaces.includes("in_app"));
     const { propose, proposed, log } = setUp(CHANGE_ACTIONS);
-    for (const action of CHANGE_ACTIONS) {
+    for (const action of notInTheApp) {
       const result = await propose(await worldContext(OWNER, ORG_A, CALENDAR), {
         action: action.key,
         arguments: args(),
@@ -339,7 +342,65 @@ describe("an AI asking for a change (VAY-2524)", () => {
       });
     }
     expect(proposed).toEqual([]);
-    expect(log.rows.map((row) => row.outcome)).toEqual(CHANGE_ACTIONS.map(() => "invalid"));
+    expect(log.rows.map((row) => row.outcome)).toEqual(notInTheApp.map(() => "invalid"));
+  });
+
+  it("refuses a promo code past the AI's limits with every reason, and makes no card (VAY-2527)", async () => {
+    const { propose, proposed, log, reads } = setUp(CHANGE_ACTIONS);
+    const result = await propose(await worldContext(OWNER, ORG_A, ["booking.promos.manage"]), {
+      action: "promo_code_create@1",
+      arguments: {
+        propertyId: P1,
+        code: "HALF",
+        discountType: "percentage",
+        discountValue: "50",
+        validUntil: "2027-06-30",
+      },
+      client: "vayada:booking-admin",
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "outside_limits",
+        message: [
+          "vayada can't make this code. Codes made by AI can be at most 20% off, need an end " +
+            "date at most 90 days away and at most 20 uses.",
+          "50% off: at most 20% off.",
+          "Ends Wed 30 Jun 2027: at most 90 days away (Tue 9 Mar 2027).",
+          "No use limit: it needs one, at most 20 uses.",
+          "The person can make this code by hand in Booking Admin › Promos.",
+        ].join("\n"),
+        limits: [
+          "50% off: at most 20% off.",
+          "Ends Wed 30 Jun 2027: at most 90 days away (Tue 9 Mar 2027).",
+          "No use limit: it needs one, at most 20 uses.",
+        ],
+      },
+    });
+    expect(reads).toEqual([]);
+    expect(proposed).toEqual([]);
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "outside_limits" });
+  });
+
+  it("asks for a promo code inside the limits, switched off (VAY-2527)", async () => {
+    const { propose, proposed } = setUp(CHANGE_ACTIONS);
+    const result = await propose(await worldContext(OWNER, ORG_A, ["booking.promos.manage"]), {
+      action: "promo_code_create@1",
+      arguments: {
+        propertyId: P1,
+        code: "WINTER15",
+        discountType: "percentage",
+        discountValue: "15",
+        validUntil: "2027-03-09",
+        maxUses: 20,
+      },
+      client: "vayada:booking-admin",
+    });
+    expect(result.ok).toBe(true);
+    expect(proposed[0]).toMatchObject({
+      action: expect.objectContaining({ key: "promo_code_create@1" }),
+      arguments: expect.objectContaining({ code: "WINTER15", isActive: false, maxUses: 20 }),
+    });
   });
 
   it("refuses an AI app's change over its caps before reading anything, and records nothing (VAY-2528)", async () => {
@@ -362,8 +423,11 @@ describe("an AI asking for a change (VAY-2524)", () => {
         message: "10 changes from this AI app are still waiting for an answer in vayada.",
       },
     });
-    // Of the registered changes only a manual booking always asks first (VAY-2525).
-    expect(asked).toEqual([[CONVERSATION, "room_block_release", ["booking_create"]]]);
+    // Of the registered changes only a manual booking (VAY-2525) and a promo code (VAY-2527)
+    // always ask first.
+    expect(asked).toEqual([
+      [CONVERSATION, "room_block_release", ["booking_create", "promo_code_create"]],
+    ]);
     expect(reads).toEqual([]);
     expect(proposed).toEqual([]);
     expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "limited" });

@@ -21,8 +21,9 @@ import {
 
 /**
  * Concierge's page (VAY-2551, first slice): connect Instagram through Facebook (board "Setup 1"),
- * then the switch, the account and disconnecting (board "Concierge · Settings"). Results and the
- * other settings come with the conversation engine.
+ * then the switch, the account and disconnecting (board "Concierge · Settings"), and the reply a
+ * new chat gets (decision 257: the page is the setup; no wizard yet). Results and the other
+ * settings come with the conversation engine.
  */
 
 // Why a connect failed (from /concierge/connect/callback): board "Setup 1 · Connection errors".
@@ -44,6 +45,13 @@ const CONNECT_ERRORS: Record<string, { title?: string; body: string; support?: b
   several_instagram_accounts: { body: "concierge.connect.severalAccounts" },
   page_messaging_not_allowed: { body: "concierge.connect.messagingNotAllowed" },
 };
+// "Before you connect"; the Facebook Page line is decision 257 (Facebook login only finds
+// Instagram accounts linked to a Page the person manages).
+const CHECKLIST = [
+  "concierge.connect.checkProfessional",
+  "concierge.connect.checkMessages",
+  "concierge.connect.checkPage",
+];
 const META_DOWN = {
   title: "concierge.connect.failed.title",
   body: "concierge.connect.failed.body",
@@ -174,14 +182,12 @@ function Concierge() {
               {t("concierge.connect.before")}
             </p>
             <ul className="space-y-2">
-              {["concierge.connect.checkProfessional", "concierge.connect.checkMessages"].map(
-                (key) => (
-                  <li key={key} className="flex gap-2.5 text-[13px] text-gray-800">
-                    <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-green-600" aria-hidden />
-                    <span>{withBold(t(key))}</span>
-                  </li>
-                ),
-              )}
+              {CHECKLIST.map((key) => (
+                <li key={key} className="flex gap-2.5 text-[13px] text-gray-800">
+                  <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-green-600" aria-hidden />
+                  <span>{withBold(t(key))}</span>
+                </li>
+              ))}
             </ul>
           </div>
           {error && (
@@ -220,55 +226,94 @@ function Concierge() {
   return (
     <PageLayout>
       {header}
-      <div className="max-w-3xl space-y-4">
+      <div className="max-w-5xl space-y-4">
         {failed}
-        <section className="rounded-xl border border-gray-200 bg-white px-5 py-2">
-          <ToggleSwitch
-            enabled={live}
-            disabled={busy}
-            label={t(live ? "concierge.settings.liveTitle" : "concierge.settings.pausedTitle")}
-            description={t(live ? "concierge.settings.liveText" : "concierge.settings.pausedText")}
-            onChange={() => run(() => setConciergeLive(hotelId, !live))}
-          />
-        </section>
-        <section className="flex flex-wrap items-center gap-4 rounded-xl border border-gray-200 bg-white p-5">
-          <span
-            aria-hidden
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gray-700 text-[14px] font-semibold text-white"
-          >
-            {initials(connection.displayName ?? account)}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[12px] text-gray-500">{t("concierge.settings.account")}</p>
-            <p className="truncate text-[15px] font-semibold text-gray-900">{handle}</p>
-            <p className="text-[12px] text-green-700">
-              {t("concierge.settings.connectedSince", {
-                // "14 Nov 2026" as on the board, in the admin's language.
-                date: new Date(connection.connectedAt).toLocaleDateString(
-                  locale === "en" ? "en-GB" : locale,
-                  {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  },
-                ),
-              })}
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={connect} disabled={busy}>
-              {t("concierge.settings.reconnect")}
-            </Button>
-            <Button
-              variant="outline"
-              className="text-red-700"
-              onClick={() => setConfirming(true)}
+        {/* The guest preview sits under the switch on a phone and beside the cards on a laptop. */}
+        <div
+          className={`grid items-start gap-4 ${
+            state.firstReply ? "lg:grid-cols-[minmax(0,1fr)_280px] lg:grid-rows-[auto_1fr]" : ""
+          }`}
+        >
+          <section className="rounded-xl border border-gray-200 bg-white px-5 py-2 lg:col-start-1 lg:row-start-1">
+            <ToggleSwitch
+              enabled={live}
               disabled={busy}
+              label={t(live ? "concierge.settings.liveTitle" : "concierge.settings.pausedTitle")}
+              description={t(
+                live ? "concierge.settings.liveText" : "concierge.settings.pausedText",
+              )}
+              onChange={() => run(() => setConciergeLive(hotelId, !live))}
+            />
+          </section>
+          {state.firstReply && (
+            <section
+              aria-labelledby="concierge-preview"
+              className="lg:col-start-2 lg:row-span-2 lg:row-start-1"
             >
-              {t("concierge.settings.disconnect")}
-            </Button>
-          </div>
-        </section>
+              <h2
+                id="concierge-preview"
+                className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-gray-500"
+              >
+                {t("concierge.preview.title")}
+              </h2>
+              <div className="rounded-xl border border-gray-200 bg-white p-3">
+                <p className="mb-2 flex items-center gap-2 border-b border-gray-100 pb-2 text-[12px] font-semibold text-gray-900">
+                  <span aria-hidden className="h-6 w-6 rounded-full bg-gray-700" />
+                  {connection.username ?? account}
+                </p>
+                <p className="my-1.5 ml-auto w-fit max-w-[85%] rounded-2xl bg-primary-500 px-3 py-2 text-[12px] leading-snug text-white">
+                  {t("concierge.preview.guest")}
+                </p>
+                {/* Concierge's reply is English for every guest in v1. */}
+                <p
+                  lang="en"
+                  className="my-1.5 w-fit max-w-[85%] rounded-2xl bg-gray-100 px-3 py-2 text-[12px] leading-snug text-gray-900"
+                >
+                  {state.firstReply}
+                </p>
+              </div>
+              <p className="mt-1.5 text-[12px] text-gray-500">{t("concierge.preview.note")}</p>
+            </section>
+          )}
+          <section className="flex flex-wrap items-center gap-4 rounded-xl border border-gray-200 bg-white p-5 lg:col-start-1 lg:row-start-2">
+            <span
+              aria-hidden
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gray-700 text-[14px] font-semibold text-white"
+            >
+              {initials(connection.displayName ?? account)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12px] text-gray-500">{t("concierge.settings.account")}</p>
+              <p className="truncate text-[15px] font-semibold text-gray-900">{handle}</p>
+              <p className="text-[12px] text-green-700">
+                {t("concierge.settings.connectedSince", {
+                  // "14 Nov 2026" as on the board, in the admin's language.
+                  date: new Date(connection.connectedAt).toLocaleDateString(
+                    locale === "en" ? "en-GB" : locale,
+                    {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    },
+                  ),
+                })}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={connect} disabled={busy}>
+                {t("concierge.settings.reconnect")}
+              </Button>
+              <Button
+                variant="outline"
+                className="text-red-700"
+                onClick={() => setConfirming(true)}
+                disabled={busy}
+              >
+                {t("concierge.settings.disconnect")}
+              </Button>
+            </div>
+          </section>
+        </div>
       </div>
       <ConfirmDialog
         open={confirming}

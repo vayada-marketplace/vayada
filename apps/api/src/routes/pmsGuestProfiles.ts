@@ -35,6 +35,14 @@ import {
 } from "../platform/guestDataSettings.js";
 import { PMS_GUEST_DOCUMENT_TYPES } from "./pmsGuestRegistrations.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
+import {
+  IdempotencyKeyConflictError,
+  InvalidIdempotencyKeyError,
+  claimRetryKeyIn,
+  completeRetryKeyIn,
+  readIdempotencyKeyHeader,
+  type ClaimedRetryKey,
+} from "../domains/retrySafeWrite.js";
 
 /**
  * VAY-2420: the guest profiles of an account (migration 0527): search, one profile with its stays and
@@ -140,6 +148,8 @@ export type PmsGuestProfileAudit = {
   organizationId: string;
   requestId: string;
   correlationId: string | null;
+  /** VAY-2523: with a key, a repeated write gets the first outcome and changes nothing. */
+  idempotencyKey?: string | null;
 };
 
 export type PmsGuestProfileRepository = {
@@ -285,15 +295,22 @@ export async function registerPmsGuestProfileRoutes(
         propertyIds: [...new Set([propertyId, ...(effective?.propertyIds ?? [])])],
         canReadContact: context.membership.permissions.includes("pms.guest_contact.read"),
       };
-      return { context, scope, audit: auditOf(context) };
+      return {
+        context,
+        scope,
+        audit: { ...auditOf(context), idempotencyKey: readIdempotencyKeyHeader(request) },
+      };
     } catch (error) {
       if (error instanceof UnauthorizedError) reply.status(401).send({ code: "unauthenticated" });
       else if (error instanceof AuthorizationError) reply.status(403).send({ code: "forbidden" });
+      else if (error instanceof InvalidIdempotencyKeyError) invalidRequest(reply, error.message);
       else throw error;
       return null;
     }
   };
   const unavailable = (request: FastifyRequest, reply: FastifyReply, error: unknown) => {
+    if (error instanceof IdempotencyKeyConflictError)
+      return reply.status(409).send({ code: "idempotency_key_conflict" });
     request.log.error({ err: error }, "PMS guest profiles failed");
     return reply.status(503).send({ code: "guest_profiles_unavailable" });
   };
@@ -617,7 +634,7 @@ function writeCorsHeaders(
   if (!allowedOrigins.includes(origin)) return false;
   reply
     .header("Access-Control-Allow-Origin", origin)
-    .header("Access-Control-Allow-Headers", "authorization,content-type,x-hotel-id")
+    .header("Access-Control-Allow-Headers", "authorization,content-type,idempotency-key,x-hotel-id")
     .header("Access-Control-Allow-Methods", "GET,PATCH,POST,PUT,DELETE,OPTIONS")
     .header("Vary", "Origin");
   return true;
@@ -663,6 +680,13 @@ const STAY_SQL = `
 
 // Bookings that are or were a stay: search's "Arriving …" / "Last stay …" leaves the others out.
 const LIVE_STATUSES = ["pending_payment", "confirmed", "completed", "no_show"];
+
+/** An outcome that changed nothing: its transaction (and Idempotency-Key) rolls back. */
+class NoChange extends Error {
+  constructor(readonly outcome: unknown) {
+    super("no change");
+  }
+}
 
 const NOTE_COLUMNS = `note.id::text AS "noteId", note.body, note.property_id::text AS "propertyId",
   note.created_by_user_id::text AS "createdByUserId", note.created_at AS "createdAt"`;
@@ -758,6 +782,48 @@ export function createPgPmsGuestProfileRepository(config: {
     }
   };
 
+  // VAY-2523: a write whose outcome changes nothing rolls back (with its Idempotency-Key, so a
+  // retry runs again); a repeated key answers from what the first write stored. Keys store ids,
+  // never guest data: a replay reads the guest again.
+  const keyedTransaction = async <T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
+    try {
+      return await transaction(work);
+    } catch (error) {
+      if (error instanceof NoChange) return error.outcome as T;
+      throw error;
+    }
+  };
+  const claimKey = (
+    client: Queryable,
+    scope: PmsGuestProfileScope,
+    audit: PmsGuestProfileAudit,
+    operation: string,
+    request: unknown,
+  ) =>
+    claimRetryKeyIn(client, {
+      product: "pms",
+      operation,
+      propertyId: scope.propertyId,
+      request,
+      write: {
+        idempotencyKey: audit.idempotencyKey ?? null,
+        actorUserId: audit.actorUserId,
+        requestId: audit.requestId,
+        correlationId: audit.correlationId,
+        source: "api",
+      },
+    });
+  const finishKey = async (
+    client: Queryable,
+    key: ClaimedRetryKey,
+    resource: { type: string; id: string },
+    stored: Record<string, unknown>,
+    status = 200,
+  ) => {
+    if (key.kind === "claimed")
+      await completeRetryKeyIn(client, key.keyId, { product: "pms", status, resource }, stored);
+  };
+
   // Locks the profile when this reader may open it.
   const lockVisible = async (
     client: Queryable,
@@ -836,10 +902,17 @@ export function createPgPmsGuestProfileRepository(config: {
     },
 
     async edit(scope, guestProfileId, edit, bookingGuestId, audit) {
-      return transaction(async (client) => {
-        if (!(await lockVisible(client, scope, guestProfileId))) return "not_found";
+      return keyedTransaction(async (client) => {
+        const key = await claimKey(client, scope, audit, "pms.guest_profile.edit", {
+          guestProfileId,
+          edit,
+          bookingGuestId,
+        });
+        if (key.kind === "replay")
+          return (await read(client, scope, guestProfileId)) ?? "not_found";
+        if (!(await lockVisible(client, scope, guestProfileId))) throw new NoChange("not_found");
         if (bookingGuestId && !(await visibleStay(client, scope, guestProfileId, bookingGuestId)))
-          return "stay_not_found";
+          throw new NoChange("stay_not_found");
         // Email and phone only where the property may see them ("Hidden until you accept"): on the
         // stay edited from, else on one of the guest's stays here.
         if (
@@ -855,7 +928,7 @@ export function createPgPmsGuestProfileRepository(config: {
             )
           ).rows.length
         )
-          return "contact_hidden";
+          throw new NoChange("contact_hidden");
         const changed = await editGuestProfile(client, {
           guestProfileId,
           edit,
@@ -866,13 +939,34 @@ export function createPgPmsGuestProfileRepository(config: {
           changedFields: changed ?? [],
           bookingGuestId,
         });
+        await finishKey(
+          client,
+          key,
+          { type: "guest_profile", id: guestProfileId },
+          { guestProfileId },
+        );
         return (await read(client, scope, guestProfileId))!;
       });
     },
 
     async addNote(scope, guestProfileId, body, audit) {
-      return transaction(async (client) => {
-        if (!(await lockVisible(client, scope, guestProfileId))) return null;
+      return keyedTransaction(async (client) => {
+        const key = await claimKey(client, scope, audit, "pms.guest_note.add", {
+          guestProfileId,
+          body,
+        });
+        if (key.kind === "replay") {
+          const noteId = (key.stored as { noteId?: string } | null)?.noteId ?? null;
+          const note = (
+            await client.query<NoteRow>(
+              `SELECT ${NOTE_COLUMNS} FROM booking.guest_notes AS note
+               WHERE note.id = $1::uuid AND note.property_id = ANY($2::uuid[])`,
+              [noteId, scope.propertyIds],
+            )
+          ).rows[0];
+          return note ? toNote(note) : null;
+        }
+        if (!(await lockVisible(client, scope, guestProfileId))) throw new NoChange(null);
         const note = (
           await client.query<NoteRow>(
             `INSERT INTO booking.guest_notes AS note
@@ -885,38 +979,60 @@ export function createPgPmsGuestProfileRepository(config: {
         await insertAudit(client, scope, audit, "pms.guest_note.added", guestProfileId, {
           noteId: note.noteId,
         });
+        await finishKey(
+          client,
+          key,
+          { type: "guest_note", id: note.noteId },
+          { noteId: note.noteId },
+          201,
+        );
         return toNote(note);
       });
     },
 
     async deleteNote(scope, guestProfileId, noteId, audit) {
-      return transaction(async (client) => {
-        if (!(await lockVisible(client, scope, guestProfileId))) return false;
+      return keyedTransaction(async (client) => {
+        const key = await claimKey(client, scope, audit, "pms.guest_note.delete", {
+          guestProfileId,
+          noteId,
+        });
+        if (key.kind === "replay") return true;
+        if (!(await lockVisible(client, scope, guestProfileId))) throw new NoChange(false);
         const deleted = await client.query(
           `DELETE FROM booking.guest_notes
            WHERE id = $1::uuid AND guest_profile_id = $2::uuid AND property_id = ANY($3::uuid[])
            RETURNING id`,
           [noteId, guestProfileId, scope.propertyIds],
         );
-        if (!deleted.rows.length) return false;
+        if (!deleted.rows.length) throw new NoChange(false);
         await insertAudit(client, scope, audit, "pms.guest_note.deleted", guestProfileId, {
           noteId,
         });
+        await finishKey(client, key, { type: "guest_note", id: noteId }, { deleted: true }, 204);
         return true;
       });
     },
 
     async separate(scope, guestProfileId, bookingGuestId, audit) {
-      return transaction(async (client) => {
-        if (!(await lockVisible(client, scope, guestProfileId))) return "not_found";
-        if (!(await visibleStay(client, scope, guestProfileId, bookingGuestId))) return "not_found";
+      return keyedTransaction(async (client) => {
+        const key = await claimKey(client, scope, audit, "pms.guest_profile.separate", {
+          guestProfileId,
+          bookingGuestId,
+        });
+        if (key.kind === "replay") {
+          const separated = (key.stored as { guestProfileId?: string } | null)?.guestProfileId;
+          return separated ? { guestProfileId: separated } : "not_found";
+        }
+        if (!(await lockVisible(client, scope, guestProfileId))) throw new NoChange("not_found");
+        if (!(await visibleStay(client, scope, guestProfileId, bookingGuestId)))
+          throw new NoChange("not_found");
         const stays = await client.query<{ count: number }>(
           "SELECT count(*)::int AS count FROM booking.booking_guests WHERE guest_profile_id = $1::uuid",
           [guestProfileId],
         );
-        if (stays.rows[0]!.count < 2) return "only_stay";
+        if (stays.rows[0]!.count < 2) throw new NoChange("only_stay");
         const separated = await separateBookingGuest(client, bookingGuestId);
-        if (!separated) return "not_found";
+        if (!separated) throw new NoChange("not_found");
         await insertAudit(
           client,
           scope,
@@ -928,15 +1044,28 @@ export function createPgPmsGuestProfileRepository(config: {
             newGuestProfileId: separated,
           },
         );
+        await finishKey(
+          client,
+          key,
+          { type: "guest_profile", id: separated },
+          { guestProfileId: separated },
+          201,
+        );
         return { guestProfileId: separated };
       });
     },
 
     async merge(scope, guestProfileId, otherGuestProfileId, audit) {
-      return transaction(async (client) => {
+      return keyedTransaction(async (client) => {
+        const key = await claimKey(client, scope, audit, "pms.guest_profile.merge", {
+          guestProfileId,
+          otherGuestProfileId,
+        });
+        if (key.kind === "replay")
+          return (await read(client, scope, guestProfileId)) ?? "not_found";
         // Both locked in one order, so two merges of the same pair can't deadlock.
         for (const id of [guestProfileId, otherGuestProfileId].sort())
-          if (!(await lockVisible(client, scope, id))) return "not_found";
+          if (!(await lockVisible(client, scope, id))) throw new NoChange("not_found");
         // The kept guest keeps its values and takes the other's where it has none.
         await client.query(
           `UPDATE booking.guest_profiles kept
@@ -968,6 +1097,12 @@ export function createPgPmsGuestProfileRepository(config: {
         await insertAudit(client, scope, audit, "pms.guest_profile.merged", guestProfileId, {
           mergedGuestProfileId: otherGuestProfileId,
         });
+        await finishKey(
+          client,
+          key,
+          { type: "guest_profile", id: guestProfileId },
+          { guestProfileId },
+        );
         return (await read(client, scope, guestProfileId))!;
       });
     },

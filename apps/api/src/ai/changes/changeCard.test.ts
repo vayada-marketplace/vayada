@@ -9,6 +9,7 @@ import {
   CardTargetMissingError,
   cardSha256,
   changeArgumentProblem,
+  changeLimitProblem,
   dateTimeText,
   listText,
   nightsText,
@@ -1009,6 +1010,104 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect(nights("2027-01-11")).toBeNull();
     expect(nights("2026-12-12")).toBe("stays[0].checkOut: must be after checkIn");
     expect(nights("2027-01-12")).toBe("stays[0].checkOut: at most 30 nights");
+  });
+
+  it("makes a promo code, switched off, with its limits on the card (VAY-2527)", async () => {
+    const args = {
+      propertyId: P,
+      code: "WINTER15",
+      discountType: "percentage",
+      discountValue: "15.00",
+      validUntil: "2027-01-31",
+      maxUses: 10,
+      isActive: false,
+    };
+    expect(await write("promo_code_create@1", args)).toEqual({
+      question: "Create the promo code WINTER15?",
+      doneTitle: "Created the promo code WINTER15",
+      yesLabel: "Yes, create the code",
+      details: [
+        { label: "Code", value: "WINTER15" },
+        { label: "Discount", value: "15% off" },
+        { label: "Valid", value: "Until Sun 31 Jan 2027" },
+        { label: "Uses", value: "10 bookings at most" },
+        { label: "Rooms", value: "All rooms" },
+        { label: "Stays", value: "Any dates" },
+      ],
+      effects: [
+        "The code starts switched off. Guests can use it only after someone turns it on in " +
+          "Booking Admin › Promos.",
+        "Guests aren't told anything.",
+      ],
+    });
+    const some = await write("promo_code_create@1", {
+      ...args,
+      validFrom: "2026-12-10",
+      stayDateFrom: "2027-01-04",
+      stayDateUntil: "2027-01-28",
+      applicableRoomIds: [DELUXE, SUITE],
+      maxUses: 1,
+    });
+    expect(some.details).toEqual(
+      expect.arrayContaining([
+        { label: "Valid", value: "Thu 10 Dec 2026 to Sun 31 Jan 2027" },
+        { label: "Uses", value: "1 booking at most" },
+        { label: "Rooms", value: "Deluxe Double and Garden Suite" },
+        { label: "Stays", value: "Mon 4 Jan 2027 to Thu 28 Jan 2027" },
+      ]),
+    );
+    expect(
+      changeArgumentProblem("promo_code_create@1", {
+        validFrom: "2027-02-01",
+        validUntil: "2027-01-31",
+      }),
+    ).toBe("validUntil: must not be before validFrom");
+    expect(
+      changeArgumentProblem("promo_code_create@1", {
+        stayDateFrom: "2027-02-01",
+        stayDateUntil: "2027-01-31",
+      }),
+    ).toBe("stayDateUntil: must not be before stayDateFrom");
+  });
+
+  it("refuses a promo code past the AI's limits in vayada's words, naming each limit (VAY-2527)", () => {
+    const inside = {
+      discountType: "percentage",
+      discountValue: "20",
+      validUntil: "2027-03-09",
+      maxUses: 20,
+      isActive: false,
+    };
+    expect(changeLimitProblem("promo_code_create@1", inside, NOW)).toBeNull();
+    // Only promo codes have limits of their own.
+    expect(changeLimitProblem("room_block_create@1", {}, NOW)).toBeNull();
+    const limits = [
+      "An amount off: a code made by AI takes a percentage, at most 20% off.",
+      "Ends Wed 10 Mar 2027: at most 90 days away (Tue 9 Mar 2027).",
+      "21 uses: at most 20 uses.",
+      "Switched on: a code made by AI starts switched off.",
+    ];
+    expect(
+      changeLimitProblem(
+        "promo_code_create@1",
+        {
+          discountType: "fixed",
+          discountValue: "30",
+          validUntil: "2027-03-10",
+          maxUses: 21,
+          isActive: true,
+        },
+        NOW,
+      ),
+    ).toEqual({
+      message: [
+        "vayada can't make this code. Codes made by AI can be at most 20% off, need an end date " +
+          "at most 90 days away and at most 20 uses.",
+        ...limits,
+        "The person can make this code by hand in Booking Admin › Promos.",
+      ].join("\n"),
+      limits,
+    });
   });
 
   it("binds a Yes to the card's exact text, its operation and its preview", async () => {

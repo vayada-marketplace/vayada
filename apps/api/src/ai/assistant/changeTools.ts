@@ -35,7 +35,7 @@ export type InAppChangeResult =
       expiresAt: string | null;
       created: boolean;
     }
-  | { ok: false; error: { code: string; message: string } };
+  | { ok: false; error: { code: string; message: string; limits?: readonly string[] } };
 
 /** VAY-2524's proposeChange, given the tool call's own delegated (read) context. */
 export type AssistantChangeProposer = (

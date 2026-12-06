@@ -12,6 +12,8 @@ export type PmsInboxReplyRoute =
         | "channel_connection_inactive"
         | "provider_conversation_unavailable"
         | "ota_replies_disabled"
+        // VAY-2496: Instagram guests are answered by Concierge or in the Instagram app.
+        | "reply_in_instagram"
         | "guest_email_unavailable"
         | "approved_sender_unavailable"
         | "email_policy_disallowed";
@@ -97,7 +99,7 @@ export type PmsInboxThreadSummary = {
   attentionState: "needs_attention" | "follow_up" | "done";
   followUpAt: string | null;
   assignedTo: null | { membershipId: string; displayName: string };
-  channel: "ota" | "email";
+  channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   guest: { displayName: string | null; email?: string; phone?: string };
   conversationContext: PmsInboxConversationContext;
@@ -105,6 +107,32 @@ export type PmsInboxThreadSummary = {
   activityAt: string;
   lastMessage: { preview: string | null; at: string | null; hasAttachments: boolean };
   replyRoute: PmsInboxReplyRoute;
+  /** VAY-2496: who answers an Instagram chat (decision 257); null on other channels. */
+  concierge: PmsInboxConciergeState | null;
+};
+
+/**
+ * `concierge`: Concierge answers this chat. `team`: the hotel's team took it over (Take over, or a
+ * reply in the Instagram app) and Concierge stays quiet until `teamActiveUntil`. `off`: Concierge
+ * doesn't answer (switched off, disconnected, or the chat was made anonymous).
+ * `guestUsername` is guest contact data: only for staff who may read guest contacts.
+ */
+export type PmsInboxConciergeState = {
+  answering: "concierge" | "team" | "off";
+  teamActiveUntil: string | null;
+  guestUsername: string | null;
+  accountUsername: string | null;
+};
+
+/** VAY-2496: the Inbox's "Take over" on a Concierge chat (decision 257). */
+export type PmsInboxConciergePort = {
+  /**
+   * The team takes the chat: Concierge stays quiet in it for 7 days, as after a team reply in the
+   * Instagram app. Null when the thread isn't a Concierge chat at this property.
+   */
+  takeOver(input: { propertyId: string; threadId: string }): Promise<{
+    teamActiveUntil: string;
+  } | null>;
 };
 
 export type PmsInboxAttachment =
@@ -130,14 +158,17 @@ export type PmsInboxAttachment =
 export type PmsInboxMessage = {
   id: string;
   direction: "inbound" | "outbound";
-  sender: { type: "guest" | "property_user" | "channel" | "system"; name: string | null };
+  sender: {
+    type: "guest" | "property_user" | "channel" | "system" | "concierge";
+    name: string | null;
+  };
   text: string | null;
   occurredAt: string;
   readAt: string | null;
   attachments: PmsInboxAttachment[];
   delivery: null | {
     state: "queued" | "retrying" | "sent" | "held" | "failed";
-    channel: "ota" | "email" | null;
+    channel: "ota" | "email" | "instagram" | null;
     reasonCode: string | null;
     providerAcknowledgedAt: string | null;
   };
@@ -170,7 +201,7 @@ export type PmsInboxReadPort = {
     canReadGuestContact: boolean;
     attentionState?: "needs_attention" | "follow_up" | "done";
     unread?: boolean;
-    channel?: "ota" | "email";
+    channel?: "ota" | "email" | "instagram";
     assignee?: string;
     search?: string;
     limit: number;
