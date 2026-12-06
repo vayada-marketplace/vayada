@@ -282,7 +282,7 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
     expect(sends[0]!.text).toContain(`${staff[3]!.email} connected ChatGPT to Hotel ${prefix} a`);
     expect(sends[0]!.text).toContain("https://pms.vayada.test");
     expect(sends[0]!.text).toContain(
-      "It can't change anything, and it never sees guest names, contact details or payments.",
+      "says Yes in vayada. It sees guest names, contact details or payments only where that is turned on under Settings › Connected AI apps.",
     );
     expect(new Set(sends.map((send) => send.idempotencyKey)).size).toBe(2);
     expect((await upkeep()).ownerEmails).toBe(0);

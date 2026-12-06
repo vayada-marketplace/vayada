@@ -1,8 +1,12 @@
-import type { RequestSource } from "@vayada/backend-auth";
+import type { PermissionKey, RequestSource } from "@vayada/backend-auth";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
-import type { AiConnectionItem, AiConnectionStore } from "../ai/mcp/connections.js";
+import type {
+  AiAccountSettings,
+  AiConnectionItem,
+  AiConnectionStore,
+} from "../ai/mcp/connections.js";
 import { registerAiConnectionRoutes, type AiConnectionRoutesOptions } from "./aiConnections.js";
 
 const ORG = "25130000-0000-4000-8000-000000000001";
@@ -10,6 +14,12 @@ const OWNER = "25130000-0000-4000-8000-000000000002";
 const STAFF = "25130000-0000-4000-8000-000000000003";
 const CONNECTION = "25130000-0000-4000-8000-000000000010";
 const ORIGIN = "https://pms.vayada.test";
+const NO_GUEST_DATA: AiAccountSettings["guestData"] = {
+  finance: null,
+  guest_names: null,
+  guest_text: null,
+  contact_details: null,
+};
 
 const item: AiConnectionItem = {
   id: CONNECTION,
@@ -39,6 +49,9 @@ async function routeApp(
     sessionId?: string | null;
     impersonated?: boolean;
     delegated?: boolean;
+    guestData?: AiAccountSettings["guestData"];
+    permissions?: PermissionKey[];
+    guestDataAnswer?: "saved" | "locked";
   } = {},
 ) {
   const revokeAnswers = [...(options.revoked ?? [1])];
@@ -66,8 +79,10 @@ async function routeApp(
       updatedAt: options.switchedBy ? "2026-12-16T08:00:00+00:00" : null,
       updatedByUserId: options.switchedBy ?? null,
       updatedByName: options.switchedBy ? "Anna Weber" : null,
+      guestData: options.guestData ?? NO_GUEST_DATA,
     })),
     setConnectionsEnabled: vi.fn(async () => undefined),
+    setGuestData: vi.fn(async () => options.guestDataAnswer ?? ("saved" as const)),
   } satisfies AiConnectionStore;
   const app = Fastify({ logger: false });
   app.decorateRequest("authContext", null);
@@ -94,7 +109,7 @@ async function routeApp(
         status: "active",
         roleKey: options.roleKey ?? "front_desk",
         workosRoleSlugs: [],
-        permissions: [],
+        permissions: options.permissions ?? [],
       },
       linkedResources: [],
       entitlements: [],
@@ -137,6 +152,8 @@ describe("Connected AI apps (VAY-2513)", () => {
       connectionsEnabled: true,
       accountName: "Hotel Alpenrose",
       switchedOff: null,
+      guestData: NO_GUEST_DATA,
+      guestDataForMe: [],
       // Without MCP set up nothing is open, and no address is shown.
       available: false,
       mcpAddress: null,
@@ -310,10 +327,115 @@ describe("Connected AI apps (VAY-2513)", () => {
       ["POST", `/api/ai/connections/${CONNECTION}/revoke`, {}],
       ["POST", "/api/ai/connections/revoke-all", { scope: "account" }],
       ["PUT", "/api/ai/settings", { connectionsEnabled: true }],
+      ["PUT", "/api/ai/settings/guest-data", { kind: "guest_names", on: true }],
     ] as const)
       expect((await app.inject({ method, url, payload })).statusCode).toBe(403);
     expect(store.revoke).not.toHaveBeenCalled();
     expect(store.setConnectionsEnabled).not.toHaveBeenCalled();
+    expect(store.setGuestData).not.toHaveBeenCalled();
+  });
+
+  describe("guest data for AI apps (VAY-2529)", () => {
+    const names = { at: "2026-12-05T09:00:00.000Z", byUserId: OWNER, byName: "Test Owner" };
+
+    it("shows everyone what AI apps also see, and who turned it on", async () => {
+      const guestData = { ...NO_GUEST_DATA, guest_names: names };
+      const staff = await routeApp({ guestData });
+      expect(
+        (await staff.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+      ).toMatchObject({
+        guestData: {
+          finance: null,
+          guest_names: { at: names.at, byMe: false, byName: "Test Owner" },
+          guest_text: null,
+          contact_details: null,
+        },
+      });
+      const owner = await routeApp({ userId: OWNER, roleKey: "hotel_owner", guestData });
+      expect(
+        (await owner.app.inject({ method: "GET", url: "/api/ai/connections" })).json(),
+      ).toMatchObject({
+        guestData: { guest_names: { byMe: true } },
+      });
+    });
+
+    it("says which kinds the person's own AI apps get, by their own rights", async () => {
+      const guestData = { ...NO_GUEST_DATA, guest_names: names, finance: names };
+      const mine = async (permissions: PermissionKey[]) =>
+        (
+          await (
+            await routeApp({ guestData, permissions })
+          ).app.inject({
+            method: "GET",
+            url: "/api/ai/connections",
+          })
+        ).json().guestDataForMe;
+      expect(await mine([])).toEqual(["guest_names"]);
+      expect(await mine(["pms.finance.read"])).toEqual(["finance", "guest_names"]);
+      expect(
+        (await (await routeApp()).app.inject({ method: "GET", url: "/api/ai/connections" })).json()
+          .guestDataForMe,
+      ).toEqual([]);
+    });
+
+    it("lets only the owner turn a kind on or off", async () => {
+      const staff = await routeApp();
+      const refused = await staff.app.inject({
+        method: "PUT",
+        url: "/api/ai/settings/guest-data",
+        payload: { kind: "guest_names", on: true },
+      });
+      expect(refused.statusCode).toBe(403);
+      expect(staff.store.setGuestData).not.toHaveBeenCalled();
+
+      const owner = await routeApp({
+        userId: OWNER,
+        roleKey: "hotel_owner",
+        guestData: { ...NO_GUEST_DATA, guest_names: names },
+      });
+      const on = await owner.app.inject({
+        method: "PUT",
+        url: "/api/ai/settings/guest-data",
+        payload: { kind: "guest_names", on: true },
+      });
+      expect([on.statusCode, on.json()]).toEqual([
+        200,
+        {
+          kind: "guest_names",
+          on: true,
+          switch: { at: names.at, byMe: true, byName: "Test Owner" },
+        },
+      ]);
+      expect(owner.store.setGuestData).toHaveBeenCalledWith({
+        organizationId: ORG,
+        kind: "guest_names",
+        on: true,
+        actorUserId: OWNER,
+      });
+      for (const payload of [{ kind: "names", on: true }, { kind: "finance", on: "yes" }, {}]) {
+        const bad = await owner.app.inject({
+          method: "PUT",
+          url: "/api/ai/settings/guest-data",
+          payload,
+        });
+        expect(bad.statusCode).toBe(422);
+      }
+    });
+
+    it("refuses guest text while contact details are on, and the reverse", async () => {
+      const owner = await routeApp({
+        userId: OWNER,
+        roleKey: "hotel_owner",
+        guestDataAnswer: "locked",
+      });
+      const locked = await owner.app.inject({
+        method: "PUT",
+        url: "/api/ai/settings/guest-data",
+        payload: { kind: "guest_text", on: true },
+      });
+      expect(locked.statusCode).toBe(409);
+      expect(locked.json()).toMatchObject({ code: "guest_data_locked", category: "conflict" });
+    });
   });
 
   it("answers only the vayada apps' own signed-in sessions", async () => {
@@ -345,6 +467,7 @@ describe("Connected AI apps (VAY-2513)", () => {
         ["POST", "/api/ai/connections/revoke-all"],
         ["GET", "/api/ai/settings"],
         ["PUT", "/api/ai/settings"],
+        ["PUT", "/api/ai/settings/guest-data"],
       ] as const) {
         const response = await app.inject({
           method,
@@ -355,6 +478,7 @@ describe("Connected AI apps (VAY-2513)", () => {
       }
       expect(store.revoke).not.toHaveBeenCalled();
       expect(store.setConnectionsEnabled).not.toHaveBeenCalled();
+      expect(store.setGuestData).not.toHaveBeenCalled();
     }
   });
 

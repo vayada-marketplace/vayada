@@ -18,6 +18,7 @@ import { buildApp } from "../../app.js";
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import { runDelegatedRead } from "../delegatedRead.js";
+import { keepAllowedGuestData } from "../guestData/guestData.js";
 import { ACTION_FIXTURES, type ActionFixture } from "./actionFixtures.fixtures.js";
 import {
   FORBIDDEN,
@@ -151,7 +152,15 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
       expect(result).toMatchObject({ ok: true });
       expect(JSON.stringify(result)).not.toContain(FORBIDDEN);
       const present = presentPaths((result as { data: unknown }).data);
-      expect(allowListPaths(action.output).filter((path) => !present.has(path))).toEqual([]);
+      // VAY-2529: guest data fields leave only with the owner's opt-in (bookings.test.ts), never
+      // without it.
+      const guestFields = Object.keys(route?.guestData?.fields ?? {});
+      const guarded = (path: string) =>
+        guestFields.some((field) => path === field || path.startsWith(`${field}.`));
+      expect([...present].filter(guarded)).toEqual([]);
+      expect(
+        allowListPaths(action.output).filter((path) => !present.has(path) && !guarded(path)),
+      ).toEqual([]);
     });
 
     if (action.surfaces.length > 0) {
@@ -182,7 +191,12 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
           ...split(route!, fixture.input(WORLD.P1)),
         });
         expect(response.statusCode).toBe(200);
-        const projected = route!.output.parse(plantEverywhere(response.body));
+        // As the runner does it when no guest data kind is on (VAY-2529): tagged paths dropped
+        // before the allow-list, then again after it.
+        const planted = plantEverywhere(response.body);
+        if (route!.guestData) keepAllowedGuestData(planted, route!.guestData.fields, new Set());
+        const projected = route!.output.parse(planted);
+        if (route!.guestData) keepAllowedGuestData(projected, route!.guestData.fields, new Set());
         expect(JSON.stringify(projected)).not.toContain(FORBIDDEN);
       },
     );

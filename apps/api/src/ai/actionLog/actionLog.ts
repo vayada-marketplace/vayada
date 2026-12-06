@@ -264,6 +264,8 @@ export type AiActionRunResult<T> = {
   errorCode?: string | null;
   recordsRead?: readonly AiRecordRef[];
   recordsChanged?: readonly AiRecordRef[];
+  /** The run read guest data after all (VAY-2529): the row becomes a security event. */
+  sensitive?: boolean;
 };
 
 /**
@@ -303,6 +305,7 @@ export async function withAiActionLog<T>(
     latencyMs: latency(),
     recordsRead: result.recordsRead,
     recordsChanged: result.recordsChanged,
+    sensitive: entry.sensitive || result.sensitive === true,
   });
   return result.value;
 }

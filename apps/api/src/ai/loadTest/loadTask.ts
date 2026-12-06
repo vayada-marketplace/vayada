@@ -447,7 +447,7 @@ export function aiMix(today: string) {
     new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
   return [
     {
-      key: "bookings_search@1",
+      key: "bookings_search@2",
       input: (p: string) => ({ propertyId: p, arrivalFrom: today, arrivalTo: plus(30) }),
     },
     {

@@ -187,6 +187,40 @@ describe("MCP tools (VAY-2515)", () => {
     });
   });
 
+  it("hands a booking's guest data on only for the kinds the owner turned on (VAY-2529)", async () => {
+    const bookings = ACTION_FIXTURES.find((candidate) =>
+      candidate.action.startsWith("bookings_get@"),
+    )!;
+    const call = async (guestData?: ("guest_names" | "finance")[]) => {
+      const { post, log } = mcpApp({
+        check: {
+          ok: true,
+          connection: {
+            ...(connected as Extract<ConnectionCheck, { ok: true }>).connection,
+            ...(guestData ? { guestData } : {}),
+          },
+        },
+        permissions: ["pms.reservation.read", "pms.room_status.read"],
+      });
+      const calling = modern(1, "tools/call", {
+        name: "bookings_get",
+        arguments: bookings.input(WORLD.P1),
+      });
+      const response = await post(calling.body, calling.headers);
+      const result = response.json().result;
+      expect(result.isError).toBeFalsy();
+      return { item: result.structuredContent.item as Record<string, unknown>, row: log.rows[0]! };
+    };
+    const off = await call();
+    expect(off.item).not.toHaveProperty("guestName");
+    expect(off.row.sensitive).toBe(false);
+    // Finance also needs the person's finance right, which this person lacks.
+    const on = await call(["guest_names", "finance"]);
+    expect(on.item.guestName).toMatchObject({ untrusted: true, source: "guest_name" });
+    expect(on.item).not.toHaveProperty("finance");
+    expect(on.row.sensitive).toBe(true);
+  });
+
   it("serves 2026-07-28 statelessly as JSON, with a short private cache on the tool list", async () => {
     const { post, log } = mcpApp();
     const listing = modern(1, "tools/list");

@@ -670,4 +670,66 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
     }
   });
+
+  it("keeps the owner's guest data choices, never guest text with contacts, read on every call (VAY-2529)", async () => {
+    await connect(hotelA);
+    const off = { finance: null, guest_names: null, guest_text: null, contact_details: null };
+    expect((await store.accountSettings(hotelA))?.guestData).toEqual(off);
+    expect(await store.check(token())).toMatchObject({ ok: true, connection: { guestData: [] } });
+    const set = (
+      kind: "finance" | "guest_names" | "guest_text" | "contact_details",
+      on: boolean,
+      by = person,
+    ) => store.setGuestData({ organizationId: hotelA, kind, on, actorUserId: by });
+
+    expect(await set("guest_names", true)).toBe("saved");
+    const first = (await store.accountSettings(hotelA))!.guestData.guest_names;
+    expect(first).toEqual({ at: expect.any(String), byUserId: person, byName: null });
+    // Turning it on again keeps who turned it on first.
+    expect(await set("guest_names", true, colleague)).toBe("saved");
+    expect((await store.accountSettings(hotelA))!.guestData.guest_names).toEqual(first);
+
+    expect(await set("guest_text", true)).toBe("saved");
+    expect(await set("contact_details", true)).toBe("locked");
+    // The database refuses it too.
+    await expect(
+      admin.query(
+        `UPDATE platform.ai_account_settings SET contact_details_on_at = now()
+          WHERE organization_id = $1`,
+        [hotelA],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { guestData: ["guest_names", "guest_text"] },
+    });
+
+    // Off is one step, and the next call goes without it.
+    expect(await set("guest_text", false)).toBe("saved");
+    expect((await store.accountSettings(hotelA))!.guestData.guest_text).toBeNull();
+    expect(await set("contact_details", true)).toBe("saved");
+    expect(await store.check(token())).toMatchObject({
+      ok: true,
+      connection: { guestData: ["guest_names", "contact_details"] },
+    });
+    // The AI apps switch keeps its own who and when.
+    expect(await store.accountSettings(hotelA)).toMatchObject({
+      connectionsEnabled: true,
+      updatedByUserId: null,
+    });
+
+    // An account without a settings row gets one with its first choice; AI apps stay on.
+    expect(
+      await store.setGuestData({
+        organizationId: hotelB,
+        kind: "finance",
+        on: true,
+        actorUserId: person,
+      }),
+    ).toBe("saved");
+    expect(await store.accountSettings(hotelB)).toMatchObject({
+      connectionsEnabled: true,
+      guestData: { ...off, finance: { byUserId: person } },
+    });
+  });
 });

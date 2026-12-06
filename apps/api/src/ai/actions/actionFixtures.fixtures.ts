@@ -254,7 +254,7 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-07" }),
   },
   {
-    action: "bookings_search@1",
+    action: "bookings_search@2",
     appOptions: () => ({ pmsOperationsRepository }),
     // Only declared arguments (ids, dates, enums), so the log tests see every field kept.
     input: (propertyId) => ({
@@ -265,7 +265,7 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     }),
   },
   {
-    action: "bookings_get@1",
+    action: "bookings_get@2",
     appOptions: () => ({ pmsOperationsRepository }),
     input: (propertyId) => ({ propertyId, guestBookingId: GUEST_BOOKING }),
   },

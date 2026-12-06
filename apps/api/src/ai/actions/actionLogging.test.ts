@@ -217,7 +217,7 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
       "rooms_list@1": { propertyId: "id" },
       "calendar_days@1": { propertyId: "id", from: "date", to: "date" },
       // VAY-2509: the search text, page size and offset are never kept.
-      "bookings_search@1": {
+      "bookings_search@2": {
         propertyId: "id",
         status: { oneOf: [...BOOKING_STATUSES] },
         arrivalFrom: "date",
@@ -225,7 +225,7 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
         stayFrom: "date",
         stayTo: "date",
       },
-      "bookings_get@1": { propertyId: "id", guestBookingId: "id" },
+      "bookings_get@2": { propertyId: "id", guestBookingId: "id" },
       "channel_alerts_list@1": { propertyId: "id" },
       "pricing_get@1": { propertyId: "id", roomTypeId: "id", from: "date", to: "date" },
       "briefing_today@1": { propertyId: "id", date: "date" },

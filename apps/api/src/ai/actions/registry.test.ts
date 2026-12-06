@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
+import { untrustedTextSchema } from "../guestText/guestText.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import { calendarDays } from "./calendarDays.js";
 import { ActionDefinitionError, defineRouteAction } from "./defineRouteAction.js";
@@ -103,6 +104,97 @@ describe("reviewed MCP fields", () => {
         mcpReviewedFields: { "hotel.name": "stale" },
       }),
     ).toThrow(/not in the output/);
+  });
+});
+
+describe("guest data fields (VAY-2529)", () => {
+  const guestName = untrustedTextSchema.nullable().optional();
+  const project = (body: unknown) => body;
+
+  it("lets a tagged field and everything inside it onto MCP", () => {
+    const output = z.object({
+      items: z.array(
+        z.object({
+          id: z.string(),
+          guestName,
+          finance: z.object({ totalAmount: z.string() }).optional(),
+        }),
+      ),
+    });
+    expect(() => defineRouteAction({ ...base, surfaces: ["mcp"], output })).toThrow(/MCP/);
+    expect(() =>
+      defineRouteAction({
+        ...base,
+        surfaces: ["mcp"],
+        output,
+        guestData: {
+          fields: { "items[].guestName": "guest_names", "items[].finance": "finance" },
+          project,
+        },
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    [
+      "money tagged as contact details",
+      { email: z.string(), amount: z.string() },
+      "contact_details",
+    ],
+    ["guest text tagged as finance", { total: z.string(), note: z.string() }, "finance"],
+    ["an identity document under any kind", { passportNumber: z.string() }, "contact_details"],
+  ] as const)("keeps MCP kind-aware: refuses %s", (_label, inside, kind) => {
+    const output = z.object({
+      items: z.array(z.object({ id: z.string(), extra: z.object(inside).optional() })),
+    });
+    expect(() =>
+      defineRouteAction({
+        ...base,
+        surfaces: ["mcp"],
+        output,
+        guestData: { fields: { "items[].extra": kind }, project },
+      }),
+    ).toThrow(`as ${kind}`);
+  });
+
+  it("keeps MCP kind-aware: refuses contact details tagged as a guest name", () => {
+    const output = z.object({ items: z.array(z.object({ id: z.string(), email: guestName })) });
+    expect(() =>
+      defineRouteAction({
+        ...base,
+        surfaces: ["mcp"],
+        output,
+        guestData: { fields: { "items[].email": "guest_names" }, project },
+      }),
+    ).toThrow("as guest_names");
+  });
+
+  it.each([
+    [
+      "a field that isn't in the output",
+      { "items[].guestEmail": "contact_details" },
+      /not in the output/,
+    ],
+    ["a required field", { "items[].phone": "contact_details" }, /optional/],
+    ["guest text that isn't marked untrusted", { "items[].note": "guest_text" }, /untrusted/],
+    [
+      "a guest name that isn't marked untrusted",
+      { "items[].plainName": "guest_names" },
+      /untrusted/,
+    ],
+  ] as const)("refuses %s", (_label, fields, problem) => {
+    const output = z.object({
+      items: z.array(
+        z.object({
+          phone: z.string(),
+          note: z.string().optional(),
+          plainName: z.string().optional(),
+        }),
+      ),
+    });
+    expect(() => defineRouteAction({ ...base, output, guestData: { fields, project } })).toThrow(
+      problem,
+    );
   });
 });
 

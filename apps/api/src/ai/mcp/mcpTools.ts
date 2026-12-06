@@ -439,6 +439,8 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
           limits: options.limits,
           client: connection.clientId,
           externalCallId: externalCallIdOf(jsonRpcId),
+          // VAY-2529: as the owner set it when this request's connection was checked.
+          guestData: connection.guestData ?? [],
         }),
       );
     // VAY-2528: changes only where staff's changes switch is on for the account (all, mcp,

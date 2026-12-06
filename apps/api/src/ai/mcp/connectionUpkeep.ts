@@ -69,7 +69,7 @@ export function ownerEmailText(input: {
     "",
     `${person} connected ${input.appName} to ${accountName} on ${input.connectedAtUtc} UTC.`,
     "",
-    `${input.appName} can now read what ${firstName || "this person"} can see in vayada, with ${firstName ? `${firstName}'s` : "their"} own rights. It can't change anything, and it never sees guest names, contact details or payments.`,
+    `${input.appName} can now read what ${firstName || "this person"} can see in vayada, with ${firstName ? `${firstName}'s` : "their"} own rights. It changes something only after ${firstName || "this person"} says Yes in vayada. It sees guest names, contact details or payments only where that is turned on under Settings › Connected AI apps.`,
     "",
     `Didn't expect this? Remove it in the vayada PMS under Settings › Connected AI apps, or switch AI apps off for the whole account${input.pmsOrigin ? ":" : "."}`,
     ...(input.pmsOrigin ? [input.pmsOrigin] : []),

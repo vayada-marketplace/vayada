@@ -17,6 +17,17 @@ export type AiAppConnection = {
   mine: boolean;
 };
 
+/** What AI apps may also see, set by the account owner for every AI app (VAY-2529). */
+export type GuestDataKind = "finance" | "guest_names" | "guest_text" | "contact_details";
+export const GUEST_DATA_KINDS: readonly GuestDataKind[] = [
+  "finance",
+  "guest_names",
+  "guest_text",
+  "contact_details",
+];
+/** A kind that is on: when, and who turned it on. */
+export type GuestDataSwitch = { at: string; byMe: boolean; byName: string | null };
+
 export type AiAppsOverview = {
   connections: AiAppConnection[];
   /** The account owner sees everyone's apps and the on/off switch. */
@@ -28,6 +39,10 @@ export type AiAppsOverview = {
   available: boolean;
   /** The address AI apps add as a connector, when available. */
   mcpAddress: string | null;
+  /** VAY-2529: null for a kind that is off. Absent from an API without it. */
+  guestData?: Record<GuestDataKind, GuestDataSwitch | null>;
+  /** The kinds on that this person's own AI apps get, by the person's own rights. */
+  guestDataForMe?: GuestDataKind[];
 };
 
 export function getAiApps(): Promise<AiAppsOverview> {
@@ -75,6 +90,18 @@ export function setAiAppsEnabled(
   return pmsOperationsClient.put(
     "/api/ai/settings",
     { connectionsEnabled },
+    pmsOperationsRequestOptions,
+  );
+}
+
+/** The owner turns one kind of guest data on or off (VAY-2529); 409 while its pair is on. */
+export function setGuestData(
+  kind: GuestDataKind,
+  on: boolean,
+): Promise<{ kind: GuestDataKind; on: boolean; switch: GuestDataSwitch | null }> {
+  return pmsOperationsClient.put(
+    "/api/ai/settings/guest-data",
+    { kind, on },
     pmsOperationsRequestOptions,
   );
 }
