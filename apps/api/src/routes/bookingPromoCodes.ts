@@ -1,8 +1,19 @@
+import { requireAuthContext } from "@vayada/backend-auth";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import pg, { type QueryResultRow } from "pg";
 
 import { enforceRoutePolicy } from "./policy.js";
+import { aiPromoLimitBreaches, aiPromoRefusal, utcDay } from "../domains/aiPromoLimits.js";
 import { pricingDecimalStepIssue } from "../domains/pricingDecimalMinor.js";
+import {
+  IdempotencyKeyConflictError,
+  InvalidIdempotencyKeyError,
+  runRetrySafeWrite,
+  systemWrite,
+  writeContextOf,
+  type RetrySafeQueryable,
+  type WriteContext,
+} from "../domains/retrySafeWrite.js";
 
 const DISCOUNT_TYPES = new Set(["percentage", "fixed"]);
 const MAX_POSTGRES_INTEGER = 2_147_483_647;
@@ -29,6 +40,8 @@ export type BookingPromoCode = {
   updatedAt: string;
   /** VAY-2437: the connected partner app that manages this code; the hotel can't change it here. */
   managedBy?: string | null;
+  /** VAY-2527: an AI change made this code; `approvedBy` is the person who said yes. */
+  madeByAi?: { approvedBy: string | null };
 };
 
 export type CreateBookingPromoCodeBody = {
@@ -47,6 +60,8 @@ export type CreateBookingPromoCodeBody = {
 
 export type UpdateBookingPromoCodeBody = Partial<CreateBookingPromoCodeBody>;
 
+/** VAY-2523: writes are retry-safe with the request's Idempotency-Key and leave an audit row.
+ * Routes pass the request's `write`; other callers write as the system, without a key. */
 export type BookingPromoCodesRepository = {
   listPromoCodesByHotelId(hotelId: string): Promise<BookingPromoCode[] | null>;
   /** The currency promo amounts are in: the PMS pricing currency guests pay in (VAY-2390). */
@@ -54,13 +69,19 @@ export type BookingPromoCodesRepository = {
   createPromoCodeByHotelId(
     hotelId: string,
     body: CreateBookingPromoCodeBody,
+    write?: WriteContext,
   ): Promise<BookingPromoCode | null>;
   updatePromoCodeByHotelId(
     hotelId: string,
     promoCodeId: string,
     body: UpdateBookingPromoCodeBody,
+    write?: WriteContext,
   ): Promise<BookingPromoCode | null>;
-  retirePromoCodeByHotelId(hotelId: string, promoCodeId: string): Promise<boolean>;
+  retirePromoCodeByHotelId(
+    hotelId: string,
+    promoCodeId: string,
+    write?: WriteContext,
+  ): Promise<boolean>;
   close?(): Promise<void>;
 };
 
@@ -72,6 +93,7 @@ export type BookingPromoCodesPool = {
     rows: T[];
   }>;
   end?(): Promise<void>;
+  connect?(): Promise<RetrySafeQueryable & { release(): void }>;
 };
 
 type PromoCodesParams = {
@@ -93,6 +115,7 @@ type BookingPromoCodesError = {
     | "missing_resource_access"
     | "invalid_payload"
     | "conflict"
+    | "idempotency_key_conflict"
     | "not_found"
     | "read_model_unavailable"
     | "write_model_unavailable";
@@ -134,15 +157,24 @@ export async function registerBookingPromoCodeRoutes(
       const { hotelId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendPromoCodesError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       const parsed = parseCreateBody(request.body);
       if (!parsed.ok) return sendInvalidPayload(reply, parsed.details);
+      // VAY-2527: a code an AI change makes stays inside the AI's limits, whatever reached here.
+      if (write.source === "agent") {
+        const breaches = aiPromoLimitBreaches(parsed.value, utcDay(new Date()));
+        if (breaches.length > 0) return sendInvalidPayload(reply, [aiPromoRefusal(breaches)]);
+      }
 
       try {
-        const promoCode = await repository.createPromoCodeByHotelId(hotelId, parsed.value);
+        const promoCode = await repository.createPromoCodeByHotelId(hotelId, parsed.value, write);
         if (!promoCode) return sendPromoCodesError(reply, writeNotFoundError());
         return reply.status(201).send(promoCode);
       } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendPromoCodesError(reply, keyConflictError());
         if (error instanceof BookingPromoCodeAmountError)
           return sendInvalidPayload(reply, [error.message]);
         if (isUniqueViolation(error)) return sendPromoCodesError(reply, duplicateCodeError());
@@ -162,6 +194,8 @@ export async function registerBookingPromoCodeRoutes(
       const { hotelId, promoCodeId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendPromoCodesError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       const parsed = parseUpdateBody(request.body);
       if (!parsed.ok) return sendInvalidPayload(reply, parsed.details);
@@ -180,10 +214,13 @@ export async function registerBookingPromoCodeRoutes(
           hotelId,
           promoCodeId,
           parsed.value,
+          write,
         );
         if (!promoCode) return sendPromoCodesError(reply, writeNotFoundError());
         return promoCode;
       } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendPromoCodesError(reply, keyConflictError());
         if (error instanceof PartnerManagedPromoCodeError)
           return sendPromoCodesError(reply, partnerManagedError());
         if (error instanceof BookingPromoCodeAmountError)
@@ -205,12 +242,16 @@ export async function registerBookingPromoCodeRoutes(
       const { hotelId, promoCodeId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendPromoCodesError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       try {
-        const retired = await repository.retirePromoCodeByHotelId(hotelId, promoCodeId);
+        const retired = await repository.retirePromoCodeByHotelId(hotelId, promoCodeId, write);
         if (!retired) return sendPromoCodesError(reply, writeNotFoundError());
         return reply.status(204).send();
       } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendPromoCodesError(reply, keyConflictError());
         if (error instanceof PartnerManagedPromoCodeError)
           return sendPromoCodesError(reply, partnerManagedError());
         return sendPromoCodesError(reply, writeUnavailableError());
@@ -270,15 +311,18 @@ export function createPgTargetBookingPromoCodesRepository(config: {
     throw new Error("Target booking promo codes repository connectionString must not be empty");
   }
 
-  const pool =
+  const pool: BookingPromoCodesPool =
     config.pool ??
-    new pg.Pool({
+    (new pg.Pool({
       connectionString: config.connectionString,
       max: config.max,
-    });
+    }) as BookingPromoCodesPool);
 
-  async function resolvePropertyId(hotelId: string): Promise<string | null> {
-    const result = await pool.query<{ propertyId: string }>(
+  async function resolvePropertyId(
+    hotelId: string,
+    queryable: RetrySafeQueryable = pool,
+  ): Promise<string | null> {
+    const result = await queryable.query<{ propertyId: string }>(
       `WITH direct_property AS (
          SELECT property.id::text AS "propertyId"
          FROM hotel_catalog.properties property
@@ -305,15 +349,13 @@ export function createPgTargetBookingPromoCodesRepository(config: {
     return result.rows[0]?.propertyId ?? null;
   }
 
-  const checkFixedAmountStep = (
-    propertyId: string,
-    promoCodeId: string | null,
-    body: { discountType?: string; discountValue?: string },
-  ) => checkPromoFixedAmountStep(pool, propertyId, promoCodeId, body);
-
   /** VAY-2437: a partner app's code is changed and retired only through /partner/v1. */
-  async function refusePartnerManaged(propertyId: string, promoCodeId: string): Promise<void> {
-    const result = await pool.query<{ managed: boolean }>(
+  async function refusePartnerManaged(
+    queryable: RetrySafeQueryable,
+    propertyId: string,
+    promoCodeId: string,
+  ): Promise<void> {
+    const result = await queryable.query<{ managed: boolean }>(
       `SELECT partner_client_id IS NOT NULL AS managed
        FROM booking.promo_definitions WHERE property_id = $1 AND id::text = $2`,
       [propertyId, promoCodeId],
@@ -344,89 +386,131 @@ export function createPgTargetBookingPromoCodesRepository(config: {
       );
       return result.rows.map((row) => toPromoCode(row, hotelId));
     },
-    async createPromoCodeByHotelId(hotelId, body) {
-      const propertyId = await resolvePropertyId(hotelId);
-      if (!propertyId) return null;
-      await checkFixedAmountStep(propertyId, null, body);
-      const result = await pool.query<PromoCodeRow>(
-        `WITH inserted AS (
+    async createPromoCodeByHotelId(hotelId, body, write) {
+      const outcome = await runRetrySafeWrite<BookingPromoCode>(pool, {
+        product: "booking",
+        operation: "booking.promo_code.create",
+        write: write ?? systemWrite(),
+        request: { hotelId, body },
+        resolvePropertyId: (client) => resolvePropertyId(hotelId, client),
+        async run(client, propertyId) {
+          await checkPromoFixedAmountStep(client, propertyId, null, body);
+          const result = await client.query<PromoCodeRow>(
+            `WITH inserted AS (
            INSERT INTO booking.promo_definitions (
              property_id, code, discount_type, discount_value, min_booking_value,
              applicable_room_ids, valid_from, valid_until, stay_date_from, stay_date_until,
-             is_active, max_uses
+             is_active, max_uses, metadata
            )
            VALUES (
              $1, $2, $3, $4::numeric, $5::numeric, $6::uuid[], $7::date, $8::date,
-             $9::date, $10::date, $11, $12
+             $9::date, $10::date, $11, $12, COALESCE($13::jsonb, '{}'::jsonb)
            )
            RETURNING *
          )
          ${promoCodeSelectSql("inserted")}`,
-        [
-          propertyId,
-          body.code,
-          body.discountType,
-          body.discountValue,
-          body.minBookingValue,
-          body.applicableRoomIds,
-          body.validFrom,
-          body.validUntil,
-          body.stayDateFrom,
-          body.stayDateUntil,
-          body.isActive,
-          body.maxUses,
-        ],
-      );
-      const row = result.rows[0];
-      return row ? toPromoCode(row, hotelId) : null;
+            [
+              propertyId,
+              body.code,
+              body.discountType,
+              body.discountValue,
+              body.minBookingValue,
+              body.applicableRoomIds,
+              body.validFrom,
+              body.validUntil,
+              body.stayDateFrom,
+              body.stayDateUntil,
+              body.isActive,
+              body.maxUses,
+              // VAY-2527: Booking Admin marks a code an AI change made, with who said yes.
+              write?.source === "agent"
+                ? JSON.stringify({ madeByAi: { approvedByUserId: write.actorUserId } })
+                : null,
+            ],
+          );
+          const row = result.rows[0];
+          if (!row) return null;
+          const promoCode = toPromoCode(row, hotelId);
+          return {
+            value: promoCode,
+            status: 201,
+            resource: { type: "promo_code", id: promoCode.promoCodeId },
+            auditPayload: promoAuditFields(body),
+          };
+        },
+      });
+      return outcome.value;
     },
-    async updatePromoCodeByHotelId(hotelId, promoCodeId, body) {
-      const propertyId = await resolvePropertyId(hotelId);
-      if (!propertyId) return null;
-      await refusePartnerManaged(propertyId, promoCodeId);
-      await checkFixedAmountStep(propertyId, promoCodeId, body);
-      const values: unknown[] = [propertyId, promoCodeId];
-      const sets: string[] = [];
-      addSet(sets, values, "code", body.code);
-      addSet(sets, values, "discount_type", body.discountType);
-      addSet(sets, values, "discount_value", body.discountValue, "::numeric");
-      addSet(sets, values, "min_booking_value", body.minBookingValue, "::numeric");
-      addSet(sets, values, "applicable_room_ids", body.applicableRoomIds, "::uuid[]");
-      addSet(sets, values, "valid_from", body.validFrom, "::date");
-      addSet(sets, values, "valid_until", body.validUntil, "::date");
-      addSet(sets, values, "stay_date_from", body.stayDateFrom, "::date");
-      addSet(sets, values, "stay_date_until", body.stayDateUntil, "::date");
-      addSet(sets, values, "is_active", body.isActive);
-      addSet(sets, values, "max_uses", body.maxUses);
-      sets.push("updated_at = now()");
+    async updatePromoCodeByHotelId(hotelId, promoCodeId, body, write) {
+      const outcome = await runRetrySafeWrite<BookingPromoCode>(pool, {
+        product: "booking",
+        operation: "booking.promo_code.update",
+        write: write ?? systemWrite(),
+        request: { hotelId, promoCodeId, body },
+        resolvePropertyId: (client) => resolvePropertyId(hotelId, client),
+        async run(client, propertyId) {
+          await refusePartnerManaged(client, propertyId, promoCodeId);
+          await checkPromoFixedAmountStep(client, propertyId, promoCodeId, body);
+          const values: unknown[] = [propertyId, promoCodeId];
+          const sets: string[] = [];
+          addSet(sets, values, "code", body.code);
+          addSet(sets, values, "discount_type", body.discountType);
+          addSet(sets, values, "discount_value", body.discountValue, "::numeric");
+          addSet(sets, values, "min_booking_value", body.minBookingValue, "::numeric");
+          addSet(sets, values, "applicable_room_ids", body.applicableRoomIds, "::uuid[]");
+          addSet(sets, values, "valid_from", body.validFrom, "::date");
+          addSet(sets, values, "valid_until", body.validUntil, "::date");
+          addSet(sets, values, "stay_date_from", body.stayDateFrom, "::date");
+          addSet(sets, values, "stay_date_until", body.stayDateUntil, "::date");
+          addSet(sets, values, "is_active", body.isActive);
+          addSet(sets, values, "max_uses", body.maxUses);
+          sets.push("updated_at = now()");
 
-      const result = await pool.query<PromoCodeRow>(
-        `WITH updated AS (
-           UPDATE booking.promo_definitions
-           SET ${sets.join(", ")}
-           WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'
-             AND partner_client_id IS NULL
-           RETURNING *
-         )
-         ${promoCodeSelectSql("updated")}`,
-        values,
-      );
-      const row = result.rows[0];
-      return row ? toPromoCode(row, hotelId) : null;
+          const result = await client.query<PromoCodeRow>(
+            `WITH updated AS (
+               UPDATE booking.promo_definitions
+               SET ${sets.join(", ")}
+               WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'
+                 AND partner_client_id IS NULL
+               RETURNING *
+             )
+             ${promoCodeSelectSql("updated")}`,
+            values,
+          );
+          const row = result.rows[0];
+          if (!row) return null;
+          return {
+            value: toPromoCode(row, hotelId),
+            status: 200,
+            resource: { type: "promo_code", id: promoCodeId },
+            auditPayload: promoAuditFields(body),
+          };
+        },
+      });
+      return outcome.value;
     },
-    async retirePromoCodeByHotelId(hotelId, promoCodeId) {
-      const propertyId = await resolvePropertyId(hotelId);
-      if (!propertyId) return false;
-      await refusePartnerManaged(propertyId, promoCodeId);
-      const result = await pool.query<{ id: string }>(
-        `UPDATE booking.promo_definitions
-         SET status = 'retired', is_active = false, updated_at = now()
-         WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'
-           AND partner_client_id IS NULL
-         RETURNING id::text AS id`,
-        [propertyId, promoCodeId],
-      );
-      return result.rows.length > 0;
+    async retirePromoCodeByHotelId(hotelId, promoCodeId, write) {
+      const outcome = await runRetrySafeWrite<boolean>(pool, {
+        product: "booking",
+        operation: "booking.promo_code.retire",
+        write: write ?? systemWrite(),
+        request: { hotelId, promoCodeId },
+        resolvePropertyId: (client) => resolvePropertyId(hotelId, client),
+        async run(client, propertyId) {
+          await refusePartnerManaged(client, propertyId, promoCodeId);
+          const result = await client.query<{ id: string }>(
+            `UPDATE booking.promo_definitions
+             SET status = 'retired', is_active = false, updated_at = now()
+             WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'
+               AND partner_client_id IS NULL
+             RETURNING id::text AS id`,
+            [propertyId, promoCodeId],
+          );
+          if (result.rows.length === 0) return null;
+          return { value: true, status: 204, resource: { type: "promo_code", id: promoCodeId } };
+        },
+      });
+      return outcome.value === true;
     },
     async close() {
       await pool.end?.();
@@ -452,6 +536,7 @@ type PromoCodeRow = {
   createdAt: Date | string;
   updatedAt: Date | string;
   managedBy: string | null;
+  madeByAi: { approvedBy: string | null } | null;
 };
 
 // VAY-2390: quotes charge in the PMS pricing currency, so promo amounts are in it; before the hotel
@@ -480,7 +565,12 @@ function promoCodeSelectSql(source = "booking.promo_definitions"): string {
     promo_definitions.created_at AS "createdAt",
     promo_definitions.updated_at AS "updatedAt",
     (SELECT app.client_name FROM distribution.external_api_clients app
-     WHERE app.id = promo_definitions.partner_client_id) AS "managedBy"
+     WHERE app.id = promo_definitions.partner_client_id) AS "managedBy",
+    CASE WHEN promo_definitions.metadata ? 'madeByAi' THEN jsonb_build_object(
+      'approvedBy',
+      (SELECT users.name FROM identity.users users
+       WHERE users.id::text = promo_definitions.metadata #>> '{madeByAi,approvedByUserId}')
+    ) END AS "madeByAi"
    FROM ${source} promo_definitions`;
 }
 
@@ -516,6 +606,7 @@ function toPromoCode(row: PromoCodeRow, hotelId: string): BookingPromoCode {
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     managedBy: row.managedBy,
+    ...(row.madeByAi ? { madeByAi: { approvedBy: row.madeByAi.approvedBy ?? null } } : {}),
   };
 }
 
@@ -948,6 +1039,31 @@ function partnerManagedError(): BookingPromoCodesError {
     category: "write_model",
     message: "A connected app manages this code. Change it in that app.",
   };
+}
+
+function keyConflictError(): BookingPromoCodesError {
+  return {
+    statusCode: 409,
+    code: "idempotency_key_conflict",
+    category: "validation",
+    message: "This Idempotency-Key was used for another request.",
+  };
+}
+
+/** The request's audit facts and Idempotency-Key; null after sending a 422 for a bad key. */
+function readWrite(request: FastifyRequest, reply: FastifyReply): WriteContext | null {
+  try {
+    return writeContextOf(request, requireAuthContext(request));
+  } catch (error) {
+    if (!(error instanceof InvalidIdempotencyKeyError)) throw error;
+    sendInvalidPayload(reply, [error.message]);
+    return null;
+  }
+}
+
+/** The promo's own terms, for the audit row (no guest data). */
+function promoAuditFields(body: UpdateBookingPromoCodeBody): Record<string, unknown> {
+  return { fields: body };
 }
 
 function sendPromoCodesError(reply: FastifyReply, error: BookingPromoCodesError): FastifyReply {

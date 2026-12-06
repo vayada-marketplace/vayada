@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Seuls les membres qui gèrent les codes promo peuvent voir les apps connectées.",
   "promos.managedBy": "Géré par {app}",
   "promos.managedByHint": "À modifier dans {app}",
+  "promos.madeByAi": "Créé par l'IA · {name} a dit oui",
+  "promos.madeByAiNoName": "Créé par l'IA",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Répond aux demandes de réservation dans vos messages privés Instagram",
   "concierge.page.live": "Actif",

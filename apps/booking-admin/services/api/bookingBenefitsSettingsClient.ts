@@ -1,4 +1,9 @@
-import { apiClient, omitHotelContext, type ApiClient } from "./client";
+import {
+  apiClient,
+  omitHotelContext,
+  omitHotelContextWithIdempotencyKey,
+  type ApiClient,
+} from "./client";
 import {
   toBookingSettingsClientErrorInput,
   type BookingSettingsClientErrorCategory,
@@ -100,7 +105,7 @@ export async function updateBookingBenefitsSettings(
     return await client.put<BookingBenefitsSettings>(
       buildBookingBenefitsSettingsEndpoint(input),
       input.body,
-      omitHotelContext,
+      omitHotelContextWithIdempotencyKey(),
     );
   } catch (error) {
     throw toBookingBenefitsSettingsClientError(error, "write");

@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Solo los miembros que gestionan códigos de descuento pueden ver las apps conectadas.",
   "promos.managedBy": "Gestionado por {app}",
   "promos.managedByHint": "Cámbialo en {app}",
+  "promos.madeByAi": "Creado por IA · {name} dijo que sí",
+  "promos.madeByAiNoName": "Creado por IA",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Responde a las solicitudes de reserva en tus mensajes directos de Instagram",
   "concierge.page.live": "Activo",

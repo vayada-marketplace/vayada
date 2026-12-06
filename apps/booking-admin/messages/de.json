@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Nur Mitglieder, die Rabattcodes verwalten, sehen verbundene Apps.",
   "promos.managedBy": "Verwaltet von {app}",
   "promos.managedByHint": "In {app} ändern",
+  "promos.madeByAi": "Von KI erstellt · {name} hat zugestimmt",
+  "promos.madeByAiNoName": "Von KI erstellt",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Beantwortet Buchungsanfragen in deinen Instagram-DMs",
   "concierge.page.live": "Live",

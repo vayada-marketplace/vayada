@@ -27,7 +27,8 @@ export type AssistantMessages = {
   toolDone: string;
   toolFailed: string;
   toolSkipped: string;
-  tools: Record<string, { running: string; done: string }>;
+  /** By tool name; `failed` when the tool's own words say more than toolFailed. */
+  tools: Record<string, { running: string; done: string; failed?: string }>;
   stopped: string;
   allowanceEnded: string;
   cutOffTitle: string;
@@ -58,6 +59,15 @@ export type AssistantMessages = {
   failedBody: string;
   notFound: string;
   loadFailed: string;
+  /** A change past the limits AI changes keep (VAY-2527): no card, each limit listed. */
+  refusedTitle: string;
+  refusedIntro: string;
+  refusedByHand: string;
+  /** The same for a promo code, whose limits Booking Admin › Promos names. */
+  promoRefusedTitle: string;
+  promoRefusedIntro: string;
+  promoRefusedByHand: string;
+  openPromos: string;
   /** vayada's Yes/No card for a change the AI asked for (VAY-2524), boards 03, 04 and 07. */
   change: ChangeMessages;
 };
@@ -150,6 +160,11 @@ export const assistantEnglish: AssistantMessages = {
     },
     rooms_list: { running: "Looking at the rooms...", done: "Looked at the rooms" },
     calendar_days: { running: "Looking at the calendar...", done: "Looked at the calendar" },
+    promo_code_create: {
+      running: "Asking to make the promo code...",
+      done: "Asked to make the promo code",
+      failed: "Couldn't make the promo code",
+    },
   },
   stopped: "You stopped this answer.",
   allowanceEnded: "Not answered: the AI allowance was used up.",
@@ -185,6 +200,13 @@ export const assistantEnglish: AssistantMessages = {
   failedBody: "The AI couldn't answer this time. Nothing was changed. Try again in a moment.",
   notFound: "That chat is gone: chats are deleted 30 days after their last message.",
   loadFailed: "The chat couldn't be loaded. Try again in a moment.",
+  refusedTitle: "vayada can't make this change",
+  refusedIntro: "Changes made by AI stay inside these limits:",
+  refusedByHand: "You can make this change yourself in vayada.",
+  promoRefusedTitle: "vayada can't make this code",
+  promoRefusedIntro: "Codes made by AI stay inside these limits:",
+  promoRefusedByHand: "You can make this code yourself in Booking Admin › Promos.",
+  openPromos: "Open Promos",
   change: {
     needsAnswer: "Needs your answer",
     answerBy: "Answer by {time}",
@@ -281,6 +303,11 @@ export const assistantGerman: AssistantMessages = {
     },
     rooms_list: { running: "Schaut die Zimmer an...", done: "Die Zimmer angeschaut" },
     calendar_days: { running: "Schaut in den Kalender...", done: "In den Kalender geschaut" },
+    promo_code_create: {
+      running: "Fragt, ob es den Promo-Code anlegen darf...",
+      done: "Gefragt, ob es den Promo-Code anlegen darf",
+      failed: "Konnte den Promo-Code nicht anlegen",
+    },
   },
   stopped: "Sie haben diese Antwort gestoppt.",
   allowanceEnded: "Nicht beantwortet: das KI-Kontingent war aufgebraucht.",
@@ -317,6 +344,13 @@ export const assistantGerman: AssistantMessages = {
     "Die KI konnte diesmal nicht antworten. Es wurde nichts geändert. Versuchen Sie es gleich nochmal.",
   notFound: "Dieser Chat ist weg: Chats werden 30 Tage nach der letzten Nachricht gelöscht.",
   loadFailed: "Der Chat konnte nicht geladen werden. Versuchen Sie es gleich nochmal.",
+  refusedTitle: "vayada kann diese Änderung nicht machen",
+  refusedIntro: "Änderungen durch KI bleiben in diesen Grenzen:",
+  refusedByHand: "Sie können diese Änderung selbst in vayada machen.",
+  promoRefusedTitle: "vayada kann diesen Code nicht anlegen",
+  promoRefusedIntro: "Codes von der KI bleiben in diesen Grenzen:",
+  promoRefusedByHand: "Sie können diesen Code selbst in Booking Admin › Promos anlegen.",
+  openPromos: "Promos öffnen",
   change: {
     needsAnswer: "Braucht Ihre Antwort",
     answerBy: "Antwort bis {time}",

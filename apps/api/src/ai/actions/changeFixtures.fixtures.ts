@@ -5,6 +5,7 @@ import type { ManagePhysicalRoomCommand } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
 import type { PmsInboxTriagePort } from "../../domains/pmsInbox.js";
+import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
 import { FORBIDDEN } from "./actionTestWorld.fixtures.js";
@@ -194,6 +195,45 @@ const changedReservation = (guestBookingId: string) => ({
   pricing: { totalDecimal: FORBIDDEN },
 });
 
+// VAY-2527: promo codes made through the real Booking Admin route, on fake storage.
+const promoCommands: unknown[] = [];
+const promoRepository: BookingPromoCodesRepository = {
+  async listPromoCodesByHotelId() {
+    return [];
+  },
+  async createPromoCodeByHotelId(hotelId, body, write) {
+    promoCommands.push({ hotelId, body, write });
+    return {
+      promoCodeId: "eeeeeeee-0000-4000-8000-00000000000c",
+      hotelId: FORBIDDEN,
+      propertyId: FORBIDDEN,
+      code: body.code,
+      discountType: body.discountType,
+      discountValue: body.discountValue,
+      minBookingValue: FORBIDDEN,
+      applicableRoomIds: body.applicableRoomIds,
+      validFrom: body.validFrom,
+      validUntil: body.validUntil,
+      stayDateFrom: body.stayDateFrom,
+      stayDateUntil: body.stayDateUntil,
+      isActive: body.isActive,
+      maxUses: body.maxUses,
+      currentUses: 0,
+      createdAt: FORBIDDEN,
+      updatedAt: FORBIDDEN,
+      managedBy: FORBIDDEN,
+    };
+  },
+  async updatePromoCodeByHotelId() {
+    throw new Error("no AI change updates a promo code");
+  },
+  async retirePromoCodeByHotelId() {
+    throw new Error("no AI change deletes a promo code");
+  },
+};
+/** A month from now: inside the AI's 90 days whenever the tests run. */
+const inAMonth = () => new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+
 const threadFixture = (action: string, extra: Record<string, unknown> = {}): ChangeFixture => ({
   action,
   appOptions: () => ({ ...pmsRoutes(), pmsInboxTriagePort: triagePort }),
@@ -292,6 +332,19 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       expectedVersion: "2026-12-01T08:00:00.000Z",
     }),
     commands: () => opsCommands,
+  },
+  {
+    action: "promo_code_create@1",
+    appOptions: () => ({ bookingPromoCodesRepository: promoRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      code: "WINTER15",
+      discountType: "percentage",
+      discountValue: "15",
+      validUntil: inAMonth(),
+      maxUses: 10,
+    }),
+    commands: () => promoCommands,
   },
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),

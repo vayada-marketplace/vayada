@@ -22,6 +22,15 @@ import {
   type AddonScheduleMode,
 } from "../domains/addonSchedule.js";
 import { enforceRoutePolicy } from "./policy.js";
+import {
+  IdempotencyKeyConflictError,
+  InvalidIdempotencyKeyError,
+  runRetrySafeWrite,
+  systemWrite,
+  writeContextOf,
+  type WriteContext,
+} from "../domains/retrySafeWrite.js";
+import { requireAuthContext } from "@vayada/backend-auth";
 
 const ADDON_CATEGORIES = new Set(["dining", "experience", "transport", "wellness", "other"]);
 const PRICING_MODELS = new Set(["per_stay", "per_night", "per_guest", "per_guest_night"]);
@@ -123,18 +132,26 @@ export type CreateBookingAddonItemResult =
       propertyPlan: PropertyPlanReadModel;
     };
 
+/** VAY-2523: writes are retry-safe with the request's Idempotency-Key and leave an audit row.
+ * Routes pass the request's `write`; other callers write as the system, without a key. */
 export type BookingAddonItemsRepository = {
   listAddonItemsByHotelId(hotelId: string): Promise<BookingAddonItemsContext | null>;
   createAddonItemByHotelId(
     hotelId: string,
     body: CreateBookingAddonItemBody,
+    write?: WriteContext,
   ): Promise<CreateBookingAddonItemResult | null>;
   updateAddonItemByHotelId(
     hotelId: string,
     addonItemId: string,
     body: UpdateBookingAddonItemBody,
+    write?: WriteContext,
   ): Promise<BookingAddonItem | null>;
-  retireAddonItemByHotelId(hotelId: string, addonItemId: string): Promise<boolean>;
+  retireAddonItemByHotelId(
+    hotelId: string,
+    addonItemId: string,
+    write?: WriteContext,
+  ): Promise<boolean>;
   close?(): Promise<void>;
 };
 
@@ -174,6 +191,7 @@ type BookingAddonItemsError = {
     | "missing_resource_access"
     | "invalid_payload"
     | "plan_limit_reached"
+    | "idempotency_key_conflict"
     | "not_found"
     | "read_model_unavailable"
     | "write_model_unavailable";
@@ -214,18 +232,22 @@ export async function registerBookingAddonItemRoutes(
       const { hotelId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendAddonItemsError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       const parsed = parseCreateBody(request.body);
       if (!parsed.ok) return sendInvalidPayload(reply, parsed.details);
 
       try {
-        const result = await repository.createAddonItemByHotelId(hotelId, parsed.value);
+        const result = await repository.createAddonItemByHotelId(hotelId, parsed.value, write);
         if (!result) return sendAddonItemsError(reply, writeNotFoundError());
         if (result.outcome === "plan_limit_reached") {
           return sendAddonItemsError(reply, addonLimitError(result));
         }
         return reply.status(201).send(result.addonItem);
       } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendAddonItemsError(reply, keyConflictError());
         if (error instanceof BookingAddonImageInvalidError)
           return sendInvalidPayload(reply, [error.message]);
         return sendAddonItemsError(reply, writeUnavailableError());
@@ -239,6 +261,8 @@ export async function registerBookingAddonItemRoutes(
       const { hotelId, addonItemId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendAddonItemsError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       const parsed = parseUpdateBody(request.body);
       if (!parsed.ok) return sendInvalidPayload(reply, parsed.details);
@@ -248,10 +272,13 @@ export async function registerBookingAddonItemRoutes(
           hotelId,
           addonItemId,
           parsed.value,
+          write,
         );
         if (!addonItem) return sendAddonItemsError(reply, writeNotFoundError());
         return addonItem;
       } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendAddonItemsError(reply, keyConflictError());
         if (error instanceof BookingAddonImageInvalidError)
           return sendInvalidPayload(reply, [error.message]);
         return sendAddonItemsError(reply, writeUnavailableError());
@@ -265,12 +292,16 @@ export async function registerBookingAddonItemRoutes(
       const { hotelId, addonItemId } = request.params;
       const accessError = authorize(request, hotelId);
       if (accessError) return sendAddonItemsError(reply, accessError);
+      const write = readWrite(request, reply);
+      if (!write) return reply;
 
       try {
-        const retired = await repository.retireAddonItemByHotelId(hotelId, addonItemId);
+        const retired = await repository.retireAddonItemByHotelId(hotelId, addonItemId, write);
         if (!retired) return sendAddonItemsError(reply, writeNotFoundError());
         return reply.status(204).send();
-      } catch {
+      } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError)
+          return sendAddonItemsError(reply, keyConflictError());
         return sendAddonItemsError(reply, writeUnavailableError());
       }
     },
@@ -347,58 +378,53 @@ export function createPgTargetBookingAddonItemsRepository(config: {
         propertyPlan,
       };
     },
-    async createAddonItemByHotelId(hotelId, body) {
-      if (!pool.connect) {
-        throw new Error("Target booking add-on creation requires transactional pool access");
-      }
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        const propertyId = await resolvePropertyId(client, hotelId);
-        if (!propertyId) {
-          await client.query("ROLLBACK");
-          return null;
-        }
-        await client.query(
-          `SELECT id FROM hotel_catalog.properties WHERE id = $1::uuid FOR UPDATE`,
-          [propertyId],
-        );
-        const propertyPlan = await readPropertyPlan(client, propertyId);
-        const countResult = await client.query<{ currentCount: string }>(
-          `SELECT count(*)::text AS "currentCount"
+    async createAddonItemByHotelId(hotelId, body, write) {
+      const outcome = await runRetrySafeWrite<CreateBookingAddonItemResult>(pool, {
+        product: "booking",
+        operation: "booking.addon_item.create",
+        write: write ?? systemWrite(),
+        request: { hotelId, body },
+        resolvePropertyId: (client) => resolvePropertyId(client, hotelId),
+        async run(client, propertyId) {
+          await client.query(
+            `SELECT id FROM hotel_catalog.properties WHERE id = $1::uuid FOR UPDATE`,
+            [propertyId],
+          );
+          const propertyPlan = await readPropertyPlan(client, propertyId);
+          const countResult = await client.query<{ currentCount: string }>(
+            `SELECT count(*)::text AS "currentCount"
            FROM booking.addon_definitions
            WHERE property_id = $1::uuid AND status <> 'retired'`,
-          [propertyId],
-        );
-        const currentCount = Number(countResult.rows[0]?.currentCount ?? 0);
-        if (currentCount >= propertyPlan.limits.maxAddons) {
-          await client.query("COMMIT");
-          return { outcome: "plan_limit_reached", currentCount, propertyPlan };
-        }
-        const currency = await queryCurrency(client, propertyId);
-        if (!currency)
-          throw new BookingAddonImageInvalidError("Property pricing currency is unavailable.");
-        const priceIssue = pricingDecimalStepIssue("price", body.price, currency.currency);
-        if (priceIssue) throw new BookingAddonImageInvalidError(priceIssue);
-        body = { ...body, currency: currency.currency };
-        const photos = await resolveAddonPhotos(client, propertyId, body.photos);
-        const image =
-          photos === undefined
-            ? await resolveAddonImage(client, propertyId, body.imageMediaObjectId)
-            : (photos.find((photo) => photo.isCover) ?? null);
-        const order = await client.query<{ nextOrder: number }>(
-          `SELECT COALESCE(MAX((metadata ->> 'sortOrder')::int), -1) + 1 AS "nextOrder" FROM booking.addon_definitions WHERE property_id = $1::uuid AND status <> 'retired'`,
-          [propertyId],
-        );
-        body = { ...body, photos, sortOrder: order.rows[0]?.nextOrder ?? 0 };
-        const scheduleMode = resolveAddonScheduleMode({
-          pricingModel: body.pricingModel,
-          category: body.category,
-          chosen: body.scheduleMode,
-        });
-        if (!scheduleMode) throw new BookingAddonImageInvalidError(SCHEDULE_PRICE_RULE);
-        const insertResult = await client.query<{ addonItemId: string }>(
-          `INSERT INTO booking.addon_definitions (
+            [propertyId],
+          );
+          const currentCount = Number(countResult.rows[0]?.currentCount ?? 0);
+          if (currentCount >= propertyPlan.limits.maxAddons) {
+            return { unchanged: { outcome: "plan_limit_reached", currentCount, propertyPlan } };
+          }
+          const currency = await queryCurrency(client, propertyId);
+          if (!currency)
+            throw new BookingAddonImageInvalidError("Property pricing currency is unavailable.");
+          const priceIssue = pricingDecimalStepIssue("price", body.price, currency.currency);
+          if (priceIssue) throw new BookingAddonImageInvalidError(priceIssue);
+          body = { ...body, currency: currency.currency };
+          const photos = await resolveAddonPhotos(client, propertyId, body.photos);
+          const image =
+            photos === undefined
+              ? await resolveAddonImage(client, propertyId, body.imageMediaObjectId)
+              : (photos.find((photo) => photo.isCover) ?? null);
+          const order = await client.query<{ nextOrder: number }>(
+            `SELECT COALESCE(MAX((metadata ->> 'sortOrder')::int), -1) + 1 AS "nextOrder" FROM booking.addon_definitions WHERE property_id = $1::uuid AND status <> 'retired'`,
+            [propertyId],
+          );
+          body = { ...body, photos, sortOrder: order.rows[0]?.nextOrder ?? 0 };
+          const scheduleMode = resolveAddonScheduleMode({
+            pricingModel: body.pricingModel,
+            category: body.category,
+            chosen: body.scheduleMode,
+          });
+          if (!scheduleMode) throw new BookingAddonImageInvalidError(SCHEDULE_PRICE_RULE);
+          const insertResult = await client.query<{ addonItemId: string }>(
+            `INSERT INTO booking.addon_definitions (
              property_id, name, description, category, pricing_model,
              price_amount, currency, public_visible, status,
              ownership_kind, partner_commission_rate, metadata,
@@ -407,171 +433,203 @@ export function createPgTargetBookingAddonItemsRepository(config: {
            VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10, $11::numeric, $12::jsonb,
              $13, $14::smallint[])
            RETURNING id::text AS "addonItemId"`,
-          [
-            propertyId,
-            body.name,
-            body.description,
-            body.category,
-            body.pricingModel,
-            body.price,
-            body.currency,
-            body.publicVisible,
-            body.status,
-            body.ownershipKind,
-            body.partnerCommissionRate,
-            JSON.stringify(metadataFromBody(body, image)),
-            scheduleMode,
-            weekdaysToSave(body.bookableWeekdays),
-          ],
-        );
-        const addonItemId = insertResult.rows[0]?.addonItemId;
-        if (!addonItemId) {
-          throw new Error("Target booking add-on insert did not return an id");
-        }
-        const result = await client.query<AddonItemRow>(
-          `${addonItemSelectSql()}
+            [
+              propertyId,
+              body.name,
+              body.description,
+              body.category,
+              body.pricingModel,
+              body.price,
+              body.currency,
+              body.publicVisible,
+              body.status,
+              body.ownershipKind,
+              body.partnerCommissionRate,
+              JSON.stringify(metadataFromBody(body, image)),
+              scheduleMode,
+              weekdaysToSave(body.bookableWeekdays),
+            ],
+          );
+          const addonItemId = insertResult.rows[0]?.addonItemId;
+          if (!addonItemId) {
+            throw new Error("Target booking add-on insert did not return an id");
+          }
+          const result = await client.query<AddonItemRow>(
+            `${addonItemSelectSql()}
            WHERE addon_definitions.id = $1::uuid`,
-          [addonItemId],
-        );
-        await client.query("COMMIT");
-        const row = result.rows[0];
-        return row ? { outcome: "created", addonItem: toAddonItem(row, hotelId) } : null;
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      } finally {
-        client.release();
-      }
+            [addonItemId],
+          );
+          const row = result.rows[0];
+          if (!row) return null;
+          const addonItem = toAddonItem(row, hotelId);
+          return {
+            value: { outcome: "created", addonItem },
+            status: 201,
+            resource: { type: "addon_item", id: addonItem.addonItemId },
+            auditPayload: addonAuditFields(body),
+          };
+        },
+      });
+      return outcome.value;
     },
-    async updateAddonItemByHotelId(hotelId, addonItemId, body) {
+    async updateAddonItemByHotelId(hotelId, addonItemId, body, write) {
       if (
         ("ownershipKind" in body || "partnerCommissionRate" in body) &&
         !parseAddonEconomicTerms(body)
       ) {
         throw new Error("Add-on economic updates require a complete valid ownership pair");
       }
-      const propertyId = await resolvePropertyId(pool, hotelId);
-      if (!propertyId) return null;
-      if (body.price !== undefined || body.currency !== undefined) {
-        const currency = await queryCurrency(pool, propertyId);
-        if (!currency)
-          throw new BookingAddonImageInvalidError("Property pricing currency is unavailable.");
-        const priceIssue =
-          body.price === undefined
-            ? null
-            : pricingDecimalStepIssue("price", body.price, currency.currency);
-        if (priceIssue) throw new BookingAddonImageInvalidError(priceIssue);
-        body = { ...body, currency: currency.currency };
-      }
-      const photos = await resolveAddonPhotos(pool, propertyId, body.photos, addonItemId);
-      const image =
-        photos === undefined
-          ? await resolveAddonImage(pool, propertyId, body.imageMediaObjectId)
-          : (photos.find((photo) => photo.isCover) ?? null);
-      body = { ...body, photos };
-      // The price a mode was resolved against, when it was read rather than sent.
-      let readPricingModel: string | undefined;
-      if (body.pricingModel !== undefined || body.scheduleMode !== undefined) {
-        // The mode follows the price (VAY-2391): read what is saved when the body changes only one of them.
-        const saved =
-          body.pricingModel === undefined || body.scheduleMode === undefined
-            ? (
-                await pool.query<{
-                  pricingModel: string;
-                  category: string | null;
-                  scheduleMode: AddonScheduleMode;
-                }>(
-                  `SELECT pricing_model AS "pricingModel", category, schedule_mode AS "scheduleMode"
+      const outcome = await runRetrySafeWrite<BookingAddonItem>(pool, {
+        product: "booking",
+        operation: "booking.addon_item.update",
+        write: write ?? systemWrite(),
+        request: { hotelId, addonItemId, body },
+        resolvePropertyId: (client) => resolvePropertyId(client, hotelId),
+        async run(client, propertyId) {
+          if (body.price !== undefined || body.currency !== undefined) {
+            const currency = await queryCurrency(client, propertyId);
+            if (!currency)
+              throw new BookingAddonImageInvalidError("Property pricing currency is unavailable.");
+            const priceIssue =
+              body.price === undefined
+                ? null
+                : pricingDecimalStepIssue("price", body.price, currency.currency);
+            if (priceIssue) throw new BookingAddonImageInvalidError(priceIssue);
+            body = { ...body, currency: currency.currency };
+          }
+          const photos = await resolveAddonPhotos(client, propertyId, body.photos, addonItemId);
+          const image =
+            photos === undefined
+              ? await resolveAddonImage(client, propertyId, body.imageMediaObjectId)
+              : (photos.find((photo) => photo.isCover) ?? null);
+          body = { ...body, photos };
+          // The price a mode was resolved against, when it was read rather than sent.
+          let readPricingModel: string | undefined;
+          if (body.pricingModel !== undefined || body.scheduleMode !== undefined) {
+            // The mode follows the price (VAY-2391): read what is saved when the body changes only one of them.
+            const saved =
+              body.pricingModel === undefined || body.scheduleMode === undefined
+                ? (
+                    await client.query<{
+                      pricingModel: string;
+                      category: string | null;
+                      scheduleMode: AddonScheduleMode;
+                    }>(
+                      `SELECT pricing_model AS "pricingModel", category, schedule_mode AS "scheduleMode"
                    FROM booking.addon_definitions
                    WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'`,
-                  [propertyId, addonItemId],
-                )
-              ).rows[0]
-            : undefined;
-        const pricingModel = body.pricingModel ?? saved?.pricingModel;
-        if (!pricingModel) return null;
-        if (body.pricingModel === undefined) readPricingModel = pricingModel;
-        const scheduleMode = resolveAddonScheduleMode({
-          pricingModel,
-          category: body.category ?? saved?.category,
-          chosen: body.scheduleMode,
-          saved: saved?.scheduleMode,
-        });
-        if (!scheduleMode) throw new BookingAddonImageInvalidError(SCHEDULE_PRICE_RULE);
-        body = { ...body, scheduleMode };
-      }
-      const values: unknown[] = [propertyId, addonItemId];
-      const sets: string[] = [];
-      addSet(sets, values, "name", body.name);
-      addSet(sets, values, "description", body.description);
-      addSet(sets, values, "category", body.category);
-      addSet(sets, values, "pricing_model", body.pricingModel);
-      addSet(sets, values, "price_amount", body.price, "::numeric");
-      addSet(sets, values, "currency", body.currency);
-      addSet(sets, values, "public_visible", body.publicVisible);
-      addSet(sets, values, "status", body.status);
-      addSet(sets, values, "schedule_mode", body.scheduleMode);
-      if (body.bookableWeekdays !== undefined)
-        addSet(
-          sets,
-          values,
-          "bookable_weekdays",
-          weekdaysToSave(body.bookableWeekdays),
-          "::smallint[]",
-        );
-      if (body.ownershipKind !== undefined) {
-        addSet(sets, values, "ownership_kind", body.ownershipKind);
-        addSet(sets, values, "partner_commission_rate", body.partnerCommissionRate, "::numeric");
-      }
-      const metadata = metadataFromBody(body, image);
-      if (Object.keys(metadata).length > 0) {
-        values.push(JSON.stringify(metadata));
-        // A choice replaces typed text. Text from an older editor replaces a choice, so the add-on
-        // stays off the booking page (as typed text always was) instead of losing its notice.
-        const base =
-          "leadTimeHours" in metadata
-            ? "(metadata - 'leadTime')"
-            : typeof metadata.leadTime === "string" && metadata.leadTime.trim()
-              ? "(metadata - 'leadTimeHours')"
-              : "metadata";
-        sets.push(`metadata = ${base} || $${values.length}::jsonb`);
-      }
-      values.push(new Date());
-      sets.push(`updated_at = $${values.length}`);
-      // A price saved meanwhile by another request would leave this mode beside the wrong price: the
-      // update then finds no row, like an add-on removed meanwhile.
-      let guard = "";
-      if (readPricingModel !== undefined) {
-        values.push(readPricingModel);
-        guard = ` AND pricing_model = $${values.length}`;
-      }
+                      [propertyId, addonItemId],
+                    )
+                  ).rows[0]
+                : undefined;
+            const pricingModel = body.pricingModel ?? saved?.pricingModel;
+            if (!pricingModel) return null;
+            if (body.pricingModel === undefined) readPricingModel = pricingModel;
+            const scheduleMode = resolveAddonScheduleMode({
+              pricingModel,
+              category: body.category ?? saved?.category,
+              chosen: body.scheduleMode,
+              saved: saved?.scheduleMode,
+            });
+            if (!scheduleMode) throw new BookingAddonImageInvalidError(SCHEDULE_PRICE_RULE);
+            body = { ...body, scheduleMode };
+          }
+          const values: unknown[] = [propertyId, addonItemId];
+          const sets: string[] = [];
+          addSet(sets, values, "name", body.name);
+          addSet(sets, values, "description", body.description);
+          addSet(sets, values, "category", body.category);
+          addSet(sets, values, "pricing_model", body.pricingModel);
+          addSet(sets, values, "price_amount", body.price, "::numeric");
+          addSet(sets, values, "currency", body.currency);
+          addSet(sets, values, "public_visible", body.publicVisible);
+          addSet(sets, values, "status", body.status);
+          addSet(sets, values, "schedule_mode", body.scheduleMode);
+          if (body.bookableWeekdays !== undefined)
+            addSet(
+              sets,
+              values,
+              "bookable_weekdays",
+              weekdaysToSave(body.bookableWeekdays),
+              "::smallint[]",
+            );
+          if (body.ownershipKind !== undefined) {
+            addSet(sets, values, "ownership_kind", body.ownershipKind);
+            addSet(
+              sets,
+              values,
+              "partner_commission_rate",
+              body.partnerCommissionRate,
+              "::numeric",
+            );
+          }
+          const metadata = metadataFromBody(body, image);
+          if (Object.keys(metadata).length > 0) {
+            values.push(JSON.stringify(metadata));
+            // A choice replaces typed text. Text from an older editor replaces a choice, so the add-on
+            // stays off the booking page (as typed text always was) instead of losing its notice.
+            const base =
+              "leadTimeHours" in metadata
+                ? "(metadata - 'leadTime')"
+                : typeof metadata.leadTime === "string" && metadata.leadTime.trim()
+                  ? "(metadata - 'leadTimeHours')"
+                  : "metadata";
+            sets.push(`metadata = ${base} || $${values.length}::jsonb`);
+          }
+          values.push(new Date());
+          sets.push(`updated_at = $${values.length}`);
+          // A price saved meanwhile by another request would leave this mode beside the wrong price: the
+          // update then finds no row, like an add-on removed meanwhile.
+          let guard = "";
+          if (readPricingModel !== undefined) {
+            values.push(readPricingModel);
+            guard = ` AND pricing_model = $${values.length}`;
+          }
 
-      // The saved row comes from RETURNING: a query beside the UPDATE in the same statement
-      // would still read the row as it was before it.
-      const result = await pool.query<AddonItemRow>(
-        `WITH updated AS (
+          // The saved row comes from RETURNING: a query beside the UPDATE in the same statement
+          // would still read the row as it was before it.
+          const result = await client.query<AddonItemRow>(
+            `WITH updated AS (
            UPDATE booking.addon_definitions
            SET ${sets.join(", ")}
            WHERE property_id = $1 AND id::text = $2 AND status <> 'retired'${guard}
            RETURNING *
          )
          ${addonItemSelectSql("updated AS addon_definitions")}`,
-        values,
-      );
-      const row = result.rows[0];
-      return row ? toAddonItem(row, hotelId) : null;
+            values,
+          );
+          const row = result.rows[0];
+          if (!row) return null;
+          return {
+            value: toAddonItem(row, hotelId),
+            status: 200,
+            resource: { type: "addon_item", id: addonItemId },
+            auditPayload: addonAuditFields(body),
+          };
+        },
+      });
+      return outcome.value;
     },
-    async retireAddonItemByHotelId(hotelId, addonItemId) {
-      const propertyId = await resolvePropertyId(pool, hotelId);
-      if (!propertyId) return false;
-      const result = await pool.query<{ id: string }>(
-        `UPDATE booking.addon_definitions
-         SET status = 'retired', updated_at = now()
-         WHERE property_id = $1 AND id::text = $2
-         RETURNING id::text AS id`,
-        [propertyId, addonItemId],
-      );
-      return result.rows.length > 0;
+    async retireAddonItemByHotelId(hotelId, addonItemId, write) {
+      const outcome = await runRetrySafeWrite<boolean>(pool, {
+        product: "booking",
+        operation: "booking.addon_item.retire",
+        write: write ?? systemWrite(),
+        request: { hotelId, addonItemId },
+        resolvePropertyId: (client) => resolvePropertyId(client, hotelId),
+        async run(client, propertyId) {
+          const result = await client.query<{ id: string }>(
+            `UPDATE booking.addon_definitions
+             SET status = 'retired', updated_at = now()
+             WHERE property_id = $1 AND id::text = $2
+             RETURNING id::text AS id`,
+            [propertyId, addonItemId],
+          );
+          if (result.rows.length === 0) return null;
+          return { value: true, status: 204, resource: { type: "addon_item", id: addonItemId } };
+        },
+      });
+      return outcome.value === true;
     },
     async close() {
       await pool.end?.();
@@ -1194,6 +1252,35 @@ function writeUnavailableError(): BookingAddonItemsError {
     code: "write_model_unavailable",
     category: "write_model",
     message: "Booking add-on items could not be saved.",
+  };
+}
+
+function keyConflictError(): BookingAddonItemsError {
+  return {
+    statusCode: 409,
+    code: "idempotency_key_conflict",
+    category: "validation",
+    message: "This Idempotency-Key was used for another request.",
+  };
+}
+
+/** The request's audit facts and Idempotency-Key; null after sending a 422 for a bad key. */
+function readWrite(request: FastifyRequest, reply: FastifyReply): WriteContext | null {
+  try {
+    return writeContextOf(request, requireAuthContext(request));
+  } catch (error) {
+    if (!(error instanceof InvalidIdempotencyKeyError)) throw error;
+    sendInvalidPayload(reply, [error.message]);
+    return null;
+  }
+}
+
+/** The add-on's own terms that changed, for the audit row (no photos, no guest data). */
+function addonAuditFields(body: UpdateBookingAddonItemBody): Record<string, unknown> {
+  const { name, category, pricingModel, price, currency, status, publicVisible } = body;
+  return {
+    fields: Object.keys(body).filter((key) => body[key as keyof typeof body] !== undefined),
+    ...{ name, category, pricingModel, price, currency, status, publicVisible },
   };
 }
 

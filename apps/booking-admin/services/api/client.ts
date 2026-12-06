@@ -43,6 +43,17 @@ export const omitHotelContext: RequestInit = {
   headers: { [OMIT_HOTEL_CONTEXT_HEADER]: "true" },
 };
 
+/** omitHotelContext plus a fresh Idempotency-Key, for a save the API makes safe to repeat
+ * (VAY-2523): a retried request then changes nothing twice. */
+export function omitHotelContextWithIdempotencyKey(): RequestInit {
+  return {
+    headers: {
+      [OMIT_HOTEL_CONTEXT_HEADER]: "true",
+      "Idempotency-Key": globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+    },
+  };
+}
+
 export interface ApiError {
   detail?:
     | string

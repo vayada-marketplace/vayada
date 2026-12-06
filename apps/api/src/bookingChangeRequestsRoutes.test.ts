@@ -42,6 +42,8 @@ it.each(
   const response = await app.inject({
     method: action === "read" ? "GET" : "POST",
     url: `/hotels/booking_hotel_alpenrose/reservations/booking/change-request${action === "read" ? "" : `/request/${action}`}`,
+    // VAY-2523: a decision needs its retry key.
+    headers: action === "read" ? {} : { "idempotency-key": `decision-${action}-${mode}` },
   });
   expect(response.statusCode).toBe(
     mode === "allowed" || (mode === "read-only" && action === "read")

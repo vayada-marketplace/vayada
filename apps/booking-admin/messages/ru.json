@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Подключённые приложения видят только участники, которые управляют промокодами.",
   "promos.managedBy": "Управляется {app}",
   "promos.managedByHint": "Изменяется в {app}",
+  "promos.madeByAi": "Создано ИИ · {name} подтвердил(а)",
+  "promos.madeByAiNoName": "Создано ИИ",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Отвечает на запросы о бронировании в ваших директ-сообщениях Instagram",
   "concierge.page.live": "Работает",

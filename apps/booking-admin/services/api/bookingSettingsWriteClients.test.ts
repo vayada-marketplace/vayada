@@ -197,9 +197,11 @@ const updateCases: Array<UpdateCase<unknown>> = [
 describe("booking settings write clients", () => {
   it.each(updateCases)("sends the $name write body to the typed endpoint", async (testCase) => {
     const calls: Array<{ endpoint: string; body: unknown }> = [];
+    const keys: unknown[] = [];
     const client = createClient({
-      put: async (endpoint, body) => {
+      put: async (endpoint, body, options) => {
         calls.push({ endpoint, body });
+        keys.push((options?.headers as Record<string, string> | undefined)?.["Idempotency-Key"]);
         return testCase.body;
       },
     });
@@ -219,6 +221,8 @@ describe("booking settings write clients", () => {
         body: testCase.body,
       },
     ]);
+    // VAY-2523: every save sends a fresh Idempotency-Key.
+    expect(keys).toEqual([expect.stringMatching(/.+/)]);
   });
 
   it.each(updateCases)(
@@ -316,10 +320,11 @@ describe("booking settings write clients", () => {
 });
 
 function createClient(input: {
-  put(endpoint: string, body?: unknown): Promise<unknown>;
+  put(endpoint: string, body?: unknown, options?: RequestInit): Promise<unknown>;
 }): WriteClient {
   return {
-    put: async <T>(endpoint: string, body?: unknown) => input.put(endpoint, body) as Promise<T>,
+    put: async <T>(endpoint: string, body?: unknown, options?: RequestInit) =>
+      input.put(endpoint, body, options) as Promise<T>,
   };
 }
 

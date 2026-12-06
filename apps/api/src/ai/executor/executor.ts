@@ -356,6 +356,7 @@ function recordsOf(
   const answer = (result ?? {}) as {
     items?: { blockId?: unknown }[];
     note?: { noteId?: unknown };
+    promoCodeId?: unknown;
   };
   if (records.length === 0) {
     for (const item of answer.items ?? []) {
@@ -364,6 +365,10 @@ function recordsOf(
   }
   if (typeof answer.note?.noteId === "string") {
     records.push({ type: "booking_note_private", id: answer.note.noteId });
+  }
+  // VAY-2527: the promo code the change made.
+  if (typeof answer.promoCodeId === "string") {
+    records.push({ type: "promo_code", id: answer.promoCodeId });
   }
   return records;
 }

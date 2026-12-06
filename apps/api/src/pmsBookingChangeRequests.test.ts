@@ -92,7 +92,11 @@ it.each(
   const response = await app.inject({
     method: action === "read" ? "GET" : "POST",
     url: `/api/pms/properties/${propertyId}/reservations/booking/${kind}${action === "read" ? "" : `/request/${action}`}`,
-    headers: { origin: mode === "origin" ? "https://wrong.test" : "https://pms.test" },
+    headers: {
+      origin: mode === "origin" ? "https://wrong.test" : "https://pms.test",
+      // VAY-2523: every decision carries its own Idempotency-Key.
+      ...(action === "read" ? {} : { "idempotency-key": `decide-${kind}-${action}` }),
+    },
   });
   const allowed = mode === "allowed" || (mode === "read-only" && action === "read");
   expect(response.statusCode, response.body).toBe(allowed ? 200 : mode === "missing" ? 401 : 403);

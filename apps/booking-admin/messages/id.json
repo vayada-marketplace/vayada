@@ -2512,6 +2512,8 @@
   "settings.connectedApps.noAccess": "Hanya anggota yang mengelola kode promo yang dapat melihat aplikasi terhubung.",
   "promos.managedBy": "Dikelola oleh {app}",
   "promos.managedByHint": "Ubah di {app}",
+  "promos.madeByAi": "Dibuat oleh AI · {name} menyetujui",
+  "promos.madeByAiNoName": "Dibuat oleh AI",
   "concierge.page.title": "Concierge",
   "concierge.page.subtitle": "Menjawab permintaan pemesanan di DM Instagram Anda",
   "concierge.page.live": "Aktif",

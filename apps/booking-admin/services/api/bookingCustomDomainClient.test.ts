@@ -43,17 +43,22 @@ describe("booking custom-domain client", () => {
 
   it("sends get, upsert, and delete calls to the target route", async () => {
     const calls: Array<{ method: string; endpoint: string; body?: unknown }> = [];
+    const keys: unknown[] = [];
+    const keyOf = (options?: RequestInit) =>
+      (options?.headers as Record<string, string> | undefined)?.["Idempotency-Key"];
     const client = createClient({
       get: async <T>(endpoint: string) => {
         calls.push({ method: "GET", endpoint });
         return response as T;
       },
-      put: async <T>(endpoint: string, body?: unknown) => {
+      put: async <T>(endpoint: string, body?: unknown, options?: RequestInit) => {
         calls.push({ method: "PUT", endpoint, body });
+        keys.push(keyOf(options));
         return response as T;
       },
-      delete: async <T>(endpoint: string) => {
+      delete: async <T>(endpoint: string, options?: RequestInit) => {
         calls.push({ method: "DELETE", endpoint });
+        keys.push(keyOf(options));
         return undefined as T;
       },
     });
@@ -70,6 +75,9 @@ describe("booking custom-domain client", () => {
     await expect(
       deleteBookingCustomDomain({ hotelId: "booking_hotel_alpenrose" }, client),
     ).resolves.toBeUndefined();
+    // VAY-2523: the save and the removal each send a fresh Idempotency-Key.
+    expect(keys).toEqual([expect.stringMatching(/.+/), expect.stringMatching(/.+/)]);
+    expect(keys[0]).not.toBe(keys[1]);
 
     expect(calls).toEqual([
       {

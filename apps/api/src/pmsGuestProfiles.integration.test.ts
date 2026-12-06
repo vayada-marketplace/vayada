@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { IdempotencyKeyConflictError } from "./domains/retrySafeWrite.js";
 import {
   createHotelSetupOrdinaryLoginFixture,
   type HotelSetupOrdinaryLoginFixture,
@@ -339,6 +340,66 @@ describe.skipIf(!TEST_DATABASE_URL)("PMS guest profiles (runtime login)", () => 
     expect(await profiles.get(both, separated.guestProfileId)).toBeNull();
   });
 
+  it("runs a guest write once per Idempotency-Key and keeps no key for one that changed nothing (VAY-2523)", async () => {
+    const guest = { first: "Lena", last: "Brandt", email: "brandt@example.test" };
+    const stay = await book(propertyA, { checkIn: "2030-07-01", checkOut: "2030-07-02" }, guest);
+    await sweep();
+    const profileId = (await copy(stay.guestIds[0]!)).profileId!;
+    const keyed = (key: string) => ({ ...audit(), idempotencyKey: key });
+    const count = async (sql: string, values: unknown[]) =>
+      Number((await admin.query<{ n: string }>(sql, values)).rows[0]?.n ?? 0);
+    const audits = (action: string) =>
+      count(
+        `SELECT count(*)::text AS n FROM platform.product_audit_events
+         WHERE action = $1 AND target_resource_id = $2`,
+        [action, profileId],
+      );
+
+    const first = await profiles.edit(both, profileId, { firstName: "Lene" }, null, keyed("e-1"));
+    expect(first).toMatchObject({ fields: { firstName: "Lene" } });
+    expect(await profiles.edit(both, profileId, { firstName: "Lene" }, null, keyed("e-1"))).toEqual(
+      first,
+    );
+    await expect(
+      profiles.edit(both, profileId, { firstName: "Other" }, null, keyed("e-1")),
+    ).rejects.toBeInstanceOf(IdempotencyKeyConflictError);
+    expect(await audits("pms.guest_profile.edited")).toBe(1);
+
+    const note = await profiles.addNote(both, profileId, "Late arrival", keyed("n-1"));
+    expect(await profiles.addNote(both, profileId, "Late arrival", keyed("n-1"))).toEqual(note);
+    expect(
+      await count(
+        "SELECT count(*)::text AS n FROM booking.guest_notes WHERE guest_profile_id = $1::uuid",
+        [profileId],
+      ),
+    ).toBe(1);
+    expect(await profiles.deleteNote(both, profileId, note!.noteId, keyed("d-1"))).toBe(true);
+    expect(await profiles.deleteNote(both, profileId, note!.noteId, keyed("d-1"))).toBe(true);
+    expect(await profiles.deleteNote(both, profileId, note!.noteId, audit())).toBe(false);
+    expect(await audits("pms.guest_note.added")).toBe(1);
+    expect(await audits("pms.guest_note.deleted")).toBe(1);
+
+    // A write that changed nothing keeps no key, so the same key runs again later.
+    expect(await profiles.separate(both, profileId, stay.guestIds[0]!, keyed("s-1"))).toBe(
+      "only_stay",
+    );
+    expect(
+      await count(
+        `SELECT count(*)::text AS n FROM platform.idempotency_keys
+         WHERE property_id = $1::uuid AND operation = 'pms.guest_profile.separate'`,
+        [propertyA],
+      ),
+    ).toBe(0);
+    // Keys keep ids only, never the guest's data.
+    const kept = await admin.query<{ metadata: string }>(
+      `SELECT idempotency_metadata::text AS metadata FROM platform.idempotency_keys
+       WHERE property_id = $1::uuid AND operation LIKE 'pms.guest\\_%' AND status = 'completed'`,
+      [propertyA],
+    );
+    expect(kept.rows).toHaveLength(3);
+    expect(kept.rows.map((row) => row.metadata).join(" ")).not.toMatch(/Lene|Brandt|brandt@|Late/);
+  });
+
   it("keeps ID details on the guest, so a returning guest arrives with them filled in", async () => {
     const noah = { first: "Noah", last: "Weiss", email: "noah@example.test" };
     const first = await book(propertyA, { checkIn: "2030-07-01", checkOut: "2030-07-03" }, noah);
@@ -650,6 +711,10 @@ async function cleanup(pool: pg.Pool): Promise<void> {
     // Replica mode skips FK cascades and the audit log's append-only trigger, so every
     // referencing row is deleted explicitly.
     await client.query("SET LOCAL session_replication_role = replica");
+    await client.query(
+      "DELETE FROM platform.idempotency_keys WHERE property_id = ANY($1::uuid[])",
+      [properties],
+    );
     await client.query(
       `DELETE FROM platform.product_audit_events
        WHERE property_id = ANY($1::uuid[]) OR organization_id = ANY($2::uuid[])
