@@ -1,7 +1,11 @@
 // Putting one room of a booking into another room of its room type (VAY-2525, change batch 1).
 import { z } from "zod";
 
-import { bookingRoomsOutput, roomLineVersion } from "./bookingRoomLines.js";
+import {
+  BOOKING_ROOMS_MCP_REVIEWED,
+  bookingRoomsOutput,
+  roomLineVersion,
+} from "./bookingRoomLines.js";
 import { defineChangeAction } from "./defineChangeAction.js";
 
 export const bookingRoomMove = defineChangeAction({
@@ -34,7 +38,9 @@ export const bookingRoomMove = defineChangeAction({
   groupAfterUndo: "do",
   permission: "pms.reservation.update",
   output: bookingRoomsOutput,
-  surfaces: [],
+  // Offered to AI apps (VAY-2525, coordinator yes 2026-12-06; released after Flamur's yes).
+  surfaces: ["mcp"],
+  mcpReviewedFields: BOOKING_ROOMS_MCP_REVIEWED,
   contractVersion: "pms-operations.v1",
   reviewedBy: "VAY-2525",
 });

@@ -4,7 +4,11 @@
 // booking_check_in_reverse below); a check-out records which add-ons the guest got, for good.
 import { z } from "zod";
 
-import { bookingRoomsOutput, roomLineVersion } from "./bookingRoomLines.js";
+import {
+  BOOKING_ROOMS_MCP_REVIEWED,
+  bookingRoomsOutput,
+  roomLineVersion,
+} from "./bookingRoomLines.js";
 import { defineChangeAction } from "./defineChangeAction.js";
 
 const shared = {
@@ -25,8 +29,13 @@ const shared = {
   reviewedBy: "VAY-2525",
 } as const;
 
+// Check-in and check-out are offered to AI apps (VAY-2525, coordinator yes 2026-12-06; released
+// after Flamur's yes); Undo's own reverse is offered to no AI.
+const onMcp = { surfaces: ["mcp"], mcpReviewedFields: BOOKING_ROOMS_MCP_REVIEWED } as const;
+
 export const bookingCheckIn = defineChangeAction({
   ...shared,
+  ...onMcp,
   name: "booking_check_in",
   description:
     "Checks in the guest of a booking of a property that has one room, which must have its " +
@@ -67,6 +76,7 @@ export const bookingCheckInReverse = defineChangeAction({
 
 export const bookingCheckOut = defineChangeAction({
   ...shared,
+  ...onMcp,
   name: "booking_check_out",
   description:
     "Checks out the guest of a booking of a property that has one room, once they are checked " +

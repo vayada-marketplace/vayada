@@ -181,6 +181,8 @@ export async function registerPmsManualBookingCreateRoutes(
           options.propertyAccessRepository,
         );
         const aiChange = request.authContext?.delegation?.access === "change";
+        // An AI change also needs rates read: vayada read its price version from pricing-v2.
+        if (aiChange) enforceRoutePolicy(request, { permission: "pms.rooms_rates.read" });
         const command = parseCreateCommand(request.query, request.body, scope, aiChange);
         const result = await options.command.createManualBooking(command);
         return reply.status(result.outcome === "created" ? 201 : 200).send(result);

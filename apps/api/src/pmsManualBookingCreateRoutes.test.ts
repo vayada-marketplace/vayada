@@ -387,9 +387,11 @@ describe("target manual-booking create route", () => {
       expect(state.calls).toEqual([]);
       await app.close();
     }
-    // The executor of AI changes: null means no email, and so no confirmation.
+    // The executor of AI changes: null means no email, and so no confirmation. Its price version
+    // came from pricing-v2, so it needs rates read too.
     const state: State = { calls: [] };
-    app = await testApp(state, { delegation: "change" });
+    const aiPermissions = ["pms.reservation.update", "pms.rooms_rates.read"] as const;
+    app = await testApp(state, { delegation: "change", permissions: aiPermissions });
     expect((await request(app, withEmail(null))).statusCode).toBe(201);
     expect(state.calls[0]?.guest.email).toBeNull();
     // Anything else is still an email, and leaving it out is still invalid.
@@ -400,6 +402,20 @@ describe("target manual-booking create route", () => {
     expect((await request(app, { ...rest, guest: noEmail })).statusCode).toBe(400);
     expect((await request(app, withEmail("guest@example.com"))).statusCode).toBe(201);
     expect(state.calls.map((call) => call.guest.email)).toEqual([null, "guest@example.com"]);
+    await app.close();
+    // Without rates read an AI change is refused before anything is booked; staff are not asked.
+    const refused: State = { calls: [] };
+    app = await testApp(refused, { delegation: "change", permissions: ["pms.reservation.update"] });
+    const response = await request(app, withEmail("guest@example.com"));
+    expect([response.statusCode, response.json().code, refused.calls]).toEqual([
+      403,
+      "forbidden",
+      [],
+    ]);
+    await app.close();
+    const staff: State = { calls: [] };
+    app = await testApp(staff, { permissions: ["pms.reservation.update"] });
+    expect((await request(app, withEmail("guest@example.com"))).statusCode).toBe(201);
   });
 
   it("rejects an unsupported booker nationality as a validation error", async () => {

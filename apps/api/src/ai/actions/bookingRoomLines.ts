@@ -84,3 +84,8 @@ export const bookingRoomsOutput = z.object({
     ),
   }),
 });
+
+/** On MCP (VAY-2525): the one path of the answer whose name looks like guest data, reviewed. */
+export const BOOKING_ROOMS_MCP_REVIEWED = {
+  "reservation.guestBookingId": "the booking's own id (a UUID), not guest data",
+} as const;
