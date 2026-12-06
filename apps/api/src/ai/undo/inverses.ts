@@ -8,6 +8,10 @@
 // conversation's state, a released block's reason), `before` picks it from the answer of the read
 // vayada already makes for the change's expected versions when the AI asks (currentState.ts). The
 // versions the change carried make that read the state the change replaced.
+//
+// Redo is an Undo of an Undo, once: the undo's own inverse. What the record was before the undo
+// ran is what the change it undid set (`beforeUndo`), and the undo's answer carries the versions
+// it left behind, so a person's edit since the undo makes the route refuse the Redo too.
 import { z } from "zod";
 
 /** An undo works for 7 days after the change (plan 3.6), and never for nights that have passed. */
@@ -21,6 +25,12 @@ export type UndoneChange = {
   result: unknown;
   /** What `before` picked when the AI asked; null if nothing. */
   undoState: Readonly<Record<string, unknown>> | null;
+};
+
+/** For Redo: the change an undo undid (its action as name@version, and its arguments). */
+export type UndidChange = {
+  action: string;
+  arguments: Readonly<Record<string, unknown>>;
 };
 
 export type Inverse =
@@ -37,6 +47,11 @@ export type UndoSpec = {
     answer: unknown,
     input: Readonly<Record<string, unknown>>,
   ): Record<string, unknown> | null;
+  /**
+   * For Redo, on an undo's action: what the record was before the undo ran, from the change it
+   * undid (that change set it). Null when that change doesn't say: the undo then has no Redo.
+   */
+  beforeUndo?(undid: UndidChange): Record<string, unknown> | null;
   inverse(change: UndoneChange, now: Date): Inverse;
 };
 
@@ -75,7 +90,30 @@ const threadBefore = z.object({
 /** A follow-up this close to its time is not set again: it would be due before the undo ran. */
 const FOLLOW_UP_MARGIN_MS = 60_000;
 
+/** What each conversation change sets: the state before an undo of it (Redo). */
+function threadSetBy(undid: UndidChange): Record<string, unknown> | null {
+  switch (undid.action) {
+    case "thread_mark_done@1":
+      return { attentionState: "done", followUpAt: null };
+    case "thread_reopen@1":
+      return { attentionState: "needs_attention", followUpAt: null };
+    case "thread_follow_up@1":
+      return typeof undid.arguments.followUpAt === "string"
+        ? { attentionState: "follow_up", followUpAt: undid.arguments.followUpAt }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** The reason a block was made with, for a block made again (Redo of its release). */
+const reasonOf = (undid: UndidChange) =>
+  undid.action === "room_block_create@1"
+    ? { reason: typeof undid.arguments.reason === "string" ? undid.arguments.reason : null }
+    : null;
+
 const thread: UndoSpec = {
+  beforeUndo: threadSetBy,
   before(answer, input) {
     const parsed = z.object({ thread: threadBefore.extend({ id: z.string() }) }).safeParse(answer);
     if (!parsed.success || !same(parsed.data.thread.id, input.threadId)) return null;
@@ -103,6 +141,28 @@ const thread: UndoSpec = {
   },
 };
 
+/** The booking's room line a check-in or its Undo changed, as its answer left it. */
+function roomLine(change: UndoneChange) {
+  const answer = z
+    .object({
+      reservation: z.object({
+        assignments: z.array(
+          z.object({
+            assignmentId: z.string(),
+            assignmentStatus: z.string(),
+            version: z.string().min(1).optional(),
+          }),
+        ),
+      }),
+    })
+    .safeParse(change.result);
+  return answer.success
+    ? answer.data.reservation.assignments.find((room) =>
+        same(room.assignmentId, change.arguments.assignmentId),
+      )
+    : undefined;
+}
+
 /** One per change action (name@version) that can be undone. */
 export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // The note it added, deleted only if nobody edited it since (never edited: null).
@@ -119,11 +179,37 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
+  // Redo of a note's Undo: the note added again, as the AI added it (a new note). Only Undo
+  // deletes a note this way, so this is always a Redo.
+  "booking_note_delete@1": {
+    beforeUndo(undid) {
+      return undid.action === "booking_note_add@1" && typeof undid.arguments.body === "string"
+        ? { body: undid.arguments.body }
+        : null;
+    },
+    inverse(change) {
+      const deleted = z.object({ noteId: z.string() }).safeParse(change.result);
+      const body = change.undoState?.body;
+      if (!deleted.success || typeof body !== "string") return NOT_UNDOABLE;
+      return run("booking_note_add@1", {
+        propertyId: change.arguments.propertyId,
+        guestBookingId: change.arguments.guestBookingId,
+        body,
+      });
+    },
+  },
+
   // The booking's room back in the room it was in, at the version the move left. A person's
   // change since (another move, a check-in) changed that version: the route refuses, and if the
   // old room was taken meanwhile it refuses too. A room given to a line that had none has no
   // move back.
   "booking_room_move@1": {
+    // Redo: the room the move it undid moved the booking to.
+    beforeUndo(undid) {
+      return undid.action === "booking_room_move@1" && typeof undid.arguments.roomId === "string"
+        ? { roomId: undid.arguments.roomId }
+        : null;
+    },
     before(answer, input) {
       const reservation = z
         .object({
@@ -178,26 +264,24 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // so the route refuses and what they did stays.
   "booking_check_in@1": {
     inverse(change) {
-      const answer = z
-        .object({
-          reservation: z.object({
-            assignments: z.array(
-              z.object({
-                assignmentId: z.string(),
-                assignmentStatus: z.string(),
-                version: z.string().min(1).optional(),
-              }),
-            ),
-          }),
-        })
-        .safeParse(change.result);
-      const line = answer.success
-        ? answer.data.reservation.assignments.find((room) =>
-            same(room.assignmentId, change.arguments.assignmentId),
-          )
-        : undefined;
+      const line = roomLine(change);
       if (!line?.version || line.assignmentStatus !== "checked_in") return NOT_UNDOABLE;
       return run("booking_check_in_reverse@1", {
+        propertyId: change.arguments.propertyId,
+        guestBookingId: change.arguments.guestBookingId,
+        assignmentId: line.assignmentId,
+        expectedVersion: line.version,
+      });
+    },
+  },
+
+  // Redo of a check-in's Undo: the guest checked in again, at the version the Undo left. Only Undo
+  // takes a check-in back this way, so this is always a Redo.
+  "booking_check_in_reverse@1": {
+    inverse(change) {
+      const line = roomLine(change);
+      if (!line?.version || line.assignmentStatus !== "assigned") return NOT_UNDOABLE;
+      return run("booking_check_in@1", {
         propertyId: change.arguments.propertyId,
         guestBookingId: change.arguments.guestBookingId,
         assignmentId: line.assignmentId,
@@ -234,6 +318,8 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // The block it released, made again for the nights still to come, with its reason. A room
   // booked since can't be blocked again: the route refuses, and nothing changes.
   "room_block_release@1": {
+    // Redo of a block's Undo: made again with the reason it was made with.
+    beforeUndo: reasonOf,
     before(answer, input) {
       const block = z
         .object({
@@ -264,9 +350,52 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
+  // Redo of the Undo of a block made on several rooms: the same rooms blocked again for the nights
+  // still to come, with its reason. Only Undo releases blocks this way, so this is always a Redo.
+  "room_block_release_many@1": {
+    beforeUndo: reasonOf,
+    inverse(change, now) {
+      const answer = blockItems.safeParse(change.result);
+      const blocks = answer.success ? answer.data.items : [];
+      const [first] = blocks;
+      if (
+        !first ||
+        blocks.some(
+          (block) =>
+            !block.roomId ||
+            block.status !== "released" ||
+            block.roomTypeId !== first.roomTypeId ||
+            block.startsOn !== first.startsOn ||
+            block.endsOn !== first.endsOn,
+        )
+      ) {
+        return NOT_UNDOABLE;
+      }
+      const today = todayOf(now);
+      if (first.endsOn < today) return TOO_LATE;
+      const reason = change.undoState?.reason;
+      return run("room_block_create@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: first.roomTypeId,
+        roomIds: blocks.map((block) => block.roomId),
+        startsOn: first.startsOn < today ? today : first.startsOn,
+        endsOn: first.endsOn,
+        ...(typeof reason === "string" && reason.trim() ? { reason: reason.trim() } : {}),
+      });
+    },
+  },
+
   // The room's status before, set at the rooms revision the change left (another room of the
   // type changed since: refused, as for a person's edit).
   "room_status_set@1": {
+    // Redo: the status the change it undid set.
+    beforeUndo(undid) {
+      const changes = undid.arguments.changes as { status?: unknown } | undefined;
+      const status = roomStatus.safeParse(changes?.status);
+      return undid.action === "room_status_set@1" && status.success
+        ? { status: status.data }
+        : null;
+    },
     before(answer, input) {
       const rooms = z
         .object({

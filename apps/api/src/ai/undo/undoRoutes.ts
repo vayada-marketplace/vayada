@@ -2,6 +2,7 @@
 //
 //   GET  /api/ai/pending-actions/:id/undo   whether the change can be undone now, and until when
 //   POST /api/ai/pending-actions/:id/undo   undo it now (empty body)
+//   POST /api/ai/pending-actions/:id/redo   undo its Undo now (empty body): Redo, once
 //
 // The person the AI asked and the account's owner (decision 254, 3B), in a vayada app, with their
 // own signed-in session, never an AI; staff signed in as them may look, not undo. An owner's Undo
@@ -41,24 +42,41 @@ export type UndoView = {
   /** Undo can be pressed until then; null while it can't. */
   until: string | null;
   undoneAt: string | null;
+  /**
+   * Once undone: its Redo, the Undo of that undo, in the same words ("undone": redone); null when
+   * it has none. Only on an undone change's view from the routes.
+   */
+  redo?: UndoView | null;
 };
 
 /** What the routes answer: the change and its Undo (null: it has none). */
 export type UndoAnswer = { id: string; undo: UndoView | null };
 
-/** A change's Undo, from its newest undo (if any) and what Undo would run now. */
+/**
+ * A change's Undo, from its newest undo (if any) and what Undo would run now. With `redo` (the
+ * newest undo of that undo, if any), an undone change's view also says how its Redo stands. For
+ * an undo itself (`undid`: the change it undid), its Redo alone.
+ */
 export function undoView(
   change: AiOperation,
   latestUndo: AiOperation | null,
   now: Date,
   findAction?: (key: string) => ChangeAction | undefined,
+  options: { redo?: AiOperation | null; undid?: AiOperation } = {},
 ): UndoView | null {
-  if (change.status !== "done" || change.undoesOperationId) return null;
+  if (change.status !== "done" || (change.undoesOperationId && !options.undid)) return null;
   if (latestUndo?.status === "running") return { state: "running", until: null, undoneAt: null };
   if (latestUndo?.status === "done") {
-    return { state: "undone", until: null, undoneAt: latestUndo.finishedAt };
+    return {
+      state: "undone",
+      until: null,
+      undoneAt: latestUndo.finishedAt,
+      ...(options.redo !== undefined
+        ? { redo: undoView(latestUndo, options.redo, now, findAction, { undid: change }) }
+        : {}),
+    };
   }
-  const plan = undoPlan(change, now, findAction);
+  const plan = undoPlan(change, now, findAction, options.undid);
   if (!plan.ok && plan.reason === "not_undoable") return null;
   // A failed undo changed nothing: it can be pressed again (a changed record refuses it again).
   const last = latestUndo ? stateOf(latestUndo, now) : null;
@@ -187,17 +205,34 @@ export async function registerUndoRoutes(
     return { context, operation };
   }
 
-  const answerOf = (change: AiOperation, latestUndo: AiOperation | null): UndoAnswer => ({
+  const answerOf = (
+    change: AiOperation,
+    latestUndo: AiOperation | null,
+    latestRedo: AiOperation | null = null,
+  ): UndoAnswer => ({
     id: change.id,
-    undo: undoView(change, latestUndo, now(), findAction),
+    undo: undoView(change, latestUndo, now(), findAction, { redo: latestRedo }),
   });
+  /** A change's newest undo, and that undo's newest undo (its Redo) once it is undone. */
+  const undosOf = async (change: AiOperation) => {
+    const latest = await options.store.findUndo(change.id);
+    const redo = latest?.status === "done" ? await options.store.findUndo(latest.id) : null;
+    return { latest, redo };
+  };
+  const notEmpty = (body: unknown) =>
+    body !== undefined &&
+    body !== null &&
+    (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0);
+  const invalidBody = (reply: FastifyReply) =>
+    sendError(reply, { statusCode: 422, code: "invalid_body", message: "Send an empty body." });
 
   app.get<{ Params: Params }>("/pending-actions/:id/undo", async (request, reply) => {
     const loaded = await load(request, reply, false);
     if (!loaded) return reply;
     try {
       const { operation } = loaded;
-      return answerOf(operation, await options.store.findUndo(operation.id));
+      const { latest, redo } = await undosOf(operation);
+      return answerOf(operation, latest, redo);
     } catch (error) {
       return unavailable(request, reply, error);
     }
@@ -208,26 +243,15 @@ export async function registerUndoRoutes(
     async (request, reply) => {
       const loaded = await load(request, reply, true);
       if (!loaded) return reply;
-      const body = request.body;
-      if (
-        body !== undefined &&
-        body !== null &&
-        (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0)
-      ) {
-        return sendError(reply, {
-          statusCode: 422,
-          code: "invalid_body",
-          message: "Send an empty body.",
-        });
-      }
+      if (notEmpty(request.body)) return invalidBody(reply);
       const { context, operation } = loaded;
       try {
-        const latest = await options.store.findUndo(operation.id);
+        const { latest, redo } = await undosOf(operation);
         if (latest?.status === "running" || latest?.status === "done") {
           return sendError(
             reply,
             { statusCode: 409, code: "already_undone", message: "This was undone already." },
-            answerOf(operation, latest),
+            answerOf(operation, latest, redo),
           );
         }
         const plan = undoPlan(operation, now(), findAction);
@@ -256,7 +280,68 @@ export async function registerUndoRoutes(
           action: plan.action,
           arguments: plan.arguments,
         });
-        return answerOf(operation, ran);
+        // Another tab's undo may have won, and been redone since.
+        return answerOf(
+          operation,
+          ran,
+          ran.status === "done" ? await options.store.findUndo(ran.id) : null,
+        );
+      } catch (error) {
+        return unavailable(request, reply, error);
+      }
+    },
+  );
+
+  // Redo: the Undo of the change's undo, by the same people, with the same checks, once.
+  app.post<{ Params: Params; Body: unknown }>(
+    "/pending-actions/:id/redo",
+    async (request, reply) => {
+      const loaded = await load(request, reply, true);
+      if (!loaded) return reply;
+      if (notEmpty(request.body)) return invalidBody(reply);
+      const { context, operation } = loaded;
+      try {
+        const { latest, redo } = await undosOf(operation);
+        if (latest?.status !== "done") {
+          return sendError(
+            reply,
+            { statusCode: 409, code: "not_undone", message: "This was not undone." },
+            answerOf(operation, latest, redo),
+          );
+        }
+        if (redo?.status === "running" || redo?.status === "done") {
+          return sendError(
+            reply,
+            { statusCode: 409, code: "already_redone", message: "This was redone already." },
+            answerOf(operation, latest, redo),
+          );
+        }
+        const plan = undoPlan(latest, now(), findAction, operation);
+        if (!plan.ok) {
+          return sendError(
+            reply,
+            plan.reason === "too_late"
+              ? { statusCode: 409, code: "too_late", message: "It's too late to redo this." }
+              : { statusCode: 409, code: "not_undoable", message: "vayada can't redo this." },
+            answerOf(operation, latest, redo),
+          );
+        }
+        if (!mayMakeChange(context, plan.action, operation.propertyId)) {
+          return sendError(reply, {
+            statusCode: 403,
+            code: "not_allowed",
+            message: "Your access doesn't allow redoing this. Nothing was changed.",
+          });
+        }
+        // One winner runs it, as for Undo; a refused Redo comes back as its view: "changed".
+        const ran = await options.startUndo({
+          undoes: latest,
+          userId: context.actor.internalUserId,
+          client: "vayada_app",
+          action: plan.action,
+          arguments: plan.arguments,
+        });
+        return answerOf(operation, latest, ran);
       } catch (error) {
         return unavailable(request, reply, error);
       }

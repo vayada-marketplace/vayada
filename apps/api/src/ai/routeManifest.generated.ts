@@ -406,6 +406,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/ai/connections/:connectionId/revoke",
   "POST /api/ai/connections/revoke-all",
   "POST /api/ai/pending-actions/:id/answer",
+  "POST /api/ai/pending-actions/:id/redo",
   "POST /api/ai/pending-actions/:id/undo",
   "POST /api/booking-web/events",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/cancel",
