@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import { ArrowUturnLeftIcon, ArrowUturnRightIcon } from "@heroicons/react/24/outline";
 
 import { UndoRefusedError, type AssistantApi, type UndoView } from "./assistantApi";
 import type { ChangeMessages } from "./assistantMessages";
@@ -10,6 +10,7 @@ import {
   undoNote,
   undoProblemText,
   undoUntilText,
+  type UndoKind,
   type UndoProblem,
 } from "./undoText";
 
@@ -19,11 +20,15 @@ const SLOW_POLL_MS = 10_000;
 const FAST_POLLS = 15;
 
 export type UndoControl = {
-  /** undefined: not read yet; null: this change has no Undo. */
+  /** undefined: not read yet; null: this change has no Undo. Once undone, `redo` is its Redo. */
   undo: UndoView | null | undefined;
   busy: boolean;
   problem: UndoProblem | null;
+  /** Which press the problem is about. */
+  problemKind: UndoKind;
   press: () => Promise<void>;
+  /** Redo, once undone (VAY-2559): the Undo of the undo, once. */
+  pressRedo: () => Promise<void>;
 };
 
 /**
@@ -40,6 +45,7 @@ export function useUndo(
   const [undo, setUndo] = useState<UndoView | null | undefined>(initial);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<UndoProblem | null>(null);
+  const [problemKind, setProblemKind] = useState<UndoKind>("undo");
   // Every read and press takes a number; an older one that comes back later is dropped.
   const latest = useRef(0);
   const polls = useRef(0);
@@ -69,7 +75,7 @@ export function useUndo(
   }, [initial]);
 
   useEffect(() => {
-    if (undo?.state !== "running") return;
+    if (undo?.state !== "running" && undo?.redo?.state !== "running") return;
     const timer = setTimeout(
       () => {
         polls.current += 1;
@@ -80,32 +86,38 @@ export function useUndo(
     return () => clearTimeout(timer);
   }, [undo, read]);
 
-  const press = useCallback(async () => {
-    if (busy) return;
-    const mine = ++latest.current;
-    setBusy(true);
-    setProblem(null);
-    try {
-      const next = await api.undo(id);
-      if (mine !== latest.current) return;
-      polls.current = 0;
-      setUndo(next);
-    } catch (error) {
-      if (mine !== latest.current) return;
-      if (error instanceof UndoRefusedError) {
-        setProblem(error.code === "impersonated" ? "impersonated" : "not_allowed");
-        return;
+  const send = useCallback(
+    async (kind: UndoKind) => {
+      if (busy) return;
+      const mine = ++latest.current;
+      setBusy(true);
+      setProblem(null);
+      setProblemKind(kind);
+      try {
+        const next = await (kind === "redo" ? api.redo(id) : api.undo(id));
+        if (mine !== latest.current) return;
+        polls.current = 0;
+        setUndo(next);
+      } catch (error) {
+        if (mine !== latest.current) return;
+        if (error instanceof UndoRefusedError) {
+          setProblem(error.code === "impersonated" ? "impersonated" : "not_allowed");
+          return;
+        }
+        // It may have run before the reply was lost: say only what a fresh read shows.
+        const now = await read();
+        if (now === "failed" || now === undefined) setProblem("unknown");
+        else if (canPressUndo(kind === "redo" ? now?.redo : now)) setProblem("failed");
+      } finally {
+        setBusy(false);
       }
-      // It may have run before the reply was lost: say only what a fresh read shows.
-      const now = await read();
-      if (now === "failed" || now === undefined) setProblem("unknown");
-      else if (canPressUndo(now)) setProblem("failed");
-    } finally {
-      setBusy(false);
-    }
-  }, [api, busy, id, read]);
+    },
+    [api, busy, id, read],
+  );
+  const press = useCallback(() => send("undo"), [send]);
+  const pressRedo = useCallback(() => send("redo"), [send]);
 
-  return { undo, busy, problem, press };
+  return { undo, busy, problem, problemKind, press, pressRedo };
 }
 
 const TONES = {
@@ -114,34 +126,43 @@ const TONES = {
   quiet: "text-gray-500",
 } as const;
 
-/** The Undo row under a done change: the button and until when, or why there is none. */
+/**
+ * The Undo row under a done change, or the Redo row under an undone one: the button and until
+ * when, or why there is none.
+ */
 export function UndoRow({
   control,
   m,
   locale,
+  kind = "undo",
   compact = false,
 }: {
   control: UndoControl;
   m: ChangeMessages;
   locale: string;
+  kind?: UndoKind;
   /** In the list: no rule above it. */
   compact?: boolean;
 }) {
-  const { undo, busy, problem, press } = control;
-  const problemLine = problem && (
+  const { busy, problem, problemKind } = control;
+  const redo = kind === "redo";
+  const undo = redo ? control.undo?.redo : control.undo;
+  const press = redo ? control.pressRedo : control.press;
+  const problemLine = problem && problemKind === kind && (
     <p role="alert" className="mt-1.5 text-[13px] text-red-700">
-      {undoProblemText(problem, m)}
+      {undoProblemText(problem, m, kind)}
     </p>
   );
   if (!undo || undo.state === "undone") return problemLine || null;
-  const note = undoNote(undo, m);
+  const note = undoNote(undo, m, kind);
+  const Icon = redo ? ArrowUturnRightIcon : ArrowUturnLeftIcon;
   const until = undoUntilText(undo, m, locale);
   return (
     <div className={compact ? "" : "mt-2.5 border-t border-gray-100 pt-2.5"}>
       {note && <p className={`mb-1.5 text-[13px] ${TONES[note.tone]}`}>{note.text}</p>}
       {undo.state === "running" ? (
         <p role="status" className="text-sm font-medium text-gray-600">
-          {m.undoing}
+          {redo ? m.redoing : m.undoing}
         </p>
       ) : (
         canPressUndo(undo) && (
@@ -153,8 +174,8 @@ export function UndoRow({
               onClick={() => void press()}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 text-sm font-medium text-gray-700 hover:bg-gray-50 aria-disabled:opacity-60"
             >
-              <ArrowUturnLeftIcon className="h-4 w-4" aria-hidden="true" />
-              {busy ? m.undoing : m.undo}
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {busy ? (redo ? m.redoing : m.undoing) : redo ? m.redo : m.undo}
             </button>
             {until && <span className="text-xs text-gray-500">{until}</span>}
           </div>

@@ -20,6 +20,7 @@ const ORIGIN = "https://pms.example.test";
 const DELUXE = "eeeeeeee-0000-4000-8000-000000000001";
 const R12 = "ffffffff-0000-4000-8000-000000000012";
 const BLOCK = "eeeeeeee-0000-4000-8000-000000000009";
+const BLOCK_AGAIN = "eeeeeeee-0000-4000-8000-00000000000a";
 const NOW = new Date("2026-12-09T09:40:00Z");
 const UNTIL = "2026-12-16T09:30:01.000Z";
 
@@ -76,6 +77,14 @@ function made(overrides: Partial<AiOperation> = {}): AiOperation {
     ...overrides,
   };
 }
+
+/** The route's answer to what the fake executor runs: the block released, or made again. */
+const routeAnswer = (undo: ProposedUndo) =>
+  undo.action.name === "room_block_release"
+    ? { propertyId: P1, items: [blockItem({ status: "released", version: "room-block-v2" })] }
+    : undo.action.name === "room_block_create"
+      ? { propertyId: P1, items: [blockItem({ blockId: BLOCK_AGAIN, version: "room-block-v3" })] }
+      : null;
 
 const session = (workosUserId: string, workosOrgId: string, sessionId: string | null) => ({
   workosUserId,
@@ -142,7 +151,7 @@ async function setUp(
           client: undo.client,
           arguments: undo.arguments,
           status: "running",
-          result: null,
+          result: routeAnswer(undo),
           createdAt: `2026-12-09T09:41:0${undos.length}.000Z`,
           startedAt: NOW.toISOString(),
           finishedAt: NOW.toISOString(),
@@ -176,6 +185,13 @@ async function setUp(
         headers: headers(token, origin),
         ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
       }),
+    redo: (id: string, token = "owner", origin: string | null = ORIGIN, body?: unknown) =>
+      app!.inject({
+        method: "POST",
+        url: `/api/ai/pending-actions/${id}/redo`,
+        headers: headers(token, origin),
+        ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+      }),
   };
 }
 
@@ -193,7 +209,13 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json<UndoAnswer>()).toEqual({
       id: op.id,
-      undo: { state: "undone", until: null, undoneAt: NOW.toISOString() },
+      undo: {
+        state: "undone",
+        until: null,
+        undoneAt: NOW.toISOString(),
+        // Redo: 7 days after the undo.
+        redo: { state: "available", until: "2026-12-16T09:40:00.000Z", undoneAt: null },
+      },
     });
     // The block's release, at the version the AI's block was made with.
     expect(undos).toEqual([
@@ -315,6 +337,102 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect(response.statusCode).toBe(503);
     expect(response.json()).toMatchObject({ code: "unavailable" });
     expect(response.body).not.toContain("57P01");
+  });
+});
+
+describe("Redo of an undone AI change (VAY-2559)", () => {
+  it("redoes an undone change once, as the person, with the undo's versions", async () => {
+    const op = made();
+    const { get, undo, redo, undos } = await setUp([op]);
+    // Nothing undone yet: nothing to redo.
+    const early = await redo(op.id);
+    expect(early.statusCode).toBe(409);
+    expect(early.json()).toMatchObject({ code: "not_undone", undo: { state: "available" } });
+    expect((await undo(op.id)).statusCode).toBe(200);
+    const response = await redo(op.id);
+    expect(response.statusCode).toBe(200);
+    expect(response.json<UndoAnswer>()).toEqual({
+      id: op.id,
+      undo: {
+        state: "undone",
+        until: null,
+        undoneAt: NOW.toISOString(),
+        redo: { state: "undone", until: null, undoneAt: NOW.toISOString() },
+      },
+    });
+    // The block made again for its nights, as the person, from the undo the Undo ran.
+    expect(undos[1]).toEqual({
+      undoes: expect.objectContaining({ undoesOperationId: op.id, status: "done" }),
+      userId: OWNER,
+      client: "vayada_app",
+      action: expect.objectContaining({ key: "room_block_create@1" }),
+      arguments: {
+        propertyId: P1,
+        roomTypeId: DELUXE,
+        roomIds: [R12],
+        startsOn: "2026-12-12",
+        endsOn: "2026-12-14",
+      },
+    });
+    // Once: a second Redo runs nothing, and the change can't be undone again.
+    const again = await redo(op.id);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({
+      code: "already_redone",
+      undo: { redo: { state: "undone" } },
+    });
+    expect((await undo(op.id)).json()).toMatchObject({ code: "already_undone" });
+    expect(undos).toHaveLength(2);
+    expect((await get(op.id)).json()).toMatchObject({ undo: { redo: { state: "undone" } } });
+  });
+
+  it("redoes for the same people as Undo, with an empty body", async () => {
+    const op = made();
+    const { undo, redo, undos } = await setUp([op]);
+    await undo(op.id);
+    expect((await redo(op.id, "member")).json()).toMatchObject({ code: "not_your_change" });
+    expect((await redo(op.id, "owner-impersonated")).json()).toMatchObject({
+      code: "impersonated",
+    });
+    expect((await redo(op.id, "owner", "https://evil.example.test")).statusCode).toBe(403);
+    expect((await redo(op.id, "owner", ORIGIN, { force: true })).statusCode).toBe(422);
+    expect(undos).toHaveLength(1);
+  });
+
+  it("says when a person changed it since the undo, and lets Redo be pressed again", async () => {
+    const op = made();
+    const { redo, undo, undos } = await setUp([op], {
+      endsAs: (row) =>
+        row.action === "room_block_create"
+          ? { ...row, status: "failed", errorCode: "rooms_conflict" }
+          : { ...row, status: "done" },
+    });
+    await undo(op.id);
+    expect((await redo(op.id)).json()).toMatchObject({
+      undo: { state: "undone", redo: { state: "changed", until: "2026-12-16T09:40:00.000Z" } },
+    });
+    expect((await redo(op.id)).statusCode).toBe(200);
+    expect(undos).toHaveLength(3);
+  });
+
+  it("refuses a Redo whose time has passed", async () => {
+    const op = made({ finishedAt: "2026-12-01T09:30:01.000Z" });
+    const undone = made({
+      action: "room_block_release",
+      group: "do",
+      undoesOperationId: op.id,
+      arguments: { propertyId: P1, blockId: BLOCK, expectedVersion: "room-block-v1" },
+      result: { propertyId: P1, items: [blockItem({ status: "released" })] },
+      finishedAt: "2026-12-02T09:30:00.000Z",
+    });
+    const { redo, undos } = await setUp([op, undone]);
+    const response = await redo(op.id);
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({
+      code: "too_late",
+      undo: { state: "undone", redo: { state: "too_late" } },
+    });
+    expect(undos).toEqual([]);
   });
 });
 

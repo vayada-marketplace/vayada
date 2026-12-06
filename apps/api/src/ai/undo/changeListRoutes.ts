@@ -225,7 +225,7 @@ export async function registerChangeListRoutes(
       // One reader for the page: a property's rooms and room types are read once.
       const reader = readerFor(request.headers.authorization ?? "");
       const items = await Promise.all(
-        page.map(async ({ change, latestUndo, person }): Promise<AiChangeListItem> => {
+        page.map(async ({ change, latestUndo, latestRedo, person }): Promise<AiChangeListItem> => {
           const state = stateOf(change, at);
           return {
             id: change.id,
@@ -246,7 +246,7 @@ export async function registerChangeListRoutes(
             answerBy: state === "needs_answer" ? change.expiresAt : null,
             finishedAt: change.finishedAt,
             title: await titleOf(change, reader, at),
-            undo: undoView(change, latestUndo, at, findAction),
+            undo: undoView(change, latestUndo, at, findAction, { redo: latestRedo ?? null }),
             mine: change.userId === self,
           };
         }),

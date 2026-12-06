@@ -115,6 +115,10 @@ afterEach(async () => {
 
 async function setUp(operations: AiOperation[], options: { reader?: CardReader } = {}) {
   const queries: AiChangeListQuery[] = [];
+  const newestUndo = (id: string) =>
+    operations
+      .filter((undo) => undo.undoesOperationId === id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   app = Fastify({ logger: false });
   await app.register(backendAuthPlugin, {
     verifier: createFakeVerifier(TOKENS),
@@ -149,10 +153,9 @@ async function setUp(operations: AiOperation[], options: { reader?: CardReader }
           .slice(0, query.limit)
           .map((row) => ({
             change: row,
-            latestUndo:
-              operations
-                .filter((undo) => undo.undoesOperationId === row.id)
-                .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null,
+            latestUndo: newestUndo(row.id),
+            latestRedo:
+              newestUndo(row.id)?.status === "done" ? newestUndo(newestUndo(row.id)!.id) : null,
             // The store names people from identity.users; MEMBER has no name, only an email.
             person:
               row.userId === OWNER
@@ -227,6 +230,41 @@ describe("GET /api/ai/changes (VAY-2559)", () => {
     });
     expect(body.nextCursor).toBeNull();
     expect(body.owner).toBe(true);
+  });
+
+  it("shows an undone change's Redo, and that it was redone", async () => {
+    const released = (undid: AiOperation, minutes: number) => {
+      const block = (undid.result as { items: { blockId: string }[] }).items[0]!;
+      return change({
+        action: "room_block_release",
+        group: "do",
+        undoesOperationId: undid.id,
+        arguments: { propertyId: P1, blockId: block.blockId, expectedVersion: "room-block-v1" },
+        result: { propertyId: P1, items: [{ ...block, status: "released" }] },
+        createdAt: `2026-12-09T09:${minutes}:00.000Z`,
+        finishedAt: `2026-12-09T09:${minutes}:01.000Z`,
+      });
+    };
+    const undone = change();
+    const undo = released(undone, 30);
+    const redone = change();
+    const redoneUndo = released(redone, 31);
+    const redo = change({
+      group: "do",
+      undoesOperationId: redoneUndo.id,
+      createdAt: "2026-12-09T09:32:00.000Z",
+      finishedAt: "2026-12-09T09:32:01.000Z",
+    });
+    const { list } = await setUp([undone, undo, redone, redoneUndo, redo]);
+    const items = (await list()).json<AiChangeListAnswer>().items;
+    expect(items.find((item) => item.id === undone.id)?.undo).toMatchObject({
+      state: "undone",
+      redo: { state: "available", until: "2026-12-16T09:30:01.000Z" },
+    });
+    expect(items.find((item) => item.id === redone.id)?.undo).toMatchObject({
+      state: "undone",
+      redo: { state: "undone", undoneAt: "2026-12-09T09:32:01.000Z" },
+    });
   });
 
   it("names the person by name or email, and the AI app a change came from", async () => {

@@ -65,9 +65,13 @@ export function statusOf(
       return { label: s.running, tone: "amber" };
     case "done":
       if (item.undo?.state === "undone") {
-        const at = item.undo.undoneAt ? new Date(item.undo.undoneAt) : null;
+        const redone = item.undo.redo?.state === "undone";
+        const value = redone ? item.undo.redo!.undoneAt : item.undo.undoneAt;
+        const at = value ? new Date(value) : null;
         const time = at && !Number.isNaN(at.getTime()) ? timeOf(at, locale) : "";
-        return { label: fill(s.undone, { time }).trim(), tone: "grey" };
+        return redone
+          ? { label: fill(s.redone, { time }).trim(), tone: "green" }
+          : { label: fill(s.undone, { time }).trim(), tone: "grey" };
       }
       return { label: s.done, tone: "green" };
     case "declined":
@@ -89,20 +93,22 @@ export function statusOf(
   }
 }
 
-/** Undo's short note in a row, or null while there is nothing to say. */
+/** Undo's (or Redo's) short note in a row, or null while there is nothing to say. */
 export function undoShortNote(
   undo: UndoView,
   m: AiChangesMessages,
+  kind: "undo" | "redo" = "undo",
 ): { text: string; tone: Tone } | null {
+  const short = kind === "redo" ? m.redoShort : m.undoShort;
   switch (undo.state) {
     case "changed":
-      return { text: m.undoShort.changed, tone: "amber" };
+      return { text: short.changed, tone: "amber" };
     case "failed":
-      return { text: m.undoShort.failed, tone: "red" };
+      return { text: short.failed, tone: "red" };
     case "unsure":
-      return { text: m.undoShort.unsure, tone: "amber" };
+      return { text: short.unsure, tone: "amber" };
     case "too_late":
-      return { text: m.undoShort.tooLate, tone: "grey" };
+      return { text: short.tooLate, tone: "grey" };
     default:
       return null;
   }

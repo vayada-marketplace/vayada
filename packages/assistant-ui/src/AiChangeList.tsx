@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import { ArrowUturnLeftIcon, ArrowUturnRightIcon } from "@heroicons/react/24/outline";
 import { PlainText } from "@vayada/web-security/plain-text";
 
 import {
@@ -15,7 +15,7 @@ import {
 import { aiChangesMessagesFor, type AiChangesMessages } from "./aiChangesMessages";
 import { fromOf, personOf, statusOf, undoShortNote, whenOf, type Tone } from "./aiChangesText";
 import { useUndo } from "./UndoRow";
-import { canPressUndo, undoProblemText, undoUntilText } from "./undoText";
+import { canPressUndo, undoProblemText, undoUntilText, type UndoKind } from "./undoText";
 
 export { aiChangesMessagesFor, type AiChangesMessages } from "./aiChangesMessages";
 
@@ -280,6 +280,8 @@ function Row({
   // The list's answer is the row's Undo; the row reads it again only while an undo runs.
   const control = useUndo(api, item.id, false, item.undo);
   const undone = control.undo?.state === "undone";
+  // Once undone, the row offers Redo instead, until it is redone (once).
+  const redone = undone && control.undo?.redo?.state === "undone";
   const shown = { ...item, undo: control.undo ?? null };
   const status = statusOf(shown, m, locale);
   const title = item.title ?? m.noTitle;
@@ -290,8 +292,14 @@ function Row({
       {status.label}
     </span>
   );
-  const undo = item.state === "done" && !undone && (
-    <RowUndo control={control} m={m} locale={locale} mayUndo={item.mine || owner} />
+  const undo = item.state === "done" && !redone && (
+    <RowUndo
+      control={control}
+      m={m}
+      locale={locale}
+      mayUndo={item.mine || owner}
+      kind={undone ? "redo" : "undo"}
+    />
   );
   const note = status.note && <p className="mt-1 text-xs text-gray-500">{status.note}</p>;
 
@@ -337,22 +345,28 @@ function RowUndo({
   m,
   locale,
   mayUndo,
+  kind,
 }: {
   control: ReturnType<typeof useUndo>;
   m: AiChangesMessages;
   locale: string;
   mayUndo: boolean;
+  kind: UndoKind;
 }) {
-  const { undo, busy, problem, press } = control;
+  const { busy, problem, problemKind } = control;
+  const redo = kind === "redo";
+  const undo = redo ? control.undo?.redo : control.undo;
+  const press = redo ? control.pressRedo : control.press;
   if (!undo) return null;
-  const note = undoShortNote(undo, m);
+  const note = undoShortNote(undo, m, kind);
+  const Icon = redo ? ArrowUturnRightIcon : ArrowUturnLeftIcon;
   const until = undoUntilText(undo, m.change, locale);
   return (
     <div className="flex flex-col items-start gap-1">
       {note && <p className={`text-xs ${NOTE[note.tone]}`}>{note.text}</p>}
       {undo.state === "running" ? (
         <p role="status" className="text-xs font-medium text-gray-600">
-          {m.change.undoing}
+          {redo ? m.change.redoing : m.change.undoing}
         </p>
       ) : (
         mayUndo &&
@@ -364,16 +378,22 @@ function RowUndo({
               onClick={() => void press()}
               className="inline-flex h-7 items-center gap-1 rounded-md border border-gray-300 bg-white px-2.5 text-xs font-medium text-gray-700 hover:bg-gray-50 aria-disabled:opacity-60"
             >
-              <ArrowUturnLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
-              {busy ? m.change.undoing : m.change.undo}
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {busy
+                ? redo
+                  ? m.change.redoing
+                  : m.change.undoing
+                : redo
+                  ? m.change.redo
+                  : m.change.undo}
             </button>
             {until && <span className="text-xs text-gray-500">{until}</span>}
           </div>
         )
       )}
-      {problem && (
+      {problem && problemKind === kind && (
         <p role="alert" className="text-xs text-red-700">
-          {undoProblemText(problem, m.change)}
+          {undoProblemText(problem, m.change, kind)}
         </p>
       )}
     </div>

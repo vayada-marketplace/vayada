@@ -9,6 +9,9 @@ import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
 /** What went wrong with a press, as the card says it. */
 export type UndoProblem = "failed" | "unknown" | "not_allowed" | "impersonated";
 
+/** Undo, or Redo: the Undo of an undo (VAY-2559), in the same states. */
+export type UndoKind = "undo" | "redo";
+
 /** Undo can be pressed: never pressed, or the last one changed nothing (or nobody knows). */
 export const canPressUndo = (undo: UndoView | null | undefined): boolean =>
   undo?.state === "available" || undo?.state === "failed" || undo?.state === "unsure";
@@ -31,31 +34,46 @@ export const undoUntilText = (undo: UndoView, m: ChangeMessages, locale: string)
   return date ? fill(m.undoUntil, { date }) : "";
 };
 
-/** Why Undo didn't change anything, or can't be pressed: shown above the button. */
+/** Why Undo (or Redo) didn't change anything, or can't be pressed: shown above the button. */
 export function undoNote(
   undo: UndoView,
   m: ChangeMessages,
+  kind: UndoKind = "undo",
 ): { text: string; tone: "warning" | "error" | "quiet" } | null {
+  const redo = kind === "redo";
   switch (undo.state) {
     case "changed":
-      return { text: m.undoChanged, tone: "warning" };
+      return { text: redo ? m.redoChanged : m.undoChanged, tone: "warning" };
     case "failed":
-      return { text: m.undoFailed, tone: "error" };
+      return { text: redo ? m.redoFailed : m.undoFailed, tone: "error" };
     case "unsure":
-      return { text: m.undoUnsure, tone: "warning" };
+      return { text: redo ? m.redoUnsure : m.undoUnsure, tone: "warning" };
     case "too_late":
-      return { text: m.undoTooLate, tone: "quiet" };
+      return { text: redo ? m.redoTooLate : m.undoTooLate, tone: "quiet" };
     default:
       return null;
   }
 }
 
-export function undoProblemText(problem: UndoProblem, m: ChangeMessages): string {
+export function undoProblemText(
+  problem: UndoProblem,
+  m: ChangeMessages,
+  kind: UndoKind = "undo",
+): string {
+  const redo = kind === "redo";
   return problem === "not_allowed"
-    ? m.undoNotAllowed
+    ? redo
+      ? m.redoNotAllowed
+      : m.undoNotAllowed
     : problem === "impersonated"
-      ? m.undoImpersonated
+      ? redo
+        ? m.redoImpersonated
+        : m.undoImpersonated
       : problem === "unknown"
-        ? m.undoUnknown
-        : m.undoFailed;
+        ? redo
+          ? m.redoUnknown
+          : m.undoUnknown
+        : redo
+          ? m.redoFailed
+          : m.undoFailed;
 }

@@ -754,6 +754,24 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
         A,
         at(50),
       );
+      // Undone, then redone: the Redo is the undo's own undo.
+      await store.finish(
+        undo.operation.id,
+        undo.operation.leaseOwner!,
+        { status: "done", result: {} },
+        at(51),
+      );
+      const redo = await store.startUndo(
+        {
+          undoes: (await store.find(undo.operation.id))!,
+          userId: USER,
+          client: "vayada_app",
+          action: { name: "thread_mark_done", version: 1 },
+          arguments: { propertyId: PROPERTY, threadId: randomUUID(), expectedThreadVersion: 4 },
+        },
+        A,
+        at(60),
+      );
       const base = { organizationId: org, limit: 10 };
 
       const all = await store.listChanges(base);
@@ -763,6 +781,7 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
         [done.id, null],
         [waiting.id, null],
       ]);
+      expect(all.map((row) => row.latestRedo?.id ?? null)).toEqual([redo.operation.id, null, null]);
       // Who it was for, from identity.users (VAY-2559: the owner's list names them).
       expect(all[0]!.person).toEqual({ name: "AI change tester", email: `${USER}@example.test` });
       expect(all[1]!.change).toMatchObject({ status: "done", leaseOwner: null });

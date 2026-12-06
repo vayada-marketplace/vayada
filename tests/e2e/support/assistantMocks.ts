@@ -27,6 +27,8 @@ export type UndoView = {
   state: "available" | "running" | "undone" | "changed" | "failed" | "unsure" | "too_late";
   until: string | null;
   undoneAt: string | null;
+  /** Once undone: its Redo, in the same words ("undone": redone). */
+  redo?: UndoView | null;
 };
 
 /** Board 03's room block, waiting for its answer until `answerBy`. */
@@ -235,6 +237,11 @@ export async function routeAssistant(
       undo: UndoView | null;
       refusal?: { statusCode: number; code: string };
     };
+    /** The Redo press (POST .../redo): the change's Undo as it is after, as onUndo. */
+    onRedo?: (id: string) => {
+      undo: UndoView | null;
+      refusal?: { statusCode: number; code: string };
+    };
   } = {},
 ) {
   const chats = new Map((options.chats ?? []).map((chat) => [chat.id, chat]));
@@ -244,22 +251,24 @@ export async function routeAssistant(
     lists: [] as URL[],
     answers: [] as { id: string; body: unknown }[],
     undos: [] as { id: string; body: unknown }[],
+    redos: [] as { id: string; body: unknown }[],
   };
   const actions = new Map(Object.entries(options.pendingActions ?? {}));
   const undos = new Map(Object.entries(options.undo ?? {}));
   await page.route(/\/api\/ai\/pending-actions\//, async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") return fulfillCorsPreflight(route);
-    // Undo (VAY-2559): a done change's Undo, and the press.
+    // Undo (VAY-2559): a done change's Undo, and the press; Redo's press.
     const undoMatch = new URL(request.url()).pathname.match(
-      /\/api\/ai\/pending-actions\/([^/]+)\/undo$/,
+      /\/api\/ai\/pending-actions\/([^/]+)\/(undo|redo)$/,
     );
     if (undoMatch) {
       const id = undoMatch[1]!;
+      const redo = undoMatch[2] === "redo";
       if (request.method() !== "POST")
         return route.fulfill({ json: { id, undo: undos.get(id) ?? null } });
-      seen.undos.push({ id, body: request.postDataJSON() });
-      const pressed = options.onUndo?.(id);
+      (redo ? seen.redos : seen.undos).push({ id, body: request.postDataJSON() });
+      const pressed = redo ? options.onRedo?.(id) : options.onUndo?.(id);
       if (!pressed) return route.fulfill({ status: 503, json: { code: "unavailable" } });
       if (pressed.undo) undos.set(id, pressed.undo);
       return pressed.refusal

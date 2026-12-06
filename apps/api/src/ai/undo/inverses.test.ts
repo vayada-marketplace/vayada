@@ -1,7 +1,7 @@
 // Undo's inverses (VAY-2559): for each AI change, the change Undo runs, with the versions the
 // change left behind, so a person's edit since makes the route refuse it instead of being
 // overwritten. And when there is none: an unknown answer, a change older than 7 days, nights
-// that have passed, an undo itself.
+// that have passed, an undo without its change. Redo: an undo's own inverse, once.
 import { describe, expect, it } from "vitest";
 
 import type { AiOperation } from "../executor/operationStore.js";
@@ -391,23 +391,26 @@ describe("Undo's inverses (VAY-2559)", () => {
   it("has an inverse for the first 7 changes, the room move and the check-in, none for others", () => {
     expect(Object.keys(UNDO_SPECS).sort()).toEqual([
       "booking_check_in@1",
+      // Only Undo makes these three: their inverse is a Redo.
+      "booking_check_in_reverse@1",
       "booking_note_add@1",
+      "booking_note_delete@1",
       "booking_room_move@1",
       "room_block_create@1",
       "room_block_release@1",
+      "room_block_release_many@1",
       "room_status_set@1",
       "thread_follow_up@1",
       "thread_mark_done@1",
       "thread_reopen@1",
     ]);
     expect(undoSpecOf("toString")).toBeUndefined();
-    expect(undoSpecOf("booking_note_delete@1")).toBeUndefined();
-    // Undo's own changes, and a check-out (it records the add-ons for good).
-    expect(undoSpecOf("booking_check_in_reverse@1")).toBeUndefined();
+    expect(undoSpecOf("booking_note_delete@2")).toBeUndefined();
+    // A check-out records the add-ons for good.
     expect(undoSpecOf("booking_check_out@1")).toBeUndefined();
   });
 
-  it("undoes only a done change, for 7 days, on its own property, and not an undo yet", () => {
+  it("undoes only a done change, for 7 days, on its own property, and an undo only as a Redo", () => {
     const added = change(
       "booking_note_add@1",
       { guestBookingId: BOOKING, body: "x" },
@@ -422,6 +425,7 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(added, new Date(late.getTime() - 1))).toMatchObject({
       action: "booking_note_delete@1",
     });
+    // An undo without the change it undid (Redo needs it).
     expect(plan({ ...added, undoesOperationId: added.id })).toEqual({
       ok: false,
       reason: "not_undoable",
@@ -438,5 +442,303 @@ describe("Undo's inverses (VAY-2559)", () => {
       ok: false,
       reason: "not_undoable",
     });
+  });
+});
+
+describe("Redo: the Undo of an undo (VAY-2559)", () => {
+  const UNDO = "bbbbbbbb-0000-4000-8000-0000000000aa";
+  const NEW_BLOCK = "aaaaaaaa-0000-4000-8000-00000000000a";
+  const ROOM_2 = "aaaaaaaa-0000-4000-8000-00000000000b";
+  /** The undo of `undid`, done a minute after it, as the store keeps it. */
+  const undoOf = (
+    undid: AiOperation,
+    action: string,
+    args: Record<string, unknown>,
+    result: unknown,
+  ): AiOperation =>
+    change(action, args, result, null, {
+      id: UNDO,
+      group: "do",
+      client: "vayada_app",
+      undoesOperationId: undid.id,
+      createdAt: "2026-12-10T11:01:00.000Z",
+      startedAt: "2026-12-10T11:01:00.000Z",
+      finishedAt: "2026-12-10T11:01:01.000Z",
+    });
+  const redo = (undo: AiOperation, undid: AiOperation, now = NOW) => {
+    const planned = undoPlan(undo, now, undefined, undid);
+    return planned.ok
+      ? { action: planned.action.key, arguments: planned.arguments, until: planned.until }
+      : planned;
+  };
+
+  it("adds an undone note again, as the AI added it", () => {
+    const added = change(
+      "booking_note_add@1",
+      { guestBookingId: BOOKING, body: "Late arrival" },
+      { propertyId: P, guestBookingId: BOOKING, note: { noteId: NOTE, createdAt: "x" } },
+    );
+    const deleted = undoOf(
+      added,
+      "booking_note_delete@1",
+      { guestBookingId: BOOKING, noteId: NOTE, expectedEditedAt: null },
+      { propertyId: P, guestBookingId: BOOKING, noteId: NOTE },
+    );
+    expect(redo(deleted, added)).toEqual({
+      action: "booking_note_add@1",
+      arguments: { propertyId: P, guestBookingId: BOOKING, body: "Late arrival" },
+      // 7 days after the undo.
+      until: new Date(Date.parse(deleted.finishedAt!) + UNDO_WINDOW_MS).toISOString(),
+    });
+  });
+
+  it("blocks the rooms of an undone block again, with its reason, for the nights to come", () => {
+    const made = change(
+      "room_block_create@1",
+      {
+        roomTypeId: ROOM_TYPE,
+        roomIds: [ROOM],
+        startsOn: "2026-12-09",
+        endsOn: "2026-12-14",
+        reason: "Painting",
+      },
+      { propertyId: P, items: [block({ startsOn: "2026-12-09" })] },
+    );
+    const released = undoOf(
+      made,
+      "room_block_release@1",
+      { blockId: BLOCK, expectedVersion: "room-block-v1" },
+      { propertyId: P, items: [block({ startsOn: "2026-12-09", status: "released" })] },
+    );
+    expect(redo(released, made)).toMatchObject({
+      action: "room_block_create@1",
+      arguments: {
+        propertyId: P,
+        roomTypeId: ROOM_TYPE,
+        roomIds: [ROOM],
+        startsOn: "2026-12-10",
+        endsOn: "2026-12-14",
+        reason: "Painting",
+      },
+    });
+
+    // Made on several rooms, so undone all at once: all of them again.
+    const both = { ...made, arguments: { ...made.arguments, roomIds: [ROOM, ROOM_2] } };
+    const rooms = [
+      block({ status: "released" }),
+      block({ blockId: NEW_BLOCK, roomId: ROOM_2, status: "released" }),
+    ];
+    const releasedBoth = undoOf(
+      both,
+      "room_block_release_many@1",
+      { blockIds: [BLOCK, NEW_BLOCK], expectedVersions: ["room-block-v1", "room-block-v1"] },
+      { propertyId: P, items: rooms },
+    );
+    expect(redo(releasedBoth, both)).toMatchObject({
+      action: "room_block_create@1",
+      arguments: { roomIds: [ROOM, ROOM_2], startsOn: "2026-12-12", reason: "Painting" },
+    });
+    expect(redo(releasedBoth, both, new Date("2026-12-15T00:00:00.000Z"))).toEqual({
+      ok: false,
+      reason: "too_late",
+    });
+    // One block still active: the release didn't happen as Redo knows it.
+    const partly = { ...releasedBoth, result: { propertyId: P, items: [rooms[0], block()] } };
+    expect(redo(partly, both)).toEqual({ ok: false, reason: "not_undoable" });
+
+    // An undone release: the block Undo made, released again at the version Undo made it.
+    const releasedByAi = change(
+      "room_block_release@1",
+      { blockId: BLOCK, expectedVersion: "room-block-v1" },
+      { propertyId: P, items: [block({ status: "released" })] },
+      { reason: null },
+    );
+    const madeAgain = undoOf(
+      releasedByAi,
+      "room_block_create@1",
+      { roomTypeId: ROOM_TYPE, roomIds: [ROOM], startsOn: "2026-12-12", endsOn: "2026-12-14" },
+      { propertyId: P, items: [block({ blockId: NEW_BLOCK, version: "room-block-v7" })] },
+    );
+    expect(redo(madeAgain, releasedByAi)).toMatchObject({
+      action: "room_block_release@1",
+      arguments: { blockId: NEW_BLOCK, expectedVersion: "room-block-v7" },
+    });
+  });
+
+  it("sets the status the change set again, at the revision Undo left", () => {
+    const set = change(
+      "room_status_set@1",
+      {
+        roomTypeId: ROOM_TYPE,
+        roomUnitId: ROOM,
+        expectedRevision: 3,
+        changes: { status: "maintenance" },
+      },
+      {
+        propertyId: P,
+        roomTypeId: ROOM_TYPE,
+        roomUnitId: ROOM,
+        roomUnitsRevision: 4,
+        outcome: "updated",
+      },
+      { status: "available" },
+    );
+    const back = undoOf(
+      set,
+      "room_status_set@1",
+      {
+        roomTypeId: ROOM_TYPE,
+        roomUnitId: ROOM,
+        expectedRevision: 4,
+        changes: { status: "available" },
+      },
+      {
+        propertyId: P,
+        roomTypeId: ROOM_TYPE,
+        roomUnitId: ROOM,
+        roomUnitsRevision: 5,
+        outcome: "updated",
+      },
+    );
+    expect(redo(back, set)).toMatchObject({
+      action: "room_status_set@1",
+      arguments: { expectedRevision: 5, changes: { status: "maintenance" } },
+    });
+  });
+
+  it("sets the conversation's state the change set again, at the version Undo left", () => {
+    const answer = (threadVersion: number) => ({
+      propertyId: P,
+      threadId: THREAD,
+      attentionState: "done",
+      followUpAt: null,
+      threadVersion,
+    });
+    const doneByAi = change(
+      "thread_mark_done@1",
+      { threadId: THREAD, expectedThreadVersion: 7 },
+      answer(8),
+      { attentionState: "needs_attention", followUpAt: null },
+    );
+    const reopened = undoOf(
+      doneByAi,
+      "thread_reopen@1",
+      { threadId: THREAD, expectedThreadVersion: 8 },
+      answer(9),
+    );
+    expect(redo(reopened, doneByAi)).toMatchObject({
+      action: "thread_mark_done@1",
+      arguments: { threadId: THREAD, expectedThreadVersion: 9 },
+    });
+    const later = "2026-12-12T08:00:00.000Z";
+    const setAside = change(
+      "thread_follow_up@1",
+      { threadId: THREAD, expectedThreadVersion: 7, followUpAt: later },
+      answer(8),
+      { attentionState: "needs_attention", followUpAt: null },
+    );
+    expect(redo({ ...reopened, undoesOperationId: setAside.id }, setAside)).toMatchObject({
+      action: "thread_follow_up@1",
+      arguments: { expectedThreadVersion: 9, followUpAt: later },
+    });
+  });
+
+  it("moves the booking to the room the move chose again, at the version Undo left", () => {
+    const line = (roomId: string, version: string) => ({
+      assignmentId: LINE,
+      roomTypeId: ROOM_TYPE,
+      roomId,
+      roomNumber: "12",
+      assignmentStatus: "assigned",
+      version,
+    });
+    const moved = change(
+      "booking_room_move@1",
+      { guestBookingId: BOOKING, assignmentId: LINE, roomId: ROOM, expectedVersion: "v1" },
+      { propertyId: P, reservation: { guestBookingId: BOOKING, assignments: [line(ROOM, "v2")] } },
+      { roomId: OLD_ROOM },
+    );
+    const back = undoOf(
+      moved,
+      "booking_room_move@1",
+      { guestBookingId: BOOKING, assignmentId: LINE, roomId: OLD_ROOM, expectedVersion: "v2" },
+      {
+        propertyId: P,
+        reservation: { guestBookingId: BOOKING, assignments: [line(OLD_ROOM, "v3")] },
+      },
+    );
+    expect(redo(back, moved)).toMatchObject({
+      action: "booking_room_move@1",
+      arguments: { assignmentId: LINE, roomId: ROOM, expectedVersion: "v3" },
+    });
+  });
+
+  it("checks the guest in again, at the version the Undo left", () => {
+    const line = (assignmentStatus: string, version?: string) => ({
+      assignmentId: LINE,
+      roomTypeId: ROOM_TYPE,
+      roomId: ROOM,
+      roomNumber: "12",
+      assignmentStatus,
+      ...(version ? { version } : {}),
+    });
+    const reservation = (status: string, version?: string) => ({
+      propertyId: P,
+      reservation: { guestBookingId: BOOKING, assignments: [line(status, version)] },
+    });
+    const checkedIn = change(
+      "booking_check_in@1",
+      { guestBookingId: BOOKING, assignmentId: LINE, expectedVersion: "v1" },
+      reservation("checked_in", "v2"),
+    );
+    const takenBack = undoOf(
+      checkedIn,
+      "booking_check_in_reverse@1",
+      { guestBookingId: BOOKING, assignmentId: LINE, expectedVersion: "v2" },
+      reservation("assigned", "v3"),
+    );
+    expect(redo(takenBack, checkedIn)).toMatchObject({
+      action: "booking_check_in@1",
+      arguments: {
+        propertyId: P,
+        guestBookingId: BOOKING,
+        assignmentId: LINE,
+        expectedVersion: "v3",
+      },
+    });
+    // The line isn't as the Undo left it, or the answer has no version: no Redo.
+    expect(redo({ ...takenBack, result: reservation("checked_in", "v3") }, checkedIn)).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(redo({ ...takenBack, result: reservation("assigned") }, checkedIn)).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+  });
+
+  it("redoes once: only with the change the undo undid, and never a Redo", () => {
+    const added = change(
+      "booking_note_add@1",
+      { guestBookingId: BOOKING, body: "Late arrival" },
+      { propertyId: P, guestBookingId: BOOKING, note: { noteId: NOTE, createdAt: "x" } },
+    );
+    const deleted = undoOf(
+      added,
+      "booking_note_delete@1",
+      { guestBookingId: BOOKING, noteId: NOTE, expectedEditedAt: null },
+      { propertyId: P, guestBookingId: BOOKING, noteId: NOTE },
+    );
+    const notUndoable = { ok: false, reason: "not_undoable" };
+    expect(redo(deleted, { ...added, id: UNDO })).toEqual(notUndoable);
+    // A Redo (an undo of an undo) has no Undo.
+    expect(redo({ ...deleted, undoesOperationId: UNDO }, { ...deleted, id: UNDO })).toEqual(
+      notUndoable,
+    );
+    // The change it undid doesn't say what it set.
+    const blank = { ...added, arguments: { propertyId: P, guestBookingId: BOOKING } };
+    expect(redo(deleted, blank)).toEqual(notUndoable);
+    const late = new Date(Date.parse(deleted.finishedAt!) + UNDO_WINDOW_MS);
+    expect(redo(deleted, added, late)).toEqual({ ok: false, reason: "too_late" });
   });
 });

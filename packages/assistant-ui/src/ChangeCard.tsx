@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import {
   ArrowPathIcon,
   ArrowUturnLeftIcon,
+  ArrowUturnRightIcon,
   CheckIcon,
   ClockIcon,
   ExclamationTriangleIcon,
@@ -287,13 +288,20 @@ export function ChangeCard({
   }
 
   const undone = view.state === "done" && undo.undo?.state === "undone";
-  const outcome = (undone ? UNDONE : OUTCOMES[view.state as keyof typeof OUTCOMES]) as
-    | Outcome
-    | undefined;
+  const redone = undone && undo.undo?.redo?.state === "undone";
+  const outcome = (
+    redone ? REDONE : undone ? UNDONE : OUTCOMES[view.state as keyof typeof OUTCOMES]
+  ) as Outcome | undefined;
   // A state this panel doesn't know yet (a later API): say only that it can't be shown.
   if (!outcome) return <Quiet text={m.unavailable} />;
   const at = timeOf(
-    undone ? undo.undo!.undoneAt : outcome.time === "answered" ? view.answeredAt : view.finishedAt,
+    redone
+      ? undo.undo!.redo!.undoneAt
+      : undone
+        ? undo.undo!.undoneAt
+        : outcome.time === "answered"
+          ? view.answeredAt
+          : view.finishedAt,
     locale,
   );
   return (
@@ -322,6 +330,7 @@ export function ChangeCard({
         )}
         <p className="mt-1 text-sm text-gray-600">{fill(m[outcome.body], { time: at })}</p>
         {view.state === "done" && !undone && <UndoRow control={undo} m={m} locale={locale} />}
+        {undone && !redone && <UndoRow control={undo} m={m} locale={locale} kind="redo" />}
         {outcome.askAgain && onAskAgain && (
           <button
             type="button"
@@ -360,6 +369,16 @@ type Outcome = {
 
 const GREY = { frame: "border-gray-200", head: "bg-gray-50 text-gray-700" };
 const icon = (Icon: typeof CheckIcon) => <Icon className="h-4 w-4" aria-hidden="true" />;
+
+/** An undone change redone (VAY-2559): done again; the time in its header is when it was redone. */
+const REDONE: Outcome = {
+  label: "redone",
+  body: "redoneBody",
+  icon: icon(ArrowUturnRightIcon),
+  frame: "border-green-200",
+  head: "bg-green-50 text-green-700",
+  time: "finished",
+};
 
 /** A done change that was undone (VAY-2559): the time in its header is when it was undone. */
 const UNDONE: Outcome = {

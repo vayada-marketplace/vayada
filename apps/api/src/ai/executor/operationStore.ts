@@ -161,6 +161,8 @@ export type AiChangeListQuery = {
 export type AiChangeListRow = {
   change: AiOperation;
   latestUndo: AiOperation | null;
+  /** Once undone: that undo's newest undo (its Redo); null if none. */
+  latestRedo?: AiOperation | null;
   /** The person the AI acted for, as their account names them; null when it can't be read. */
   person: { name: string | null; email: string } | null;
   /** Where the next page starts: the exact creation time (microseconds), not createdAt's. */
@@ -875,6 +877,21 @@ export function createPgAiOperationStore(config: {
         [changes.rows.map((row) => row.id)],
       );
       const latest = new Map(undos.rows.map((row) => [row.undoesOperationId, toOperation(row)]));
+      // Each undone change's Redo: the newest undo of its done undo.
+      const undone = undos.rows.filter((row) => row.status === "done").map((row) => row.id);
+      const redos =
+        undone.length === 0
+          ? []
+          : (
+              await run<Row>(
+                db,
+                `SELECT DISTINCT ON (undoes_operation_id) ${COLUMNS} FROM platform.ai_operations
+                  WHERE undoes_operation_id = ANY($1::uuid[])
+                  ORDER BY undoes_operation_id, created_at DESC, id`,
+                [undone],
+              )
+            ).rows;
+      const redoOf = new Map(redos.map((row) => [row.undoesOperationId, toOperation(row)]));
       // Who each change was for, as Connected AI apps names them (same login, same columns). Only
       // a label: when it can't be read, the list still shows, without names.
       const people = new Map<string, { name: string | null; email: string }>();
@@ -891,6 +908,7 @@ export function createPgAiOperationStore(config: {
       return changes.rows.map(({ exactCreatedAt, ...row }) => ({
         change: toOperation(row),
         latestUndo: latest.get(row.id) ?? null,
+        latestRedo: redoOf.get(latest.get(row.id)?.id ?? "") ?? null,
         person: people.get(row.userId) ?? null,
         cursor: { createdAt: exactCreatedAt, id: row.id },
       }));
