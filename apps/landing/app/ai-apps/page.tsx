@@ -10,14 +10,14 @@ import { Footer, Navigation } from "@/components/layout";
 import { CopyButton } from "@/components/ai-apps/CopyButton";
 import { ROUTES } from "@/lib/constants/routes";
 
-// VAY-2515: how to connect an AI app to vayada's read-only MCP server (Paper boards approved
+// VAY-2515: how to connect an AI app to vayada's MCP server (Paper boards approved
 // 2026-12-02). Public, so the link works inside the AI app before anyone signs in.
 const MCP_ADDRESS = "https://mcp.vayada.com/mcp";
 
 export const metadata: Metadata = {
   title: "Connect Claude, ChatGPT or Codex | vayada",
   description:
-    "Ask your own AI app about your hotel. Connect Claude, ChatGPT or Codex to vayada: it only reads, with your own role, and never sees guest names, contact details or payment amounts.",
+    "Ask your own AI app about your hotel. Connect Claude, ChatGPT or Codex to vayada: it works with your own role, changes something only after your Yes, and sees guest names, contact details or payment amounts only if your account owner turns that on.",
 };
 
 const SECTIONS = [
@@ -31,8 +31,8 @@ const SECTIONS = [
 ] as const;
 
 const PROMISES = [
-  "It only reads. It can’t change anything in vayada.",
-  "It never sees guest names, contact details or payment amounts.",
+  "It changes something in vayada only after you say Yes.",
+  "It sees guest names, contact details or payment amounts only if your account owner turns that on.",
   "It sees only what you can see in vayada, with your own role.",
 ];
 

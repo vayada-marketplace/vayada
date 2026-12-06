@@ -383,11 +383,12 @@ export default function PrivacyPage() {
                 <p>
                   If you connect an AI app such as Claude or ChatGPT to vayada, we send that app the
                   data it asks for on your behalf, limited to what you can see in vayada.
-                  Guests&apos; names, messages and contact details are included only if your Hotel
-                  turned that on. The app&apos;s provider then handles the data under its own terms
-                  with you or your Hotel, not ours; we do not send data to that provider on our own.
-                  Depending on your plan and its settings, the provider may use your chats to train
-                  its models, so check your AI app&apos;s training setting. You or your Hotel&apos;s
+                  Guests&apos; names, what they wrote (messages, reviews, special requests), their
+                  contact details and booking amounts are included only if your Hotel turned that
+                  on. The app&apos;s provider then handles the data under its own terms with you or
+                  your Hotel, not ours; we do not send data to that provider on our own. Depending
+                  on your plan and its settings, the provider may use your chats to train its
+                  models, so check your AI app&apos;s training setting. You or your Hotel&apos;s
                   account admin can disconnect the app at any time in the Services.
                 </p>
               </div>
@@ -747,9 +748,10 @@ export default function PrivacyPage() {
                   <li>
                     <strong>AI apps the staff connect: </strong>the hotel&apos;s staff may connect
                     their own AI app, such as Claude or ChatGPT, to vayada. The app sees only what
-                    that staff member can see in vayada, and your name, messages and contact details
-                    only if the hotel turns that on. The hotel chooses these apps and is responsible
-                    for them; their providers handle the data under their own terms.
+                    that staff member can see in vayada, and your name, what you wrote to the hotel
+                    (messages, reviews, special requests), your contact details and what your
+                    booking costs only if the hotel turns that on. The hotel chooses these apps and
+                    is responsible for them; their providers handle the data under their own terms.
                   </li>
                   <li>
                     <strong>Concierge (Instagram): </strong>if you message the hotel on Instagram
