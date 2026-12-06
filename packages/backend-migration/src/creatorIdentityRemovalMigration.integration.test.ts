@@ -364,6 +364,9 @@ const REFERENCES = [
   "identity.users <- platform.ai_account_settings(finance_on_by) n",
   "identity.users <- platform.ai_account_settings(guest_names_on_by) n",
   "identity.users <- platform.ai_account_settings(guest_text_on_by) n",
+  // 0571 (VAY-2559): the owner's daily email records go with the account and with the owner.
+  "identity.organizations <- platform.ai_change_daily_emails(organization_id) c",
+  "identity.users <- platform.ai_change_daily_emails(user_id) c",
   // 0540 (VAY-2457): the agency page's header image clears with its media.
   "platform.media_objects <- booking.account_booking_pages(header_image_media_object_id) n",
   "platform.media_objects <- booking.booking_settings(header_logo_media_object_id) n",
