@@ -15,7 +15,7 @@ export default function PrivacyPage() {
           <div className="mb-8">
             <h1 className="text-4xl md:text-5xl font-bold text-primary-800 mb-4">Privacy Policy</h1>
             <p className="text-gray-600">
-              <strong>Effective Date:</strong> December 6, 2026
+              <strong>Effective Date:</strong> December 7, 2026
             </p>
           </div>
 
@@ -382,14 +382,16 @@ export default function PrivacyPage() {
                 <h3 className={H3}>C. AI Apps You Connect</h3>
                 <p>
                   If you connect an AI app such as Claude or ChatGPT to vayada, we send that app the
-                  data it asks for on your behalf, limited to what you can see in vayada.
-                  Guests&apos; names, what they wrote (messages, reviews, special requests), their
-                  contact details and booking amounts are included only if your Hotel turned that
-                  on. The app&apos;s provider then handles the data under its own terms with you or
-                  your Hotel, not ours; we do not send data to that provider on our own. Depending
-                  on your plan and its settings, the provider may use your chats to train its
-                  models, so check your AI app&apos;s training setting. You or your Hotel&apos;s
-                  account admin can disconnect the app at any time in the Services.
+                  data it asks for on your behalf, limited to what you can see in vayada. The app
+                  may also save a draft reply to a guest in your vayada inbox; nothing is sent until
+                  you or your team press Send. Guests&apos; names, what they wrote (messages,
+                  reviews, special requests), their contact details and booking amounts are included
+                  only if your Hotel turned that on. The app&apos;s provider then handles the data
+                  under its own terms with you or your Hotel, not ours; we do not send data to that
+                  provider on our own. Depending on your plan and its settings, the provider may use
+                  your chats to train its models, so check your AI app&apos;s training setting. You
+                  or your Hotel&apos;s account admin can disconnect the app at any time in the
+                  Services.
                 </p>
               </div>
 
@@ -752,6 +754,8 @@ export default function PrivacyPage() {
                     (messages, reviews, special requests), your contact details and what your
                     booking costs only if the hotel turns that on. The hotel chooses these apps and
                     is responsible for them; their providers handle the data under their own terms.
+                    Such an app may write a draft reply to you, but a member of the hotel&apos;s
+                    staff reads it and sends it themselves.
                   </li>
                   <li>
                     <strong>Concierge (Instagram): </strong>if you message the hotel on Instagram
