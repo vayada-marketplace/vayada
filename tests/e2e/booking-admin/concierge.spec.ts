@@ -125,11 +125,8 @@ test("Facebook's callback hands the code to next-api and returns to the page wit
     page.getByRole("alert").filter({ hasText: "No Instagram account found" }),
   ).toBeVisible();
   await expect(page).toHaveURL(/\/concierge$/);
-  expect(calls[0]).toEqual({
-    method: "POST",
-    path: "/instagram/connect",
-    body: { code: "meta-code", state },
-  });
+  // The menu reads Concierge too (VAY-2547); the callback's one write is the code.
+  expect(writes(calls)).toEqual([["POST", "/instagram/connect", { code: "meta-code", state }]]);
 });
 
 test("a connected hotel turns Concierge on, and disconnecting asks first and pauses it", async ({

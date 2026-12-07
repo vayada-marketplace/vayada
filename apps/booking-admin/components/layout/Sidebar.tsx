@@ -3,8 +3,14 @@
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronDownIcon, CheckIcon, Cog6ToothIcon } from "@heroicons/react/24/outline";
+import {
+  ChatBubbleBottomCenterTextIcon,
+  ChevronDownIcon,
+  CheckIcon,
+  Cog6ToothIcon,
+} from "@heroicons/react/24/outline";
 import { useFeatureModuleActivations, visibleNavModules } from "@vayada/feature-hub";
+import { useConciergeFeature } from "@/components/concierge/conciergeFeature";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "@/lib/i18n";
 import { moduleActivationClient } from "@/services/api/moduleActivationClient";
@@ -49,6 +55,13 @@ function storedCollapsed(): boolean {
   }
 }
 
+// VAY-2547: after Design Studio while Concierge answers guests.
+const conciergeNavItem: NavItem = {
+  labelKey: "layout.sidebar.concierge",
+  href: "/concierge",
+  icon: ChatBubbleBottomCenterTextIcon,
+};
+
 const settingsNavItem: NavItem = {
   labelKey: "layout.sidebar.settings",
   href: "/settings",
@@ -74,7 +87,13 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
     activeModuleIds,
     supportedModuleIds,
   ).map((module) => ({ ...module.navItem!, labelKey: MODULE_LABEL_KEYS[module.id] }));
-  const navItems = [...coreNavItems, ...moduleNavItems, settingsNavItem];
+  const concierge = useConciergeFeature();
+  const navItems = [
+    ...coreNavItems,
+    ...(concierge?.kind === "live" ? [conciergeNavItem] : []),
+    ...moduleNavItems,
+    settingsNavItem,
+  ];
 
   const switchApp = async (
     baseUrl: string,

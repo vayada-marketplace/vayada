@@ -5,7 +5,7 @@ import { mockHotelAccountAgreements } from "./hotelAccountAgreementsMocks";
 import { createAdaptiveHotelSetupStatusMock } from "./sharedHotelSetupMocks";
 import { mockBookingModules } from "./featureHubModuleMocks";
 import { mockSinglePropertyAccountBookingPage } from "./accountBookingPageMocks";
-import { fulfillCorsPreflight } from "./cors";
+import { corsHeaders, fulfillCorsPreflight } from "./cors";
 
 export const BOOKING_ADMIN_HOTEL_ID = "booking_hotel_alpenrose";
 export const BOOKING_ADMIN_PROPERTY_ID = "f6853000-0000-4000-8000-000000000001";
@@ -447,6 +447,18 @@ export async function mockBookingAdminShellRoutes(
       },
     }),
   );
+  // VAY-2547: the menu asks on every page whether Concierge is live. By default Concierge is
+  // switched off for Vayada (404), so nothing of it shows; Concierge specs answer with page routes.
+  await page.context().route(/\/api\/booking\/hotels\/[^/]+\/concierge\//, (route) => {
+    const headers = {
+      ...corsHeaders(route),
+      "access-control-allow-headers":
+        "authorization, content-type, x-vayada-csrf, x-vayada-omit-hotel-context",
+    };
+    return route.request().method() === "OPTIONS"
+      ? route.fulfill({ status: 204, headers })
+      : route.fulfill({ status: 404, headers, json: { error: "Not Found" } });
+  });
   await page.route("**/api/pms/properties/*/module-activations", (route) =>
     route.fulfill({
       json: {
