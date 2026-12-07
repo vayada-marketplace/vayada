@@ -427,8 +427,7 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
-  // The conversation's state before, at the version the change left.
-  // VAY-2527: Undo discards the draft the change saved (one sent or discarded since is not there).
+  // VAY-2527: Undo discards the response draft the change saved.
   "review_reply_draft_save@1": {
     inverse(change) {
       const saved = z.object({ draftId: z.uuid() }).safeParse(change.result);
@@ -440,6 +439,8 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       });
     },
   },
+  // The conversation's state before, at the version the change left.
+  // VAY-2527: Undo discards the draft the change saved (one sent or discarded since is not there).
   "inbox_reply_draft_save@1": {
     inverse(change) {
       const saved = z.object({ draftId: z.uuid() }).safeParse(change.result);

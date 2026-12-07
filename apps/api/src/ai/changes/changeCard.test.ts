@@ -452,7 +452,7 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
     await expect(
       write("review_reply_draft_save@1", { ...args, reviewId: "gone" }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(CardTargetMissingError);
   });
 
   it("sorts a guest conversation, telling that the guest is not told", async () => {

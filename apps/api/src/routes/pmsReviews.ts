@@ -26,6 +26,8 @@ export type PmsReview = {
   rating: string | null;
   body: string;
   replyBody: string | null;
+  /** Whether the review has a public response (VAY-2527: AI apps learn it without the text). */
+  hasReply?: boolean;
   reviewedAt: string | null;
   updatedAt: string;
   replySubmission?: ReviewReplyStatus | null;
@@ -49,7 +51,7 @@ export type PmsReviewRepository = {
 
 const REVIEW_COLUMNS = `provider_review_id AS "reviewId", channel,
   guest_display_name AS "guestDisplayName", rating::text, body,
-  reply_body AS "replyBody", reviewed_at AS "reviewedAt",
+  reply_body AS "replyBody", (reply_body IS NOT NULL) AS "hasReply", reviewed_at AS "reviewedAt",
   updated_at AS "updatedAt",
   (SELECT jsonb_build_object('state', s.state, 'draft', s.body, 'reason', s.reason)
    FROM pms.review_reply_submissions s WHERE s.review_id = pms.channel_reviews.id) AS "replySubmission"`;

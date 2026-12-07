@@ -1,5 +1,6 @@
 // Definition rules of AI changes (VAY-2522).
 import { describe, expect, it } from "vitest";
+import { DRAFT_MESSAGES } from "../mcp/mcpChanges.js";
 import { z } from "zod";
 
 import { AUTHORITY_SITES } from "./authoritySites.js";
@@ -485,6 +486,14 @@ describe("the change registry (VAY-2522)", () => {
       ["inbox_reply_draft_save@1", true, ["mcp"]],
       ["review_reply_draft_save@1", true, ["mcp"]],
     ]);
+  });
+
+  it("tells the AI app each draft's own words: every no-Yes change has them (VAY-2527)", () => {
+    for (const action of CHANGE_ACTIONS.filter((change) => change.group === "do"))
+      expect([action.name, DRAFT_MESSAGES[action.name]?.done]).toEqual([
+        action.name,
+        expect.any(String),
+      ]);
   });
 
   it("saves a draft without a Yes, and nothing else (decision 250)", () => {

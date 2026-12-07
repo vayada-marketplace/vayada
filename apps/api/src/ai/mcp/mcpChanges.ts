@@ -101,8 +101,6 @@ const MESSAGE: Record<PendingActionState, string> = {
 const DRAFT_MESSAGE: Partial<Record<PendingActionState, string>> = {
   running: "vayada is saving the draft now. Call change_status again in a moment.",
   done: "The reply was saved as a draft in vayada's Inbox, marked AI draft. A person reads it there and sends or discards it; nothing reaches the guest until they press Send. undo_change with this pendingActionId discards it while it waits.",
-  changed:
-    "Nothing was saved: a draft already waits there, or it was answered meanwhile. Read it again before saving.",
   failed: "vayada could not save the draft. Nothing was saved.",
   unsure:
     "vayada can't tell whether the draft was saved. The person should look in vayada's Inbox.",
@@ -112,9 +110,18 @@ const DRAFT_MESSAGE: Partial<Record<PendingActionState, string>> = {
 const REVIEW_DRAFT_MESSAGE: Partial<Record<PendingActionState, string>> = {
   ...DRAFT_MESSAGE,
   done: "The response was saved as a draft for the review in vayada's Reviews, marked AI draft. A person reads it there and submits or discards it; nothing is published until they press Submit response. undo_change with this pendingActionId discards it while it waits.",
+  changed:
+    "Nothing was saved: a draft already waits for this review, or it has a response now. Read it again (review_get) before saving.",
   unsure:
     "vayada can't tell whether the draft was saved. The person should look in vayada's Reviews.",
 };
+
+/** Each draft action's own words (by action name); every "do" action has an entry. */
+export const DRAFT_MESSAGES: Readonly<Record<string, Partial<Record<PendingActionState, string>>>> =
+  {
+    inbox_reply_draft_save: DRAFT_MESSAGE,
+    review_reply_draft_save: REVIEW_DRAFT_MESSAGE,
+  };
 
 /**
  * URL elicitation (MCP 2026-07-28, decision 3): an AI app that says it can open a link for its
@@ -190,9 +197,7 @@ export function changeAnswer(operation: AiOperation, pmsOrigin: string, now: Dat
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
       : ((operation.group === "do" && !operation.undoesOperationId
-          ? (operation.action === "review_reply_draft_save" ? REVIEW_DRAFT_MESSAGE : DRAFT_MESSAGE)[
-              state
-            ]
+          ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
           : undefined) ?? MESSAGE[state]),
   };
 }

@@ -36,8 +36,9 @@ export const reviewReplyDraftSave = defineChangeAction({
     "published: a person reads the draft in vayada and presses Submit response. One draft per " +
     "review: vayada never writes over one that waits, nor drafts for a review that has a " +
     "response. Read the review (review_get) right before saving. A response is public: write " +
-    "only what the person asked for, and never put a guest's name, email, phone number or " +
-    "booking reference in it (vayada refuses to submit that). undo_change discards the draft.",
+    "only what the person asked for, name the guest no more than the review does, and never put " +
+    "an email, phone number or booking reference in it (vayada refuses to submit those). " +
+    "undo_change discards the draft.",
   route: "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft",
   body: z.strictObject({
     text: z.string().min(1).max(10000).regex(/\S/, "write the response's text"),
