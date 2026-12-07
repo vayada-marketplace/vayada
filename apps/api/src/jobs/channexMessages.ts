@@ -30,7 +30,7 @@ type Job = Payload & {
   invalidPayload?: true;
 };
 
-type Attachment = {
+export type Attachment = {
   ordinal: number;
   sourceAttachmentId: string | null;
   sourceUrl: string | null;
@@ -47,7 +47,7 @@ type Attachment = {
   } | null;
 };
 
-type Message = {
+export type Message = {
   threadId: string;
   sourceMessageId: string;
   direction: "inbound" | "outbound";
@@ -71,10 +71,25 @@ type Message = {
   rawPayload: Record<string, unknown>;
 };
 
-type ThreadMetadata = Partial<Message> & { providerPropertyId: string };
+export type ThreadMetadata = Partial<Message> & { providerPropertyId: string };
+
+/** Who writes a message and how: the webhook job, or the VAY-2605 history backfill. */
+export type ChannexMessagePersistScope = {
+  propertyId: string;
+  providerPropertyId: string;
+  correlationId: string | null;
+  causationId: string;
+  /** The job lease check; the backfill has no job. */
+  fence?: (client: pg.PoolClient) => Promise<void>;
+  /**
+   * VAY-2605 backfill of older conversations: a new thread starts done, and no message changes
+   * the unread count or the thread's attention state. Nothing is sent.
+   */
+  history?: boolean;
+};
 
 type Counters = { succeeded: number; retryScheduled: number; deadLettered: number };
-type Projection = { outcome: "inserted" | "duplicate"; restoredAttention: boolean };
+export type Projection = { outcome: "inserted" | "duplicate"; restoredAttention: boolean };
 
 class Failure extends Error {
   constructor(
@@ -84,6 +99,9 @@ class Failure extends Error {
     super(code);
   }
 }
+
+/** A message the Channex worker refuses; `code` names why. */
+export { Failure as ChannexMessageFailure };
 
 class LeaseLost extends Error {
   constructor() {
@@ -151,7 +169,7 @@ async function processJob(
     await assertConnectionOwnership(pool, job);
     message = mergeThreadMetadata(
       message,
-      await fetchThreadMetadata(message.threadId, job.providerPropertyId, options),
+      await fetchChannexThreadMetadata(message.threadId, job.providerPropertyId, options),
     );
     message.providerChannel ??= "other";
     message = await importAttachments(pool, job, message, options);
@@ -292,10 +310,29 @@ async function claim(
 }
 
 async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Projection> {
+  return persistChannexMessage(
+    pool,
+    {
+      propertyId: job.propertyId,
+      providerPropertyId: job.providerPropertyId,
+      correlationId: job.correlationId,
+      causationId: job.id,
+      fence: (client) => fence(client, job),
+    },
+    message,
+  );
+}
+
+export async function persistChannexMessage(
+  pool: pg.Pool,
+  scope: ChannexMessagePersistScope,
+  message: Message,
+): Promise<Projection> {
+  const history = scope.history === true;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await transaction(pool, async (client) => {
-        await fence(client, job);
+        await scope.fence?.(client);
         const connection = (
           await client.query<{ id: string; propertyId: string }>(
             `SELECT id::text, property_id::text AS "propertyId" FROM pms.channel_connections
@@ -303,14 +340,14 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
                AND connection_status IN ('connected', 'degraded')
                AND messaging_app_installed
              ORDER BY id LIMIT 2`,
-            [job.providerPropertyId],
+            [scope.providerPropertyId],
           )
         ).rows;
-        assertConnectionRows(connection, job.propertyId);
+        assertConnectionRows(connection, scope.propertyId);
 
         const guestBookingId = await resolveBooking(
           client,
-          job.propertyId,
+          scope.propertyId,
           connection[0]!.id,
           message.inquiry ? null : message.sourceBookingId,
         );
@@ -323,10 +360,14 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
                (property_id, guest_booking_id, source, source_thread_id, source_booking_id,
                 provider_channel, guest_display_name, guest_email, attention_state,
                 conversation_context_state, inquiry_arrival_date, inquiry_departure_date,
-                inquiry_adults, inquiry_children, delivery_channel, unread_count, version)
+                inquiry_adults, inquiry_children, delivery_channel, unread_count, version,
+                done_at, done_reason)
              VALUES
-               ($1::uuid, $2::uuid, 'channex', $3, $4, $5, $6, $7, 'needs_attention',
-                $8, $9::date, $10::date, $11, $12, 'ota', 0, 1)
+               ($1::uuid, $2::uuid, 'channex', $3, $4, $5, $6, $7,
+                CASE WHEN $13::boolean THEN 'done' ELSE 'needs_attention' END,
+                $8, $9::date, $10::date, $11, $12, 'ota', 0, 1,
+                CASE WHEN $13::boolean THEN now() END,
+                CASE WHEN $13::boolean THEN 'channex_history_import' END)
              ON CONFLICT (property_id, source, source_thread_id) DO NOTHING
              RETURNING id::text, guest_booking_id::text AS "guestBookingId",
                        source_booking_id AS "sourceBookingId", provider_channel AS "providerChannel",
@@ -334,7 +375,7 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
                        conversation_context_state AS "conversationContextState",
                        follow_up_job_id::text AS "followUpJobId"`,
             [
-              job.propertyId,
+              scope.propertyId,
               guestBookingId,
               message.threadId,
               sourceReference,
@@ -346,10 +387,12 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
               message.inquiryDepartureDate,
               message.inquiryAdults,
               message.inquiryChildren,
+              history,
             ],
           )
         ).rows[0];
-        const thread = created ?? (await lockExistingThread(client, job, message.threadId));
+        const thread =
+          created ?? (await lockExistingThread(client, scope.propertyId, message.threadId));
         validateThreadContext(
           thread,
           guestBookingId,
@@ -361,7 +404,7 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
         if (message.direction === "outbound") {
           const delivery = await vayadaDeliveryState(
             client,
-            job.propertyId,
+            scope.propertyId,
             thread.id,
             message.sourceMessageId,
           );
@@ -386,7 +429,7 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
              ON CONFLICT (thread_id, source_message_id) DO NOTHING
              RETURNING id::text`,
             [
-              job.propertyId,
+              scope.propertyId,
               thread.id,
               message.sourceMessageId,
               message.direction,
@@ -394,7 +437,7 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
               message.senderDisplayName,
               message.body,
               message.sentAt,
-              JSON.stringify(providerEvidence(job, message)),
+              JSON.stringify(providerEvidence(scope.providerPropertyId, message)),
             ],
           )
         ).rows[0];
@@ -410,7 +453,7 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
         for (const attachment of message.attachments) {
           await insertAttachment(
             client,
-            job.propertyId,
+            scope.propertyId,
             thread.id,
             inserted.id,
             message.sourceMessageId,
@@ -419,27 +462,26 @@ async function persist(pool: pg.Pool, job: Job, message: Message): Promise<Proje
           );
         }
 
-        const restoredAttention =
-          message.direction === "inbound" && thread.attentionState !== "needs_attention";
-        if (message.direction === "inbound" && thread.attentionState === "follow_up") {
+        // A history import never reopens a conversation or cancels a follow-up.
+        const live = message.direction === "inbound" && !history;
+        const restoredAttention = live && thread.attentionState !== "needs_attention";
+        if (live && thread.attentionState === "follow_up") {
           await cancelFollowUp(client, thread.followUpJobId, inserted.id);
         }
         await updateThread(client, {
-          propertyId: job.propertyId,
+          propertyId: scope.propertyId,
           thread,
           message,
           guestBookingId,
           sourceReference,
           insertedThread: Boolean(created),
+          history,
         });
-        await insertMessageAudit(client, job, thread.id, inserted.id, message);
-        if (
-          message.direction === "inbound" &&
-          (thread.attentionState === "follow_up" || thread.attentionState === "done")
-        ) {
+        await insertMessageAudit(client, scope, thread.id, inserted.id, message);
+        if (live && (thread.attentionState === "follow_up" || thread.attentionState === "done")) {
           await insertAttentionRestoredAudit(
             client,
-            job,
+            scope,
             thread.id,
             inserted.id,
             thread.attentionState,
@@ -477,7 +519,7 @@ type ThreadRow = {
 
 async function lockExistingThread(
   client: pg.PoolClient,
-  job: Job,
+  propertyId: string,
   threadId: string,
 ): Promise<ThreadRow> {
   const probe = (
@@ -485,7 +527,7 @@ async function lockExistingThread(
       `SELECT follow_up_job_id::text AS "followUpJobId"
        FROM pms.message_threads
        WHERE property_id = $1::uuid AND source = 'channex' AND source_thread_id = $2`,
-      [job.propertyId, threadId],
+      [propertyId, threadId],
     )
   ).rows[0];
   if (!probe) throw new ThreadRace();
@@ -504,7 +546,7 @@ async function lockExistingThread(
        FROM pms.message_threads
        WHERE property_id = $1::uuid AND source = 'channex' AND source_thread_id = $2
        FOR UPDATE`,
-      [job.propertyId, threadId],
+      [propertyId, threadId],
     )
   ).rows[0];
   if (!thread || thread.followUpJobId !== probe.followUpJobId) throw new ThreadRace();
@@ -595,6 +637,8 @@ async function updateThread(
     guestBookingId: string | null;
     sourceReference: string | null;
     insertedThread: boolean;
+    /** VAY-2605 history import: the unread count and attention state stay as they are. */
+    history?: boolean;
   },
 ): Promise<void> {
   await client.query(
@@ -640,17 +684,17 @@ async function updateThread(
            WHEN COALESCE(thread.guest_booking_id, $3::uuid) IS NOT NULL THEN NULL
            WHEN latest.incoming_is_latest THEN COALESCE($12, thread.inquiry_children)
            ELSE thread.inquiry_children END,
-         attention_state = CASE WHEN $13 = 'inbound' THEN 'needs_attention'
+         attention_state = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN 'needs_attention'
            ELSE thread.attention_state END,
-         follow_up_at = CASE WHEN $13 = 'inbound' THEN NULL ELSE thread.follow_up_at END,
-         follow_up_by_membership_id = CASE WHEN $13 = 'inbound' THEN NULL
+         follow_up_at = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL ELSE thread.follow_up_at END,
+         follow_up_by_membership_id = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL
            ELSE thread.follow_up_by_membership_id END,
-         follow_up_job_id = CASE WHEN $13 = 'inbound' THEN NULL ELSE thread.follow_up_job_id END,
-         done_at = CASE WHEN $13 = 'inbound' THEN NULL ELSE thread.done_at END,
-         done_by_membership_id = CASE WHEN $13 = 'inbound' THEN NULL
+         follow_up_job_id = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL ELSE thread.follow_up_job_id END,
+         done_at = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL ELSE thread.done_at END,
+         done_by_membership_id = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL
            ELSE thread.done_by_membership_id END,
-         done_reason = CASE WHEN $13 = 'inbound' THEN NULL ELSE thread.done_reason END,
-         unread_count = thread.unread_count + CASE WHEN $13 = 'inbound' THEN 1 ELSE 0 END,
+         done_reason = CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN NULL ELSE thread.done_reason END,
+         unread_count = thread.unread_count + CASE WHEN $13 = 'inbound' AND NOT $16::boolean THEN 1 ELSE 0 END,
          version = thread.version + CASE WHEN $14::boolean THEN 0 ELSE 1 END,
          last_message_at = latest.sent_at,
          last_message_preview = latest.preview,
@@ -674,6 +718,7 @@ async function updateThread(
       input.message.direction,
       input.insertedThread,
       input.message.sourceMessageId,
+      input.history === true,
     ],
   );
 }
@@ -970,10 +1015,10 @@ function attachmentRecordId(
   );
 }
 
-function providerEvidence(job: Job, message: Message): Record<string, unknown> {
+function providerEvidence(providerPropertyId: string, message: Message): Record<string, unknown> {
   return {
     provider: "channex",
-    providerPropertyId: job.providerPropertyId,
+    providerPropertyId,
     threadId: message.threadId,
     sourceMessageId: message.sourceMessageId,
     sourceBookingId: message.sourceBookingId,
@@ -983,7 +1028,7 @@ function providerEvidence(job: Job, message: Message): Record<string, unknown> {
     airbnbInquiry: airbnbInquiryEvidence({
       inquiry: message.inquiry,
       providerChannel: message.providerChannel,
-      providerPropertyId: job.providerPropertyId,
+      providerPropertyId,
       threadId: message.threadId,
       eventId: message.inquiryEventId,
       bookingDetails: message.inquiryBookingDetails,
@@ -1023,7 +1068,7 @@ async function cancelFollowUp(
 
 async function insertMessageAudit(
   client: pg.PoolClient,
-  job: Job,
+  scope: ChannexMessagePersistScope,
   threadId: string,
   messageId: string,
   message: Message,
@@ -1040,27 +1085,29 @@ async function insertMessageAudit(
         'pms', 'message', $3, 'pms', 'message_thread', $4, $5, $6,
         jsonb_build_object('direction', $7::text, 'attachmentCount', $8::integer,
           'providerChannel', $9::text),
-        jsonb_build_object('contractVersion', 'native-guest-inbox.v2',
-          'sourceProvider', 'channex', 'sourceMessageId', $10::text),
+        jsonb_strip_nulls(jsonb_build_object('contractVersion', 'native-guest-inbox.v2',
+          'sourceProvider', 'channex', 'sourceMessageId', $10::text,
+          'historyImport', $11::boolean)),
         'guest_pii', 'confidential')`,
     [
       `pms.inbox.message.ingested:message:${messageId}:v1`,
-      job.propertyId,
+      scope.propertyId,
       messageId,
       threadId,
-      job.correlationId,
-      job.id,
+      scope.correlationId,
+      scope.causationId,
       message.direction,
       message.attachments.length,
       message.providerChannel,
       message.sourceMessageId,
+      scope.history === true ? true : null,
     ],
   );
 }
 
 async function insertAttentionRestoredAudit(
   client: pg.PoolClient,
-  job: Job,
+  scope: ChannexMessagePersistScope,
   threadId: string,
   messageId: string,
   previousState: "follow_up" | "done",
@@ -1081,11 +1128,11 @@ async function insertAttentionRestoredAudit(
         'guest_pii', 'confidential')`,
     [
       `pms.inbox.thread.attention_restored_by_inbound:thread:${threadId}:message:${messageId}:v1`,
-      job.propertyId,
+      scope.propertyId,
       threadId,
       messageId,
-      job.correlationId,
-      job.id,
+      scope.correlationId,
+      scope.causationId,
       previousState,
     ],
   );
@@ -1349,6 +1396,28 @@ async function loadReceiptPayload(pool: pg.Pool, job: Job): Promise<Record<strin
 }
 
 function parseMessage(job: Job, rawPayload: Record<string, unknown>, apiBaseUrl: string): Message {
+  return parseChannexMessagePayload(rawPayload, apiBaseUrl, {
+    threadId: job.threadId,
+    sourceMessageId: job.sourceMessageId,
+  });
+}
+
+/**
+ * VAY-2605 backfill: one message as the Channex API lists it
+ * (`GET /api/v1/message_threads/{id}/messages`), parsed exactly as a webhook message is.
+ */
+export function parseChannexApiMessage(
+  resource: Record<string, unknown>,
+  apiBaseUrl: string,
+): Message {
+  return parseChannexMessagePayload({ payload: { data: resource } }, apiBaseUrl, null);
+}
+
+function parseChannexMessagePayload(
+  rawPayload: Record<string, unknown>,
+  apiBaseUrl: string,
+  expected: { threadId: string; sourceMessageId: string } | null,
+): Message {
   const nested = record(rawPayload["payload"]);
   const messageObject = record(nested["message"]);
   const responseData = record(nested["data"]);
@@ -1367,7 +1436,11 @@ function parseMessage(job: Job, rawPayload: Record<string, unknown>, apiBaseUrl:
     text(thread["id"]) ??
     text(messageThread["id"]);
   const sourceMessageId = firstTextFrom(sources, ["source_message_id", "message_id", "id"]);
-  if (threadId !== job.threadId || sourceMessageId !== job.sourceMessageId)
+  if (
+    !threadId ||
+    !sourceMessageId ||
+    (expected && (threadId !== expected.threadId || sourceMessageId !== expected.sourceMessageId))
+  )
     throw new Failure("invalid_message_identity", false);
 
   const sender = firstValue(sources, "sender");
@@ -1497,7 +1570,7 @@ function parseMessage(job: Job, rawPayload: Record<string, unknown>, apiBaseUrl:
   };
 }
 
-async function fetchThreadMetadata(
+export async function fetchChannexThreadMetadata(
   threadId: string,
   providerPropertyId: string,
   options: Parameters<typeof runChannexMessageJobs>[1],
@@ -1562,7 +1635,7 @@ async function fetchThreadMetadata(
   };
 }
 
-function mergeThreadMetadata(message: Message, metadata: Partial<Message>): Message {
+export function mergeThreadMetadata(message: Message, metadata: Partial<Message>): Message {
   const sourceBookingId = metadata.sourceBookingId ?? message.sourceBookingId ?? null;
   const providerChannel = metadata.providerChannel ?? message.providerChannel ?? null;
   const inquiry = !sourceBookingId && (message.inquiry || metadata.inquiry === true);

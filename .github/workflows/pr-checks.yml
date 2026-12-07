@@ -1021,6 +1021,7 @@ jobs:
           src/domains/channexAlterationIntake.integration.test.ts
           src/domains/channexAlterationAvailability.test.ts
           src/jobs/channexMessages.integration.test.ts
+          src/jobs/channexMessageBackfill.integration.test.ts
           src/jobs/channexStagingImport.integration.test.ts
           src/domains/channexStagingAlertRecovery.integration.test.ts
           src/routes/bookingWebPublicAttribution.integration.test.ts
