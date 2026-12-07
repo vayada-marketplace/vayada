@@ -21,6 +21,7 @@ import {
   pricingBulkChangeNights,
   type PricingBulkChangeKept,
   type PricingBulkChangeKeptReason,
+  type PricingBulkChangePlan,
 } from "../../domains/pricingBulkChange.js";
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
@@ -37,7 +38,36 @@ export type ChangeCard = {
   details: readonly { label: string; value: string }[];
   /** What else happens, outside the record itself. */
   effects: readonly string[];
+  /** A bulk price change's every price, while it waits for the answer (VAY-2526). */
+  priceTable?: ChangeCardPriceTable;
 };
+
+/** One price of a bulk price change: before and after, or why it stays as it is (and its price). */
+export type ChangeCardPriceCell =
+  | Readonly<{ fromMinor: string; toMinor: string }>
+  | Readonly<{ kept: Exclude<PricingBulkChangeKeptReason, "passed">; priceMinor: string }>;
+
+/**
+ * Every price a bulk price change names, per room type and night (VAY-2526 design page §2;
+ * decision 257: a table of every price). Data, not words: the app writes the nights and amounts
+ * in the person's language. It is part of the card, so the Yes binds to every price in it. Nights
+ * that have passed are left out (the card's "Left as they are" names them).
+ */
+export type ChangeCardPriceTable = Readonly<{
+  currency: string;
+  /** Minor units per currency unit, as 10^scale (EUR: 2). */
+  scale: number;
+  rooms: readonly Readonly<{
+    name: string;
+    /** The rates' names: the table's columns. */
+    rates: readonly string[];
+    rows: readonly Readonly<{
+      date: string;
+      /** In `rates` order; null where the rate has no price that night. */
+      cells: readonly (ChangeCardPriceCell | null)[];
+    }>[];
+  }>[];
+}>;
 
 /** The records a card names, read as the person who answers (their own rights). */
 export type CardReader = {
@@ -1146,17 +1176,23 @@ const pricesChange: CardWriter = async (input) => {
   let unnamed = 0;
   const { ratePlanName } = input.reader;
   if (prices.length > 0 && !ratePlanName) throw new CardReadError("unavailable");
+  const rateNameReads = new Map<string, Promise<string | null>>();
+  const rateNameOf = (roomTypeId: string, offerId: string) => {
+    const key = `${roomTypeId.toLowerCase()}|${offerId}`;
+    if (!rateNameReads.has(key)) {
+      rateNameReads.set(
+        key,
+        ratePlanName!.call(input.reader, input.propertyId, roomTypeId, offerId),
+      );
+    }
+    return rateNameReads.get(key)!;
+  };
   const seen = new Set<string>();
   for (const cell of prices) {
     const key = `${cell.roomTypeId.toLowerCase()}|${cell.offerId}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const name = await ratePlanName!.call(
-      input.reader,
-      input.propertyId,
-      cell.roomTypeId,
-      cell.offerId,
-    );
+    const name = await rateNameOf(cell.roomTypeId, cell.offerId);
     if (!name) unnamed += 1;
     else if (!rateNames.includes(name)) rateNames.push(name);
   }
@@ -1219,8 +1255,67 @@ const pricesChange: CardWriter = async (input) => {
       ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
       "vayada can't undo a price change yet.",
     ],
+    ...(prices.length > 0
+      ? {
+          priceTable: await priceTableOf(
+            basis,
+            plan,
+            pricingBulkChangeNights(request),
+            names,
+            rateNameOf,
+          ),
+        }
+      : {}),
   };
 };
+
+/**
+ * The card's table: per room type with a price on these nights, a column per rate and a row per
+ * night that has not passed. Room types, rates and nights in the prices' own order.
+ */
+async function priceTableOf(
+  basis: PricesChangeBasis,
+  plan: PricingBulkChangePlan,
+  nights: readonly string[],
+  names: ReadonlyMap<string, string>,
+  rateNameOf: (roomTypeId: string, offerId: string) => Promise<string | null>,
+): Promise<ChangeCardPriceTable> {
+  const cells = new Map<string, ChangeCardPriceCell>();
+  const key = (roomTypeId: string, offerId: string, date: string) =>
+    `${roomTypeId.toLowerCase()}|${offerId}|${date}`;
+  for (const cell of plan.prices) {
+    cells.set(key(cell.roomTypeId, cell.offerId, cell.date), {
+      fromMinor: cell.fromMinor,
+      toMinor: cell.toMinor,
+    });
+  }
+  for (const cell of plan.kept) {
+    if (cell.reason === "passed") continue;
+    cells.set(key(cell.roomTypeId, cell.offerId, cell.date), {
+      kept: cell.reason,
+      priceMinor: cell.priceMinor,
+    });
+  }
+  const rooms: ChangeCardPriceTable["rooms"][number][] = [];
+  for (const room of basis.rooms) {
+    const offers = room.offers.filter((offer) =>
+      nights.some((date) => cells.has(key(room.roomTypeId, offer.id, date))),
+    );
+    if (offers.length === 0) continue;
+    const rates: string[] = [];
+    for (const offer of offers) {
+      rates.push((await rateNameOf(room.roomTypeId, offer.id)) ?? "Other rate");
+    }
+    const rows = nights
+      .map((date) => ({
+        date,
+        cells: offers.map((offer) => cells.get(key(room.roomTypeId, offer.id, date)) ?? null),
+      }))
+      .filter((row) => row.cells.some((cell) => cell !== null));
+    rooms.push({ name: names.get(room.roomTypeId.toLowerCase()) ?? "", rates, rows });
+  }
+  return { currency: basis.currency, scale: pricingCurrencyScale(basis.currency) ?? 2, rooms };
+}
 
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {

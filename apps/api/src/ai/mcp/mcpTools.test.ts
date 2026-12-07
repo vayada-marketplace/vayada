@@ -597,6 +597,49 @@ describe("MCP change tools (VAY-2528)", () => {
     );
   });
 
+  it("offers prices_change only with the Rooms & Rates right, and the AI sends only the request (VAY-2526)", async () => {
+    const rates = [...granted, "pms.rooms_rates.manage"];
+    const changes = changesFor();
+    const { post } = mcpApp({ permissions: rates, changes });
+    const tools = (await (async () => {
+      const list = modern(2, "tools/list");
+      return (await post(list.body, list.headers)).json().result.tools;
+    })()) as { name: string; inputSchema: { properties: Record<string, unknown> } }[];
+    const prices = tools.find((tool) => tool.name === "prices_change");
+    expect(prices).toBeDefined();
+    // vayada reads and keeps the exact prices, minimum stays and revision; the AI never sends them.
+    expect(Object.keys(prices!.inputSchema.properties).sort()).toEqual(
+      [
+        "change",
+        "from",
+        "minStayNights",
+        "propertyId",
+        "roomTypeIds",
+        "rounding",
+        "through",
+        "weekdays",
+      ].sort(),
+    );
+    const without = mcpApp({ permissions: blocks, changes: changesFor() });
+    expect((await listTools(without.post)).map((tool) => tool.name)).not.toContain("prices_change");
+
+    const ask = modern(4, "tools/call", {
+      name: "prices_change",
+      arguments: {
+        propertyId: WORLD.P1,
+        from: "2027-01-12",
+        through: "2027-01-14",
+        change: { kind: "percent", basisPoints: 1000 },
+        rounding: "whole",
+      },
+    });
+    const result = (await post(ask.body, ask.headers)).json().result;
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ state: "needs_answer" });
+    const [, request] = changes.propose.mock.calls[0]! as unknown as [unknown, { action: string }];
+    expect(request).toMatchObject({ action: "prices_change@1" });
+  });
+
   it("answers an ask with the one-tap page's link; nothing in the AI app makes it", async () => {
     const changes = changesFor();
     const { post } = mcpApp({ permissions: blocks, changes });

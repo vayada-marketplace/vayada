@@ -147,14 +147,15 @@ export const pricesChange = defineChangeAction({
   description:
     "Changes the published price of every main rate of some room types (roomTypeIds from " +
     "rooms_list, or leave it out for all) on each night from `from` through `through` " +
-    "(YYYY-MM-DD, both included, at most 366), optionally only on some weekdays (0 = Monday, " +
+    "(YYYY-MM-DD, both included), optionally only on some weekdays (0 = Monday, " +
     '6 = Sunday). change is a percentage ({kind: "percent", basisPoints: 1500} is +15%) or an ' +
     'amount ({kind: "amount", deltaMinor: "4000"} is +40.00, in minor units as in pricing_get). ' +
     'rounding "whole" rounds new prices to whole currency units, "none" keeps them exact. Linked ' +
     "rates follow. minStayNights optionally sets a minimum stay for arrivals on those nights. " +
     "Passed and closed nights, and nights with their own price, stay as they are. At most 30 " +
-    "prices and 30 minimum stays at once, a move of at most 15%, a minimum stay of at most 30 " +
-    "nights. The person confirms it in vayada, with every price, before it runs.",
+    "nights still to come, 30 prices and 30 minimum stays at once, a move of at most 15%, a " +
+    "minimum stay of at most 30 nights. The person confirms it in vayada, with every price, " +
+    "before it runs.",
   route: "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change",
   body: z.strictObject({
     roomTypeIds: z.array(z.uuid()).min(1).max(100).optional(),
@@ -236,7 +237,7 @@ export const pricesChange = defineChangeAction({
     prices: z.number(),
     minStay: z.number(),
   }),
-  // Offered on MCP once the card shows every price (VAY-2526 part 3).
-  surfaces: [],
+  // Offered to AI apps (VAY-2526 part 3); its card shows every price on the one-tap page.
+  surfaces: ["mcp"],
   reviewedBy: "VAY-2526",
 });

@@ -122,6 +122,28 @@ export type ChangeCard = {
   yesLabel: string;
   details: readonly { label: string; value: string }[];
   effects: readonly string[];
+  /** A bulk price change's every price, while it waits (VAY-2526). */
+  priceTable?: ChangeCardPriceTable;
+};
+
+/** Why a price stays as it is, as vayada planned the change. */
+export type PriceKeptReason = "closed" | "own_price" | "guest_pricing" | "same_price";
+
+/** One price: before and after, or why it stays (and its price). Amounts in minor units. */
+export type ChangeCardPriceCell =
+  | { fromMinor: string; toMinor: string }
+  | { kept: PriceKeptReason; priceMinor: string };
+
+/** Every price of a bulk price change per room type and night, for the card to write out. */
+export type ChangeCardPriceTable = {
+  currency: string;
+  /** Minor units per currency unit, as 10^scale. */
+  scale: number;
+  rooms: readonly {
+    name: string;
+    rates: readonly string[];
+    rows: readonly { date: string; cells: readonly (ChangeCardPriceCell | null)[] }[];
+  }[];
 };
 
 export type PendingActionView = {

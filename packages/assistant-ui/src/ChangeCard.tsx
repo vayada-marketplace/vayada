@@ -23,6 +23,7 @@ import {
   type PendingActionView,
 } from "./assistantApi";
 import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
+import { PriceTable } from "./PriceTable";
 import { UndoRow, useUndo } from "./UndoRow";
 
 /**
@@ -234,6 +235,7 @@ export function ChangeCard({
                   ))}
                 </dl>
               )}
+              {card.priceTable && <PriceTable table={card.priceTable} m={m} locale={locale} />}
               {card.effects.length > 0 && (
                 <>
                   <p className="mt-3 text-[13px] font-semibold text-gray-900">{m.whatElse}</p>

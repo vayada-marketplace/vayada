@@ -99,6 +99,24 @@ describe("the card of a bulk price change (VAY-2526)", () => {
         STATEMENT,
         "vayada can't undo a price change yet.",
       ],
+      // Every price, for the app to write in the person's language; the Yes binds to it too.
+      priceTable: {
+        currency: "EUR",
+        scale: 2,
+        rooms: [
+          {
+            name: "Garden Room",
+            rates: ["Flexible", "Non-refundable"],
+            rows: ["2026-12-20", "2026-12-21"].map((date) => ({
+              date,
+              cells: [
+                { fromMinor: "14000", toMinor: "16100" },
+                { fromMinor: "12600", toMinor: "14490" },
+              ],
+            })),
+          },
+        ],
+      },
     });
   });
 
@@ -120,11 +138,27 @@ describe("the card of a bulk price change (VAY-2526)", () => {
       { label: "Highest", value: "EUR 299.00 (was EUR 260.00)" },
       { label: "Left as they are", value: "Pool Villa, Thu 24 Dec: closed (2 prices)" },
     ]);
+    // The table has both room types; Pool Villa's closed night stays in it, with why.
+    const [garden, villa] = card.priceTable!.rooms;
+    expect([garden!.name, villa!.name]).toEqual(["Garden Room", "Pool Villa"]);
+    expect(villa!.rows.map((row) => row.date)).toEqual(["2026-12-23", "2026-12-24", "2026-12-25"]);
+    expect(villa!.rows[1]!.cells).toEqual([
+      { kept: "closed", priceMinor: "26000" },
+      { kept: "closed", priceMinor: "23400" },
+    ]);
+    expect(garden!.rows[2]!.cells[0]).toEqual({ fromMinor: "18000", toMinor: "20700" });
     // Garden Room's own price on 31 Dec: the reason says an earlier change's price stays too.
     const own = await write(stored({ ...ask, from: "2026-12-30", through: "2026-12-31" }));
     expect(own.details.at(-1)).toEqual({
       label: "Left as they are",
       value: "Garden Room, Thu 31 Dec: own price, set by hand or by an earlier change (2 prices)",
+    });
+    expect(own.priceTable!.rooms[0]!.rows[1]).toEqual({
+      date: "2026-12-31",
+      cells: [
+        { kept: "own_price", priceMinor: "22000" },
+        { kept: "own_price", priceMinor: "19800" },
+      ],
     });
   });
 
@@ -178,6 +212,8 @@ describe("the card of a bulk price change (VAY-2526)", () => {
       label: "Prices",
       value: "2 minimum stays change · 4 stay as they are",
     });
+    // No price changes: no table.
+    expect(card.priceTable).toBeUndefined();
     expect(card.effects).toEqual([
       "If channels are connected, they get the new minimum stay.",
       "Bookings already made stay as they are.",
@@ -190,6 +226,11 @@ describe("the card of a bulk price change (VAY-2526)", () => {
     const args = stored(ask);
     const changed = async (basis: PricesChangeBasis | null) =>
       expect(write(args, reader(basis))).rejects.toThrow(CardTargetMissingError);
+    // Passed nights stay out of the table: from 9 Dec, 8 Dec has passed.
+    const passed = await write(
+      stored({ ...ask, roomTypeIds: [GARDEN], from: "2026-12-08", through: "2026-12-09" }),
+    );
+    expect(passed.priceTable!.rooms[0]!.rows.map((row) => row.date)).toEqual(["2026-12-09"]);
     // A newer publication; a price saved meanwhile; a night that passed; the policy changed.
     await changed(pricesBasis(P, { revision: 8 }));
     await changed(pricesBasis(P, { rooms: [pricedRoom(P, GARDEN, "15000")] }));
