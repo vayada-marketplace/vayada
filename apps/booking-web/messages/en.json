@@ -1127,5 +1127,137 @@
     "aboutAway": "about {distance} away",
     "notAvailable": "Not available for these dates",
     "stayMapLabel": "Map of this stay and the stays nearby"
+  },
+  "offer": {
+    "party": "{adults, plural, one {# adult} other {# adults}}{children, plural, =0 {} one {, # child} other {, # children}}",
+    "nights": "{count, plural, one {# night} other {# nights}}",
+    "book": "Book this offer",
+    "seeAll": "See all rooms",
+    "top": {
+      "forName": "Offer for {name}",
+      "yours": "Your offer",
+      "expired": "Expired offer",
+      "desktopFor": "For {name}"
+    },
+    "nav": {
+      "label": "This offer",
+      "included": "Included",
+      "price": "Price",
+      "cancellation": "Cancellation"
+    },
+    "hero": {
+      "validUntil": "Your offer · valid until {date}",
+      "expiredOn": "Your offer · expired on {date}",
+      "expired": "Your offer · expired",
+      "stay": "Your offer · {dates}",
+      "line1": "{room},",
+      "line2Name": "just for you, {name}",
+      "line2": "just for you",
+      "inTotal": "{total} in total",
+      "was": "(was {was})"
+    },
+    "notice": {
+      "roomGone": "{gone} was just booked for your dates. {room} is free.",
+      "fewLeft": "{unit, select, villa {{count, plural, one {Only # villa is left for your dates.} other {Only # villas are left for your dates.}}} other {{count, plural, one {Only # room is left for your dates.} other {Only # rooms are left for your dates.}}}}",
+      "priceChanged": "The price for your dates changed since we sent this offer. This is today's price.",
+      "perkEndedShort": "{perk} was for bookings until {time}.",
+      "perkEnded": "{perk} was for bookings until {time}. Your {unit, select, villa {villa} other {room}} and price are still available."
+    },
+    "stats": {
+      "sizeValue": "{value} m²",
+      "size": "size",
+      "guests": "{count, plural, one {guest} other {guests}}",
+      "bedrooms": "{count, plural, one {bedroom} other {bedrooms}}",
+      "nights": "{count, plural, one {night} other {nights}}"
+    },
+    "gallery": {
+      "previous": "Previous photo",
+      "next": "Next photo",
+      "count": "{index} / {count}"
+    },
+    "s1": {
+      "label": "{unit, select, villa {The villa} other {The room}}"
+    },
+    "s2": {
+      "label": "Included with this offer",
+      "titlePerk": "Book direct, and get something extra.",
+      "titleNoPerk": "Book direct, straight with us.",
+      "intro": "Book through this offer and we add something extra, only for you.",
+      "timer": "{perk} if you book within {time}",
+      "perkText": "Only with this offer.",
+      "freeCancel": "Free cancellation until {date}",
+      "freeCancelText": "If your plans change before then, you pay nothing.",
+      "direct": "Booked straight with {hotel}",
+      "directText": "Your booking and payment go directly to {hotel}."
+    },
+    "s3": {
+      "label": "Your dates and price",
+      "title": "{count, plural, one {One night} other {# nights}}, one clear price.",
+      "intro": "Live price from our booking system for your dates and {party}.",
+      "perkIncluded": "{perk} included",
+      "total": "total",
+      "priceOnBookingPage": "You see today's price on our booking page.",
+      "taxes": "Taxes as set by the property. You pay on our booking page.",
+      "checkIn": "Check-in",
+      "checkInValue": "{day}, from {time}",
+      "checkOut": "Check-out",
+      "checkOutValue": "{day}, until {time}",
+      "perkWhen": "If you book by {time}",
+      "included": "Included",
+      "totalFor": "Total for {party}",
+      "fewLeft": "{unit, select, villa {{count, plural, one {Only # villa left for your dates} other {Only # villas left for your dates}}} other {{count, plural, one {Only # room left for your dates} other {Only # rooms left for your dates}}}}"
+    },
+    "s4": {
+      "label": "Cancellation",
+      "title": "Plans change. That's fine.",
+      "text": "Cancel for free until {date}, 23:59 hotel time. After that, the cancellation policy of {hotel} applies. You see it again before you pay."
+    },
+    "others": {
+      "eyebrow": "Also free for your dates",
+      "title": "{unit, select, villa {Other villas} other {Other rooms}}",
+      "upTo": "Up to {count, plural, one {# guest} other {# guests}}",
+      "total": "{total} total",
+      "view": "View",
+      "viewRoom": "View {room}"
+    },
+    "sticky": {
+      "left": "{time} left"
+    },
+    "expired": {
+      "line1": "This offer",
+      "line2Name": "has expired, {name}",
+      "line2": "has expired",
+      "text": "Offers are valid for 7 days. Ask us for a new one and we'll check your dates again.",
+      "askNew": "Ask for a new offer",
+      "askNote": "“Ask for a new offer” opens our Instagram chat.",
+      "s1Label": "What you asked for",
+      "s1Title": "{room}, {dates}.",
+      "s1Text": "We kept your request, so you don't have to type it again. Prices and availability may have changed since.",
+      "unit": "{unit, select, villa {Villa} other {Room}}",
+      "dates": "Dates",
+      "guests": "Guests"
+    },
+    "soldOut": {
+      "line1": "{unit, select, villa {All villas are booked} other {All rooms are booked}}",
+      "line2Name": "for your dates, {name}",
+      "line2": "for your dates",
+      "text": "Message us and we'll look at other dates for you.",
+      "askOther": "Ask for other dates"
+    },
+    "footer": {
+      "questions": "Questions about your stay?",
+      "instagram": "Message us on Instagram, @{username}",
+      "preparedName": "Prepared for {name} by the automated booking assistant of {hotel}. Prices and availability are live from our booking system.",
+      "prepared": "Prepared by the automated booking assistant of {hotel}. Prices and availability are live from our booking system."
+    },
+    "invalid": {
+      "title": "This link isn't valid",
+      "text": "It may be mistyped or no longer active. Please message the hotel on Instagram and ask for a new offer."
+    },
+    "failed": {
+      "title": "We couldn't load your offer",
+      "text": "Please try again in a moment.",
+      "retry": "Try again"
+    }
   }
 }

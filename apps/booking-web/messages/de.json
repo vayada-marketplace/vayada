@@ -1127,5 +1127,137 @@
     "aboutAway": "etwa {distance} entfernt",
     "notAvailable": "Für diese Daten nicht verfügbar",
     "stayMapLabel": "Karte dieser Unterkunft und der Unterkünfte in der Nähe"
+  },
+  "offer": {
+    "party": "{adults, plural, one {# Erwachsener} other {# Erwachsene}}{children, plural, =0 {} one {, # Kind} other {, # Kinder}}",
+    "nights": "{count, plural, one {# Nacht} other {# Nächte}}",
+    "book": "Dieses Angebot buchen",
+    "seeAll": "Alle Zimmer ansehen",
+    "top": {
+      "forName": "Angebot für {name}",
+      "yours": "Ihr Angebot",
+      "expired": "Abgelaufenes Angebot",
+      "desktopFor": "Für {name}"
+    },
+    "nav": {
+      "label": "Dieses Angebot",
+      "included": "Inklusive",
+      "price": "Preis",
+      "cancellation": "Stornierung"
+    },
+    "hero": {
+      "validUntil": "Ihr Angebot · gültig bis {date}",
+      "expiredOn": "Ihr Angebot · abgelaufen am {date}",
+      "expired": "Ihr Angebot · abgelaufen",
+      "stay": "Ihr Angebot · {dates}",
+      "line1": "{room},",
+      "line2Name": "nur für Sie, {name}",
+      "line2": "nur für Sie",
+      "inTotal": "{total} insgesamt",
+      "was": "(vorher {was})"
+    },
+    "notice": {
+      "roomGone": "{gone} wurde gerade für Ihre Daten gebucht. {room} ist frei.",
+      "fewLeft": "{unit, select, villa {{count, plural, one {Nur noch # Villa ist für Ihre Daten frei.} other {Nur noch # Villen sind für Ihre Daten frei.}}} other {{count, plural, one {Nur noch # Zimmer ist für Ihre Daten frei.} other {Nur noch # Zimmer sind für Ihre Daten frei.}}}}",
+      "priceChanged": "Der Preis für Ihre Daten hat sich geändert, seit wir Ihnen dieses Angebot geschickt haben. Das ist der heutige Preis.",
+      "perkEndedShort": "{perk} galt für Buchungen bis {time}.",
+      "perkEnded": "{perk} galt für Buchungen bis {time}. {unit, select, villa {Ihre Villa} other {Ihr Zimmer}} und der Preis sind weiterhin verfügbar."
+    },
+    "stats": {
+      "sizeValue": "{value} m²",
+      "size": "Größe",
+      "guests": "{count, plural, one {Gast} other {Gäste}}",
+      "bedrooms": "{count, plural, one {Schlafzimmer} other {Schlafzimmer}}",
+      "nights": "{count, plural, one {Nacht} other {Nächte}}"
+    },
+    "gallery": {
+      "previous": "Vorheriges Foto",
+      "next": "Nächstes Foto",
+      "count": "{index} / {count}"
+    },
+    "s1": {
+      "label": "{unit, select, villa {Die Villa} other {Das Zimmer}}"
+    },
+    "s2": {
+      "label": "In diesem Angebot enthalten",
+      "titlePerk": "Direkt buchen und etwas extra bekommen.",
+      "titleNoPerk": "Direkt buchen, direkt bei uns.",
+      "intro": "Buchen Sie über dieses Angebot, und wir legen etwas extra dazu, nur für Sie.",
+      "timer": "{perk}, wenn Sie innerhalb von {time} buchen",
+      "perkText": "Nur mit diesem Angebot.",
+      "freeCancel": "Kostenlose Stornierung bis {date}",
+      "freeCancelText": "Wenn sich Ihre Pläne vorher ändern, zahlen Sie nichts.",
+      "direct": "Direkt gebucht bei {hotel}",
+      "directText": "Ihre Buchung und Zahlung gehen direkt an {hotel}."
+    },
+    "s3": {
+      "label": "Ihre Daten und Ihr Preis",
+      "title": "{count, plural, one {Eine Nacht} other {# Nächte}}, ein klarer Preis.",
+      "intro": "Live-Preis aus unserem Buchungssystem für Ihre Daten und {party}.",
+      "perkIncluded": "{perk} inklusive",
+      "total": "insgesamt",
+      "priceOnBookingPage": "Den heutigen Preis sehen Sie auf unserer Buchungsseite.",
+      "taxes": "Steuern wie von der Unterkunft festgelegt. Sie bezahlen auf unserer Buchungsseite.",
+      "checkIn": "Check-in",
+      "checkInValue": "{day}, ab {time}",
+      "checkOut": "Check-out",
+      "checkOutValue": "{day}, bis {time}",
+      "perkWhen": "Wenn Sie bis {time} buchen",
+      "included": "Inklusive",
+      "totalFor": "Gesamt für {party}",
+      "fewLeft": "{unit, select, villa {{count, plural, one {Nur noch # Villa für Ihre Daten frei} other {Nur noch # Villen für Ihre Daten frei}}} other {{count, plural, one {Nur noch # Zimmer für Ihre Daten frei} other {Nur noch # Zimmer für Ihre Daten frei}}}}"
+    },
+    "s4": {
+      "label": "Stornierung",
+      "title": "Pläne ändern sich. Kein Problem.",
+      "text": "Stornieren Sie kostenlos bis {date}, 23:59 Uhr Ortszeit der Unterkunft. Danach gelten die Stornobedingungen von {hotel}. Sie sehen sie vor dem Bezahlen noch einmal."
+    },
+    "others": {
+      "eyebrow": "Ebenfalls frei für Ihre Daten",
+      "title": "{unit, select, villa {Weitere Villen} other {Weitere Zimmer}}",
+      "upTo": "Bis zu {count, plural, one {# Gast} other {# Gäste}}",
+      "total": "{total} insgesamt",
+      "view": "Ansehen",
+      "viewRoom": "{room} ansehen"
+    },
+    "sticky": {
+      "left": "noch {time}"
+    },
+    "expired": {
+      "line1": "Dieses Angebot",
+      "line2Name": "ist abgelaufen, {name}",
+      "line2": "ist abgelaufen",
+      "text": "Angebote gelten 7 Tage. Fragen Sie uns nach einem neuen, und wir prüfen Ihre Daten noch einmal.",
+      "askNew": "Neues Angebot anfragen",
+      "askNote": "„Neues Angebot anfragen“ öffnet unseren Instagram-Chat.",
+      "s1Label": "Ihre Anfrage",
+      "s1Title": "{room}, {dates}.",
+      "s1Text": "Wir haben Ihre Anfrage aufbewahrt, damit Sie sie nicht noch einmal eingeben müssen. Preise und Verfügbarkeit können sich inzwischen geändert haben.",
+      "unit": "{unit, select, villa {Villa} other {Zimmer}}",
+      "dates": "Daten",
+      "guests": "Gäste"
+    },
+    "soldOut": {
+      "line1": "{unit, select, villa {Alle Villen sind gebucht} other {Alle Zimmer sind gebucht}}",
+      "line2Name": "für Ihre Daten, {name}",
+      "line2": "für Ihre Daten",
+      "text": "Schreiben Sie uns, und wir suchen andere Daten für Sie.",
+      "askOther": "Nach anderen Daten fragen"
+    },
+    "footer": {
+      "questions": "Fragen zu Ihrem Aufenthalt?",
+      "instagram": "Schreiben Sie uns auf Instagram, @{username}",
+      "preparedName": "Für {name} erstellt vom automatischen Buchungsassistenten von {hotel}. Preise und Verfügbarkeit kommen live aus unserem Buchungssystem.",
+      "prepared": "Erstellt vom automatischen Buchungsassistenten von {hotel}. Preise und Verfügbarkeit kommen live aus unserem Buchungssystem."
+    },
+    "invalid": {
+      "title": "Dieser Link ist ungültig",
+      "text": "Er ist vielleicht falsch geschrieben oder nicht mehr aktiv. Bitte schreiben Sie dem Hotel auf Instagram und fragen Sie nach einem neuen Angebot."
+    },
+    "failed": {
+      "title": "Ihr Angebot konnte nicht geladen werden",
+      "text": "Bitte versuchen Sie es gleich noch einmal.",
+      "retry": "Erneut versuchen"
+    }
   }
 }

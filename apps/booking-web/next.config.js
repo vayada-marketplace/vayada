@@ -18,6 +18,18 @@ const nextConfig = {
   turbopack: {
     root: path.join(__dirname, "../.."),
   },
+  // VAY-2543: a Concierge offer's address holds its link's secret: never sent on as a referrer
+  // (also before the page's own meta tag is read) and never indexed.
+  async headers() {
+    const offer = [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Robots-Tag", value: "noindex" },
+    ];
+    return [
+      { source: "/offer/:token", headers: offer },
+      { source: "/:locale/offer/:token", headers: offer },
+    ];
+  },
   async rewrites() {
     return [
       {
