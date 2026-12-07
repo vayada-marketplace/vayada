@@ -117,7 +117,9 @@ export function createPgPmsReviewReplyDraftPort(pool: RetrySafePool): PmsReviewR
            ON review.id = draft.review_id AND review.property_id = draft.property_id
          LEFT JOIN identity.users person ON person.id = draft.made_for_user_id
          WHERE draft.property_id = $1::uuid AND review.provider = 'channex'
-           AND review.provider_review_id = ANY($2::text[])`,
+           AND review.provider_review_id = ANY($2::text[])
+           -- Answered since (in vayada or on the channel's own site): the draft has no use.
+           AND review.reply_body IS NULL`,
         [propertyId, [...reviewIds]],
       );
       for (const row of result.rows)

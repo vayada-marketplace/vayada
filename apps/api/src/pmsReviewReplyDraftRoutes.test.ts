@@ -52,12 +52,13 @@ afterEach(async () => {
 async function testApp(
   delegation: Delegation,
   refusal?: PmsReviewReplyDraftError | "key",
-  options: { drafts?: boolean } = {},
+  options: { drafts?: boolean; findManyFails?: boolean; withoutReply?: boolean } = {},
 ) {
   calls = { save: [], discard: [], submit: [], findMany: [] };
   const replyDrafts: PmsReviewReplyDraftPort = {
     async findMany(property, reviewIds) {
       calls.findMany.push({ property, reviewIds });
+      if (options.findManyFails) throw new Error("relation does not exist");
       return new Map(reviewIds.includes(reviewId) ? [[reviewId, waiting]] : []);
     },
     async save(input) {
@@ -98,12 +99,15 @@ async function testApp(
       selectedOrganization: { organizationId, kind: "hotel_group", status: "active" },
       membership: {
         membershipId: "25270000-0000-4000-8000-000000000017",
-        roleKey: "hotel_owner",
+        roleKey: options.withoutReply ? "hotel_custom" : "hotel_owner",
         status: "active",
-        permissions: ["pms.operations.read", "pms.operations.manage", ...staffAccessPermissionKeys],
+        // A reader (the inbox read key only), as in pmsReviewsAccess.test.ts.
+        permissions: options.withoutReply
+          ? ["pms.inbox.read"]
+          : ["pms.operations.read", "pms.operations.manage", ...staffAccessPermissionKeys],
         propertyAccess: {
           mode: "all",
-          roleKey: "hotel_owner",
+          roleKey: options.withoutReply ? "hotel_custom" : "hotel_owner",
           accessOrigin: "agency",
           assignedPropertyIds: [],
         },
@@ -211,6 +215,17 @@ describe("review response drafts (VAY-2527)", () => {
       await target.close();
       app = null;
     }
+  });
+
+  it("refuses an AI change for a person without the reply permission", async () => {
+    const target = await testApp(change, undefined, { withoutReply: true });
+    const response = await target.inject({
+      method: "POST",
+      url: `${base}/${reviewId}/reply-draft`,
+      payload: { text: "Thank you." },
+    });
+    expect(response.statusCode).toBe(403);
+    expect(calls.save).toEqual([]);
   });
 
   it("refuses a body other than text, empty text, control characters or 10001 characters", async () => {
@@ -349,6 +364,14 @@ describe("review response drafts (VAY-2527)", () => {
     const missing = await target.inject({ method: "GET", url: `${base}/channex-review-9` });
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toMatchObject({ code: "review_not_found" });
+  });
+
+  it("still lists the reviews when the drafts can't be read", async () => {
+    const target = await testApp(undefined, undefined, { findManyFails: true });
+    const list = await target.inject({ method: "GET", url: base });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().items).toHaveLength(2);
+    expect(list.json().items[0]).not.toHaveProperty("replyDraft");
   });
 
   it("keeps the reads working without the draft store, and refuses drafts", async () => {

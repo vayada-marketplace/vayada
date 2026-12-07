@@ -270,7 +270,7 @@ export async function registerPmsReviewRoutes(
       const text = draftText(request.body);
       if (text === null)
         return reply.status(400).send({
-          code: "invalid_reply",
+          code: "validation_failed",
           message: "Send only text: 1 to 10000 characters without control characters.",
         });
       const drafts = options.repository.replyDrafts;
@@ -339,11 +339,17 @@ export async function registerPmsReviewRoutes(
   async function withReplyDrafts(propertyId: string, items: PmsReview[]): Promise<PmsReview[]> {
     const drafts = options.repository.replyDrafts;
     if (!drafts || items.length === 0) return items;
-    const found = await drafts.findMany(
-      propertyId,
-      items.map((item) => item.reviewId),
-    );
-    return items.map((item) => ({ ...item, replyDraft: found.get(item.reviewId) ?? null }));
+    try {
+      const found = await drafts.findMany(
+        propertyId,
+        items.map((item) => item.reviewId),
+      );
+      return items.map((item) => ({ ...item, replyDraft: found.get(item.reviewId) ?? null }));
+    } catch {
+      // The reviews still show; only the drafts are missing.
+      app.log.error("PMS review response drafts could not be read");
+      return items;
+    }
   }
 }
 

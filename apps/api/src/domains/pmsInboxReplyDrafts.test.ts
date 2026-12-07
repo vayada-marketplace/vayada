@@ -41,6 +41,13 @@ describe("what in a reply could name another booking (VAY-2527)", () => {
     expect(replyTextCandidates("+44 20 7946 0958 / 2 nights").phoneRuns).toEqual(["4420794609582"]);
   });
 
+  it("reads a phone number written with no-break spaces or Unicode dashes", () => {
+    expect(replyTextCandidates("Call +49\u00a0171\u2009123\u20134567.").phoneRuns).toEqual([
+      "491711234567",
+    ]);
+    expect(replyTextCandidates("Call 0171\u202f1234\u2011567.").phoneRuns).toEqual(["01711234567"]);
+  });
+
   it("compares phone numbers by their last 9 digits, short ones whole", () => {
     expect(phoneKeyOf("491711234567")).toBe("711234567");
     expect(phoneKeyOf("01711234567")).toBe("711234567");

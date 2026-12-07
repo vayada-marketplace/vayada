@@ -294,8 +294,9 @@ export type ReplyTextCandidates = {
 };
 
 const EMAIL = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+/gi;
-// Digits that stand on their own (not inside a word, a code or an id), on one line.
-const PHONE = /(?<![0-9a-z])\+?\d[\d \t().\-/]{5,}\d(?![0-9a-z])/gi;
+// Digits that stand on their own (not inside a word, a code or an id), on one line. Separators
+// include the no-break and thin spaces and the Unicode dashes a phone number is often written with.
+const PHONE = /(?<![0-9a-z])\+?\d[\d \t().\-/\u00a0\u2009\u202f\u2010-\u2015]{5,}\d(?![0-9a-z])/gi;
 const REFERENCE = /\b[a-z]{2,5}-[0-9a-z]{4,40}\b/gi;
 
 /** A booking's phone number as the check compares it: its last 9 digits, or whole when shorter. */

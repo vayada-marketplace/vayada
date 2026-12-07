@@ -17,6 +17,7 @@ const OTHER_PROPERTY = "25730000-0000-4000-8000-000000000002";
 const ACTOR = "25730000-0000-4000-8000-000000000003";
 const OPERATION = "25730000-0000-4000-8000-000000000004";
 const BOOKING = "25730000-0000-4000-8000-000000000005";
+const WALK_IN = "25730000-0000-4000-8000-000000000006";
 const REVIEW = "channex-review-1";
 
 describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
@@ -191,15 +192,59 @@ describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
     await admin.query(
       `INSERT INTO hotel_catalog.property_contact_channels
          (property_id, channel_type, value, is_public, source_system)
-       VALUES ($1::uuid, 'email', 'stay@hotel.example', TRUE, 'booking')`,
+       VALUES ($1::uuid, 'email', 'Stay@Hotel.example', TRUE, 'booking'),
+              ($1::uuid, 'phone', '+49 30 7654321', TRUE, 'booking')`,
       [PROPERTY],
+    );
+    // A walk-in booking staff entered with the hotel's own email and phone: still the hotel's.
+    await admin.query(
+      `INSERT INTO booking.guest_bookings
+         (id, property_id, public_reference, lifecycle_status, check_in, check_out, currency,
+          booking_channel, direct_booking_source)
+       VALUES ($1::uuid, $2::uuid, 'PMS-25730000AB01', 'confirmed', '2026-09-06', '2026-09-07',
+               'EUR', 'direct', 'booking_engine')`,
+      [WALK_IN, PROPERTY],
+    );
+    await admin.query(
+      `INSERT INTO booking.booking_guests
+         (guest_booking_id, guest_role, first_name, last_name, email, phone)
+       VALUES ($1::uuid, 'booker', 'Walk', 'In', 'stay@hotel.example', '030 7654321')`,
+      [WALK_IN],
     );
     await save("Thank you.");
     await expect(
-      replies.submit(context, PROPERTY, REVIEW, "Thank you! Write to stay@hotel.example."),
+      replies.submit(
+        context,
+        PROPERTY,
+        REVIEW,
+        "Thank you! Write to stay@hotel.example or call 030 7654321.",
+      ),
     ).resolves.toMatchObject({ state: "accepted" });
     expect(provider.send).toHaveBeenCalledTimes(1);
     expect(await waiting()).toEqual([]);
+  });
+
+  it("hides a draft once the review has a response, e.g. one given on the channel's own site", async () => {
+    await save("Thank you.");
+    expect((await drafts.findMany(PROPERTY, [REVIEW])).size).toBe(1);
+    await admin.query(
+      `UPDATE pms.channel_reviews SET reply_body = 'Answered in the extranet'
+       WHERE property_id = $1::uuid AND provider_review_id = $2`,
+      [PROPERTY, REVIEW],
+    );
+    expect((await drafts.findMany(PROPERTY, [REVIEW])).size).toBe(0);
+  });
+
+  it("never leaves a draft beside a response when a save and Submit run at once", async () => {
+    const [saved, submitted] = await Promise.all([
+      save("Thank you."),
+      replies.submit(context, PROPERTY, REVIEW, "Thank you for your review."),
+    ]);
+    expect(submitted).toMatchObject({ state: "accepted" });
+    // Either the save came first (Submit then removed its draft) or Submit did (the save refused).
+    if (!saved.ok) expect(saved.error.code).toBe("review_replied");
+    expect(await waiting()).toEqual([]);
+    expect(provider.send).toHaveBeenCalledTimes(1);
   });
 
   it("checks nothing when no draft waits", async () => {
@@ -270,10 +315,13 @@ describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
         "DELETE FROM platform.idempotency_keys WHERE property_id = ANY($1::uuid[])",
       ])
         await admin.query(statement, [properties]);
-      await admin.query("DELETE FROM booking.booking_guests WHERE guest_booking_id = $1::uuid", [
-        BOOKING,
+      await admin.query(
+        "DELETE FROM booking.booking_guests WHERE guest_booking_id = ANY($1::uuid[])",
+        [[BOOKING, WALK_IN]],
+      );
+      await admin.query("DELETE FROM booking.guest_bookings WHERE id = ANY($1::uuid[])", [
+        [BOOKING, WALK_IN],
       ]);
-      await admin.query("DELETE FROM booking.guest_bookings WHERE id = $1::uuid", [BOOKING]);
       await admin.query("DELETE FROM hotel_catalog.properties WHERE id = ANY($1::uuid[])", [
         properties,
       ]);
