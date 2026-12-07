@@ -10,7 +10,46 @@ export type PmsReview = {
   reviewedAt: string | null;
   updatedAt: string;
   replySubmission?: ReviewReplyStatus | null;
+  /** VAY-2527: a response an AI app saved as a draft, waiting for a person. */
+  replyDraft?: ReviewReplyDraft | null;
 };
+
+export type ReviewReplyDraft = {
+  id: string;
+  text: string;
+  createdAt: string;
+  madeByAi: { forUserId: string; forName: string | null };
+};
+
+const reviewPath = (propertyId: string, reviewId: string) =>
+  `/api/pms/properties/${encodeURIComponent(propertyId)}/reviews/${encodeURIComponent(reviewId)}`;
+
+/** One review as it is now, with any AI draft that waits for it. */
+export function getPmsReview(
+  propertyId: string,
+  reviewId: string,
+): Promise<{ propertyId: string; item: PmsReview }> {
+  return pmsOperationsClient.get(reviewPath(propertyId, reviewId), pmsOperationsRequestOptions);
+}
+
+/** Discards exactly this AI draft; safe to repeat. */
+export function discardReviewReplyDraft(
+  propertyId: string,
+  reviewId: string,
+  draftId: string,
+): Promise<{ propertyId: string; reviewId: string; draftId: string; discarded: true }> {
+  return pmsOperationsClient.post(
+    `${reviewPath(propertyId, reviewId)}/reply-draft/discard`,
+    { draftId },
+    {
+      ...pmsOperationsRequestOptions,
+      headers: {
+        ...(pmsOperationsRequestOptions.headers as Record<string, string> | undefined),
+        "Idempotency-Key": `review-draft-discard-${draftId}`,
+      },
+    },
+  );
+}
 
 export function listPmsReviews(
   propertyId: string,

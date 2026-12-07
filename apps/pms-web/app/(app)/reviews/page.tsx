@@ -114,6 +114,7 @@ export default function ReviewsPage() {
                   propertyId={propertyId}
                   reviewId={review.reviewId}
                   initialStatus={review.replySubmission}
+                  aiDraft={review.replyDraft}
                 />
               )}
               {review.reviewedAt && (
