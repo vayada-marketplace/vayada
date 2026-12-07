@@ -375,6 +375,40 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("shows a reply draft saved without a Yes, and its Undo (VAY-2527)", async () => {
+    const args = {
+      propertyId: P,
+      threadId: THREAD,
+      text: "  Your pickup on Sat 12 Dec is booked for 13:30.  ",
+      expectedThreadVersion: 4,
+    };
+    expect(await write("inbox_reply_draft_save@1", args)).toEqual({
+      question: "Save a reply draft in the conversation with Anna Keller?",
+      doneTitle: "Saved a reply draft in the conversation with Anna Keller",
+      yesLabel: "Yes, save the draft",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Airbnb" },
+        { label: "Last message", value: "Wed 9 Dec, 08:00 UTC" },
+        { label: "Draft", value: "Your pickup on Sat 12 Dec is booked for 13:30." },
+      ],
+      effects: [
+        "Nobody has sent it: a person reads it in the Inbox and presses Send.",
+        "The guest is not told.",
+      ],
+    });
+    expect(
+      await write("inbox_reply_draft_discard@1", {
+        propertyId: P,
+        threadId: THREAD,
+        draftId: "cdcdcdcd-0000-4000-8000-0000000000d1",
+      }),
+    ).toMatchObject({
+      doneTitle: "Discarded the reply draft in the conversation with Anna Keller",
+      effects: ["Nobody had sent it.", "The guest is not told."],
+    });
+  });
+
   it("sorts a guest conversation, telling that the guest is not told", async () => {
     const args = { propertyId: P, threadId: THREAD, expectedThreadVersion: 4 };
     expect(await write("thread_mark_done@1", args)).toEqual({

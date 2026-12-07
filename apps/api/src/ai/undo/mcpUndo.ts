@@ -33,7 +33,8 @@ export const UNDO_CHANGE_INPUT = z.strictObject({
 });
 
 export const UNDO_CHANGE_DESCRIPTION =
-  "Undoes a change this AI app asked for and the person said yes to in vayada: vayada puts back " +
+  "Undoes a change this AI app made in vayada (one the person said yes to, or a reply draft it " +
+  "saved): vayada puts back " +
   "what it changed, at once, as the Undo button in vayada does. Only within 7 days, and only if " +
   "nobody changed it in vayada since. Use it only when the person asks to undo that change.";
 

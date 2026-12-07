@@ -207,6 +207,125 @@ function combined(): Partial<AppOptions> {
   return combinedAppOptions(pmsOperationsRepository, channelManagerView);
 }
 
+/** VAY-2527: one Inbox conversation, guest data and staff details planted where they must not leave. */
+const INBOX_THREAD = "eeeeeeee-0000-4000-8000-0000000000a1";
+const inboxThread = (id: string) => ({
+  id,
+  version: 4,
+  attentionState: "needs_attention",
+  followUpAt: null,
+  assignedTo: { membershipId: FORBIDDEN, displayName: FORBIDDEN },
+  channel: "ota",
+  providerChannel: "booking.com",
+  guest: { displayName: FORBIDDEN, email: FORBIDDEN, phone: FORBIDDEN },
+  conversationContext: {
+    state: "linked",
+    bookingId: GUEST_BOOKING,
+    reference: "PMS-7K2Q9",
+    stay: {
+      checkIn: "2026-12-10",
+      checkOut: "2026-12-12",
+      nights: 2,
+      adults: 2,
+      children: 0,
+      roomCount: 1,
+      roomName: FORBIDDEN,
+      roomNumber: FORBIDDEN,
+      status: "confirmed",
+    },
+  },
+  unreadCount: 1,
+  activityAt: "2026-12-01T09:00:00.000Z",
+  lastMessage: { preview: FORBIDDEN, at: "2026-12-01T09:00:00.000Z", hasAttachments: false },
+  replyRoute: { state: "ready", channel: "ota", providerChannel: "booking.com", reasonCode: null },
+  concierge: null,
+});
+const inboxReadPort = {
+  async listThreads(input: { propertyId: string }) {
+    return {
+      ok: true,
+      value: {
+        propertyId: input.propertyId,
+        items: [{ propertyId: input.propertyId, thread: inboxThread(INBOX_THREAD) }],
+        nextCursor: "cursor-2",
+      },
+    };
+  },
+  async getThread(input: { propertyId: string; threadId: string }) {
+    const at = "2026-12-01T09:00:00.000Z";
+    const item = (value: unknown) => ({
+      propertyId: input.propertyId,
+      threadId: input.threadId,
+      item: value,
+    });
+    return {
+      ok: true,
+      value: {
+        propertyId: input.propertyId,
+        thread: inboxThread(input.threadId),
+        availableProviderActions: [],
+        timeline: [
+          item({
+            kind: "message",
+            message: {
+              id: "eeeeeeee-0000-4000-8000-0000000000a2",
+              direction: "inbound",
+              sender: { type: "guest", name: FORBIDDEN },
+              text: FORBIDDEN,
+              occurredAt: at,
+              readAt: null,
+              attachments: [],
+              delivery: null,
+            },
+          }),
+          item({
+            kind: "message",
+            message: {
+              id: "eeeeeeee-0000-4000-8000-0000000000a5",
+              direction: "outbound",
+              sender: { type: "property_user", name: FORBIDDEN },
+              text: FORBIDDEN,
+              occurredAt: at,
+              readAt: null,
+              attachments: [],
+              delivery: {
+                state: "sent",
+                channel: "ota",
+                reasonCode: null,
+                providerAcknowledgedAt: at,
+              },
+            },
+          }),
+          item({
+            kind: "internal_note",
+            note: {
+              id: "eeeeeeee-0000-4000-8000-0000000000a3",
+              author: { membershipId: FORBIDDEN, displayName: FORBIDDEN },
+              text: FORBIDDEN,
+              occurredAt: at,
+            },
+          }),
+        ],
+        previousCursor: "cursor-1",
+      },
+    };
+  },
+  async unreadCount(propertyId: string) {
+    return { propertyId, threadCount: 1, messageCount: 1 };
+  },
+} as unknown as AppOptions["pmsInboxReadPort"];
+const inboxDraftPort = {
+  async find() {
+    return {
+      id: "eeeeeeee-0000-4000-8000-0000000000a4",
+      text: FORBIDDEN,
+      createdAt: "2026-12-01T09:05:00.000Z",
+      basedThroughMessageId: "eeeeeeee-0000-4000-8000-0000000000a2",
+      madeByAi: { forUserId: FORBIDDEN, forName: FORBIDDEN },
+    };
+  },
+} as unknown as AppOptions["pmsInboxReplyDraftPort"];
+
 export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "properties_list@1",
@@ -282,6 +401,22 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
       } as unknown as AppOptions["pmsChannexManagement"],
     }),
     input: (propertyId) => ({ propertyId }),
+  },
+  // VAY-2527: the Inbox reads. Every guest field is planted: it leaves only with the owner's
+  // opt-in (inboxThreads.test.ts), never without it.
+  {
+    action: "inbox_threads_list@1",
+    appOptions: () => ({ pmsOperationsRepository, pmsInboxReadPort: inboxReadPort }),
+    input: (propertyId) => ({ propertyId, attentionState: "needs_attention" }),
+  },
+  {
+    action: "inbox_thread_get@1",
+    appOptions: () => ({
+      pmsOperationsRepository,
+      pmsInboxReadPort: inboxReadPort,
+      pmsInboxReplyDraftPort: inboxDraftPort,
+    }),
+    input: (propertyId) => ({ propertyId, threadId: INBOX_THREAD }),
   },
   // VAY-2509: the internal reads (never offered; run inside combined actions) ...
   { action: "pricing_rules_read@1", appOptions: combined, input: (propertyId) => ({ propertyId }) },

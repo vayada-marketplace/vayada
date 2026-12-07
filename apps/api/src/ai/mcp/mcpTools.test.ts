@@ -640,6 +640,54 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(request).toMatchObject({ action: "prices_change@1" });
   });
 
+  it("saves a reply draft without a Yes, says nobody sent it, and offers the Inbox reads (VAY-2527)", async () => {
+    const inbox = [...granted, "pms.inbox.read", "pms.inbox.reply"];
+    const saved = operation({
+      status: "done",
+      action: "inbox_reply_draft_save",
+      group: "do",
+      expiresAt: null,
+    });
+    const changes = changesFor("on", saved);
+    const { post } = mcpApp({ permissions: inbox, changes });
+    const tools = await listTools(post);
+    const names = tools.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["inbox_reply_draft_save", "inbox_threads_list", "inbox_thread_get"]),
+    );
+    // Undo's own inverse is never a tool.
+    expect(names).not.toContain("inbox_reply_draft_discard");
+    expect(tools.find((tool) => tool.name === "inbox_reply_draft_save")!.annotations).toMatchObject(
+      {
+        readOnlyHint: false,
+        destructiveHint: false,
+      },
+    );
+    const ask = modern(6, "tools/call", {
+      name: "inbox_reply_draft_save",
+      arguments: { propertyId: WORLD.P1, threadId: ROOM, text: "Your pickup is booked for 13:30." },
+    });
+    const result = (await post(ask.body, ask.headers)).json().result;
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      pendingActionId: PENDING,
+      state: "done",
+      answerUrl: null,
+      answerBy: null,
+    });
+    expect(result.structuredContent.message).toMatch(/^The reply was saved as a draft/);
+    expect(result.structuredContent.message).toContain(
+      "nothing reaches the guest until they press Send",
+    );
+    const [, request] = changes.propose.mock.calls[0]! as unknown as [unknown, { action: string }];
+    expect(request).toMatchObject({ action: "inbox_reply_draft_save@1" });
+    // Without the reply right, no draft tool.
+    const readOnly = mcpApp({ permissions: [...granted, "pms.inbox.read"], changes: changesFor() });
+    expect((await listTools(readOnly.post)).map((tool) => tool.name)).not.toContain(
+      "inbox_reply_draft_save",
+    );
+  });
+
   it("answers an ask with the one-tap page's link; nothing in the AI app makes it", async () => {
     const changes = changesFor();
     const { post } = mcpApp({ permissions: blocks, changes });

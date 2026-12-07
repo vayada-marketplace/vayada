@@ -113,6 +113,13 @@ describe("the daily email's lines (no guest data)", () => {
       title("thread_follow_up@1", { threadId: "x", followUpAt: "2026-12-06T23:30:00.000Z" }),
     ).toBe("Set a guest conversation aside until Mon 7 Dec");
     expect(title("thread_reopen@1", { threadId: "x" })).toBe("Opened a guest conversation again");
+    // VAY-2527: never the draft's text.
+    expect(title("inbox_reply_draft_save@1", { threadId: "x", text: "Hi Anna" })).toBe(
+      "Saved a reply draft in a guest conversation",
+    );
+    expect(title("inbox_reply_draft_discard@1", { threadId: "x" })).toBe(
+      "Discarded a reply draft in a guest conversation",
+    );
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

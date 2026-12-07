@@ -91,7 +91,12 @@ describe("defineChangeAction (VAY-2522)", () => {
       "a check listed twice",
       { authoritySites: ["pms_physical_room_scope", "pms_physical_room_scope"] },
     ],
-    ["Just do it before Undo exists", { group: "do" }],
+    // Decision 250: only a draft a person still sends runs without a Yes.
+    ["a change without a Yes that is not a draft", { group: "do" }],
+    [
+      "a draft without a Yes counted as Ask first",
+      { group: "do", draft: true, groupAfterUndo: "ask" },
+    ],
     [
       "a body field named like a path parameter",
       { body: z.strictObject({ blockId: z.string() }), preconditions: [] },
@@ -388,8 +393,9 @@ describe("the change registry (VAY-2522)", () => {
     // release of several blocks (Undo only). VAY-2525 adds the room move, check-in and check-out,
     // and the manual booking (its version read is pricing_get's own); VAY-2559 the check-in's
     // reversal (Undo only). VAY-2527 adds a new promo code. VAY-2526 adds the bulk price change
-    // and the read it is planned from.
-    expect(reachable).toHaveLength(31);
+    // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
+    // already), a reply draft's save and its discard (Undo only).
+    expect(reachable).toHaveLength(34);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -447,13 +453,35 @@ describe("the change registry (VAY-2522)", () => {
       ["promo_code_create", ["mcp", "in_app"], "ask"],
       // VAY-2526: a bulk price change always asks first.
       ["prices_change", ["mcp"], "ask"],
+      // VAY-2527 (decision 250): a reply draft, saved without a Yes.
+      ["inbox_reply_draft_save", ["mcp"], "do"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
       CHANGE_ACTIONS.filter((action) => action.surfaces.length === 0).map((action) => action.name),
-    ).toEqual(["booking_note_delete", "room_block_release_many", "booking_check_in_reverse"]);
+    ).toEqual([
+      "booking_note_delete",
+      "room_block_release_many",
+      "booking_check_in_reverse",
+      "inbox_reply_draft_discard",
+    ]);
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
+  });
+
+  it("lets only the reply draft run without a Yes (decision 250; VAY-2635 gates any other)", () => {
+    expect(
+      CHANGE_ACTIONS.filter((action) => action.group === "do").map((action) => [
+        action.key,
+        action.draft,
+        action.surfaces,
+      ]),
+    ).toEqual([["inbox_reply_draft_save@1", true, ["mcp"]]]);
+  });
+
+  it("saves a draft without a Yes, and nothing else (decision 250)", () => {
+    const draft = defineChangeAction({ ...base, name: "test_draft", group: "do", draft: true });
+    expect(draft).toMatchObject({ group: "do", draft: true, groupAfterUndo: "do" });
   });
 
   it("refuses a change whose name a read action already has", () => {

@@ -79,6 +79,11 @@ export function createAiChangesRuntime(config: {
         if (!started) throw new Error("AI changes are not started");
         return readCurrentState(started, context, action, input);
       },
+      // A draft runs at once, without a Yes (decision 250).
+      startNow(change) {
+        if (!executor) throw new Error("AI changes are not started");
+        return executor.startNow(change);
+      },
     }),
     /** One change by id: how it stands, for an AI app's change_status (VAY-2528). */
     find: (id: string) => store.find(id),

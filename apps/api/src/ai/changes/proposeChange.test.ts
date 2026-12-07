@@ -630,3 +630,110 @@ describe("an AI asking for a change (VAY-2524)", () => {
     expect(proposed).toEqual([]);
   });
 });
+
+describe("a reply draft, saved without a Yes (VAY-2527, decision 250)", () => {
+  const THREAD = "cdcdcdcd-0000-4000-8000-000000000001";
+  const draftOffered = {
+    ...CHANGE_ACTIONS.find((action) => action.key === "inbox_reply_draft_save@1")!,
+    surfaces: ["in_app"],
+  } as ChangeAction;
+  const INBOX = ["pms.inbox.reply", "pms.inbox.read"] as const;
+
+  function draftSetUp(startNow?: (change: ProposedChange) => Promise<AiOperation>) {
+    const proposed: ProposedChange[] = [];
+    const log = memoryAiActionLog();
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          throw new Error("a draft is never left waiting for a Yes");
+        },
+      },
+      log,
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return { ok: true, values: { expectedThreadVersion: 4 } };
+      },
+      findAction: (key) => (key === draftOffered.key ? draftOffered : undefined),
+      now: () => NOW,
+      ...(startNow ? { startNow } : {}),
+    });
+    return { propose, proposed, log };
+  }
+  const ask = { action: "inbox_reply_draft_save@1", client: "vayada:pms", requestScope: "turn-9" };
+  const draftArgs = { propertyId: P1, threadId: THREAD, text: "Your pickup is booked for 13:30." };
+
+  it("starts it at once and answers how it ended; nothing waits for a Yes", async () => {
+    const started: ProposedChange[] = [];
+    const { propose, proposed, log } = draftSetUp(async (change) => {
+      started.push(change);
+      return { id: OP, status: "done", expiresAt: null } as AiOperation;
+    });
+    const context = await worldContext(OWNER, ORG_A, INBOX);
+    const result = await propose(context, { ...ask, arguments: draftArgs });
+    expect(result).toEqual({
+      ok: true,
+      pendingActionId: OP,
+      status: "done",
+      expiresAt: null,
+      created: true,
+    });
+    expect(proposed).toEqual([]);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      action: draftOffered,
+      arguments: { propertyId: P1, threadId: THREAD, text: "Your pickup is booked for 13:30." },
+      versions: { expectedThreadVersion: 4 },
+    });
+    // Logged as a change without a Yes, never with the draft's text.
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]).toMatchObject({ group: "do", outcome: "ok", operationId: OP });
+    expect(JSON.stringify(log.rows[0])).not.toContain("pickup");
+  });
+
+  it("is offered on MCP only: the app's assistant can't save one", async () => {
+    const real = CHANGE_ACTIONS.find((action) => action.key === "inbox_reply_draft_save@1")!;
+    const log = memoryAiActionLog();
+    const started: ProposedChange[] = [];
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose() {
+          throw new Error("never");
+        },
+      },
+      log,
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return { ok: true, values: { expectedThreadVersion: 4 } };
+      },
+      findAction: (key) => (key === real.key ? real : undefined),
+      now: () => NOW,
+      async startNow(change) {
+        started.push(change);
+        return { id: OP, status: "done", expiresAt: null } as AiOperation;
+      },
+    });
+    const context = await worldContext(OWNER, ORG_A, INBOX);
+    await expect(propose(context, { ...ask, arguments: draftArgs })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unknown_action" },
+    });
+    expect(started).toEqual([]);
+  });
+
+  it("refuses when vayada can't run it now", async () => {
+    const { propose, proposed } = draftSetUp();
+    const context = await worldContext(OWNER, ORG_A, INBOX);
+    await expect(propose(context, { ...ask, arguments: draftArgs })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unavailable" },
+    });
+    expect(proposed).toEqual([]);
+  });
+});

@@ -195,6 +195,16 @@ export type AiOperationStore = {
     holder: AiOperationHolder,
     now: Date,
   ): Promise<{ operation: AiOperation; won: boolean } | null>;
+  /**
+   * A change saved without a Yes (a draft, decision 250): starts it at once, leased like a started
+   * change, for exactly one caller (`won`). A retry of the same tool call (running, or ended in
+   * its window) gets that change instead, as `propose` joins one.
+   */
+  startNow(
+    change: ProposedChange,
+    holder: AiOperationHolder,
+    now: Date,
+  ): Promise<{ operation: AiOperation; won: boolean }>;
   /** Runs whose lease ran out, now leased to this holder; runs out of attempts give up. */
   takeOverExpired(holder: AiOperationHolder, now: Date, limit: number): Promise<AiOperation[]>;
   /** False once the lease is no longer this token's (taken over or finished). */
@@ -569,6 +579,76 @@ export function createPgAiOperationStore(config: {
         );
         await run(client, "COMMIT", []);
         return { operation: toOperation(inserted.rows[0]!), created: true };
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async startNow(change, holder, now) {
+      if (change.action.group !== "do") throw new Error("Only a change without a Yes starts now");
+      const versions = storedArguments(change.versions ?? {}).parsed as Record<string, unknown>;
+      if (Object.keys(versions).some((field) => Object.hasOwn(change.arguments, field))) {
+        throw new AiOperationStoreError("AI change versions clash with its arguments");
+      }
+      const { json } = storedArguments({ ...change.arguments, ...versions });
+      const named = change.arguments["propertyId"];
+      if (typeof named !== "string" || named.toLowerCase() !== change.propertyId.toLowerCase()) {
+        throw new AiOperationStoreError("AI change arguments name another property");
+      }
+      if (change.requestScope !== undefined && !TOKEN.test(change.requestScope)) {
+        throw new AiOperationStoreError("AI change request scope is invalid");
+      }
+      const businessKey = operationBusinessKey(change);
+      const lease = newLease(holder, now);
+      const client = await db.connect();
+      try {
+        await run(client, "BEGIN", []);
+        // Two copies of one tool call at once start one change.
+        await run(client, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [businessKey]);
+        const existing = await run<Row>(
+          client,
+          joinableSql("status = 'running'"),
+          joinableValues(businessKey, change, now),
+        );
+        if (existing.rows[0]) {
+          await run(client, "COMMIT", []);
+          return { operation: toOperation(existing.rows[0]), won: false };
+        }
+        const inserted = await run<Row>(
+          client,
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, conversation_id,
+              request_scope, client, action, action_version, action_group, business_key,
+              arguments, status, lease_owner, lease_expires_at, attempts, started_at, created_at,
+              undo_state)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, $9, $10, 'do',
+                   $11, $12::jsonb, 'running', $13, $14::timestamptz, 1, $15::timestamptz,
+                   $15::timestamptz, $16::jsonb)
+           RETURNING ${COLUMNS}`,
+          [
+            change.organizationId,
+            change.propertyId,
+            change.userId,
+            change.surface,
+            change.connectionId ?? null,
+            change.conversationId ?? null,
+            change.requestScope ?? null,
+            change.client,
+            change.action.name,
+            change.action.version,
+            businessKey,
+            json,
+            lease.token,
+            lease.until,
+            now.toISOString(),
+            keptUndoState(change.undoState),
+          ],
+        );
+        await run(client, "COMMIT", []);
+        return { operation: toOperation(inserted.rows[0]!, true), won: true };
       } catch (error) {
         await client.query("ROLLBACK").catch(() => undefined);
         throw error;

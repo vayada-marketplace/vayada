@@ -95,6 +95,18 @@ const MESSAGE: Record<PendingActionState, string> = {
 };
 
 /**
+ * A draft saved without a Yes (decision 250, VAY-2527): what the AI app hears. It never waits for
+ * an answer; a person sends the draft in vayada, and undo_change discards it.
+ */
+const DRAFT_MESSAGE: Partial<Record<PendingActionState, string>> = {
+  running: "vayada is saving the draft now. Call change_status again in a moment.",
+  done: "The reply was saved as a draft in vayada's Inbox, marked AI draft. A person reads it there and sends or discards it; nothing reaches the guest until they press Send. undo_change with this pendingActionId discards it while it waits.",
+  failed: "vayada could not save the draft. Nothing was saved.",
+  unsure:
+    "vayada can't tell whether the draft was saved. The person should look in vayada's Inbox.",
+};
+
+/**
  * URL elicitation (MCP 2026-07-28, decision 3): an AI app that says it can open a link for its
  * person gets the one-tap page as a request to open it, not only as text. The AI app asks the
  * person, opens the page outside the model, and calls the same tool again with the answer key and
@@ -167,7 +179,9 @@ export function changeAnswer(operation: AiOperation, pmsOrigin: string, now: Dat
     answerBy: waiting ? operation.expiresAt : null,
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
-      : MESSAGE[state],
+      : ((operation.group === "do" && !operation.undoesOperationId
+          ? DRAFT_MESSAGE[state]
+          : undefined) ?? MESSAGE[state]),
   };
 }
 
@@ -190,10 +204,11 @@ export function mcpChangeActions(
  * that only adds (a note, a block) destroys nothing; asking again for the same change gets the same
  * one back.
  */
-export function changeAnnotations(action: Pick<ChangeAction, "addsNew">) {
+export function changeAnnotations(action: Pick<ChangeAction, "addsNew" | "draft">) {
   return {
     readOnlyHint: false,
-    destructiveHint: action.addsNew !== true,
+    // A draft destroys nothing either: it only waits for a person (VAY-2527).
+    destructiveHint: action.addsNew !== true && action.draft !== true,
     idempotentHint: true,
     openWorldHint: false,
   } as const;

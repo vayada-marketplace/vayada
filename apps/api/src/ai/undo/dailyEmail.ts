@@ -218,6 +218,10 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
     }
     case "thread_reopen@1":
       return "Opened a guest conversation again";
+    case "inbox_reply_draft_save@1":
+      return "Saved a reply draft in a guest conversation";
+    case "inbox_reply_draft_discard@1":
+      return "Discarded a reply draft in a guest conversation";
     case "booking_note_add@1":
       return `Added a private note to ${booking}`;
     case "booking_note_delete@1":

@@ -101,6 +101,11 @@ export function createAiChangeProposer(deps: {
   readCurrentState: CurrentStateReader;
   /** An AI app's daily and waiting caps (changeCaps.ts); none in the app yet. */
   caps?: ChangeCaps;
+  /**
+   * Starts and runs a change saved without a Yes (a draft, decision 250): the executor's
+   * startNow. Without it, such a change is not available.
+   */
+  startNow?: (change: ProposedChange) => Promise<AiOperation>;
   findAction?: (key: string) => ChangeAction | undefined;
   now?: () => Date;
 }) {
@@ -146,7 +151,7 @@ export function createAiChangeProposer(deps: {
           conversationId: loggable(context.delegation?.conversationId),
           action: action?.name ?? "unknown_change",
           actionVersion: action?.version ?? 1,
-          group: "ask",
+          group: action?.group ?? "ask",
           // Only declared ids, dates and enum values survive; never the free text.
           arguments: data,
           argumentKinds: action ? argumentKindsOf(action.input) : {},
@@ -283,6 +288,14 @@ export function createAiChangeProposer(deps: {
       if (current.undoState) asked.undoState = current.undoState;
     }
 
+    // A draft is saved at once, without a Yes (decision 250): nothing reaches a guest until a
+    // person sends it, and Undo discards it.
+    if (action.group === "do") {
+      const startNow = deps.startNow;
+      if (!startNow) return refuse("unavailable", "vayada can't save this right now. Try again.");
+      const operation = await stored(() => startNow(asked));
+      return answer(operation, true);
+    }
     const { operation, created } = await stored(() => deps.store.propose(asked, now()));
     return answer(operation, created);
   };
