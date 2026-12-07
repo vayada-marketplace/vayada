@@ -1,6 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { isOfferExpired, offerView, type ConciergeOffers } from "../concierge/offers.js";
+import {
+  isOfferExpired,
+  offerRoomSearch,
+  offerView,
+  type ConciergeOffers,
+} from "../concierge/offers.js";
 import type { LiveStaySearch, LiveStaySearchResult } from "../domains/liveStaySearch.js";
 import { createBookingLookupRateLimit } from "../platform/bookingLookupRateLimit.js";
 
@@ -68,15 +73,15 @@ export function registerConciergeOfferRoutes(
       if (!offer || offer.propertyId !== (await options.propertyIdOfSlug(request.params.slug)))
         throw notFound();
       const at = now();
-      const search = isOfferExpired(offer, at)
-        ? null
-        : await options.search({
-            propertyId: offer.propertyId,
-            stay: { checkIn: offer.checkIn, checkOut: offer.checkOut },
-            adults: offer.adults,
-            childAges: offer.childAges,
-          });
-      return offerView(offer, search, at);
+      // One search per room (at most 3), so each is priced: one search of the whole hotel prices
+      // only its first rates.
+      const searches: LiveStaySearchResult[] = [];
+      if (!isOfferExpired(offer, at))
+        for (const room of offer.rooms) {
+          const search = offerRoomSearch(offer, room.roomTypeId, offer.propertyId);
+          if (search) searches.push(await options.search(search));
+        }
+      return offerView(offer, searches, at);
     },
   );
 

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import type pg from "pg";
 
-import type { LiveStaySearchResult } from "../domains/liveStaySearch.js";
+import { parseLiveStaySearch, type LiveStaySearchResult } from "../domains/liveStaySearch.js";
 
 /**
  * VAY-2543: Concierge's personal offers. Concierge sends a guest a link to an offer page: up to 3
@@ -23,8 +23,9 @@ export const OFFER_ROOMS_MAX = 3;
 
 export type OfferRoom = {
   roomTypeId: string;
-  /** The rate's key as the live stay search gives it (the rate plan's id, stable over prices). */
-  publicOfferKey: string;
+  /** The rate's own id as the live stay search gives it (`LiveStayRate.rateId`): its key changes
+   * each time the hotel saves prices, this doesn't. */
+  rateId: string;
   name: string;
   /** The stay's total shown to the guest, in minor units of `currency`. */
   totalMinor: string;
@@ -74,28 +75,39 @@ export function offerTokenHash(token: unknown): string | null {
     : null;
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MINOR = /^(0|[1-9]\d{0,17})$/;
+/** Any property id: the offer's own comes from its conversation. */
+const ANY_PROPERTY = "00000000-0000-4000-8000-000000000000";
 
-/** Throws on an offer the table would refuse, so a caller's mistake is plain. */
+/** The live stay search the page runs for one of the offer's rooms. */
+export function offerRoomSearch(
+  offer: Pick<NewOffer, "checkIn" | "checkOut" | "adults" | "childAges">,
+  roomTypeId: string,
+  propertyId = ANY_PROPERTY,
+) {
+  return parseLiveStaySearch({
+    propertyId,
+    stay: { checkIn: offer.checkIn, checkOut: offer.checkOut },
+    adults: offer.adults,
+    childAges: offer.childAges,
+    roomTypeId,
+  });
+}
+
+/** Throws on an offer the table would refuse, or the page could not search (more than 30 nights,
+ * say), so a caller's mistake is plain. */
 function checkNewOffer(offer: NewOffer): void {
   const valid =
-    DATE.test(offer.checkIn) &&
-    DATE.test(offer.checkOut) &&
-    offer.checkOut > offer.checkIn &&
-    Number.isInteger(offer.adults) &&
-    offer.adults >= 1 &&
     offer.adults <= 30 &&
     offer.childAges.length <= 10 &&
-    offer.childAges.every((age) => Number.isInteger(age) && age >= 0 && age <= 17) &&
     /^[A-Z]{3}$/.test(offer.currency) &&
     offer.rooms.length >= 1 &&
     offer.rooms.length <= OFFER_ROOMS_MAX &&
     new Set(offer.rooms.map((room) => room.roomTypeId)).size === offer.rooms.length &&
     offer.rooms.every(
       (room) =>
-        room.roomTypeId.length > 0 &&
-        room.publicOfferKey.length > 0 &&
+        offerRoomSearch(offer, room.roomTypeId) !== null &&
+        room.rateId.length > 0 &&
         room.name.trim().length > 0 &&
         MINOR.test(room.totalMinor),
     ) &&
@@ -167,9 +179,9 @@ export function createPgConciergeOffers(pool: pg.Pool): ConciergeOffers {
             offer.adults,
             offer.childAges,
             JSON.stringify(
-              offer.rooms.map(({ roomTypeId, publicOfferKey, name, totalMinor }) => ({
+              offer.rooms.map(({ roomTypeId, rateId, name, totalMinor }) => ({
                 roomTypeId,
-                publicOfferKey,
+                rateId,
                 name: name.trim(),
                 totalMinor,
               })),
@@ -206,6 +218,8 @@ export function createPgConciergeOffers(pool: pg.Pool): ConciergeOffers {
 
 export type OfferRoomView = {
   roomTypeId: string;
+  /** The rate's key now, for the checkout; null when gone. */
+  publicOfferKey: string | null;
   name: string;
   /** "gone": no longer bookable for these dates (booked by someone else, closed, or removed). */
   status: "available" | "gone";
@@ -248,27 +262,29 @@ export function isOfferExpired(offer: Pick<StoredOffer, "expiresAt" | "replacedA
 }
 
 /**
- * The offer as it stands now. `search` is the live stay search for the offer's dates and party
- * (null when the offer is expired and wasn't searched).
+ * The offer as it stands now. `searches`: the live stay search for each of its rooms
+ * (`offerRoomSearch`); none when the offer is expired. A stay that has begun counts as expired.
  */
 export function offerView(
   offer: StoredOffer,
-  search: LiveStaySearchResult | null,
+  searches: readonly LiveStaySearchResult[],
   now: Date,
 ): OfferView {
-  const expired = isOfferExpired(offer, now);
+  const expired = isOfferExpired(offer, now) || searches.some((search) => search.status === "past");
   const rooms: OfferRoomView[] = offer.rooms.map((shown) => {
-    const room = search?.rooms.find((candidate) => candidate.roomTypeId === shown.roomTypeId);
+    const room = searches
+      .flatMap((search) => search.rooms)
+      .find((candidate) => candidate.roomTypeId === shown.roomTypeId);
     const rate =
       room?.status === "available"
         ? room.rates.find(
             (candidate) =>
-              candidate.publicOfferKey === shown.publicOfferKey &&
-              candidate.currency === offer.currency,
+              candidate.rateId === shown.rateId && candidate.currency === offer.currency,
           )
         : undefined;
     return {
       roomTypeId: shown.roomTypeId,
+      publicOfferKey: !expired && rate ? rate.publicOfferKey : null,
       name: room?.name ?? shown.name,
       status: !expired && rate ? "available" : "gone",
       shownTotalMinor: shown.totalMinor,

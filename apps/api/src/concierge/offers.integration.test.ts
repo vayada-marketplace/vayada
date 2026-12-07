@@ -18,6 +18,8 @@ import {
 
 /** VAY-2543: Concierge's offers on real PostgreSQL, run by the ordinary API login. */
 const url = process.env["TEST_DATABASE_URL"];
+const GARDEN = "44444444-4444-4444-8444-444444444444";
+const POOL = "55555555-5555-4555-8555-555555555555";
 
 describe.skipIf(!url)("Concierge offers (VAY-2543)", () => {
   let admin: pg.Client;
@@ -35,8 +37,8 @@ describe.skipIf(!url)("Concierge offers (VAY-2543)", () => {
     childAges: [4, 9],
     currency: "EUR",
     rooms: [
-      { roomTypeId: "garden", publicOfferKey: "flex", name: " Garden villa ", totalMinor: "90000" },
-      { roomTypeId: "pool", publicOfferKey: "flex", name: "Pool villa", totalMinor: "120000" },
+      { roomTypeId: GARDEN, rateId: "flex", name: " Garden villa ", totalMinor: "90000" },
+      { roomTypeId: POOL, rateId: "flex", name: "Pool villa", totalMinor: "120000" },
     ],
     perk: { label: "Late check-out", until: new Date("2027-03-02T10:00:00.000Z") },
     ...overrides,
@@ -91,8 +93,8 @@ describe.skipIf(!url)("Concierge offers (VAY-2543)", () => {
       childAges: [4, 9],
       currency: "EUR",
       rooms: [
-        { roomTypeId: "garden", publicOfferKey: "flex", name: "Garden villa", totalMinor: "90000" },
-        { roomTypeId: "pool", publicOfferKey: "flex", name: "Pool villa", totalMinor: "120000" },
+        { roomTypeId: GARDEN, rateId: "flex", name: "Garden villa", totalMinor: "90000" },
+        { roomTypeId: POOL, rateId: "flex", name: "Pool villa", totalMinor: "120000" },
       ],
       perk: "Late check-out",
       perkUntil: new Date("2027-03-02T10:00:00.000Z"),
@@ -167,12 +169,16 @@ describe.skipIf(!url)("Concierge offers (VAY-2543)", () => {
       {
         rooms: [
           room,
-          { ...room, roomTypeId: "b" },
-          { ...room, roomTypeId: "c" },
-          { ...room, roomTypeId: "d" },
+          { ...room, roomTypeId: randomUUID() },
+          { ...room, roomTypeId: randomUUID() },
+          { ...room, roomTypeId: randomUUID() },
         ],
       },
       { rooms: [room, room] },
+      // The page couldn't search these: over 30 nights, or a room that isn't one.
+      { checkOut: "2027-04-05" },
+      { rooms: [{ ...room, roomTypeId: "garden" }] },
+      { rooms: [{ ...room, rateId: "" }] },
       { rooms: [{ ...room, totalMinor: "-1" }] },
       { perk: { label: " ", until: new Date() } },
     ] satisfies Partial<NewOffer>[])

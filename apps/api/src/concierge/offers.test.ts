@@ -4,12 +4,14 @@ import type { LiveStaySearchResult } from "../domains/liveStaySearch.js";
 import {
   guestFirstName,
   newOfferToken,
+  offerRoomSearch,
   offerTokenHash,
   offerView,
   type StoredOffer,
 } from "./offers.js";
 
 const NOW = new Date("2027-03-01T10:00:00.000Z");
+const ROOM = "44444444-4444-4444-8444-444444444444";
 
 const offer = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   id: "33333333-3333-4333-8333-333333333333",
@@ -22,8 +24,8 @@ const offer = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   childAges: [],
   currency: "EUR",
   rooms: [
-    { roomTypeId: "garden", publicOfferKey: "flex", name: "Garden villa", totalMinor: "90000" },
-    { roomTypeId: "pool", publicOfferKey: "flex", name: "Pool villa", totalMinor: "120000" },
+    { roomTypeId: "garden", rateId: "flex", name: "Garden villa", totalMinor: "90000" },
+    { roomTypeId: "pool", rateId: "flex", name: "Pool villa", totalMinor: "120000" },
   ],
   perk: "Late check-out",
   perkUntil: new Date("2027-03-02T10:00:00.000Z"),
@@ -32,9 +34,16 @@ const offer = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   ...overrides,
 });
 
-type Room = { id: string; status?: string; key?: string; total?: string | null; currency?: string };
-const search = (...rooms: Room[]) =>
-  ({
+type Room = {
+  id: string;
+  status?: string;
+  rate?: string;
+  total?: string | null;
+  currency?: string;
+};
+// One search per room, as the page runs them: here one result holding them all.
+const search = (...rooms: Room[]) => [
+  {
     status: "available",
     rooms: rooms.map((room) => ({
       roomTypeId: room.id,
@@ -45,7 +54,9 @@ const search = (...rooms: Room[]) =>
         (room.status ?? "available") === "available"
           ? [
               {
-                publicOfferKey: room.key ?? "flex",
+                // A new key after each price save; the rate's own id stays.
+                publicOfferKey: `pricing-offer.v2:${room.id}-now`,
+                rateId: room.rate ?? "flex",
                 totalMinor: room.total === undefined ? "90000" : room.total,
                 currency: room.currency ?? "EUR",
                 freeCancellationUntil: "2027-03-03",
@@ -53,7 +64,8 @@ const search = (...rooms: Room[]) =>
             ]
           : [],
     })),
-  }) as unknown as LiveStaySearchResult;
+  } as unknown as LiveStaySearchResult,
+];
 
 describe("Concierge offers (VAY-2543)", () => {
   it("makes link secrets that only their own format hashes", () => {
@@ -88,6 +100,7 @@ describe("Concierge offers (VAY-2543)", () => {
     expect(view.rooms).toEqual([
       {
         roomTypeId: "garden",
+        publicOfferKey: "pricing-offer.v2:garden-now",
         name: "garden (live name)",
         status: "available",
         shownTotalMinor: "90000",
@@ -106,7 +119,7 @@ describe("Concierge offers (VAY-2543)", () => {
   it("calls a room gone when its rate, its currency or the room itself is no longer bookable", () => {
     const cases: Room[][] = [
       [
-        { id: "garden", key: "nonref" },
+        { id: "garden", rate: "nonref" },
         { id: "pool", currency: "USD" },
       ],
       [
@@ -118,9 +131,16 @@ describe("Concierge offers (VAY-2543)", () => {
     for (const rooms of cases) {
       const view = offerView(offer(), search(...rooms), NOW);
       expect(view.state).toBe("sold_out");
-      expect(view.rooms.map((room) => [room.status, room.totalMinor, room.roomsLeft])).toEqual([
-        ["gone", null, null],
-        ["gone", null, null],
+      expect(
+        view.rooms.map((room) => [
+          room.status,
+          room.publicOfferKey,
+          room.totalMinor,
+          room.roomsLeft,
+        ]),
+      ).toEqual([
+        ["gone", null, null, null],
+        ["gone", null, null, null],
       ]);
       expect(view.priceChanged).toBe(false);
     }
@@ -145,12 +165,35 @@ describe("Concierge offers (VAY-2543)", () => {
     for (const expired of [
       offerView(offer(), search({ id: "garden" }), new Date("2027-03-07T10:00:00.000Z")),
       offerView(offer({ replacedAt: NOW }), search({ id: "garden" }), NOW),
-      offerView(offer({ replacedAt: NOW }), null, NOW),
+      offerView(offer({ replacedAt: NOW }), [], NOW),
     ]) {
       expect(expired.state).toBe("expired");
       expect(expired.perk?.active).toBe(false);
       expect(expired.rooms.every((room) => room.status === "gone" && !room.totalMinor)).toBe(true);
     }
-    expect(offerView(offer({ perk: null, perkUntil: null }), null, NOW).perk).toBeNull();
+    expect(offerView(offer({ perk: null, perkUntil: null }), [], NOW).perk).toBeNull();
+  });
+
+  it("calls an offer expired once its stay has begun, not sold out", () => {
+    const begun = [{ status: "past", rooms: [] } as unknown as LiveStaySearchResult];
+    const view = offerView(offer(), begun, NOW);
+    expect(view.state).toBe("expired");
+    expect(view.perk?.active).toBe(false);
+  });
+
+  it("searches each room on its own, and only stays the live search takes", () => {
+    const shown = offer();
+    expect(offerRoomSearch(shown, ROOM, shown.propertyId)).toEqual({
+      propertyId: shown.propertyId,
+      stay: { checkIn: "2027-03-05", checkOut: "2027-03-08" },
+      adults: 2,
+      childAges: [],
+      roomTypeId: ROOM,
+      budgetMinor: null,
+    });
+    // Over 30 nights, a room that isn't one, or a date that isn't: no search (and no offer).
+    expect(offerRoomSearch({ ...shown, checkOut: "2027-04-05" }, ROOM)).toBeNull();
+    expect(offerRoomSearch(shown, "garden")).toBeNull();
+    expect(offerRoomSearch({ ...shown, checkIn: "2027-02-30" }, ROOM)).toBeNull();
   });
 });

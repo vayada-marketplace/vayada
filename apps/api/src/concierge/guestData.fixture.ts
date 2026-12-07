@@ -81,7 +81,7 @@ export function conciergeGuestData(admin: pg.Client) {
           created_at)
        VALUES ($1, encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'),
                '2027-03-05', '2027-03-08', 2,
-               '[{"roomTypeId":"room","publicOfferKey":"rate","name":"Garden villa","totalMinor":"90000"}]',
+               '[{"roomTypeId":"44444444-4444-4444-8444-444444444444","rateId":"flex","name":"Garden villa","totalMinor":"90000"}]',
                'EUR', $2::timestamptz + interval '7 days', $2)
        RETURNING id`,
       [conversationId, at],

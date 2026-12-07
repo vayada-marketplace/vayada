@@ -51,7 +51,11 @@ export type LiveStaySearch = {
 
 /** One way to book a room: a rate the booking page offers, priced for the stay. */
 export type LiveStayRate = {
+  /** What the booking page books it by; a new one each time the hotel saves prices. */
   publicOfferKey: string;
+  /** The hotel's own id for the rate (with its room type): unlike the key, the same after a price
+   * save, so an offer made earlier finds it again (VAY-2543). Null when the catalog doesn't say. */
+  rateId: string | null;
   mealPlan: string;
   cancellation: { kind: string; days?: number } | null;
   /** The last day (on the hotel's calendar) the stay can be cancelled for free; null when it
@@ -142,6 +146,7 @@ export type SearchOffers = {
     occupancy: { maxGuests: number; maxAdults: number; maxChildren: number };
     offers: {
       publicOfferKey: string;
+      rateId?: string;
       currency: string;
       mealPlan: string;
       cancellation?: { kind: string; days?: number } | null;
@@ -383,6 +388,7 @@ export function createLiveStaySearch(sources: LiveStaySearchSources) {
         : null;
     return {
       publicOfferKey: offer.publicOfferKey,
+      rateId: offer.rateId ?? null,
       mealPlan: offer.mealPlan,
       cancellation,
       freeCancellationUntil: until !== null && until >= c.today ? until : null,
@@ -703,7 +709,10 @@ export function createPgLiveStaySearch(config: {
     max: config.max ?? 2,
     applicationName: "vayada-live-stay-search",
   });
-  const catalog = createPublicPricingOfferCatalog(pool, { payments: config.payments });
+  const catalog = createPublicPricingOfferCatalog(pool, {
+    payments: config.payments,
+    rateIds: true,
+  });
   const prices = createPublicPricingStayPrices(pool, catalog);
   const search = createLiveStaySearch({
     ...(config.log && { log: config.log }),

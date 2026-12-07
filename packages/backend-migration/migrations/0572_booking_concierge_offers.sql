@@ -28,7 +28,7 @@ CREATE TABLE booking.concierge_offers (
   child_ages      SMALLINT[]  NOT NULL DEFAULT '{}'
                     CHECK (cardinality(child_ages) <= 10 AND 0 <= ALL (child_ages)
                            AND 17 >= ALL (child_ages)),
-  -- [{ "roomTypeId", "publicOfferKey", "name", "totalMinor" }]: the rooms and totals shown, in order.
+  -- [{ "roomTypeId", "rateId", "name", "totalMinor" }]: the rooms and totals shown, in order.
   rooms           JSONB       NOT NULL
                     CHECK (jsonb_typeof(rooms) = 'array' AND jsonb_array_length(rooms) BETWEEN 1 AND 3),
   currency        TEXT        NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),

@@ -8027,6 +8027,42 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
       await live.close();
     }
   }, 120_000);
+  it("names each rate by an id a price save keeps, so a Concierge offer finds it again (VAY-2543)", async () => {
+    const f = await bookableStay(),
+      id = f.scope.propertyId;
+    const [checkIn, checkOut] = [await localDay(5), await localDay(7)];
+    const live = createPgLiveStaySearch({
+      connectionString: url!,
+      payments: { card: false, deposits: false, manual: [] },
+    });
+    const rates = async () =>
+      new Map(
+        (
+          await live.search({
+            propertyId: id,
+            stay: { checkIn, checkOut },
+            adults: 2,
+            childAges: [],
+          })
+        ).rooms.flatMap((room) =>
+          room.rates.map(
+            (rate) => [`${room.roomTypeId}|${rate.rateId}`, rate.publicOfferKey] as const,
+          ),
+        ),
+      );
+    try {
+      const before = await rates();
+      expect(before.size).toBeGreaterThan(0);
+      expect([...before.keys()].filter((rate) => rate.endsWith("|null"))).toEqual([]);
+      // The same rooms and prices saved again: every key changes, every rate keeps its id.
+      await savePrices(f, 2, (room) => room);
+      const after = await rates();
+      expect([...after.keys()]).toEqual([...before.keys()]);
+      for (const [rate, key] of after) expect(key).not.toBe(before.get(rate));
+    } finally {
+      await live.close();
+    }
+  }, 120_000);
   /** "Save prices" for the next revision, with its Finance evidence and charge declaration. */
   async function savePrices(
     f: Awaited<ReturnType<typeof publicFixture>>,

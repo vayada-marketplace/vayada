@@ -10,6 +10,7 @@ const NOW = new Date("2027-03-01T10:00:15.000Z");
 const TOKEN = "A".repeat(43);
 const VILLA = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
+const GARDEN = "44444444-4444-4444-8444-444444444444";
 const OFFER_URL = `/api/booking-web/hotels/villa-sereno/concierge-offers/${TOKEN}`;
 
 const stored = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
@@ -22,9 +23,7 @@ const stored = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   adults: 2,
   childAges: [4],
   currency: "EUR",
-  rooms: [
-    { roomTypeId: "garden", publicOfferKey: "flex", name: "Garden villa", totalMinor: "90000" },
-  ],
+  rooms: [{ roomTypeId: GARDEN, rateId: "flex", name: "Garden villa", totalMinor: "90000" }],
   perk: "Late check-out",
   perkUntil: new Date("2027-03-02T10:00:00.000Z"),
   expiresAt: new Date("2027-03-07T10:00:00.000Z"),
@@ -36,13 +35,14 @@ const searched = {
   status: "available",
   rooms: [
     {
-      roomTypeId: "garden",
+      roomTypeId: GARDEN,
       name: "Garden villa",
       status: "available",
       roomsLeft: 2,
       rates: [
         {
-          publicOfferKey: "flex",
+          publicOfferKey: "pricing-offer.v2:now",
+          rateId: "flex",
           totalMinor: "95000",
           currency: "EUR",
           freeCancellationUntil: "2027-03-03",
@@ -96,6 +96,8 @@ describe("Concierge offer page routes (VAY-2543)", () => {
         stay: { checkIn: "2027-03-05", checkOut: "2027-03-08" },
         adults: 2,
         childAges: [4],
+        roomTypeId: GARDEN,
+        budgetMinor: null,
       });
       expect(reply.json()).toMatchObject({
         state: "active",
@@ -104,7 +106,8 @@ describe("Concierge offer page routes (VAY-2543)", () => {
         priceChanged: true,
         rooms: [
           {
-            roomTypeId: "garden",
+            roomTypeId: GARDEN,
+            publicOfferKey: "pricing-offer.v2:now",
             status: "available",
             shownTotalMinor: "90000",
             totalMinor: "95000",

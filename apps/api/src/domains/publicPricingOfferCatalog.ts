@@ -11,6 +11,7 @@ import {
   publicOfferPaymentMethods,
   publicOfferPaymentSchedules,
 } from "./replacementPublicOfferMapping.js";
+import { publicPricingOfferBindings } from "./publicPricingRoomStay.js";
 import type { PricingPaymentSwitches } from "./pricingRatePayability.js";
 import { readRatePaymentCoverage } from "./pricingRatePaymentCoverage.js";
 import { readPmsRoomOperatingEligibility } from "./pmsRoomOperatingEligibility.js";
@@ -46,10 +47,16 @@ type RoomRow = {
  * offers. Offer keys always bind the current pricing revision. Only rates guests can pay now
  * are offered, with the booking page's `payments` switches (VAY-2304); a room left with none is
  * left out. Without switches, Finance's ready methods alone decide. Each offer names those ways to
- * pay (VAY-2309), read live like the rest. */
+ * pay (VAY-2309), read live like the rest. `rateIds` (the live stay search's own catalog, VAY-2543):
+ * each offer also names its rate's own id, which, unlike its key, stays the same when prices are
+ * saved; the booking page's catalog leaves it out. */
 export function createPublicPricingOfferCatalog(
   pool: Pool,
-  options: { mediaServing?: MediaServing; payments?: PricingPaymentSwitches } = {},
+  options: {
+    mediaServing?: MediaServing;
+    payments?: PricingPaymentSwitches;
+    rateIds?: boolean;
+  } = {},
 ) {
   const payments = options.payments ?? {
     card: true,
@@ -83,6 +90,14 @@ export function createPublicPricingOfferCatalog(
             .map((room) => room.roomTypeId),
         );
         const methods = publicOfferPaymentMethods(owner, payments);
+        const rateIds = options.rateIds
+          ? new Map(
+              publicPricingOfferBindings(owner).map((binding) => [
+                binding.publicOfferKey,
+                binding.offerId,
+              ]),
+            )
+          : null;
         const schedules = publicOfferPaymentSchedules(owner);
         const offered = mapped
           .filter((room) => operating.has(room.roomTypeId))
@@ -146,6 +161,7 @@ export function createPublicPricingOfferCatalog(
               ...(schedules.has(rate.ratePlanId) && {
                 paymentSchedule: schedules.get(rate.ratePlanId)!,
               }),
+              ...(rateIds?.has(rate.ratePlanId) && { rateId: rateIds.get(rate.ratePlanId)! }),
             })),
           });
         }
