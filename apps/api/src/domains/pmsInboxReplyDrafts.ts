@@ -294,8 +294,9 @@ export type ReplyTextCandidates = {
 };
 
 const EMAIL = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+/gi;
-// Digits that stand on their own (not inside a word, a code or an id), on one line.
-const PHONE = /(?<![0-9a-z])\+?\d[\d \t().\-/]{5,}\d(?![0-9a-z])/gi;
+// Digits that stand on their own (not inside a word, a code or an id), on one line. Separators
+// include the no-break and thin spaces and the Unicode dashes a phone number is often written with.
+const PHONE = /(?<![0-9a-z])\+?\d[\d \t().\-/\u00a0\u2009\u202f\u2010-\u2015]{5,}\d(?![0-9a-z])/gi;
 const REFERENCE = /\b[a-z]{2,5}-[0-9a-z]{4,40}\b/gi;
 
 /** A booking's phone number as the check compares it: its last 9 digits, or whole when shorter. */
@@ -327,10 +328,13 @@ export function replyTextCandidates(text: string): ReplyTextCandidates {
  * to and any the same guest made (by the conversation's guest email); a detail one of them also
  * has is theirs. The hotel's own contact details and sender address are never another guest's.
  * Masked OTA contacts ("****") never match. Runs inside the reply's transaction.
+ *
+ * With no conversation (threadId null: a public review response) no booking is its own, so the
+ * details of every booking at the property count.
  */
 export async function holdsOtherBookingDetails(
   client: RetrySafeQueryable,
-  input: { propertyId: string; threadId: string; text: string },
+  input: { propertyId: string; threadId: string | null; text: string },
 ): Promise<boolean> {
   const candidates = replyTextCandidates(input.text);
   if (

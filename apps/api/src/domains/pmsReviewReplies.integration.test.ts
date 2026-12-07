@@ -27,8 +27,15 @@ describe.skipIf(!url)("review reply PostgreSQL receipts", () => {
       CREATE TABLE platform.product_audit_events (audit_key text, product text, action text, occurred_at timestamptz,
         tenant_scope text, property_id uuid, actor_type text, actor_user_id uuid, target_resource_product text,
         target_resource_type text, target_resource_id text, correlation_id text, redacted_payload jsonb);
+      CREATE FUNCTION platform.tenant_scope_key(tenant_scope text, organization_id uuid, property_id uuid)
+        RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT tenant_scope || ':' || property_id::text $$;
       INSERT INTO identity.users VALUES ('${actor}'); INSERT INTO hotel_catalog.properties VALUES ('${property}');`);
-    for (const name of ["0040_pms_channel_reviews.sql", "0183_pms_review_reply_submissions.sql"])
+    for (const name of [
+      "0040_pms_channel_reviews.sql",
+      "0183_pms_review_reply_submissions.sql",
+      // VAY-2527: Submit looks for an AI draft that waits (none in these tests).
+      "0573_pms_review_reply_drafts.sql",
+    ])
       await db.query(
         await readFile(
           new URL(`../../../../packages/backend-migration/migrations/${name}`, import.meta.url),
