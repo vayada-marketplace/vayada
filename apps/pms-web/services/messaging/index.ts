@@ -174,6 +174,18 @@ export type InboxThreadDetailResponse = {
   }>;
   timeline: InboxTimelineItem[];
   previousCursor: string | null;
+  /** VAY-2527: a reply an AI app saved as a draft here; null when none waits. */
+  replyDraft?: InboxReplyDraft | null;
+};
+
+/** A reply an AI app saved as a draft (VAY-2527). Nobody has sent it. */
+export type InboxReplyDraft = {
+  id: string;
+  text: string;
+  createdAt: string;
+  /** The newest guest message when it was saved. */
+  basedThroughMessageId: string | null;
+  madeByAi: { forUserId: string; forName: string | null };
 };
 
 export type InboxUnreadCountResponse = {
@@ -419,6 +431,22 @@ export const messagingService = {
         acceptedAt: string;
       }>
     >("reply", endpoint(propertyId, `threads/${encodeURIComponent(threadId)}/messages`), input);
+  },
+
+  /** VAY-2527: discards the AI draft waiting in a conversation (the reply box's Discard). */
+  discardReplyDraft(propertyId: string, threadId: string, draftId: string) {
+    return postCommand<
+      ContractResponse<{
+        propertyId: string;
+        threadId: string;
+        draftId: string;
+        discarded: true;
+      }>
+    >(
+      "discard-reply-draft",
+      endpoint(propertyId, `threads/${encodeURIComponent(threadId)}/reply-draft/discard`),
+      { draftId },
+    );
   },
 
   providerNoReplyNeeded(
