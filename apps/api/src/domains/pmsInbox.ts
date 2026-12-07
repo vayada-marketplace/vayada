@@ -618,7 +618,9 @@ export type PmsInboxReplyError = {
     | "thread_version_conflict"
     | "idempotency_conflict"
     | "attachment_too_large"
-    | "unsupported_attachment_type";
+    | "unsupported_attachment_type"
+    /** VAY-2527: an AI draft waits here, and the reply names another booking's guest. */
+    | "other_booking_details";
   message: string;
   currentVersion?: number;
 };

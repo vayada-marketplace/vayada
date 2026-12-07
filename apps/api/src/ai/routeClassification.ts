@@ -472,6 +472,13 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/provider-actions/preapprove":
     later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/read": later(),
+  // VAY-2527: the AI change that saves a reply draft comes with the MCP part; discard is its Undo.
+  "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/reply-draft": later(
+    "VAY-2527: inbox_reply_draft_save, no Yes (drafts only)",
+  ),
+  "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/reply-draft/discard": later(
+    "VAY-2527: the draft save's Undo",
+  ),
   "GET /api/pms/properties/:propertyId/module-activations": notForAi("owner_session"),
   "PATCH /api/pms/properties/:propertyId/module-activations/:moduleId": askLater(
     "product_tracks_and_modules",

@@ -18,6 +18,7 @@ import {
 } from "./pmsInboxDeliveryEmailRoutes.js";
 import { createUnavailablePmsInboxEmailReplyRouteReadPort } from "./pmsInboxProductionRuntime.js";
 import { createPgPmsInboxReplyPort } from "./pmsInboxReplyCommand.js";
+import { createPgPmsInboxReplyDraftPort } from "./pmsInboxReplyDrafts.js";
 
 const URL = process.env["TEST_DATABASE_URL"];
 const PROPERTY = "13730000-0000-4000-8000-000000000001";
@@ -35,6 +36,11 @@ const OTHER_ORGANIZATION = "13730000-0000-4000-8000-000000000012";
 const DUPLICATE_MESSAGE = "13730000-0000-4000-8000-000000000013";
 const OTHER_DUPLICATE_MESSAGE = "13730000-0000-4000-8000-000000000014";
 const NOW = "2026-09-03T09:00:00.000Z";
+// VAY-2527: another booking at the property, and the AI change that saved a draft.
+const OTHER_BOOKING = "13730000-0000-4000-8000-000000000015";
+const OTHER_BOOKING_GUEST = "13730000-0000-4000-8000-000000000016";
+const AI_OPERATION = "13730000-0000-4000-8000-000000000017";
+const WALK_IN_BOOKING = "13730000-0000-4000-8000-000000000018";
 
 describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
   const admin = new pg.Client({ connectionString: URL });
@@ -125,11 +131,302 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
     await seed();
   });
 
+  const draftPool = new pg.Pool({
+    connectionString: URL ?? "postgresql://integration-test-disabled",
+    max: 2,
+  });
+  const drafts = createPgPmsInboxReplyDraftPort(draftPool);
+  const draftWrite = (key: string | null) => ({
+    idempotencyKey: key,
+    actorUserId: ACTOR,
+    requestId: `request-${key ?? "none"}`,
+    correlationId: `op_${AI_OPERATION}`,
+    source: "agent",
+  });
+  const saveDraft = (key: string, text = "Your pickup is booked for 13:30.", version = 4) =>
+    drafts.save({
+      propertyId: PROPERTY,
+      threadId: THREAD,
+      text,
+      expectedThreadVersion: version,
+      madeForUserId: ACTOR,
+      aiOperationId: AI_OPERATION,
+      write: draftWrite(key),
+    });
+
   afterAll(async () => {
     await reply.close();
+    await draftPool.end();
     await cleanup();
     await admin.end();
   });
+
+  describe("AI reply drafts (VAY-2527)", () => {
+    it("saves one draft per conversation, never over one that waits, and discards exactly it", async () => {
+      const saved = await saveDraft("draft-1");
+      expect(saved).toMatchObject({ ok: true, replayed: false, value: { threadId: THREAD } });
+      const draftId = saved.ok ? saved.value.draftId : "";
+      // A retry with the same key gets the same draft back.
+      await expect(saveDraft("draft-1")).resolves.toMatchObject({
+        ok: true,
+        replayed: true,
+        value: { draftId },
+      });
+      await expect(drafts.find(PROPERTY, THREAD)).resolves.toMatchObject({
+        id: draftId,
+        text: "Your pickup is booked for 13:30.",
+        basedThroughMessageId: null,
+        madeByAi: { forUserId: ACTOR, forName: "Front Desk" },
+      });
+      await expect(saveDraft("draft-2", "Another text")).resolves.toMatchObject({
+        ok: false,
+        error: { code: "reply_draft_exists" },
+      });
+      await expect(saveDraft("draft-3", "Stale", 3)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "thread_version_conflict", currentVersion: 4 },
+      });
+      // Another property's conversation is not found.
+      await expect(
+        drafts.save({
+          propertyId: OTHER_PROPERTY,
+          threadId: THREAD,
+          text: "x",
+          expectedThreadVersion: 4,
+          madeForUserId: ACTOR,
+          aiOperationId: AI_OPERATION,
+          write: draftWrite("draft-4"),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "thread_not_found" } });
+      // The audit rows name the draft, never its text; the thread's version stays.
+      const audits = await admin.query<{ action: string; payload: string }>(
+        `SELECT action, redacted_payload::text AS payload FROM platform.product_audit_events
+         WHERE property_id = $1::uuid AND action LIKE 'pms.inbox.reply_draft.%'`,
+        [PROPERTY],
+      );
+      expect(audits.rows.map((row) => row.action)).toEqual(["pms.inbox.reply_draft.save"]);
+      expect(audits.rows[0]!.payload).not.toContain("pickup");
+
+      await expect(
+        drafts.discard({
+          propertyId: PROPERTY,
+          threadId: THREAD,
+          draftId,
+          write: draftWrite("discard-1"),
+        }),
+      ).resolves.toMatchObject({ ok: true, value: { draftId, discarded: true } });
+      await expect(drafts.find(PROPERTY, THREAD)).resolves.toBeNull();
+      await expect(
+        drafts.discard({
+          propertyId: PROPERTY,
+          threadId: THREAD,
+          draftId,
+          write: draftWrite("discard-2"),
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { code: "reply_draft_not_found" } });
+      const version = await admin.query<{ version: string }>(
+        `SELECT version::text FROM pms.message_threads WHERE id = $1::uuid`,
+        [THREAD],
+      );
+      expect(version.rows[0]!.version).toBe("4");
+    });
+
+    it("saves no draft in a conversation the Inbox can't answer", async () => {
+      await admin.query(
+        `UPDATE pms.message_threads SET source = 'meta', delivery_channel = 'instagram',
+           provider_channel = NULL WHERE id = $1::uuid`,
+        [THREAD],
+      );
+      await expect(saveDraft("draft-instagram")).resolves.toMatchObject({
+        ok: false,
+        error: { code: "reply_not_possible" },
+      });
+    });
+
+    it("sends nothing naming another booking while a draft waits; a sent reply removes the draft", async () => {
+      await linkOtherBooking();
+      await saveDraft("draft-send");
+      for (const [key, text] of [
+        ["other-email", "Please write to Other.Guest@Example.test about it."],
+        ["other-phone", "Call 0171 123 4567 if you need anything."],
+        ["other-reference", "Your booking pms-13730000ab015 is confirmed."],
+      ] as const) {
+        await expect(reply.reply(command(key, { text }))).resolves.toMatchObject({
+          ok: false,
+          error: { code: "other_booking_details" },
+        });
+      }
+      const blocked = await admin.query<{ messages: number; drafts: number }>(
+        `SELECT (SELECT count(*)::int FROM pms.messages WHERE property_id = $1::uuid) AS messages,
+                (SELECT count(*)::int FROM pms.inbox_reply_drafts WHERE property_id = $1::uuid)
+                  AS drafts`,
+        [PROPERTY],
+      );
+      expect(blocked.rows[0]).toEqual({ messages: 0, drafts: 1 });
+
+      // The conversation's own guest's details are theirs, also when another booking has them.
+      await expect(
+        reply.reply(
+          command("own-details", {
+            text: "We have own-guest@example.test and +49 160 7654321 on file.",
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      const sent = await admin.query<{ messages: number; drafts: number }>(
+        `SELECT (SELECT count(*)::int FROM pms.messages WHERE property_id = $1::uuid) AS messages,
+                (SELECT count(*)::int FROM pms.inbox_reply_drafts WHERE property_id = $1::uuid)
+                  AS drafts`,
+        [PROPERTY],
+      );
+      expect(sent.rows[0]).toEqual({ messages: 1, drafts: 0 });
+    });
+
+    it("catches a phone number run on into the next number, and replays the refusal", async () => {
+      await linkOtherBooking();
+      await saveDraft("draft-phone-run");
+      const refused = await reply.reply(
+        command("phone-run", { text: "Phone: 0171 1234567 (2 guests), see you soon." }),
+      );
+      expect(refused).toMatchObject({ ok: false, error: { code: "other_booking_details" } });
+      await expect(
+        reply.reply(
+          command("phone-run", { text: "Phone: 0171 1234567 (2 guests), see you soon." }),
+        ),
+      ).resolves.toEqual(refused);
+      // Discarded, the same text goes out with a new key: the person chose to send it.
+      const waiting = await drafts.find(PROPERTY, THREAD);
+      await drafts.discard({
+        propertyId: PROPERTY,
+        threadId: THREAD,
+        draftId: waiting!.id,
+        write: draftWrite("discard-phone-run"),
+      });
+      await expect(
+        reply.reply(
+          command("phone-run-2", { text: "Phone: 0171 1234567 (2 guests), see you soon." }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("treats an unlinked conversation's guest's bookings as theirs, not as another booking's", async () => {
+      await linkOtherBooking();
+      // Here the other booking shares nothing with this guest.
+      await admin.query(
+        `DELETE FROM booking.booking_guests
+         WHERE guest_booking_id = $1::uuid AND guest_role = 'additional_guest'`,
+        [OTHER_BOOKING],
+      );
+      await admin.query(
+        `UPDATE pms.message_threads
+         SET guest_booking_id = NULL, conversation_context_state = 'unlinked',
+             guest_email = 'OWN-guest@example.test'
+         WHERE id = $1::uuid`,
+        [THREAD],
+      );
+      await saveDraft("draft-unlinked");
+      await expect(
+        reply.reply(
+          command("unlinked-own", {
+            text: "Your booking PMS-13730000AA01 is confirmed; we call +49 160 7654321.",
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      await saveDraft("draft-unlinked-2", "Another draft.", 5);
+      await expect(
+        reply.reply(
+          command("unlinked-other", {
+            expectedThreadVersion: 5,
+            text: "Booking PMS-13730000AB015 is also confirmed.",
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: false, error: { code: "other_booking_details" } });
+    });
+
+    it("never counts the hotel's own email, phone or sender address as another guest's", async () => {
+      await linkOtherBooking();
+      await admin.query(
+        `INSERT INTO hotel_catalog.property_contact_channels
+           (property_id, channel_type, value, is_public, source_system)
+         VALUES ($1::uuid, 'email', 'Front@Hotel.example', TRUE, 'booking'),
+                ($1::uuid, 'phone', '+49 30 1234567', TRUE, 'booking')`,
+        [PROPERTY],
+      );
+      await admin.query(
+        `INSERT INTO pms.inbox_email_routes
+           (property_id, from_address, sender_status, policy_status, approved_at,
+            approved_by_membership_id)
+         VALUES ($1::uuid, 'Stay <stay@hotel.example>', 'approved', 'allowed', now(), $2::uuid)`,
+        [PROPERTY, MEMBERSHIP],
+      );
+      // A walk-in booking staff entered with the hotel's own details.
+      await admin.query(
+        `INSERT INTO booking.guest_bookings
+           (id, property_id, public_reference, lifecycle_status, check_in, check_out, currency,
+            booking_channel, direct_booking_source)
+         VALUES ($1::uuid, $2::uuid, 'PMS-13730000AC01', 'confirmed', '2026-09-08', '2026-09-09',
+                 'EUR', 'direct', 'booking_engine')`,
+        [WALK_IN_BOOKING, PROPERTY],
+      );
+      await admin.query(
+        `INSERT INTO booking.booking_guests
+           (guest_booking_id, guest_role, first_name, last_name, email, phone)
+         VALUES ($1::uuid, 'booker', 'Walk', 'In', 'front@hotel.example', '030 1234567'),
+                ($1::uuid, 'additional_guest', 'Walk', 'In', 'stay@hotel.example', NULL)`,
+        [WALK_IN_BOOKING],
+      );
+      await saveDraft("draft-hotel");
+      await expect(
+        reply.reply(
+          command("hotel-own", {
+            text: "Write to front@hotel.example or stay@hotel.example, or call 030 1234567.",
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("checks nothing when no draft waits", async () => {
+      await linkOtherBooking();
+      await expect(
+        reply.reply(command("no-draft", { text: "Write to other.guest@example.test." })),
+      ).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  async function linkOtherBooking(): Promise<void> {
+    await admin.query(
+      `INSERT INTO booking.guest_bookings
+         (id, property_id, public_reference, lifecycle_status, check_in, check_out, currency,
+          booking_channel, direct_booking_source)
+       VALUES ($1::uuid, $3::uuid, 'PMS-13730000AA01', 'confirmed', '2026-09-04', '2026-09-05',
+               'EUR', 'direct', 'booking_engine'),
+              ($2::uuid, $3::uuid, 'PMS-13730000AB015', 'confirmed', '2026-09-06', '2026-09-07',
+               'EUR', 'direct', 'booking_engine')`,
+      [BOOKING, OTHER_BOOKING, PROPERTY],
+    );
+    await admin.query(
+      `INSERT INTO booking.booking_guests
+         (id, guest_booking_id, guest_role, first_name, last_name, email, phone)
+       VALUES ($1::uuid, $2::uuid, 'booker', 'Own', 'Guest', 'own-guest@example.test',
+               '+49 160 7654321'),
+              ($3::uuid, $4::uuid, 'booker', 'Other', 'Guest', ' other.guest@example.test ',
+               '+49 (171) 123-4567')`,
+      [BOOKING_GUEST, BOOKING, OTHER_BOOKING_GUEST, OTHER_BOOKING],
+    );
+    // The other booking's guest also gave the own guest's email and phone: those stay theirs.
+    await admin.query(
+      `INSERT INTO booking.booking_guests
+         (guest_booking_id, guest_role, first_name, last_name, email, phone)
+       VALUES ($1::uuid, 'additional_guest', 'Shared', 'Guest', 'own-guest@example.test',
+               '0160 7654321')`,
+      [OTHER_BOOKING],
+    );
+    await admin.query(
+      `UPDATE pms.message_threads
+       SET guest_booking_id = $1::uuid, conversation_context_state = 'linked'
+       WHERE property_id = $2::uuid AND id = $3::uuid`,
+      [BOOKING, PROPERTY, THREAD],
+    );
+  }
 
   it("persists and replays one queued OTA reply with an exactly claimed attachment", async () => {
     const input = command("ready-once", { attachmentMediaIds: [MEDIA] });
@@ -1136,6 +1433,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       for (const statement of [
         "DELETE FROM pms.message_delivery_receipts WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.inbox_email_routes WHERE property_id = ANY($1::uuid[])",
+        "DELETE FROM hotel_catalog.property_contact_channels WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.message_delivery_attempts WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM platform.job_attempts WHERE job_id IN (SELECT id FROM platform.jobs WHERE property_id = ANY($1::uuid[]))",
         "DELETE FROM platform.jobs WHERE property_id = ANY($1::uuid[])",
@@ -1147,13 +1445,17 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
         "DELETE FROM platform.idempotency_keys WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM platform.media_objects WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.channel_connections WHERE property_id = ANY($1::uuid[])",
+        "DELETE FROM pms.inbox_reply_drafts WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.message_threads WHERE property_id = ANY($1::uuid[])",
       ])
         await admin.query(statement, [properties]);
-      await admin.query("DELETE FROM booking.booking_guests WHERE guest_booking_id = $1::uuid", [
-        BOOKING,
+      await admin.query(
+        "DELETE FROM booking.booking_guests WHERE guest_booking_id = ANY($1::uuid[])",
+        [[BOOKING, OTHER_BOOKING, WALK_IN_BOOKING]],
+      );
+      await admin.query("DELETE FROM booking.guest_bookings WHERE id = ANY($1::uuid[])", [
+        [BOOKING, OTHER_BOOKING, WALK_IN_BOOKING],
       ]);
-      await admin.query("DELETE FROM booking.guest_bookings WHERE id = $1::uuid", [BOOKING]);
       for (const statement of [
         "DELETE FROM identity.product_entitlements WHERE organization_id = ANY($1::uuid[])",
         "DELETE FROM identity.organization_resource_links WHERE organization_id = ANY($1::uuid[])",

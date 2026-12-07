@@ -12,6 +12,11 @@ import {
   type PmsInboxReplyRoute,
 } from "./pmsInbox.js";
 import { resolvePmsInboxEmailReplyRoutes } from "./pmsInboxEmailReplyRoutes.js";
+import {
+  holdsOtherBookingDetails,
+  lockWaitingReplyDraft,
+  removeReplyDraft,
+} from "./pmsInboxReplyDrafts.js";
 
 export type PmsInboxReplyCommandClient = {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -166,6 +171,31 @@ export function createPgPmsInboxReplyPort(config: {
             ),
             acceptedAt,
           );
+        // VAY-2527: while an AI draft waits here, a reply that names another booking's guest is
+        // not sent. The reply removes the draft.
+        const waitingDraftId = await lockWaitingReplyDraft(
+          client,
+          input.propertyId,
+          input.threadId,
+        );
+        if (
+          waitingDraftId &&
+          input.text &&
+          (await holdsOtherBookingDetails(client, {
+            propertyId: input.propertyId,
+            threadId: input.threadId,
+            text: input.text,
+          }))
+        )
+          return await commitResult(
+            client,
+            idempotencyId,
+            failure(
+              "other_booking_details",
+              "This reply holds an email, phone number or booking reference of another booking, and an AI draft waits in this conversation. Remove those details, or discard the AI draft, then send.",
+            ),
+            acceptedAt,
+          );
 
         const route = await resolveRoute(
           client,
@@ -194,6 +224,7 @@ export function createPgPmsInboxReplyPort(config: {
           acceptedAt,
         );
         const threadVersion = await advanceThread(client, input, acceptedAt);
+        if (waitingDraftId) await removeReplyDraft(client, waitingDraftId);
         await claimAttachments(client, input, messageId, acceptedAt);
         const domainEventId = await insertAcceptedEvent(
           client,
@@ -918,6 +949,7 @@ function parseStoredResult(value: unknown): ReplyResult | null {
         "idempotency_conflict",
         "attachment_too_large",
         "unsupported_attachment_type",
+        "other_booking_details",
       ].includes(code) ||
       typeof error?.["message"] !== "string" ||
       (error["currentVersion"] !== undefined && !Number.isSafeInteger(error["currentVersion"]))
@@ -983,6 +1015,7 @@ function responseStatus(result: ReplyResult): number {
     return 409;
   if (result.error.code === "attachment_too_large") return 413;
   if (result.error.code === "unsupported_attachment_type") return 415;
+  if (result.error.code === "other_booking_details") return 422;
   return 400;
 }
 

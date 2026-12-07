@@ -17,6 +17,7 @@ const MEDIA = "66666666-6666-4666-8666-666666666666";
 const MESSAGE = "77777777-7777-4777-8777-777777777777";
 const IDEMPOTENCY = "88888888-8888-4888-8888-888888888888";
 const EVENT = "99999999-9999-4999-8999-999999999999";
+const DRAFT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const NOW = new Date("2026-09-03T09:00:00.000Z");
 
 type Call = { text: string; values?: readonly unknown[] };
@@ -27,6 +28,9 @@ type FakeOptions = {
   connectionReady?: boolean;
   attachment?: Partial<AttachmentRow> | null;
   failAt?: string;
+  /** VAY-2527: an AI draft waits in the conversation, and whether the reply names another booking. */
+  draft?: boolean;
+  otherBookingDetails?: boolean;
   commitGate?: Promise<void>;
   onCommitStarted?: () => void;
 };
@@ -114,6 +118,11 @@ class FakeDatabase {
       return this.replay ? ok([this.replay]) : ok([]);
     if (text.includes("INSERT INTO platform.idempotency_keys"))
       return this.replay ? ok([]) : ok([{ id: IDEMPOTENCY }]);
+    if (text.includes("DELETE FROM pms.inbox_reply_drafts")) return ok([]);
+    if (text.includes("FROM pms.inbox_reply_drafts"))
+      return ok(this.options.draft ? [{ id: DRAFT }] : []);
+    if (text.includes("WITH conversation AS"))
+      return ok([{ found: this.options.otherBookingDetails === true }]);
     if (text.includes("FROM pms.message_threads")) {
       if (this.options.thread === null) return ok([]);
       return ok([
@@ -378,6 +387,49 @@ describe("PostgreSQL PMS Inbox manual replies", () => {
       );
       expect(database.calls.at(-1)?.text).toBe("COMMIT");
     }
+  });
+
+  it("sends nothing that names another booking while an AI draft waits, and replays that (VAY-2527)", async () => {
+    const database = new FakeDatabase({ draft: true, otherBookingDetails: true });
+    const { reply } = port(database);
+    const refused = {
+      ok: false,
+      error: {
+        code: "other_booking_details",
+        message:
+          "This reply holds an email, phone number or booking reference of another booking, and an AI draft waits in this conversation. Remove those details, or discard the AI draft, then send.",
+      },
+    };
+    await expect(
+      reply.reply(command({ attachmentMediaIds: [], text: "Write to anna@example.test" })),
+    ).resolves.toEqual(refused);
+    expect(database.calls.some((call) => call.text.includes("INSERT INTO pms.messages"))).toBe(
+      false,
+    );
+    expect(
+      database.calls.some((call) => call.text.includes("DELETE FROM pms.inbox_reply_drafts")),
+    ).toBe(false);
+    expect(database.calls.at(-1)?.text).toBe("COMMIT");
+    // The same key gets the same refusal back.
+    await expect(
+      reply.reply(command({ attachmentMediaIds: [], text: "Write to anna@example.test" })),
+    ).resolves.toEqual(refused);
+  });
+
+  it("sends a reply while an AI draft waits when it names no other booking, and removes the draft", async () => {
+    const database = new FakeDatabase({ draft: true, otherBookingDetails: false });
+    const { reply } = port(database);
+    await expect(reply.reply(command({ attachmentMediaIds: [] }))).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(database.call("DELETE FROM pms.inbox_reply_drafts").values).toEqual([DRAFT]);
+    // Without a waiting draft nothing is checked or removed.
+    const plain = new FakeDatabase();
+    await port(plain).reply.reply(command({ attachmentMediaIds: [] }));
+    expect(plain.calls.some((call) => call.text.includes("WITH conversation AS"))).toBe(false);
+    expect(
+      plain.calls.some((call) => call.text.includes("DELETE FROM pms.inbox_reply_drafts")),
+    ).toBe(false);
   });
 
   it("persists a held OTA reply without an outbox row or delivery attempt", async () => {
