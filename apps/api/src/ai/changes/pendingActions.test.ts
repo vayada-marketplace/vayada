@@ -539,6 +539,8 @@ describe("answering AI changes (VAY-2524)", () => {
     // VAY-2527: a reply draft sent or discarded meanwhile, or another one waiting.
     expect(at({ status: "failed", errorCode: "reply_draft_not_found" })).toBe("changed");
     expect(at({ status: "failed", errorCode: "reply_draft_exists" })).toBe("changed");
+    // VAY-2527: a review answered meanwhile.
+    expect(at({ status: "failed", errorCode: "review_replied" })).toBe("changed");
     expect(at({ status: "failed", errorCode: "not_stale" })).toBe("failed");
     expect(at({ status: "failed", errorCode: "invalid_input" })).toBe("failed");
     expect(at({ status: "closed", closeReason: "revoked" })).toBe("stopped");

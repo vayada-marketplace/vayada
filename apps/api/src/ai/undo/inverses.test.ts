@@ -398,6 +398,7 @@ describe("Undo's inverses (VAY-2559)", () => {
       "booking_room_move@1",
       // VAY-2527: Undo discards a saved draft.
       "inbox_reply_draft_save@1",
+      "review_reply_draft_save@1",
       "room_block_create@1",
       "room_block_release@1",
       "room_block_release_many@1",
@@ -777,5 +778,30 @@ describe("Undo of a reply draft (VAY-2527)", () => {
       ),
     ).toEqual({ ok: false, reason: "not_undoable" });
     expect(undoSpecOf("inbox_reply_draft_discard@1")).toBeUndefined();
+  });
+
+  it("discards exactly the review response draft the change saved", () => {
+    const saved = change(
+      "review_reply_draft_save@1",
+      { reviewId: "dddddddd-0000-4000-8000-0000000000e1", text: "Thank you for staying with us." },
+      {
+        propertyId: P,
+        reviewId: "dddddddd-0000-4000-8000-0000000000e1",
+        draftId: DRAFT.toUpperCase(),
+        createdAt: "2026-12-07T06:00:00.000Z",
+      },
+    );
+    expect(plan(saved)).toMatchObject({
+      action: "review_reply_draft_discard@1",
+      arguments: {
+        propertyId: P,
+        reviewId: "dddddddd-0000-4000-8000-0000000000e1",
+        draftId: DRAFT,
+      },
+    });
+    expect(
+      plan(change("review_reply_draft_save@1", { reviewId: "r", text: "x" }, { draftId: "x" })),
+    ).toEqual({ ok: false, reason: "not_undoable" });
+    expect(undoSpecOf("review_reply_draft_discard@1")).toBeUndefined();
   });
 });

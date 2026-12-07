@@ -321,6 +321,75 @@ const draftPort: PmsInboxReplyDraftPort = {
   },
 };
 
+/** VAY-2527: a guest review's response draft. */
+const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
+const reviewDraftCommands: unknown[] = [];
+const reviewRepository = {
+  async list() {
+    return { items: [], total: 0 };
+  },
+  async get(_context: unknown, _propertyId: string, reviewId: string) {
+    return reviewId === REVIEW
+      ? {
+          reviewId: REVIEW,
+          channel: "booking.com",
+          guestDisplayName: "Test Guest",
+          rating: "9.0",
+          body: "Lovely stay.",
+          replyBody: null,
+          reviewedAt: NOW,
+          updatedAt: NOW,
+          replySubmission: null,
+        }
+      : null;
+  },
+  replyDrafts: {
+    async findMany(_propertyId: string, reviewIds: readonly string[]) {
+      return new Map(
+        reviewIds.includes(REVIEW)
+          ? [
+              [
+                REVIEW,
+                {
+                  id: DRAFT,
+                  text: "Thank you for staying with us.",
+                  createdAt: NOW,
+                  madeByAi: { forUserId: "u", forName: null },
+                },
+              ],
+            ]
+          : [],
+      );
+    },
+    async save(input: { propertyId: string; reviewId: string }) {
+      reviewDraftCommands.push(input);
+      return {
+        ok: true,
+        replayed: false,
+        value: {
+          propertyId: input.propertyId,
+          reviewId: input.reviewId,
+          draftId: DRAFT,
+          createdAt: NOW,
+        },
+      };
+    },
+    async discard(input: { propertyId: string; reviewId: string; draftId: string }) {
+      reviewDraftCommands.push(input);
+      return {
+        ok: true,
+        replayed: false,
+        value: {
+          propertyId: input.propertyId,
+          reviewId: input.reviewId,
+          draftId: input.draftId,
+          discarded: true,
+        },
+      };
+    },
+  },
+} as unknown as AppOptions["pmsReviewRepository"];
+
 const threadFixture = (action: string, extra: Record<string, unknown> = {}): ChangeFixture => ({
   action,
   appOptions: () => ({ ...pmsRoutes(), pmsInboxTriagePort: triagePort }),
@@ -507,5 +576,21 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     appOptions: () => ({ ...pmsRoutes(), pmsInboxReplyDraftPort: draftPort }),
     input: (propertyId) => ({ propertyId, threadId: THREAD, draftId: DRAFT }),
     commands: () => draftCommands,
+  },
+  {
+    action: "review_reply_draft_save@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      reviewId: REVIEW,
+      text: "Thank you for staying with us; breakfast now runs until 11.",
+    }),
+    commands: () => reviewDraftCommands,
+  },
+  {
+    action: "review_reply_draft_discard@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({ propertyId, reviewId: REVIEW, draftId: DRAFT }),
+    commands: () => reviewDraftCommands,
   },
 ];

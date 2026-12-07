@@ -52,7 +52,12 @@ afterEach(async () => {
 async function testApp(
   delegation: Delegation,
   refusal?: PmsReviewReplyDraftError | "key",
-  options: { drafts?: boolean; findManyFails?: boolean; withoutReply?: boolean } = {},
+  options: {
+    drafts?: boolean;
+    findManyFails?: boolean;
+    withoutReply?: boolean;
+    withoutRead?: boolean;
+  } = {},
 ) {
   calls = { save: [], discard: [], submit: [], findMany: [] };
   const replyDrafts: PmsReviewReplyDraftPort = {
@@ -104,7 +109,9 @@ async function testApp(
         // A reader (the inbox read key only), as in pmsReviewsAccess.test.ts.
         permissions: options.withoutReply
           ? ["pms.inbox.read"]
-          : ["pms.operations.read", "pms.operations.manage", ...staffAccessPermissionKeys],
+          : ["pms.operations.read", "pms.operations.manage", ...staffAccessPermissionKeys].filter(
+              (key) => !(options.withoutRead && key === "pms.inbox.read"),
+            ),
         propertyAccess: {
           mode: "all",
           roleKey: options.withoutReply ? "hotel_custom" : "hotel_owner",
@@ -226,6 +233,21 @@ describe("review response drafts (VAY-2527)", () => {
     });
     expect(response.statusCode).toBe(403);
     expect(calls.save).toEqual([]);
+  });
+
+  it("refuses the draft routes to a member who may reply but not read the Inbox", async () => {
+    for (const [delegation, url, payload] of [
+      [change, `${base}/${reviewId}/reply-draft`, { text: "Thank you." }],
+      [undefined, `${base}/${reviewId}/reply-draft/discard`, { draftId }],
+    ] as const) {
+      const target = await testApp(delegation, undefined, { withoutRead: true });
+      const response = await target.inject({ method: "POST", url, payload });
+      expect(response.statusCode).toBe(403);
+      await target.close();
+      app = null;
+    }
+    expect(calls.save).toEqual([]);
+    expect(calls.discard).toEqual([]);
   });
 
   it("refuses a body other than text, empty text, control characters or 10001 characters", async () => {

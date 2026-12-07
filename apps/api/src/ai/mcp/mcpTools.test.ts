@@ -688,6 +688,52 @@ describe("MCP change tools (VAY-2528)", () => {
     );
   });
 
+  it("saves a review response draft without a Yes, says nothing is published, and offers the review reads (VAY-2527)", async () => {
+    const reviews = [...granted, "pms.inbox.read", "pms.inbox.reply"];
+    const saved = operation({
+      status: "done",
+      action: "review_reply_draft_save",
+      group: "do",
+      expiresAt: null,
+    });
+    const changes = changesFor("on", saved);
+    const { post } = mcpApp({ permissions: reviews, changes });
+    const tools = await listTools(post);
+    const names = tools.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["review_reply_draft_save", "reviews_list", "review_get"]),
+    );
+    expect(names).not.toContain("review_reply_draft_discard");
+    expect(
+      tools.find((tool) => tool.name === "review_reply_draft_save")!.annotations,
+    ).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    const ask = modern(7, "tools/call", {
+      name: "review_reply_draft_save",
+      arguments: {
+        propertyId: WORLD.P1,
+        reviewId: "dddddddd-0000-4000-8000-0000000000e1",
+        text: "Thank you!",
+      },
+    });
+    const result = (await post(ask.body, ask.headers)).json().result;
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      pendingActionId: PENDING,
+      state: "done",
+      answerUrl: null,
+    });
+    expect(result.structuredContent.message).toMatch(/^The response was saved as a draft/);
+    expect(result.structuredContent.message).toContain(
+      "nothing is published until they press Submit response",
+    );
+    const [, request] = changes.propose.mock.calls[0]! as unknown as [unknown, { action: string }];
+    expect(request).toMatchObject({ action: "review_reply_draft_save@1" });
+    const readOnly = mcpApp({ permissions: [...granted, "pms.inbox.read"], changes: changesFor() });
+    expect((await listTools(readOnly.post)).map((tool) => tool.name)).not.toContain(
+      "review_reply_draft_save",
+    );
+  });
+
   it("answers an ask with the one-tap page's link; nothing in the AI app makes it", async () => {
     const changes = changesFor();
     const { post } = mcpApp({ permissions: blocks, changes });

@@ -1,7 +1,7 @@
 import pg from "pg";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireAuthContext, type RequestContext } from "@vayada/backend-auth";
-import type { PropertyAccessRepository } from "@vayada/backend-authorization";
+import { hasPermission, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import type { ReviewReplyCommands, ReviewReplyStatus } from "../domains/pmsReviewReplies.js";
 import {
   createPgPmsReviewReplyDraftPort,
@@ -26,6 +26,8 @@ export type PmsReview = {
   rating: string | null;
   body: string;
   replyBody: string | null;
+  /** Whether the review has a public response (VAY-2527: AI apps learn it without the text). */
+  hasReply?: boolean;
   reviewedAt: string | null;
   updatedAt: string;
   replySubmission?: ReviewReplyStatus | null;
@@ -49,7 +51,7 @@ export type PmsReviewRepository = {
 
 const REVIEW_COLUMNS = `provider_review_id AS "reviewId", channel,
   guest_display_name AS "guestDisplayName", rating::text, body,
-  reply_body AS "replyBody", reviewed_at AS "reviewedAt",
+  reply_body AS "replyBody", (reply_body IS NOT NULL) AS "hasReply", reviewed_at AS "reviewedAt",
   updated_at AS "updatedAt",
   (SELECT jsonb_build_object('state', s.state, 'draft', s.body, 'reason', s.reason)
    FROM pms.review_reply_submissions s WHERE s.review_id = pms.channel_reviews.id) AS "replySubmission"`;
@@ -261,6 +263,7 @@ export async function registerPmsReviewRoutes(
     async (request, reply) => {
       const { propertyId, reviewId } = request.params;
       const context = await replyAccess(request, propertyId);
+      if (!hasPermission(context, "pms.inbox.read")) return reply.status(403).send(READ_REQUIRED);
       const aiOperationId = aiChangeOperationId(context);
       if (!aiOperationId)
         return reply.status(403).send({
@@ -301,6 +304,7 @@ export async function registerPmsReviewRoutes(
     async (request, reply) => {
       const { propertyId, reviewId } = request.params;
       const context = await replyAccess(request, propertyId);
+      if (!hasPermission(context, "pms.inbox.read")) return reply.status(403).send(READ_REQUIRED);
       if (context.delegation && context.delegation.access !== "change")
         return reply.status(403).send({
           code: "ai_changes_only",
@@ -381,6 +385,11 @@ function boundedInteger(value: string | undefined, fallback: number, min: number
 }
 
 const REVIEW_NOT_FOUND = { code: "review_not_found", message: "This review was not found." };
+// A draft is answered with the review in view: its routes need the read key too, as the Inbox's.
+const READ_REQUIRED = {
+  code: "missing_permission",
+  message: "Missing required PMS Inbox read permission.",
+};
 const DRAFTS_UNAVAILABLE = {
   code: "read_model_unavailable",
   message: "Review response drafts are unavailable.",

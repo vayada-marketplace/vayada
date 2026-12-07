@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ReviewReplyProvider } from "../integrations/channexReviewReplies.js";
 import { createPgReviewReplyCommands } from "./pmsReviewReplies.js";
 import { createPgPmsReviewReplyDraftPort } from "./pmsReviewReplyDrafts.js";
+import { createPgPmsReviewRepository } from "../routes/pmsReviews.js";
 import { IdempotencyKeyConflictError } from "./retrySafeWrite.js";
 
 // VAY-2527 (decision 250): an AI app's response draft for a review, on the migrated database. One
@@ -245,6 +246,34 @@ describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
     if (!saved.ok) expect(saved.error.code).toBe("review_replied");
     expect(await waiting()).toEqual([]);
     expect(provider.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the reviews and one review with whether each has a response (VAY-2527)", async () => {
+    const repository = createPgPmsReviewRepository({
+      connectionString: URL ?? "postgresql://integration-test-disabled",
+    });
+    try {
+      await admin.query(
+        `UPDATE pms.channel_reviews SET reply_body = 'Thanks' WHERE property_id = $1::uuid
+           AND provider_review_id = 'channex-review-2'`,
+        [PROPERTY],
+      );
+      const listed = await repository.list(context, PROPERTY, { limit: 50, offset: 0 });
+      expect(
+        listed.items.map((item) => [item.reviewId, item.hasReply, item.replyBody]).sort(),
+      ).toEqual([
+        ["channex-review-1", false, null],
+        ["channex-review-2", true, "Thanks"],
+      ]);
+      await expect(repository.get!(context, PROPERTY, REVIEW)).resolves.toMatchObject({
+        reviewId: REVIEW,
+        hasReply: false,
+        body: "Great stay",
+      });
+      await expect(repository.get!(context, PROPERTY, "other-property-review")).resolves.toBeNull();
+    } finally {
+      await repository.close?.();
+    }
   });
 
   it("checks nothing when no draft waits", async () => {
