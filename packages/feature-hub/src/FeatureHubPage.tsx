@@ -32,6 +32,13 @@ interface FeatureHubPageProps {
   breadcrumb?: ReactNode;
   /** The host's own page title style, e.g. the PMS one (VAY-2413). */
   titleClassName?: string;
+  /** A host feature that isn't a module, shown above the modules, e.g. Concierge (VAY-2547). */
+  featured?: ReactNode;
+  /** Host cards after the modules in their grid. */
+  extraCards?: ReactNode;
+  /** Host menu items the preview shows highlighted before the modules' (not counted as modules),
+   * by product: labels from `featureHub.navigationItem.*`. */
+  extraNavItems?: Partial<Record<FeatureProduct, readonly string[]>>;
 }
 
 function cx(...classes: Array<string | false | null | undefined>): string {
@@ -46,6 +53,9 @@ export function FeatureHubPage({
   activationClient,
   breadcrumb,
   titleClassName = "text-xl font-semibold text-gray-900 md:text-2xl",
+  featured,
+  extraCards,
+  extraNavItems,
 }: FeatureHubPageProps) {
   // Module copy the host catalog lacks falls back to the English defaults, not to the raw key.
   const t = useMemo<Translate>(
@@ -163,6 +173,7 @@ export function FeatureHubPage({
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_300px]">
         <main className="min-w-0">
+          {featured}
           {waitingForInventory ? (
             <div
               role="status"
@@ -183,6 +194,7 @@ export function FeatureHubPage({
                   {...switchProps(module)}
                 />
               ))}
+              {extraCards}
             </div>
           )}
           <p className="mt-4 text-[13px] leading-5 text-gray-500">
@@ -192,7 +204,7 @@ export function FeatureHubPage({
 
         {!waitingForInventory && !inventoryFailed && (
           <aside className="lg:sticky lg:top-4 lg:self-start">
-            <NavigationPreview t={t} activeModuleIds={activeModuleIds} />
+            <NavigationPreview t={t} activeModuleIds={activeModuleIds} extra={extraNavItems} />
           </aside>
         )}
       </div>
@@ -356,9 +368,22 @@ function ModuleIcon({ module, active }: { module: FeatureModule; active: boolean
   );
 }
 
-function NavigationPreview({ t, activeModuleIds }: { t: Translate; activeModuleIds: string[] }) {
+function NavigationPreview({
+  t,
+  activeModuleIds,
+  extra,
+}: {
+  t: Translate;
+  activeModuleIds: string[];
+  extra?: FeatureHubPageProps["extraNavItems"];
+}) {
   const groups = PREVIEW_PRODUCTS.map((product) => {
     const modules = activeNavModules(product, activeModuleIds);
+    const extraItems = (extra?.[product] ?? []).map((label) => ({
+      key: `extra:${label}`,
+      label,
+      isModule: true,
+    }));
     const core = CORE_NAV_ITEMS[product];
     const at = FEATURE_MODULE_NAV_INDEX[product];
     const coreItem = ({ label, href }: { label: string; href: string }) => ({
@@ -370,6 +395,7 @@ function NavigationPreview({ t, activeModuleIds }: { t: Translate; activeModuleI
       product,
       items: [
         ...core.slice(0, at).map(coreItem),
+        ...extraItems,
         ...modules.map((module) => ({
           key: `module:${module.id}`,
           label: module.navItem!.label,
@@ -630,6 +656,7 @@ export const featureHubMessages = {
   "featureHub.navigationItem.Channel Manager": "Channel Manager",
   "featureHub.navigationItem.Settings": "Settings",
   "featureHub.navigationItem.Design Studio": "Design Studio",
+  "featureHub.navigationItem.Concierge": "Concierge",
   "featureHub.navigationItem.Add-ons": "Add-ons",
   "featureHub.navigationItem.Promos": "Promos",
   // Module copy (VAY-2200). It says only what the product does today.

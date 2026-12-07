@@ -8,6 +8,7 @@ import { PageHeader, PageLayout } from "@/components/layout/PageLayout";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ToggleSwitch } from "@/components/ui/ToggleSwitch";
+import { shareConciergeState } from "@/components/concierge/conciergeFeature";
 import { useTranslation } from "@/lib/i18n";
 import { getSelectedBookingHotelId } from "@/services/api/bookingHotelScope";
 import { ApiErrorResponse } from "@/services/api/client";
@@ -91,7 +92,11 @@ function Concierge() {
     setHotelId(selected);
     if (!selected) return;
     readConciergeConnection(selected)
-      .then(setState)
+      .then((next) => {
+        setState(next);
+        // The menu and Feature Hub follow what this page shows (VAY-2547).
+        shareConciergeState(selected, next);
+      })
       .catch((error: unknown) =>
         setProblem(
           error instanceof ApiErrorResponse && error.data.code === "concierge_not_available"
@@ -107,6 +112,7 @@ function Concierge() {
     try {
       const next = await action();
       if (next) setState(next);
+      if (next && hotelId) shareConciergeState(hotelId, next);
     } catch {
       setActionFailed(true);
     } finally {
