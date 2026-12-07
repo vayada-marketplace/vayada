@@ -26,6 +26,7 @@ describe("PMS Inbox production runtime", () => {
       "pmsInboxProviderActionPort",
       "pmsInboxQuickReplyPort",
       "pmsInboxReadPort",
+      "pmsInboxReplyDraftPort",
       "pmsInboxReplyPort",
       "pmsInboxStaffCommandPort",
       "pmsInboxStartDirectEmailPort",
