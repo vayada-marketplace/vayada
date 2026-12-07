@@ -1,4 +1,5 @@
 import type { PmsRoomClosureRepository } from "../domains/pmsRoomClosureCommandRepository.js";
+import { aiChangeOperationId } from "./aiChangeRequest.js";
 import { DEFAULT_FLEXIBLE_CANCELLATION_POLICY } from "../domains/pmsDefaultCancellationPolicy.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
@@ -6939,14 +6940,6 @@ const REPLY_DRAFT_THREAD_NOT_FOUND: PmsInboxReplyDraftError = {
   code: "thread_not_found",
   message: "PMS Inbox conversation was not found.",
 };
-
-const AI_CHANGE_CALL = /^op_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-
-/** The AI change a request runs for (the executor's delegation), or null for anyone else. */
-function aiChangeOperationId(context: RequestContext): string | null {
-  if (context.delegation?.access !== "change") return null;
-  return AI_CHANGE_CALL.exec(context.delegation.toolCallId)?.[1]?.toLowerCase() ?? null;
-}
 
 function inboxDraftWrite(context: RequestContext, idempotencyKey: string | null) {
   return {

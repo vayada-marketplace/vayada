@@ -5,6 +5,11 @@ import type {
   ReviewReplyProvider,
   ReviewReplyResult,
 } from "../integrations/channexReviewReplies.js";
+import {
+  holdsBookingDetails,
+  lockWaitingReviewReplyDraft,
+  removeReviewReplyDraft,
+} from "./pmsReviewReplyDrafts.js";
 
 export type ReviewReplyStatus = ReviewReplyResult & { draft?: string };
 export type ReviewReplyCommands = {
@@ -136,6 +141,13 @@ export function createPgReviewReplyCommands(config: {
           await client.query("ROLLBACK");
           return { state: row.replyBody ? "accepted" : row.state!, draft: row.body ?? undefined };
         }
+        // VAY-2527: while an AI draft waits, a public response naming any booking's email, phone
+        // number or reference is not sent; the text stays in the box to edit.
+        const waitingDraftId = await lockWaitingReviewReplyDraft(client, row.id);
+        if (waitingDraftId && (await holdsBookingDetails(client, { propertyId, text }))) {
+          await client.query("ROLLBACK");
+          return { state: "failed", reason: "booking_details", draft: text };
+        }
         row.attemptId = randomUUID();
         await client.query(
           `INSERT INTO pms.review_reply_submissions (review_id, attempt_id, actor_user_id, body, state)
@@ -143,6 +155,8 @@ export function createPgReviewReplyCommands(config: {
            SET attempt_id = $2, actor_user_id = $3, body = $4, state = 'uncertain', reason = NULL, updated_at = now()`,
           [row.id, row.attemptId, context.actor.internalUserId, text],
         );
+        // The person submitted: the AI draft that waited has done its job.
+        if (waitingDraftId) await removeReviewReplyDraft(client, waitingDraftId);
         await audit(client, context, propertyId, reviewId, "submitting");
         await client.query("COMMIT");
       } catch (error) {

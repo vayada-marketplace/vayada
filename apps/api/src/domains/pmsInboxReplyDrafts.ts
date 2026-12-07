@@ -327,10 +327,13 @@ export function replyTextCandidates(text: string): ReplyTextCandidates {
  * to and any the same guest made (by the conversation's guest email); a detail one of them also
  * has is theirs. The hotel's own contact details and sender address are never another guest's.
  * Masked OTA contacts ("****") never match. Runs inside the reply's transaction.
+ *
+ * With no conversation (threadId null: a public review response) no booking is its own, so the
+ * details of every booking at the property count.
  */
 export async function holdsOtherBookingDetails(
   client: RetrySafeQueryable,
-  input: { propertyId: string; threadId: string; text: string },
+  input: { propertyId: string; threadId: string | null; text: string },
 ): Promise<boolean> {
   const candidates = replyTextCandidates(input.text);
   if (

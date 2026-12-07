@@ -597,11 +597,15 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "skips the check-in and check-out records",
   ),
   "GET /api/pms/properties/:propertyId/reviews": later(),
+  // VAY-2527: one review, and the AI response draft (the MCP part registers them).
+  "GET /api/pms/properties/:propertyId/reviews/:reviewId": later(),
   "GET /api/pms/properties/:propertyId/reviews/:reviewId/reply": notForAi(
     "side_effect_read",
     "checks with Channex; VAY-2567 rank 2",
   ),
   "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply": later(),
+  "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft": later(),
+  "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard": later(),
   "GET /api/pms/properties/:propertyId/room-blocks": later(),
   "PATCH /api/pms/properties/:propertyId/room-blocks/:blockId": later(),
   "GET /api/pms/properties/:propertyId/room-publication-snapshot": later(),

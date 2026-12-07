@@ -1018,6 +1018,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
         "recurring_pricing_materialized_rows",
         "recurring_pricing_source_room_values",
         "recurring_pricing_sources",
+        "review_reply_drafts",
         "review_reply_submissions",
         "room_assignment_optimization_settings",
         "room_blocks",

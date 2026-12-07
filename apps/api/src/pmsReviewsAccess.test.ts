@@ -44,6 +44,7 @@ type Route = {
 const routes: Route[] = [
   { method: "GET", url: `${base}/reviews`, key: "pms.inbox.read" },
   { method: "GET", url: `${base}/reviews/${reviewId}/reply`, key: "pms.inbox.read" },
+  { method: "GET", url: `${base}/reviews/${reviewId}`, key: "pms.inbox.read" },
   { method: "GET", url: `${base}/guest-reviews`, key: "pms.inbox.read" },
   { method: "GET", url: `${base}/guest-reviews/${reviewId}`, key: "pms.inbox.read" },
   {
@@ -57,6 +58,13 @@ const routes: Route[] = [
     url: `${base}/guest-reviews/${reviewId}`,
     key: "pms.inbox.reply",
     payload: {},
+  },
+  // VAY-2527: a person discards an AI app's response draft.
+  {
+    method: "POST",
+    url: `${base}/reviews/${reviewId}/reply-draft/discard`,
+    key: "pms.inbox.reply",
+    payload: { draftId: "85750000-0000-4000-8000-000000000009" },
   },
 ];
 
@@ -159,6 +167,15 @@ async function testApp(
     };
   const repository = {
     list: record("list", { items: [], total: 0 }),
+    get: record("get", null),
+    replyDrafts: {
+      findMany: record("replyDrafts.findMany", new Map()),
+      save: record("replyDrafts.save", { ok: false, error: { code: "review_not_found" } }),
+      discard: record("replyDrafts.discard", {
+        ok: false,
+        error: { code: "reply_draft_not_found", message: "gone" },
+      }),
+    },
     replies: {
       check: record("replies.check", { state: "unavailable", reason: "connection_unavailable" }),
       submit: record("replies.submit", { state: "unavailable", reason: "connection_unavailable" }),
