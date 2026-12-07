@@ -245,6 +245,24 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       const code = clean(str(args["code"]));
       return code ? `Created the promo code ${code}` : "Created a promo code";
     }
+    case "prices_change@1": {
+      const done = change.result as { prices?: unknown; minStay?: unknown } | null;
+      const counted = (value: unknown, one: string) =>
+        typeof value === "number" && value > 0 ? plural(value, one) : null;
+      const what = [counted(done?.prices, "price"), counted(done?.minStay, "minimum stay")]
+        .filter((part): part is string => !!part)
+        .join(" and ");
+      const from = str(args["from"]);
+      const through = str(args["through"]);
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      const when =
+        day.test(from) && day.test(through)
+          ? from === through
+            ? ` for ${dayText(from)}`
+            : ` from ${dayText(from)} to ${dayText(through)}`
+          : "";
+      return `Changed ${what || "prices"}${when}`;
+    }
     default:
       return "Made a change";
   }

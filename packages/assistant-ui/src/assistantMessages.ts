@@ -113,6 +113,21 @@ export type ChangeMessages = {
   undoUntil: string;
   undoing: string;
   undone: string;
+  /** A bulk price change's table of every price (VAY-2526). */
+  seeAllPrices: string;
+  seeOnePrice: string;
+  hidePrices: string;
+  roomPricesChange: string;
+  roomPriceChangesOne: string;
+  night: string;
+  keptOwnPrice: string;
+  keptClosed: string;
+  keptGuestPricing: string;
+  keptSamePrice: string;
+  keptCellOwnPrice: string;
+  keptCellClosed: string;
+  keptCellGuestPricing: string;
+  keptCellSamePrice: string;
   undoneBody: string;
   undoChanged: string;
   undoFailed: string;
@@ -264,6 +279,20 @@ export const assistantEnglish: AssistantMessages = {
     undoUntil: "until {date}",
     undoing: "Undoing...",
     undone: "Undone",
+    seeAllPrices: "See all {count} prices",
+    seeOnePrice: "See the price",
+    hidePrices: "Hide the prices",
+    roomPricesChange: "{changed} of {total} change",
+    roomPriceChangesOne: "{changed} of {total} changes",
+    night: "Night",
+    keptOwnPrice: "Own price, kept",
+    keptClosed: "Closed · stays closed",
+    keptGuestPricing: "Priced per guest, kept",
+    keptSamePrice: "Stays the same",
+    keptCellOwnPrice: "own price",
+    keptCellClosed: "closed",
+    keptCellGuestPricing: "per guest",
+    keptCellSamePrice: "unchanged",
     undoneBody: "Undone at {time}. It's back to how it was before the AI changed it.",
     undoChanged:
       "Not undone. Someone changed this after the AI did, so vayada left it as they set it.",
@@ -425,6 +454,20 @@ export const assistantGerman: AssistantMessages = {
     undoUntil: "bis {date}",
     undoing: "Wird rückgängig gemacht...",
     undone: "Rückgängig gemacht",
+    seeAllPrices: "Alle {count} Preise ansehen",
+    seeOnePrice: "Preis ansehen",
+    hidePrices: "Preise ausblenden",
+    roomPricesChange: "{changed} von {total} ändern sich",
+    roomPriceChangesOne: "{changed} von {total} ändert sich",
+    night: "Nacht",
+    keptOwnPrice: "Eigener Preis, bleibt",
+    keptClosed: "Geschlossen · bleibt geschlossen",
+    keptGuestPricing: "Preis pro Gast, bleibt",
+    keptSamePrice: "Bleibt gleich",
+    keptCellOwnPrice: "eigener Preis",
+    keptCellClosed: "geschlossen",
+    keptCellGuestPricing: "pro Gast",
+    keptCellSamePrice: "unverändert",
     undoneBody: "Um {time} rückgängig gemacht. Es ist wieder so wie vor der Änderung durch die KI.",
     undoChanged:
       "Nicht rückgängig gemacht. Jemand hat das nach der KI geändert, daher hat vayada es so gelassen.",

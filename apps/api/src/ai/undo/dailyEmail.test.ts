@@ -182,6 +182,25 @@ describe("the daily email's lines (no guest data)", () => {
         endsOn: "2026-12-12",
       }),
     ).toBe("Blocked 2 rooms for 1 night");
+    expect(
+      title(
+        "prices_change@1",
+        {
+          from: "2026-12-20",
+          through: "2026-12-31",
+          change: { kind: "percent", basisPoints: 1000 },
+        },
+        { result: { revision: 7, replayed: false, prices: 12, minStay: 1 } },
+      ),
+    ).toBe("Changed 12 prices and 1 minimum stay from Sun 20 Dec to Thu 31 Dec");
+    expect(
+      title(
+        "prices_change@1",
+        { from: "2026-12-24", through: "2026-12-24" },
+        { result: { prices: 1, minStay: 0 } },
+      ),
+    ).toBe("Changed 1 price for Thu 24 Dec");
+    expect(title("prices_change@1", { from: "x" })).toBe("Changed prices");
     expect(title("something_new@3", {})).toBe("Made a change");
   });
 
