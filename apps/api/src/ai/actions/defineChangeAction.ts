@@ -60,8 +60,16 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
   addsNew?: true;
   /** Every rights check inside the transaction (AUTHORITY_SITES); [] if the route's is the only one. */
   authoritySites: readonly AuthoritySite[];
-  /** Every AI change asks first until Undo exists (plan row 39). */
-  group: "ask";
+  /**
+   * "ask": the person says Yes on vayada's card first (plan row 39). "do": it runs when the AI asks,
+   * with no Yes; only for a `draft` (decision 250, VAY-2527), never for any other change.
+   */
+  group: "ask" | "do";
+  /**
+   * It saves only a draft a person still sends: nothing reaches a guest until a person presses
+   * Send, and Undo discards it. The one kind of change that may run without a Yes (decision 250).
+   */
+  draft?: true;
   /**
    * The group it will have once its Undo exists (plan 3.4.4): until then it counts against that
    * group's daily cap (plan row 51): "do" 50 a day per AI app, "ask" 10 (changeCaps.ts).
@@ -272,7 +280,12 @@ export function defineChangeAction<Output extends z.ZodType>(
     if (sites.has(site)) fail(`${site} is listed twice`);
     sites.add(site);
   }
-  if (definition.group !== "ask") fail("every AI change asks first until Undo exists");
+  // Decision 250: only a draft a person still sends is saved without a Yes; VAY-2635 gates any
+  // other change that would.
+  if (definition.group === "do" && definition.draft !== true)
+    fail("only a draft is saved without a Yes (decision 250)");
+  if (definition.group === "do" && definition.groupAfterUndo !== "do")
+    fail("a change saved without a Yes stays so");
 
   assertAllowList(definition.output, key);
   if (definition.surfaces.includes("mcp")) {

@@ -30,7 +30,12 @@ import type { AiActionLog, AiActionOutcome, AiRecordRef } from "../actionLog/act
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import { changeRequest, type ChangeAction } from "../actions/defineChangeAction.js";
 import { findChangeAction } from "../actions/registry.js";
-import type { AiOperation, AiOperationStore, ProposedUndo } from "./operationStore.js";
+import type {
+  AiOperation,
+  AiOperationStore,
+  ProposedChange,
+  ProposedUndo,
+} from "./operationStore.js";
 
 /** How long a run holds its operation; renewed before the request and while it runs. */
 export const EXECUTOR_LEASE_MS = 60_000;
@@ -60,6 +65,11 @@ export type AiChangeExecutor = {
    * caller checks who may undo, and builds the inverse (ai/undo).
    */
   startUndo(undo: ProposedUndo): Promise<AiOperation>;
+  /**
+   * A change saved without a Yes (a draft, decision 250): starts it at once and runs it, for
+   * exactly one caller; a retry of the same tool call gets that change as it is.
+   */
+  startNow(change: ProposedChange): Promise<AiOperation>;
   /**
    * The recovery job: takes over runs whose lease ran out, one at a time, with the same keys, until
    * `limit` or until `stopping()` says the API is shutting down.
@@ -274,6 +284,18 @@ export function createAiChangeExecutor(deps: {
 
     async startUndo(undo) {
       const started = await deps.store.startUndo(undo, lease, now());
+      if (!started.won) return started.operation;
+      await runSafely(started.operation);
+      return (await deps.store.find(started.operation.id)) ?? started.operation;
+    },
+
+    async startNow(change) {
+      // Decision 250: only a registered draft runs without a Yes, whatever the caller passes.
+      const registered = findChangeAction(`${change.action.name}@${change.action.version}`);
+      if (registered?.group !== "do" || registered.draft !== true) {
+        throw new Error("Only a draft is saved without a Yes");
+      }
+      const started = await deps.store.startNow(change, lease, now());
       if (!started.won) return started.operation;
       await runSafely(started.operation);
       return (await deps.store.find(started.operation.id)) ?? started.operation;

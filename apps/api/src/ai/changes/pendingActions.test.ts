@@ -536,6 +536,9 @@ describe("answering AI changes (VAY-2524)", () => {
     expect(at({ status: "failed", errorCode: "ari_changed" })).toBe("changed");
     // The pricing routes' "the prices published moved" (VAY-2526); not any code ending in it.
     expect(at({ status: "failed", errorCode: "stale" })).toBe("changed");
+    // VAY-2527: a reply draft sent or discarded meanwhile, or another one waiting.
+    expect(at({ status: "failed", errorCode: "reply_draft_not_found" })).toBe("changed");
+    expect(at({ status: "failed", errorCode: "reply_draft_exists" })).toBe("changed");
     expect(at({ status: "failed", errorCode: "not_stale" })).toBe("failed");
     expect(at({ status: "failed", errorCode: "invalid_input" })).toBe("failed");
     expect(at({ status: "closed", closeReason: "revoked" })).toBe("stopped");

@@ -40,8 +40,6 @@ afterAll(async () => {
   await Promise.all(apps.map((app) => app.close()));
 });
 
-let calls = 0;
-
 /** `userId`'s change delegation in `organizationId`, as the executor will mint it (VAY-2524). */
 function changeContext(
   userId: string,
@@ -57,7 +55,8 @@ function changeContext(
       delegation: {
         channel: "in_app",
         conversationId: WORLD.CONVERSATION,
-        toolCallId: `call_change_${++calls}`,
+        // As the executor mints it: the change's own operation id (VAY-2527's draft save needs it).
+        toolCallId: `op_${randomUUID()}`,
       },
       ...(propertyIds ? { propertyIds } : {}),
     },

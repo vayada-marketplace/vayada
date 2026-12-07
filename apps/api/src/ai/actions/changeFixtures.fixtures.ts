@@ -10,6 +10,7 @@ import type {
 
 import type { buildApp } from "../../app.js";
 import type { PmsInboxTriagePort } from "../../domains/pmsInbox.js";
+import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
@@ -285,6 +286,41 @@ const promoRepository: BookingPromoCodesRepository = {
 /** A month from now: inside the AI's 90 days whenever the tests run. */
 const inAMonth = () => new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
 
+/** VAY-2527: the reply draft store, recording what the routes asked it to do. */
+const DRAFT = "eeeeeeee-0000-4000-8000-00000000000c";
+const draftCommands: unknown[] = [];
+const draftPort: PmsInboxReplyDraftPort = {
+  async find() {
+    return null;
+  },
+  async save(input) {
+    draftCommands.push(input);
+    return {
+      ok: true,
+      replayed: false,
+      value: {
+        propertyId: input.propertyId,
+        threadId: input.threadId,
+        draftId: DRAFT,
+        createdAt: NOW,
+      },
+    };
+  },
+  async discard(input) {
+    draftCommands.push(input);
+    return {
+      ok: true,
+      replayed: false,
+      value: {
+        propertyId: input.propertyId,
+        threadId: input.threadId,
+        draftId: input.draftId,
+        discarded: true,
+      },
+    };
+  },
+};
+
 const threadFixture = (action: string, extra: Record<string, unknown> = {}): ChangeFixture => ({
   action,
   appOptions: () => ({ ...pmsRoutes(), pmsInboxTriagePort: triagePort }),
@@ -455,4 +491,21 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),
   threadFixture("thread_reopen@1"),
+  {
+    action: "inbox_reply_draft_save@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsInboxReplyDraftPort: draftPort }),
+    input: (propertyId) => ({
+      propertyId,
+      threadId: THREAD,
+      text: "Your airport pickup is booked for 13:30.",
+      expectedThreadVersion: 4,
+    }),
+    commands: () => draftCommands,
+  },
+  {
+    action: "inbox_reply_draft_discard@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsInboxReplyDraftPort: draftPort }),
+    input: (propertyId) => ({ propertyId, threadId: THREAD, draftId: DRAFT }),
+    commands: () => draftCommands,
+  },
 ];

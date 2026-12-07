@@ -636,6 +636,42 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
     expect((await store.propose(change(), T0)).operation.undoState).toBeNull();
   });
 
+  it("starts a draft at once, without a Yes; a retry joins it, also once done (VAY-2527)", async () => {
+    const draft = change({
+      action: { name: "inbox_reply_draft_save", version: 1, group: "do" },
+      arguments: { propertyId: PROPERTY, threadId: randomUUID(), text: "Your pickup is booked." },
+      versions: { expectedThreadVersion: 4 },
+    });
+    const [first, second] = await Promise.all([
+      store.startNow(draft, A, T0),
+      store.startNow(draft, B, T0),
+    ]);
+    expect([first.won, second.won].sort()).toEqual([false, true]);
+    const winner = first.won ? first : second;
+    expect(second.operation.id).toBe(first.operation.id);
+    expect(winner.operation).toMatchObject({
+      status: "running",
+      group: "do",
+      expiresAt: null,
+      arguments: { text: "Your pickup is booked.", expectedThreadVersion: 4 },
+    });
+    expect(winner.operation.leaseOwner).toMatch(/^task-[ab]:/);
+    await store.finish(
+      winner.operation.id,
+      winner.operation.leaseOwner!,
+      { status: "done", result: { draftId: randomUUID() } },
+      at(1_000),
+    );
+    // The same tool call again gets the draft it saved; nothing runs twice.
+    const retry = await store.startNow(draft, A, at(2_000));
+    expect(retry).toMatchObject({
+      won: false,
+      operation: { id: winner.operation.id, status: "done" },
+    });
+    // Only a change without a Yes starts so.
+    await expect(store.startNow(change(), A, T0)).rejects.toThrow();
+  });
+
   it("starts one undo of a done change at a time; a failed one can be tried again (VAY-2559)", async () => {
     const asked = await store.propose(change(), T0);
     const id = asked.operation.id;

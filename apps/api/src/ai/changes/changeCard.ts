@@ -487,10 +487,12 @@ function threadWriter(
     details?: ChangeCard["details"];
     effect: string;
   },
+  /** A change that names the conversation's version (a draft's discard names the draft). */
+  versioned = true,
 ): CardWriter {
   return async (input) => {
     const thread = await input.reader.thread(input.propertyId, str(input.arguments.threadId));
-    if (!thread || movedSince(input, thread.version, "expectedThreadVersion")) {
+    if (!thread || (versioned && movedSince(input, thread.version, "expectedThreadVersion"))) {
       throw new CardTargetMissingError();
     }
     const who = thread.guestName
@@ -543,6 +545,26 @@ const threadReopen = threadWriter((who) => ({
   yesLabel: "Yes, open it again",
   effect: "It is back in the list of conversations that need an answer.",
 }));
+
+/** VAY-2527 (decision 250): saved without a Yes; the card shows in the list of AI changes. */
+const inboxReplyDraftSave = threadWriter((who, input) => ({
+  question: `Save a reply draft in ${who}?`,
+  doneTitle: `Saved a reply draft in ${who}`,
+  yesLabel: "Yes, save the draft",
+  details: [{ label: "Draft", value: str(input.arguments.text).trim() }],
+  effect: "Nobody has sent it: a person reads it in the Inbox and presses Send.",
+}));
+
+/** Undo of a saved draft: no AI asks for it. */
+const inboxReplyDraftDiscard = threadWriter(
+  (who) => ({
+    question: `Discard the reply draft in ${who}?`,
+    doneTitle: `Discarded the reply draft in ${who}`,
+    yesLabel: "Yes, discard it",
+    effect: "Nobody had sent it.",
+  }),
+  false,
+);
 
 /**
  * The booking and the room line a change names. While the change waits, a line in another state
@@ -1326,6 +1348,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
   "thread_reopen@1": threadReopen,
+  "inbox_reply_draft_save@1": inboxReplyDraftSave,
+  "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,

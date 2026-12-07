@@ -130,8 +130,10 @@ describe.each(ACTION_FIXTURES.map((fixture) => [fixture.action, fixture] as cons
       return app;
     };
     const app = withPermissions(granted);
+    // Where the action is offered: in the app if it is, else on MCP only (VAY-2527's Inbox reads).
+    const surface = action.surfaces.includes("in_app") ? "in_app" : "mcp";
     const as = (userId: string, orgId: string, permissions = granted) =>
-      worldContext(userId, orgId, permissions);
+      worldContext(userId, orgId, permissions, surface);
     /** The action as an AI runs it: an internal read only as a combined action's part. */
     const run = (target: typeof app, context: RequestContext, input: Record<string, unknown>) =>
       internal

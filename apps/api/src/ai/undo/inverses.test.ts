@@ -396,6 +396,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "booking_note_add@1",
       "booking_note_delete@1",
       "booking_room_move@1",
+      // VAY-2527: Undo discards a saved draft.
+      "inbox_reply_draft_save@1",
       "room_block_create@1",
       "room_block_release@1",
       "room_block_release_many@1",
@@ -740,5 +742,40 @@ describe("Redo: the Undo of an undo (VAY-2559)", () => {
     expect(redo(deleted, blank)).toEqual(notUndoable);
     const late = new Date(Date.parse(deleted.finishedAt!) + UNDO_WINDOW_MS);
     expect(redo(deleted, added, late)).toEqual({ ok: false, reason: "too_late" });
+  });
+});
+
+describe("Undo of a reply draft (VAY-2527)", () => {
+  const THREAD = "cdcdcdcd-0000-4000-8000-000000000001";
+  const DRAFT = "cdcdcdcd-0000-4000-8000-0000000000d1";
+
+  it("discards exactly the draft the change saved", () => {
+    const saved = change(
+      "inbox_reply_draft_save@1",
+      { threadId: THREAD, text: "Your pickup is booked.", expectedThreadVersion: 4 },
+      {
+        propertyId: P,
+        threadId: THREAD,
+        draftId: DRAFT.toUpperCase(),
+        createdAt: "2026-12-07T06:00:00.000Z",
+      },
+    );
+    expect(plan(saved)).toMatchObject({
+      action: "inbox_reply_draft_discard@1",
+      arguments: { propertyId: P, threadId: THREAD, draftId: DRAFT },
+    });
+  });
+
+  it("has nothing to discard without the saved draft's id, and a discard has no Redo", () => {
+    expect(
+      plan(
+        change(
+          "inbox_reply_draft_save@1",
+          { threadId: THREAD, text: "x" },
+          { draftId: "not-an-id" },
+        ),
+      ),
+    ).toEqual({ ok: false, reason: "not_undoable" });
+    expect(undoSpecOf("inbox_reply_draft_discard@1")).toBeUndefined();
   });
 });

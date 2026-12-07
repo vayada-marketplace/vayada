@@ -65,6 +65,8 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
   (key, fixture: ActionFixture) => {
     const action = AI_ACTIONS.find((candidate) => candidate.key === key)!;
     const granted: PermissionKey[] = [action.permission, ...(fixture.alsoNeeds ?? [])];
+    // Where the action is offered: in the app if it is, else on MCP only (VAY-2527's Inbox reads).
+    const surface = action.surfaces.includes("in_app") ? "in_app" : "mcp";
     /** The request id each route request saw, as its own audit rows would carry it. */
     const seenRequestIds: string[] = [];
     const appWith = (permissions: readonly PermissionKey[]) => {
@@ -87,7 +89,7 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
     const input = fixture.input(WORLD.P1);
 
     it("a call that succeeds: who, where, which action, its ids and dates, the join keys", async () => {
-      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted);
+      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
       seenRequestIds.length = 0;
       const { result, row } = await logged(app, context, action, input);
       expect(result).toMatchObject({ ok: true });
@@ -99,10 +101,10 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
         organizationId: WORLD.ORG_A,
         userId: WORLD.OWNER,
         propertyId: hasProperty ? WORLD.P1 : null,
-        surface: "in_app",
+        surface,
         client: "test_app",
-        connectionId: null,
-        conversationId: WORLD.CONVERSATION,
+        connectionId: surface === "mcp" ? WORLD.CONVERSATION : null,
+        conversationId: surface === "in_app" ? WORLD.CONVERSATION : null,
         action: action.name,
         actionVersion: action.version,
         group: action.tier,
@@ -132,7 +134,7 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
     );
 
     it("free text the AI adds is refused, and only counted in the row", async () => {
-      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted);
+      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
       const { result, row } = await logged(app, context, action, { ...input, note: GUEST_TEXT });
       expect(result).toMatchObject({ ok: false, error: { code: "invalid_input" } });
       expect(row).toMatchObject({
@@ -156,7 +158,7 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
         null,
       ];
       for (const raw of sent) {
-        const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted);
+        const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
         const { result, row } = await logged(app, context, action, raw);
         expect(row.outcome).toBe(result.ok ? "ok" : "invalid");
       }
@@ -164,7 +166,7 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
 
     it("free text sent in any of its fields is stored as [invalid]", async () => {
       for (const field of Object.keys(input)) {
-        const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted);
+        const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
         const { row } = await logged(app, context, action, { ...input, [field]: GUEST_TEXT });
         expect(row).toMatchObject({ outcome: "invalid", arguments: { [field]: "[invalid]" } });
       }
@@ -172,14 +174,14 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
 
     it(`without ${action.permission}: one row, denied`, async () => {
       const without = granted.filter((permission) => permission !== action.permission);
-      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, without);
+      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, without, surface);
       const { result, row } = await logged(appWith(without), context, action, input);
       expect(result).toMatchObject({ ok: false, error: { code: "not_allowed" } });
       expect(row).toMatchObject({ outcome: "denied", errorCode: "not_allowed", recordsRead: [] });
     });
 
     it("another account's property: one row, denied, the id kept only as an argument", async () => {
-      const context = await worldContext(WORLD.OTHER, WORLD.ORG_B, granted);
+      const context = await worldContext(WORLD.OTHER, WORLD.ORG_B, granted, surface);
       const { result, row } = await logged(app, context, action, input);
       if (!hasProperty) {
         expect(result).toMatchObject({ ok: true });
@@ -193,7 +195,7 @@ describe.each(OFFERED_FIXTURES.map((fixture) => [fixture.action, fixture] as con
     });
 
     it("a row that can not be written: the answer is not handed on", async () => {
-      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted);
+      const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, granted, surface);
       const onLogFailure = vi.fn();
       const result = await runRouteAction(app, context, action, input, {
         client: "test_app",
@@ -231,6 +233,13 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
       "briefing_today@1": { propertyId: "id", date: "date" },
       "why_not_bookable@1": { propertyId: "id", roomTypeId: "id", from: "date", to: "date" },
       "performance_compare@1": { propertyId: "id", from: "date", to: "date" },
+      // VAY-2527: the paging cursor and page size are never kept.
+      "inbox_threads_list@1": {
+        propertyId: "id",
+        attentionState: { oneOf: ["needs_attention", "follow_up", "done"] },
+        unread: "flag",
+      },
+      "inbox_thread_get@1": { propertyId: "id", threadId: "id" },
     });
   });
 
