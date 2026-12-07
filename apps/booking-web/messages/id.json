@@ -1126,5 +1126,137 @@
     "aboutAway": "sekitar {distance} dari sini",
     "notAvailable": "Tidak tersedia untuk tanggal ini",
     "stayMapLabel": "Peta penginapan ini dan penginapan di sekitarnya"
+  },
+  "offer": {
+    "party": "{adults} dewasa{children, plural, =0 {} other {, # anak}}",
+    "nights": "{count} malam",
+    "book": "Pesan penawaran ini",
+    "seeAll": "Lihat semua kamar",
+    "top": {
+      "forName": "Penawaran untuk {name}",
+      "yours": "Penawaran Anda",
+      "expired": "Penawaran kedaluwarsa",
+      "desktopFor": "Untuk {name}"
+    },
+    "nav": {
+      "label": "Penawaran ini",
+      "included": "Termasuk",
+      "price": "Harga",
+      "cancellation": "Pembatalan"
+    },
+    "hero": {
+      "validUntil": "Penawaran Anda · berlaku hingga {date}",
+      "expiredOn": "Penawaran Anda · kedaluwarsa pada {date}",
+      "expired": "Penawaran Anda · kedaluwarsa",
+      "stay": "Penawaran Anda · {dates}",
+      "line1": "{room},",
+      "line2Name": "khusus untuk Anda, {name}",
+      "line2": "khusus untuk Anda",
+      "inTotal": "total {total}",
+      "was": "(sebelumnya {was})"
+    },
+    "notice": {
+      "roomGone": "{gone} baru saja dipesan untuk tanggal Anda. {room} masih tersedia.",
+      "fewLeft": "{unit, select, villa {Hanya tersisa {count} vila untuk tanggal Anda.} other {Hanya tersisa {count} kamar untuk tanggal Anda.}}",
+      "priceChanged": "Harga untuk tanggal Anda berubah sejak kami mengirim penawaran ini. Ini harga hari ini.",
+      "perkEndedShort": "{perk} berlaku untuk pemesanan hingga {time}.",
+      "perkEnded": "{perk} berlaku untuk pemesanan hingga {time}. {unit, select, villa {Vila} other {Kamar}} dan harganya masih tersedia."
+    },
+    "stats": {
+      "sizeValue": "{value} m²",
+      "size": "luas",
+      "guests": "tamu",
+      "bedrooms": "kamar tidur",
+      "nights": "malam"
+    },
+    "gallery": {
+      "previous": "Foto sebelumnya",
+      "next": "Foto berikutnya",
+      "count": "{index} / {count}"
+    },
+    "s1": {
+      "label": "{unit, select, villa {Vila} other {Kamar}}"
+    },
+    "s2": {
+      "label": "Termasuk dalam penawaran ini",
+      "titlePerk": "Pesan langsung, dan dapatkan sesuatu yang ekstra.",
+      "titleNoPerk": "Pesan langsung, langsung dengan kami.",
+      "intro": "Pesan melalui penawaran ini dan kami tambahkan sesuatu yang ekstra, khusus untuk Anda.",
+      "timer": "{perk} jika Anda memesan dalam {time}",
+      "perkText": "Hanya dengan penawaran ini.",
+      "freeCancel": "Pembatalan gratis hingga {date}",
+      "freeCancelText": "Jika rencana Anda berubah sebelum itu, Anda tidak membayar apa pun.",
+      "direct": "Dipesan langsung dengan {hotel}",
+      "directText": "Pemesanan dan pembayaran Anda langsung ke {hotel}."
+    },
+    "s3": {
+      "label": "Tanggal dan harga Anda",
+      "title": "{count} malam, satu harga yang jelas.",
+      "intro": "Harga langsung dari sistem pemesanan kami untuk tanggal Anda dan {party}.",
+      "perkIncluded": "Termasuk {perk}",
+      "total": "total",
+      "priceOnBookingPage": "Anda akan melihat harga hari ini di halaman pemesanan kami.",
+      "taxes": "Pajak sesuai ketentuan properti. Anda membayar di halaman pemesanan kami.",
+      "checkIn": "Check-in",
+      "checkInValue": "{day}, mulai {time}",
+      "checkOut": "Check-out",
+      "checkOutValue": "{day}, hingga {time}",
+      "perkWhen": "Jika Anda memesan sebelum {time}",
+      "included": "Termasuk",
+      "totalFor": "Total untuk {party}",
+      "fewLeft": "{unit, select, villa {Hanya tersisa {count} vila untuk tanggal Anda} other {Hanya tersisa {count} kamar untuk tanggal Anda}}"
+    },
+    "s4": {
+      "label": "Pembatalan",
+      "title": "Rencana bisa berubah. Tidak apa-apa.",
+      "text": "Batalkan gratis hingga {date}, pukul 23:59 waktu properti. Setelah itu, kebijakan pembatalan {hotel} berlaku. Anda akan melihatnya lagi sebelum membayar."
+    },
+    "others": {
+      "eyebrow": "Juga tersedia untuk tanggal Anda",
+      "title": "{unit, select, villa {Vila lainnya} other {Kamar lainnya}}",
+      "upTo": "Hingga {count} tamu",
+      "total": "total {total}",
+      "view": "Lihat",
+      "viewRoom": "Lihat {room}"
+    },
+    "sticky": {
+      "left": "sisa {time}"
+    },
+    "expired": {
+      "line1": "Penawaran ini",
+      "line2Name": "sudah kedaluwarsa, {name}",
+      "line2": "sudah kedaluwarsa",
+      "text": "Penawaran berlaku 7 hari. Minta penawaran baru dan kami akan memeriksa tanggal Anda lagi.",
+      "askNew": "Minta penawaran baru",
+      "askNote": "“Minta penawaran baru” membuka chat Instagram kami.",
+      "s1Label": "Permintaan Anda",
+      "s1Title": "{room}, {dates}.",
+      "s1Text": "Kami menyimpan permintaan Anda, jadi Anda tidak perlu mengetiknya lagi. Harga dan ketersediaan mungkin sudah berubah.",
+      "unit": "{unit, select, villa {Vila} other {Kamar}}",
+      "dates": "Tanggal",
+      "guests": "Tamu"
+    },
+    "soldOut": {
+      "line1": "{unit, select, villa {Semua vila sudah dipesan} other {Semua kamar sudah dipesan}}",
+      "line2Name": "untuk tanggal Anda, {name}",
+      "line2": "untuk tanggal Anda",
+      "text": "Kirim pesan kepada kami dan kami akan mencarikan tanggal lain untuk Anda.",
+      "askOther": "Tanyakan tanggal lain"
+    },
+    "footer": {
+      "questions": "Ada pertanyaan tentang menginap Anda?",
+      "instagram": "Kirim pesan di Instagram, @{username}",
+      "preparedName": "Disiapkan untuk {name} oleh asisten pemesanan otomatis {hotel}. Harga dan ketersediaan langsung dari sistem pemesanan kami.",
+      "prepared": "Disiapkan oleh asisten pemesanan otomatis {hotel}. Harga dan ketersediaan langsung dari sistem pemesanan kami."
+    },
+    "invalid": {
+      "title": "Tautan ini tidak valid",
+      "text": "Mungkin salah ketik atau sudah tidak aktif. Silakan kirim pesan ke hotel di Instagram dan minta penawaran baru."
+    },
+    "failed": {
+      "title": "Kami tidak dapat memuat penawaran Anda",
+      "text": "Silakan coba lagi sebentar lagi.",
+      "retry": "Coba lagi"
+    }
   }
 }
