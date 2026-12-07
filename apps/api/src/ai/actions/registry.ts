@@ -26,6 +26,8 @@ import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
+import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
+import { reviewGet, reviewsList } from "./reviews.js";
 import { pricesChange } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
@@ -54,6 +56,9 @@ export const AI_ACTIONS: readonly AiAction[] = assertRegistry([
   // VAY-2527: the Inbox, so an AI app can draft a reply.
   inboxThreadsList,
   inboxThreadGet,
+  // VAY-2527: guest reviews, so an AI app can draft a response.
+  reviewsList,
+  reviewGet,
 ]);
 
 /** The registered actions that run one route each (the combined ones call these and the internal reads). */
@@ -89,6 +94,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
     inboxReplyDraftSave,
     inboxReplyDraftDiscard,
+    // VAY-2527: a review response draft, saved without a Yes; only Undo discards it.
+    reviewReplyDraftSave,
+    reviewReplyDraftDiscard,
   ],
   AI_ACTIONS,
 );

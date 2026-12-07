@@ -326,6 +326,34 @@ const inboxDraftPort = {
   },
 } as unknown as AppOptions["pmsInboxReplyDraftPort"];
 
+/** VAY-2527: one guest review, the reviewer's name, text and staff details planted. */
+const REVIEW_ID = "dddddddd-0000-4000-8000-0000000000e1";
+const plantedReview = {
+  reviewId: REVIEW_ID,
+  channel: "booking.com",
+  guestDisplayName: FORBIDDEN,
+  rating: "8.0",
+  body: FORBIDDEN,
+  replyBody: null,
+  reviewedAt: "2026-12-01T09:00:00.000Z",
+  updatedAt: "2026-12-01T09:00:00.000Z",
+  replySubmission: { state: "failed", draft: FORBIDDEN, reason: FORBIDDEN },
+  replyDraft: {
+    id: "eeeeeeee-0000-4000-8000-0000000000b4",
+    text: FORBIDDEN,
+    createdAt: "2026-12-01T09:05:00.000Z",
+    madeByAi: { forUserId: FORBIDDEN, forName: FORBIDDEN },
+  },
+};
+const reviewRepository = {
+  async list() {
+    return { items: [plantedReview], total: 1 };
+  },
+  async get(_context: unknown, _propertyId: string, reviewId: string) {
+    return reviewId === REVIEW_ID ? plantedReview : null;
+  },
+} as unknown as AppOptions["pmsReviewRepository"];
+
 export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "properties_list@1",
@@ -417,6 +445,18 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
       pmsInboxReplyDraftPort: inboxDraftPort,
     }),
     input: (propertyId) => ({ propertyId, threadId: INBOX_THREAD }),
+  },
+  // VAY-2527: guest reviews. The reviewer's name and the review's text leave only with the
+  // owner's opt-ins (reviews.test.ts); the draft's text, its person and a submission's text never.
+  {
+    action: "reviews_list@1",
+    appOptions: () => ({ pmsOperationsRepository, pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({ propertyId }),
+  },
+  {
+    action: "review_get@1",
+    appOptions: () => ({ pmsOperationsRepository, pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({ propertyId, reviewId: REVIEW_ID }),
   },
   // VAY-2509: the internal reads (never offered; run inside combined actions) ...
   { action: "pricing_rules_read@1", appOptions: combined, input: (propertyId) => ({ propertyId }) },

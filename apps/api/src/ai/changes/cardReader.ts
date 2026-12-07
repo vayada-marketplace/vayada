@@ -68,6 +68,14 @@ const thread = z.object({
     lastMessage: z.object({ at: z.string().nullable() }),
   }),
 });
+const review = z.object({
+  item: z.object({
+    guestDisplayName: z.string().nullable(),
+    channel: z.string().nullable(),
+    rating: z.string().nullable(),
+    reviewedAt: z.string().nullable(),
+  }),
+});
 const booking = z.object({
   item: z.object({
     bookingReference: z.string(),
@@ -170,6 +178,20 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           channel: value.thread.channel,
           providerChannel: value.thread.providerChannel,
           lastMessageAt: value.thread.lastMessage.at,
+        }
+      );
+    },
+    async review(propertyId, reviewId) {
+      const value = await get(
+        `${property(propertyId)}/reviews/${encodeURIComponent(reviewId)}`,
+        review,
+      );
+      return (
+        value && {
+          guestName: value.item.guestDisplayName,
+          channel: value.item.channel,
+          rating: value.item.rating,
+          reviewedAt: value.item.reviewedAt,
         }
       );
     },

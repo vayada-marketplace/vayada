@@ -120,6 +120,12 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("inbox_reply_draft_discard@1", { threadId: "x" })).toBe(
       "Discarded a reply draft in a guest conversation",
     );
+    expect(title("review_reply_draft_save@1", { reviewId: "x", text: "Thank you, Anna" })).toBe(
+      "Saved a response draft for a guest review",
+    );
+    expect(title("review_reply_draft_discard@1", { reviewId: "x" })).toBe(
+      "Discarded a response draft for a guest review",
+    );
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

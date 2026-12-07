@@ -1,7 +1,7 @@
 import pg from "pg";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireAuthContext, type RequestContext } from "@vayada/backend-auth";
-import type { PropertyAccessRepository } from "@vayada/backend-authorization";
+import { hasPermission, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import type { ReviewReplyCommands, ReviewReplyStatus } from "../domains/pmsReviewReplies.js";
 import {
   createPgPmsReviewReplyDraftPort,
@@ -261,6 +261,7 @@ export async function registerPmsReviewRoutes(
     async (request, reply) => {
       const { propertyId, reviewId } = request.params;
       const context = await replyAccess(request, propertyId);
+      if (!hasPermission(context, "pms.inbox.read")) return reply.status(403).send(READ_REQUIRED);
       const aiOperationId = aiChangeOperationId(context);
       if (!aiOperationId)
         return reply.status(403).send({
@@ -301,6 +302,7 @@ export async function registerPmsReviewRoutes(
     async (request, reply) => {
       const { propertyId, reviewId } = request.params;
       const context = await replyAccess(request, propertyId);
+      if (!hasPermission(context, "pms.inbox.read")) return reply.status(403).send(READ_REQUIRED);
       if (context.delegation && context.delegation.access !== "change")
         return reply.status(403).send({
           code: "ai_changes_only",
@@ -381,6 +383,11 @@ function boundedInteger(value: string | undefined, fallback: number, min: number
 }
 
 const REVIEW_NOT_FOUND = { code: "review_not_found", message: "This review was not found." };
+// A draft is answered with the review in view: its routes need the read key too, as the Inbox's.
+const READ_REQUIRED = {
+  code: "missing_permission",
+  message: "Missing required PMS Inbox read permission.",
+};
 const DRAFTS_UNAVAILABLE = {
   code: "read_model_unavailable",
   message: "Review response drafts are unavailable.",

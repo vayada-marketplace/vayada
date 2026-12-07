@@ -394,12 +394,15 @@ describe("the change registry (VAY-2522)", () => {
     // and the manual booking (its version read is pricing_get's own); VAY-2559 the check-in's
     // reversal (Undo only). VAY-2527 adds a new promo code. VAY-2526 adds the bulk price change
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
-    // already), a reply draft's save and its discard (Undo only).
-    expect(reachable).toHaveLength(34);
+    // already), a reply draft's save and its discard (Undo only); then the reviews list and one
+    // review, a review response draft's save and its discard (Undo only).
+    expect(reachable).toHaveLength(38);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
         "GET /api/pms/properties/:propertyId/messaging/threads/:threadId",
+        "GET /api/pms/properties/:propertyId/reviews/:reviewId",
+        "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
       ]),
     );
   });
@@ -455,6 +458,7 @@ describe("the change registry (VAY-2522)", () => {
       ["prices_change", ["mcp"], "ask"],
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
+      ["review_reply_draft_save", ["mcp"], "do"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
@@ -464,19 +468,23 @@ describe("the change registry (VAY-2522)", () => {
       "room_block_release_many",
       "booking_check_in_reverse",
       "inbox_reply_draft_discard",
+      "review_reply_draft_discard",
     ]);
     const inApp = defineChangeAction({ ...base, surfaces: ["in_app"] });
     expect(assertChangeRegistry([inApp], [])).toEqual([inApp]);
   });
 
-  it("lets only the reply draft run without a Yes (decision 250; VAY-2635 gates any other)", () => {
+  it("lets only the reply drafts run without a Yes (decision 250; VAY-2635 gates any other)", () => {
     expect(
       CHANGE_ACTIONS.filter((action) => action.group === "do").map((action) => [
         action.key,
         action.draft,
         action.surfaces,
       ]),
-    ).toEqual([["inbox_reply_draft_save@1", true, ["mcp"]]]);
+    ).toEqual([
+      ["inbox_reply_draft_save@1", true, ["mcp"]],
+      ["review_reply_draft_save@1", true, ["mcp"]],
+    ]);
   });
 
   it("saves a draft without a Yes, and nothing else (decision 250)", () => {

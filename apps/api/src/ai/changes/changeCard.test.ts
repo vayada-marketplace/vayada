@@ -88,6 +88,16 @@ function reader(overrides: Partial<CardReader> = {}): CardReader {
         lastMessageAt: "2026-12-09T08:00:00.000Z",
       };
     },
+    async review(_propertyId: string, reviewId: string) {
+      return reviewId === "dddddddd-0000-4000-8000-0000000000e1"
+        ? {
+            guestName: "Anna Keller",
+            channel: "booking.com",
+            rating: "9.0",
+            reviewedAt: "2026-12-05T08:00:00.000Z",
+          }
+        : null;
+    },
     async booking() {
       return {
         guestName: "Anna Keller",
@@ -407,6 +417,42 @@ describe("the Yes/No card (VAY-2524)", () => {
       doneTitle: "Discarded the reply draft in the conversation with Anna Keller",
       effects: ["Nobody had sent it.", "The guest is not told."],
     });
+  });
+
+  it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {
+    const args = {
+      propertyId: P,
+      reviewId: "dddddddd-0000-4000-8000-0000000000e1",
+      text: "  Thank you for staying with us; breakfast now runs until 11.  ",
+    };
+    expect(await write("review_reply_draft_save@1", args)).toEqual({
+      question: "Save a response draft for the review by Anna Keller?",
+      doneTitle: "Saved a response draft for the review by Anna Keller",
+      yesLabel: "Yes, save the draft",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Booking.com" },
+        { label: "Rating", value: "9.0" },
+        { label: "Draft", value: "Thank you for staying with us; breakfast now runs until 11." },
+      ],
+      effects: [
+        "Nothing is published: a person reads it in Reviews and presses Submit response.",
+        "The guest is not told.",
+      ],
+    });
+    expect(
+      await write("review_reply_draft_discard@1", {
+        propertyId: P,
+        reviewId: "dddddddd-0000-4000-8000-0000000000e1",
+        draftId: "cdcdcdcd-0000-4000-8000-0000000000d1",
+      }),
+    ).toMatchObject({
+      doneTitle: "Discarded the response draft for the review by Anna Keller",
+      effects: ["Nothing had been published.", "The guest is not told."],
+    });
+    await expect(
+      write("review_reply_draft_save@1", { ...args, reviewId: "gone" }),
+    ).rejects.toThrow();
   });
 
   it("sorts a guest conversation, telling that the guest is not told", async () => {

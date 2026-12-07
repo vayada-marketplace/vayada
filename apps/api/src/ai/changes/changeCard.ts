@@ -79,6 +79,8 @@ export type CardReader = {
   linkedRoomTypeIds(propertyId: string, roomTypeId: string): Promise<readonly string[]>;
   /** Null when the conversation is gone. */
   thread(propertyId: string, threadId: string): Promise<CardThread | null>;
+  /** One guest review (VAY-2527); a reader without it can't write the review draft cards. */
+  review?(propertyId: string, reviewId: string): Promise<CardReview | null>;
   /** Null when the booking is gone. */
   booking(propertyId: string, guestBookingId: string): Promise<CardBooking | null>;
   /**
@@ -114,6 +116,12 @@ export type CardThread = {
   channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   lastMessageAt: string | null;
+};
+export type CardReview = {
+  guestName: string | null;
+  channel: string | null;
+  rating: string | null;
+  reviewedAt: string | null;
 };
 export type CardRoom = {
   roomId: string;
@@ -1339,6 +1347,54 @@ async function priceTableOf(
   return { currency: basis.currency, scale: pricingCurrencyScale(basis.currency) ?? 2, rooms };
 }
 
+/** A guest review's response draft (VAY-2527): which review, and what is in the draft. */
+function reviewWriter(
+  write: (
+    who: string,
+    input: CardInput,
+  ) => Omit<ChangeCard, "details" | "effects"> & {
+    details?: ChangeCard["details"];
+    effect: string;
+  },
+): CardWriter {
+  return async (input) => {
+    const review = await input.reader.review?.(input.propertyId, str(input.arguments.reviewId));
+    if (!review) throw new CardTargetMissingError();
+    const who = review.guestName ? `the review by ${review.guestName}` : "a guest review";
+    const { effect, details = [], ...text } = write(who, input);
+    return {
+      ...text,
+      details: [
+        { label: "Guest", value: review.guestName ?? "Name not known" },
+        {
+          label: "Channel",
+          value: PROVIDERS[review.channel?.trim().toLowerCase() ?? ""] ?? "Booking channel",
+        },
+        ...(review.rating ? [{ label: "Rating", value: review.rating }] : []),
+        ...details,
+      ],
+      effects: [effect, GUEST_NOT_TOLD],
+    };
+  };
+}
+
+/** VAY-2527 (decision 250): saved without a Yes; the card shows in the list of AI changes. */
+const reviewReplyDraftSave = reviewWriter((who, input) => ({
+  question: `Save a response draft for ${who}?`,
+  doneTitle: `Saved a response draft for ${who}`,
+  yesLabel: "Yes, save the draft",
+  details: [{ label: "Draft", value: str(input.arguments.text).trim() }],
+  effect: "Nothing is published: a person reads it in Reviews and presses Submit response.",
+}));
+
+/** Undo of a saved response draft: no AI asks for it. */
+const reviewReplyDraftDiscard = reviewWriter((who) => ({
+  question: `Discard the response draft for ${who}?`,
+  doneTitle: `Discarded the response draft for ${who}`,
+  yesLabel: "Yes, discard it",
+  effect: "Nothing had been published.",
+}));
+
 /** One writer per change action (name@version); a change without one is never asked. */
 export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
@@ -1350,6 +1406,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "thread_reopen@1": threadReopen,
   "inbox_reply_draft_save@1": inboxReplyDraftSave,
   "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
+  "review_reply_draft_save@1": reviewReplyDraftSave,
+  "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,

@@ -39,7 +39,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
  * answer `stale` when the prices published moved past what the change was planned from (VAY-2526).
  */
 // VAY-2527: a reply draft sent or discarded meanwhile, or another one waiting, changed since.
-const CHANGED = /(^|_)conflict$|_changed$|^stale$|^reply_draft_(not_found|exists)$/;
+// A review answered meanwhile (VAY-2527) changed since too.
+const CHANGED =
+  /(^|_)conflict$|_changed$|^stale$|^reply_draft_(not_found|exists)$|^review_replied$/;
 
 export type PendingActionState =
   /** Waiting for the person's Yes or No. */
