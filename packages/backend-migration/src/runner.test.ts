@@ -981,6 +981,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
         "guest_registrations",
         "guest_review_submissions",
         "inbox_email_routes",
+        "inbox_reply_drafts",
         "inventory_coverage_validation_queue",
         "inventory_days",
         "inventory_materialization_coverage",

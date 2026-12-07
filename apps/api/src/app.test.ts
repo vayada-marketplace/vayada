@@ -132,6 +132,7 @@ import type {
   PmsInboxThreadSummary,
   PmsInboxTriagePort,
 } from "./domains/pmsInbox.js";
+import type { PmsInboxReplyDraftPort } from "./domains/pmsInboxReplyDrafts.js";
 import {
   type BookingReservationListFilters,
   type BookingReservationsReadRepository,
@@ -2681,6 +2682,7 @@ function buildAuthenticatedApp(
     pmsInboxProviderActionPort?: PmsInboxProviderActionPort;
     pmsInboxQuickReplyPort?: PmsInboxQuickReplyPort;
     pmsInboxReplyPort?: PmsInboxReplyPort;
+    pmsInboxReplyDraftPort?: PmsInboxReplyDraftPort;
     pmsInboxSendingEnabled?: boolean;
     pmsInboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
     pmsInboxTriagePort?: PmsInboxTriagePort;
@@ -2738,6 +2740,7 @@ function buildAuthenticatedApp(
     pmsInboxProviderActionPort: options.pmsInboxProviderActionPort,
     pmsInboxQuickReplyPort: options.pmsInboxQuickReplyPort,
     pmsInboxReplyPort: options.pmsInboxReplyPort,
+    pmsInboxReplyDraftPort: options.pmsInboxReplyDraftPort,
     pmsInboxSendingEnabled: options.pmsInboxSendingEnabled,
     pmsInboxStartDirectEmailPort: options.pmsInboxStartDirectEmailPort,
     pmsInboxTriagePort: options.pmsInboxTriagePort,
@@ -14839,6 +14842,156 @@ describe("vayada-api", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("shows a waiting AI reply draft, lets people discard it, and saves one only for an AI change (VAY-2527)", async () => {
+    const draftId = "abababab-abab-4bab-8bab-abababababab";
+    const threadId = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
+    const saves: unknown[] = [];
+    const discards: Parameters<PmsInboxReplyDraftPort["discard"]>[0][] = [];
+    const draftPort: PmsInboxReplyDraftPort = {
+      async find(propertyId, thread) {
+        return thread === threadId
+          ? {
+              id: draftId,
+              text: "Your pickup is booked for 13:30.",
+              createdAt: "2026-09-03T00:00:00.000Z",
+              basedThroughMessageId: null,
+              madeByAi: { forUserId: "user_1", forName: "Front Desk" },
+            }
+          : null;
+      },
+      async save(input) {
+        saves.push(input);
+        throw new Error("not exercised");
+      },
+      async discard(input) {
+        discards.push(input);
+        if (input.write.idempotencyKey === "gone")
+          return {
+            ok: false,
+            error: { code: "reply_draft_not_found", message: "Sent or discarded already." },
+          };
+        return {
+          ok: true,
+          replayed: false,
+          value: {
+            propertyId: input.propertyId,
+            threadId: input.threadId,
+            draftId: input.draftId,
+            discarded: true,
+          },
+        };
+      },
+    };
+    const thread: PmsInboxThreadSummary = {
+      id: threadId,
+      version: 4,
+      attentionState: "needs_attention",
+      followUpAt: null,
+      assignedTo: null,
+      channel: "ota",
+      providerChannel: "booking.com",
+      guest: { displayName: "Alex Lee" },
+      conversationContext: { state: "unlinked", bookingId: null, sourceReference: null },
+      unreadCount: 0,
+      activityAt: "2026-09-01T10:00:00.000Z",
+      lastMessage: { preview: "Hello", at: "2026-09-01T10:00:00.000Z", hasAttachments: false },
+      replyRoute: {
+        state: "ready",
+        channel: "ota",
+        providerChannel: "booking.com",
+        reasonCode: null,
+      },
+      concierge: null,
+    };
+    const readPort: PmsInboxReadPort = {
+      async listThreads() {
+        throw new Error("not exercised");
+      },
+      async unreadCount() {
+        throw new Error("not exercised");
+      },
+      async getThread(input) {
+        return {
+          ok: true,
+          value: {
+            propertyId: input.propertyId,
+            thread: { ...thread, id: input.threadId },
+            availableProviderActions: [],
+            timeline: [],
+            previousCursor: null,
+          },
+        };
+      },
+    };
+    app = buildAuthenticatedApp({
+      permissions: ["pms.inbox.read", "pms.inbox.reply"],
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      pmsInboxReadPort: readPort,
+      pmsInboxReplyDraftPort: draftPort,
+      pmsOperationsAllowedOrigins: ["https://pms.localhost"],
+    });
+    const base = `/api/pms/properties/${pmsPropertyId}/messaging/threads`;
+    const headers = { authorization: "Bearer valid-token" };
+
+    const detail = await injectJson(app, { method: "GET", url: `${base}/${threadId}`, headers });
+    expect(detail).toMatchObject({
+      statusCode: 200,
+      body: {
+        replyDraft: {
+          id: draftId,
+          text: "Your pickup is booked for 13:30.",
+          madeByAi: { forName: "Front Desk" },
+        },
+      },
+    });
+    const none = "efefefef-efef-4fef-8fef-efefefefefef";
+    expect(
+      (await injectJson(app, { method: "GET", url: `${base}/${none}`, headers })).body,
+    ).toMatchObject({ replyDraft: null });
+
+    // A person never saves a draft on the server: their own drafts stay in their reply box.
+    const save = await injectJson(app, {
+      method: "POST",
+      url: `${base}/${threadId}/reply-draft`,
+      headers: { ...headers, "idempotency-key": "save-1" },
+      payload: { text: "Hello", expectedThreadVersion: 4 },
+    });
+    expect(save).toMatchObject({ statusCode: 403, body: { code: "ai_changes_only" } });
+    expect(saves).toEqual([]);
+
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: `${base}/${threadId}/reply-draft/discard`,
+      headers: { origin: "https://pms.localhost" },
+    });
+    expect(preflight).toMatchObject({ statusCode: 204 });
+    const discard = (key: string, payload: unknown = { draftId: draftId.toUpperCase() }) =>
+      injectJson(app!, {
+        method: "POST",
+        url: `${base}/${threadId}/reply-draft/discard`,
+        headers: { ...headers, "idempotency-key": key },
+        payload: payload as never,
+      });
+    expect(await discard("discard-1")).toMatchObject({
+      statusCode: 200,
+      body: { contractVersion: "native-guest-inbox.v2", draftId, discarded: true },
+    });
+    expect(discards[0]).toMatchObject({
+      propertyId: pmsPropertyId,
+      threadId,
+      draftId,
+      write: { idempotencyKey: "discard-1" },
+    });
+    expect(await discard("gone")).toMatchObject({
+      statusCode: 404,
+      body: { code: "reply_draft_not_found" },
+    });
+    for (const payload of [{}, { draftId: "not-a-uuid" }, { draftId, text: "x" }]) {
+      expect((await discard("bad", payload)).statusCode).toBe(400);
+    }
+    expect(discards).toHaveLength(2);
+  });
+
   it("accepts protected Inbox manual replies and maps command outcomes", async () => {
     const mediaId = "77777777-7777-4777-8777-777777777777";
     const calls: Parameters<PmsInboxReplyPort["reply"]>[0][] = [];
@@ -14863,6 +15016,10 @@ describe("vayada-api", () => {
             message: "Attachment type is unsupported.",
           },
           invalid: { code: "validation_failed", message: "Attachment is unavailable." },
+          otherBooking: {
+            code: "other_booking_details",
+            message: "This reply holds another booking's details.",
+          },
         };
         const error = failures[input.idempotencyKey];
         if (error) return { ok: false, error };
@@ -14949,6 +15106,7 @@ describe("vayada-api", () => {
       ["oversized", 413, "attachment_too_large"],
       ["unsupported", 415, "unsupported_attachment_type"],
       ["invalid", 400, "validation_failed"],
+      ["otherBooking", 422, "other_booking_details"],
     ] as const;
     for (const [key, statusCode, code] of outcomes) {
       const response = await request("thread_1", key);

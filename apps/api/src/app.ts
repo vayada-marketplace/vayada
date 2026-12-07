@@ -276,6 +276,7 @@ import type {
   PmsInboxStaffCommandPort,
   PmsInboxTriagePort,
 } from "./domains/pmsInbox.js";
+import type { PmsInboxReplyDraftPort } from "./domains/pmsInboxReplyDrafts.js";
 import {
   registerPmsInboxAttachmentMediaRoutes,
   type PmsInboxAttachmentMediaRoutesOptions,
@@ -445,6 +446,7 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   pmsInboxProviderActionPort?: PmsInboxProviderActionPort;
   pmsInboxQuickReplyPort?: PmsInboxQuickReplyPort;
   pmsInboxReplyPort?: PmsInboxReplyPort;
+  pmsInboxReplyDraftPort?: PmsInboxReplyDraftPort;
   pmsInboxSendingEnabled?: boolean;
   pmsInboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
   pmsInboxTriagePort?: PmsInboxTriagePort;
@@ -1233,6 +1235,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       inboxProviderActionPort: options.pmsInboxProviderActionPort,
       inboxQuickReplyPort: options.pmsInboxQuickReplyPort,
       inboxReplyPort: options.pmsInboxReplyPort,
+      inboxReplyDraftPort: options.pmsInboxReplyDraftPort,
       inboxSendingEnabled: options.pmsInboxSendingEnabled,
       inboxStartDirectEmailPort: options.pmsInboxStartDirectEmailPort,
       inboxTriagePort: options.pmsInboxTriagePort,

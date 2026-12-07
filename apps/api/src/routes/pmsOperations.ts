@@ -64,6 +64,11 @@ import {
   type PmsInboxTriagePort,
 } from "../domains/pmsInbox.js";
 import type {
+  PmsInboxReplyDraftError,
+  PmsInboxReplyDraftPort,
+} from "../domains/pmsInboxReplyDrafts.js";
+import { IdempotencyKeyConflictError } from "../domains/retrySafeWrite.js";
+import type {
   PmsCalendarDay,
   PmsJsonRecord,
   PmsLinkedInventoryGroup,
@@ -1130,6 +1135,8 @@ export type PmsOperationsRoutesOptions = {
   inboxProviderActionPort?: PmsInboxProviderActionPort;
   inboxQuickReplyPort?: PmsInboxQuickReplyPort;
   inboxReplyPort?: PmsInboxReplyPort;
+  /** VAY-2527: a reply an AI app saved as a draft; a person sends or discards it. */
+  inboxReplyDraftPort?: PmsInboxReplyDraftPort;
   inboxSendingEnabled?: boolean;
   inboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
   inboxTriagePort?: PmsInboxTriagePort;
@@ -1282,6 +1289,12 @@ export type PmsOperationsErrorCode =
   | "attachment_not_found"
   | "attachment_too_large"
   | "unsupported_attachment_type"
+  | "other_booking_details"
+  | "ai_changes_only"
+  | "delegation_refused"
+  | "reply_draft_exists"
+  | "reply_draft_not_found"
+  | "reply_not_possible"
   | "room_block_not_found"
   | "room_block_conflict"
   | "side_effect_failed"
@@ -1294,7 +1307,7 @@ export type PmsOperationsErrorCode =
   | "property_not_found";
 
 export type PmsOperationsError = {
-  statusCode: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500 | 503;
+  statusCode: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 500 | 503;
   code: PmsOperationsErrorCode;
   category: PmsOperationsErrorCategory;
   message: string;
@@ -1365,6 +1378,8 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/messaging/threads/:threadId/read",
     "/properties/:propertyId/messaging/threads/:threadId/concierge/take-over",
     "/properties/:propertyId/messaging/threads/:threadId/messages",
+    "/properties/:propertyId/messaging/threads/:threadId/reply-draft",
+    "/properties/:propertyId/messaging/threads/:threadId/reply-draft/discard",
     "/properties/:propertyId/messaging/threads/:threadId/done",
     "/properties/:propertyId/messaging/threads/:threadId/follow-up",
     "/properties/:propertyId/messaging/threads/:threadId/reopen",
@@ -2550,9 +2565,18 @@ export async function registerPmsOperationsRoutes(
           )
         )
           throw new Error("Inbox detail scope mismatch");
+        // VAY-2527: the reply an AI app saved as a draft here, if one waits. The conversation shows
+        // without it when it can't be read; sending still checks it.
+        const replyDraft = await (
+          options.inboxReplyDraftPort?.find(propertyId, threadId) ?? Promise.resolve(null)
+        ).catch(() => {
+          request.log.error("PMS Inbox reply draft read failed");
+          return null;
+        });
         return {
           contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
           thread: redactInboxGuestContact(result.value.thread, canReadGuestContact),
+          replyDraft,
           availableProviderActions:
             options.inboxSendingEnabled === false ? [] : result.value.availableProviderActions,
           providerActions: result.value.providerActions ?? [],
@@ -3136,7 +3160,15 @@ export async function registerPmsOperationsRoutes(
           "pms.inbox.reply",
           options.propertyAccessRepository,
         );
-        if (context && !hasPermission(context, "pms.inbox.read"))
+        // VAY-2527 (decision 250): only a person sends a reply; an AI saves a draft at most.
+        if (context?.delegation)
+          sendPmsOperationsError(reply, {
+            statusCode: 403,
+            code: "delegation_refused",
+            category: "authorization",
+            message: "Only a person sends a reply to a guest.",
+          });
+        else if (context && !hasPermission(context, "pms.inbox.read"))
           sendPmsOperationsError(reply, {
             statusCode: 403,
             code: "missing_permission",
@@ -3185,6 +3217,106 @@ export async function registerPmsOperationsRoutes(
         });
       } catch {
         request.log.error("PMS Inbox reply failed");
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      }
+    },
+  );
+
+  // VAY-2527 (decision 250): an AI app saves a reply as a draft. Only an AI change does (people's
+  // own drafts stay in their reply box); it never writes over a draft that waits, and nothing
+  // reaches the guest until a person presses Send.
+  app.post<{ Params: PmsInboxThreadParams; Body: unknown }>(
+    "/properties/:propertyId/messaging/threads/:threadId/reply-draft",
+    { onRequest: inboxStaffCommandAuthorization(options) },
+    async (request, reply) => {
+      const context = request.authContext!;
+      const aiOperationId = aiChangeOperationId(context);
+      if (!aiOperationId)
+        return sendPmsOperationsError(reply, {
+          statusCode: 403,
+          code: "ai_changes_only",
+          category: "authorization",
+          message: "Only an AI change saves a reply draft here.",
+        });
+      const input = parseReplyDraftSave(request);
+      if ("error" in input) return sendPmsOperationsError(reply, input.error);
+      if (!options.inboxReplyDraftPort)
+        return sendPmsOperationsError(
+          reply,
+          readModelUnavailable("PMS Inbox drafts are unavailable."),
+        );
+      const { propertyId, threadId } = request.params;
+      if (!isUuid(threadId)) return sendReplyDraftError(reply, REPLY_DRAFT_THREAD_NOT_FOUND);
+      try {
+        const result = await options.inboxReplyDraftPort.save({
+          propertyId,
+          threadId,
+          ...input.value,
+          madeForUserId: context.actor.internalUserId,
+          aiOperationId,
+          write: inboxDraftWrite(context, input.idempotencyKey),
+        });
+        if (!result.ok) return sendReplyDraftError(reply, result.error);
+        if (result.value.propertyId !== propertyId || result.value.threadId !== threadId)
+          throw new Error("Inbox reply draft scope mismatch");
+        return reply.code(201).send({
+          contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
+          ...result.value,
+          replayed: result.replayed,
+        });
+      } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError) return sendIdempotencyConflict(reply);
+        request.log.error("PMS Inbox reply draft save failed");
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      }
+    },
+  );
+
+  // A person discards the draft (the reply box's Discard), or Undo of the AI change does, as the
+  // person who pressed it. Exactly this draft: one sent or discarded already is not there.
+  app.post<{ Params: PmsInboxThreadParams; Body: unknown }>(
+    "/properties/:propertyId/messaging/threads/:threadId/reply-draft/discard",
+    { onRequest: inboxStaffCommandAuthorization(options) },
+    async (request, reply) => {
+      const context = request.authContext!;
+      if (context.delegation && context.delegation.access !== "change")
+        return sendPmsOperationsError(reply, {
+          statusCode: 403,
+          code: "ai_changes_only",
+          category: "authorization",
+          message: "An AI discards a reply draft only through Undo.",
+        });
+      const input = parseReplyDraftDiscard(request);
+      if ("error" in input) return sendPmsOperationsError(reply, input.error);
+      if (!options.inboxReplyDraftPort)
+        return sendPmsOperationsError(
+          reply,
+          readModelUnavailable("PMS Inbox drafts are unavailable."),
+        );
+      const { propertyId, threadId } = request.params;
+      if (!isUuid(threadId)) return sendReplyDraftError(reply, REPLY_DRAFT_THREAD_NOT_FOUND);
+      try {
+        const result = await options.inboxReplyDraftPort.discard({
+          propertyId,
+          threadId,
+          draftId: input.value.draftId,
+          write: inboxDraftWrite(context, input.idempotencyKey),
+        });
+        if (!result.ok) return sendReplyDraftError(reply, result.error);
+        if (
+          result.value.propertyId !== propertyId ||
+          result.value.threadId !== threadId ||
+          result.value.draftId !== input.value.draftId
+        )
+          throw new Error("Inbox reply draft scope mismatch");
+        return {
+          contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
+          ...result.value,
+          replayed: result.replayed,
+        };
+      } catch (error) {
+        if (error instanceof IdempotencyKeyConflictError) return sendIdempotencyConflict(reply);
+        request.log.error("PMS Inbox reply draft discard failed");
         return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
       }
     },
@@ -6803,6 +6935,126 @@ function parseInboxReply(request: FastifyRequest<{ Body: unknown }>):
   };
 }
 
+const REPLY_DRAFT_THREAD_NOT_FOUND: PmsInboxReplyDraftError = {
+  code: "thread_not_found",
+  message: "PMS Inbox conversation was not found.",
+};
+
+const AI_CHANGE_CALL = /^op_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/** The AI change a request runs for (the executor's delegation), or null for anyone else. */
+function aiChangeOperationId(context: RequestContext): string | null {
+  if (context.delegation?.access !== "change") return null;
+  return AI_CHANGE_CALL.exec(context.delegation.toolCallId)?.[1]?.toLowerCase() ?? null;
+}
+
+function inboxDraftWrite(context: RequestContext, idempotencyKey: string | null) {
+  return {
+    idempotencyKey,
+    actorUserId: context.actor.internalUserId,
+    requestId: context.audit.requestId,
+    correlationId: context.audit.correlationId ?? null,
+    source: context.audit.source,
+  };
+}
+
+/** The draft's body, and the Idempotency-Key header when one was sent (once, 1-200 characters). */
+function parseDraftCommand(
+  request: FastifyRequest,
+  keys: readonly string[],
+):
+  | { body: Record<string, unknown>; idempotencyKey: string | null }
+  | { error: PmsOperationsError } {
+  const body = request.body;
+  const invalid = {
+    error: {
+      statusCode: 400,
+      code: "invalid_body",
+      category: "validation",
+      message: `Send only ${keys.join(" and ")}, and at most one Idempotency-Key header.`,
+    } satisfies PmsOperationsError,
+  };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return invalid;
+  const record = body as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !keys.includes(key))) return invalid;
+  const sent = request.headers["idempotency-key"] !== undefined;
+  const idempotencyKey = singleIdempotencyKey(request) ?? null;
+  if (sent && !idempotencyKey) return invalid;
+  return { body: record, idempotencyKey };
+}
+
+function parseReplyDraftSave(request: FastifyRequest):
+  | {
+      value: { text: string; expectedThreadVersion: number };
+      idempotencyKey: string | null;
+    }
+  | { error: PmsOperationsError } {
+  const parsed = parseDraftCommand(request, ["text", "expectedThreadVersion"]);
+  if ("error" in parsed) return parsed;
+  const { text, expectedThreadVersion } = parsed.body;
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (
+    trimmed.length < 1 ||
+    trimmed.length > 20_000 ||
+    typeof expectedThreadVersion !== "number" ||
+    !Number.isSafeInteger(expectedThreadVersion) ||
+    expectedThreadVersion < 1
+  )
+    return {
+      error: {
+        statusCode: 400,
+        code: "validation_failed",
+        category: "validation",
+        message: "A reply draft needs its text (1 to 20000 characters) and the thread version.",
+      },
+    };
+  return {
+    value: { text: trimmed, expectedThreadVersion },
+    idempotencyKey: parsed.idempotencyKey,
+  };
+}
+
+function parseReplyDraftDiscard(
+  request: FastifyRequest,
+): { value: { draftId: string }; idempotencyKey: string | null } | { error: PmsOperationsError } {
+  const parsed = parseDraftCommand(request, ["draftId"]);
+  if ("error" in parsed) return parsed;
+  const { draftId } = parsed.body;
+  if (typeof draftId !== "string" || !isUuid(draftId))
+    return {
+      error: {
+        statusCode: 400,
+        code: "validation_failed",
+        category: "validation",
+        message: "Send the draftId of the draft to discard.",
+      },
+    };
+  return { value: { draftId: draftId.toLowerCase() }, idempotencyKey: parsed.idempotencyKey };
+}
+
+function sendReplyDraftError(reply: FastifyReply, error: PmsInboxReplyDraftError): FastifyReply {
+  const statusCode =
+    error.code === "thread_not_found" || error.code === "reply_draft_not_found" ? 404 : 409;
+  return sendPmsOperationsError(reply, {
+    statusCode,
+    code: error.code,
+    category: statusCode === 404 ? "not_found" : "conflict",
+    message: error.message,
+    ...(error.currentVersion === undefined
+      ? {}
+      : { details: { currentVersion: error.currentVersion } }),
+  });
+}
+
+function sendIdempotencyConflict(reply: FastifyReply): FastifyReply {
+  return sendPmsOperationsError(reply, {
+    statusCode: 409,
+    code: "idempotency_conflict",
+    category: "conflict",
+    message: "This Idempotency-Key was used for another request.",
+  });
+}
+
 function singleIdempotencyKey(request: FastifyRequest): string | undefined {
   const occurrences = request.raw.rawHeaders.filter(
     (value, index) => index % 2 === 0 && value.toLowerCase() === "idempotency-key",
@@ -7030,7 +7282,9 @@ function sendInboxReplyError(
           ? 413
           : error.code === "unsupported_attachment_type"
             ? 415
-            : 400;
+            : error.code === "other_booking_details"
+              ? 422
+              : 400;
   return sendPmsOperationsError(reply, {
     statusCode,
     code: error.code,

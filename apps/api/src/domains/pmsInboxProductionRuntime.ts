@@ -27,6 +27,10 @@ import {
 import { createPgPmsInboxProviderActionPort } from "./pmsInboxProviderActionCommand.js";
 import { createPgPmsInboxQuickReplyPort } from "./pmsInboxQuickReply.js";
 import { createPgPmsInboxReadPort } from "./pmsInboxReadModel.js";
+import {
+  createPgPmsInboxReplyDraftPort,
+  type PmsInboxReplyDraftPort,
+} from "./pmsInboxReplyDrafts.js";
 import { createPgPmsInboxReplyPort } from "./pmsInboxReplyCommand.js";
 import { createPgPmsInboxStaffCommandPort } from "./pmsInboxStaffCommand.js";
 import { createPgPmsInboxStartDirectEmailPort } from "./pmsInboxStartDirectEmailCommand.js";
@@ -57,6 +61,7 @@ export type PmsInboxProductionRoutes = Readonly<{
   pmsInboxProviderActionPort: PmsInboxProviderActionPort;
   pmsInboxQuickReplyPort: PmsInboxQuickReplyPort;
   pmsInboxReplyPort: PmsInboxReplyPort;
+  pmsInboxReplyDraftPort: PmsInboxReplyDraftPort;
   pmsInboxStartDirectEmailPort: PmsInboxStartDirectEmailPort;
   pmsInboxTriagePort: PmsInboxTriagePort;
   pmsInboxStaffCommandPort: PmsInboxStaffCommandPort;
@@ -146,6 +151,7 @@ export function createPmsInboxProductionRuntime(
       emailReplyRoutes,
       otaReplyPropertyIds: input.otaReplyPropertyIds,
     }),
+    pmsInboxReplyDraftPort: createPgPmsInboxReplyDraftPort(pool),
     pmsInboxStartDirectEmailPort: createPgPmsInboxStartDirectEmailPort({
       connectionString: input.connectionString,
       pool,
