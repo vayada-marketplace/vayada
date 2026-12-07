@@ -57,6 +57,8 @@ import {
   type PmsInboxReplyPort,
   type PmsInboxStartDirectEmailError,
   type PmsInboxStartDirectEmailPort,
+  type PmsInboxBookingConversationPort,
+  type PmsInboxBookingConversationThread,
   type PmsInboxStaffCommandPort,
   type PmsInboxConciergePort,
   type PmsInboxThreadSummary,
@@ -1142,6 +1144,7 @@ export type PmsOperationsRoutesOptions = {
   inboxReplyDraftPort?: PmsInboxReplyDraftPort;
   inboxSendingEnabled?: boolean;
   inboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
+  inboxBookingConversationPort?: PmsInboxBookingConversationPort;
   inboxTriagePort?: PmsInboxTriagePort;
   inboxStaffCommandPort?: PmsInboxStaffCommandPort;
 };
@@ -1151,6 +1154,7 @@ type PmsPropertyParams = {
 };
 
 type PmsInboxThreadParams = PmsPropertyParams & { threadId: string };
+type PmsInboxBookingParams = PmsPropertyParams & { bookingId: string };
 type PmsInboxQuickReplyParams = PmsPropertyParams & { quickReplyId: string };
 
 type PmsRoomTypeParams = PmsPropertyParams & {
@@ -1290,6 +1294,7 @@ export type PmsOperationsErrorCode =
   | "provider_action_unavailable"
   | "inbox_sending_paused"
   | "direct_email_not_allowed"
+  | "ota_conversation_not_allowed"
   | "attachment_not_found"
   | "attachment_too_large"
   | "unsupported_attachment_type"
@@ -1347,6 +1352,7 @@ export async function registerPmsOperationsRoutes(
     await options.inboxQuickReplyPort?.close?.();
     await options.inboxReplyPort?.close?.();
     await options.inboxStartDirectEmailPort?.close?.();
+    await options.inboxBookingConversationPort?.close?.();
     await options.inboxTriagePort?.close?.();
     await options.inboxStaffCommandPort?.close?.();
     await options.sameDayBookingSettings?.close?.();
@@ -1377,6 +1383,7 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/same-day-booking",
     "/properties/:propertyId/messaging/unread-count",
     "/properties/:propertyId/messaging/direct-bookings",
+    "/properties/:propertyId/messaging/bookings/:bookingId/conversation",
     "/properties/:propertyId/messaging/threads",
     "/properties/:propertyId/messaging/threads/:threadId",
     "/properties/:propertyId/messaging/threads/:threadId/read",
@@ -2526,6 +2533,100 @@ export async function registerPmsOperationsRoutes(
         });
       } catch {
         request.log.error("PMS Inbox direct-email command failed");
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      }
+    },
+  );
+
+  // VAY-2605 (decision 263): the booking page's "Message guest" on Booking.com and Airbnb bookings.
+  app.get<{ Params: PmsInboxBookingParams }>(
+    "/properties/:propertyId/messaging/bookings/:bookingId/conversation",
+    async (request, reply) => {
+      if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? []))
+        return sendPmsOperationsError(reply, missingOriginPermission());
+      const { propertyId, bookingId } = request.params;
+      if (
+        !(await enforcePmsPropertyAccessPolicy(
+          request,
+          reply,
+          propertyId,
+          "pms.inbox.read",
+          options.propertyAccessRepository,
+        ))
+      )
+        return reply;
+      if (!isUuid(bookingId))
+        return sendPmsOperationsError(reply, invalidInboxStaffCommand("Booking id is invalid."));
+      if (!options.inboxBookingConversationPort)
+        return sendPmsOperationsError(
+          reply,
+          readModelUnavailable("PMS Inbox booking conversations are unavailable."),
+        );
+      try {
+        const conversation = await options.inboxBookingConversationPort.find({
+          propertyId,
+          bookingId,
+        });
+        if (
+          conversation &&
+          (conversation.propertyId !== propertyId || conversation.bookingId !== bookingId)
+        )
+          throw new Error("Inbox booking conversation scope mismatch");
+        return {
+          contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
+          propertyId,
+          bookingId,
+          conversation: conversation
+            ? {
+                providerChannel: conversation.providerChannel,
+                canStart: conversation.canStart,
+                thread: inboxBookingConversationThread(conversation.thread),
+              }
+            : null,
+        };
+      } catch {
+        request.log.error("PMS Inbox booking conversation read failed");
+        return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
+      }
+    },
+  );
+
+  app.post<{ Params: PmsInboxBookingParams }>(
+    "/properties/:propertyId/messaging/bookings/:bookingId/conversation",
+    { onRequest: inboxStaffCommandAuthorization(options) },
+    async (request, reply) => {
+      const { propertyId, bookingId } = request.params;
+      if (!isUuid(bookingId))
+        return sendPmsOperationsError(reply, invalidInboxStaffCommand("Booking id is invalid."));
+      if (!options.inboxBookingConversationPort)
+        return sendPmsOperationsError(
+          reply,
+          readModelUnavailable("PMS Inbox booking conversations are unavailable."),
+        );
+      try {
+        const result = await options.inboxBookingConversationPort.start({
+          propertyId,
+          bookingId,
+          ...inboxCommandActor(request.authContext!),
+        });
+        if (!result.ok)
+          return sendPmsOperationsError(reply, {
+            statusCode: 409,
+            code: result.error.code,
+            category: "conflict",
+            message: result.error.message,
+          });
+        if (result.value.propertyId !== propertyId || result.value.bookingId !== bookingId)
+          throw new Error("Inbox booking conversation scope mismatch");
+        return reply.code(result.value.created ? 201 : 200).send({
+          contractVersion: NATIVE_GUEST_INBOX_CONTRACT_VERSION,
+          propertyId,
+          bookingId,
+          created: result.value.created,
+          thread: inboxBookingConversationThread(result.value.thread),
+        });
+      } catch {
+        request.log.error("PMS Inbox booking conversation start failed");
         return sendPmsOperationsError(reply, readModelUnavailable("PMS Inbox is unavailable."));
       }
     },
@@ -7491,6 +7592,20 @@ function validInboxReplyRoute(route: PmsInboxEmailReplyRoute): boolean {
           "approved_sender_unavailable",
           "email_policy_disallowed",
         ].includes(route.reasonCode);
+}
+
+function inboxBookingConversationThread(
+  thread: PmsInboxBookingConversationThread | null,
+): PmsInboxBookingConversationThread | null {
+  if (!thread) return null;
+  if (
+    !isUuid(thread.id) ||
+    !["needs_attention", "follow_up", "done"].includes(thread.attentionState) ||
+    !Number.isSafeInteger(thread.unreadCount) ||
+    thread.unreadCount < 0
+  )
+    throw new Error("Inbox booking conversation thread is invalid");
+  return { id: thread.id, attentionState: thread.attentionState, unreadCount: thread.unreadCount };
 }
 
 function inboxStaffCommandAuthorization(options: PmsOperationsRoutesOptions) {

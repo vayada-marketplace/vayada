@@ -231,6 +231,18 @@ export type InboxDirectBooking = {
   stay: { checkIn: string; checkOut: string };
 };
 
+export type InboxBookingConversationThread = {
+  id: string;
+  attentionState: InboxAttentionState;
+  unreadCount: number;
+};
+
+export type InboxBookingConversation = {
+  providerChannel: "booking.com" | "airbnb";
+  canStart: boolean;
+  thread: InboxBookingConversationThread | null;
+};
+
 type ContractResponse<T> = T & { contractVersion: typeof INBOX_CONTRACT_VERSION };
 
 function endpoint(propertyId: string, suffix: string): string {
@@ -546,6 +558,44 @@ export const messagingService = {
       items: InboxDirectBooking[];
     }>(endpoint(propertyId, "direct-bookings"), pmsOperationsRequestOptions);
     return response.items;
+  },
+
+  /** VAY-2605: the Booking.com or Airbnb conversation of a booking (null for other bookings). */
+  async getBookingConversation(
+    propertyId: string,
+    bookingId: string,
+  ): Promise<InboxBookingConversation | null> {
+    const response = await pmsOperationsClient.get<
+      ContractResponse<{
+        propertyId: string;
+        bookingId: string;
+        conversation: InboxBookingConversation | null;
+      }>
+    >(
+      endpoint(propertyId, `bookings/${encodeURIComponent(bookingId)}/conversation`),
+      pmsOperationsRequestOptions,
+    );
+    return response.conversation;
+  },
+
+  /** Opens the booking's conversation, creating an empty one when staff write first. */
+  async startBookingConversation(
+    propertyId: string,
+    bookingId: string,
+  ): Promise<InboxBookingConversationThread> {
+    const response = await pmsOperationsClient.post<
+      ContractResponse<{
+        propertyId: string;
+        bookingId: string;
+        created: boolean;
+        thread: InboxBookingConversationThread;
+      }>
+    >(
+      endpoint(propertyId, `bookings/${encodeURIComponent(bookingId)}/conversation`),
+      {},
+      pmsOperationsRequestOptions,
+    );
+    return response.thread;
   },
 
   startDirectEmail(propertyId: string, bookingId: string) {

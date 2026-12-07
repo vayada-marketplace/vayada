@@ -5,6 +5,7 @@ import { ExtrasRequestCard } from "@/components/bookings/ExtrasRequestCard";
 import { NoShowReporting } from "@/components/bookings/NoShowReporting";
 import { useState, useEffect, useCallback, use, useMemo, useRef } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { HostBookingActions } from "@/components/bookings/HostBookingActions";
 import { CardRefundPanel } from "@/components/bookings/CardRefundPanel";
 import {
@@ -66,7 +67,7 @@ import {
   getChannelLabel,
   normalizeChannelKey,
 } from "@/lib/constants/statusStyles";
-import { messagingService } from "@/services/messaging";
+import { messagingService, type InboxBookingConversation } from "@/services/messaging";
 import { resolveSelectedPmsPropertyId } from "@/services/api/pmsPropertyClient";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -208,6 +209,48 @@ function CountdownTimer({ deadline }: { deadline: string }) {
       {timeLeft}
     </span>
   );
+}
+
+// ─── Message guest ───────────────────────────────────────────────────
+
+// VAY-2605 (decision 263): direct bookings open the Inbox's email start; Booking.com and Airbnb
+// bookings open their Channex conversation, or start it when staff write first.
+type MessageGuestAction =
+  | { kind: "link"; href: string; unreadCount: number }
+  | { kind: "start"; busy: boolean; onStart: () => void };
+
+function MessageGuestButton({
+  action,
+  className,
+}: {
+  action: MessageGuestAction;
+  className: string;
+}) {
+  const { t } = useTranslation();
+  const classes = `items-center justify-center gap-2 rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60 ${className}`;
+  const label = (
+    <>
+      {t("bookings.detail.messageGuest")}
+      {action.kind === "link" && action.unreadCount > 0 && (
+        <span className="rounded-full bg-[#2F52F5] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+          {t("bookings.detail.messageGuestNew", { count: action.unreadCount })}
+        </span>
+      )}
+    </>
+  );
+  return action.kind === "link" ? (
+    <Link href={action.href} className={classes}>
+      {label}
+    </Link>
+  ) : (
+    <button type="button" className={classes} disabled={action.busy} onClick={action.onStart}>
+      {label}
+    </button>
+  );
+}
+
+function inboxThreadHref(thread: { id: string; attentionState: string }): string {
+  return `/inbox?${new URLSearchParams({ thread: thread.id, attentionState: thread.attentionState })}`;
 }
 
 // ─── Header bar with overflow menu ───────────────────────────────────
@@ -1296,6 +1339,15 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
   const [directInboxEligibleBookingId, setDirectInboxEligibleBookingId] = useState<string | null>(
     null,
   );
+  // VAY-2605: the Booking.com or Airbnb conversation behind "Message guest".
+  const router = useRouter();
+  const [otaConversation, setOtaConversation] = useState<{
+    bookingId: string;
+    propertyId: string;
+    conversation: InboxBookingConversation;
+  } | null>(null);
+  const [otaStarting, setOtaStarting] = useState(false);
+  const [otaStartError, setOtaStartError] = useState<string | null>(null);
   const [notes, setNotes] = useState<BookingNote[]>([]);
   const [guests, setGuests] = useState<BookingAdditionalGuest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1440,6 +1492,32 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       })
       .catch(() => {
         if (!cancelled) setDirectInboxEligibleBookingId(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [booking, t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const channel = booking ? normalizeChannelKey(booking.channel) : null;
+    if (!booking || (channel !== "booking.com" && channel !== "airbnb")) return;
+
+    void resolveSelectedPmsPropertyId(t("bookings.detail.checkingInboxAccess"))
+      .then(async (propertyId) => ({
+        propertyId,
+        conversation: await messagingService.getBookingConversation(propertyId, booking.id),
+      }))
+      .then(({ propertyId, conversation }) => {
+        if (!cancelled)
+          setOtaConversation(
+            conversation ? { bookingId: booking.id, propertyId, conversation } : null,
+          );
+      })
+      .catch(() => {
+        // No Inbox access, or the Inbox is unavailable: the button stays hidden.
+        if (!cancelled) setOtaConversation(null);
       });
 
     return () => {
@@ -1997,6 +2075,30 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
             ? t("calendar.channelExpedia")
             : getChannelLabel(booking.channel);
   const canMessageGuest = channelKey === "direct" && directInboxEligibleBookingId === booking.id;
+  const ota = otaConversation?.bookingId === booking.id ? otaConversation : null;
+  const startOtaConversation = async () => {
+    if (!ota || otaStarting) return;
+    setOtaStarting(true);
+    setOtaStartError(null);
+    try {
+      const thread = await messagingService.startBookingConversation(ota.propertyId, booking.id);
+      router.push(inboxThreadHref(thread));
+    } catch {
+      setOtaStartError(t("bookings.detail.messageGuestFailed"));
+      setOtaStarting(false);
+    }
+  };
+  const messageGuest: MessageGuestAction | null = canMessageGuest
+    ? { kind: "link", href: `/inbox?booking=${encodeURIComponent(booking.id)}`, unreadCount: 0 }
+    : ota?.conversation.thread
+      ? {
+          kind: "link",
+          href: inboxThreadHref(ota.conversation.thread),
+          unreadCount: ota.conversation.thread.unreadCount,
+        }
+      : ota?.conversation.canStart
+        ? { kind: "start", busy: otaStarting, onStart: () => void startOtaConversation() }
+        : null;
   // The cancellation box shows the plan and terms the rooms were booked on (VAY-2089).
   // Named plans only: "Rate plan unavailable" would sit oddly above recorded terms.
   const stayPlanLabels = new Set(
@@ -2046,13 +2148,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           </span>
         )}
         <div className="ml-auto flex items-center gap-1.5">
-          {canMessageGuest && (
-            <Link
-              href={`/inbox?booking=${encodeURIComponent(booking.id)}`}
-              className="inline-flex min-h-9 items-center rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-            >
-              {t("bookings.detail.messageGuest")}
-            </Link>
+          {messageGuest && (
+            <MessageGuestButton action={messageGuest} className="hidden min-h-9 md:inline-flex" />
           )}
           <OverflowMenu
             resending={resending}
@@ -2109,6 +2206,18 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           />
         </div>
       </div>
+      {/* On a phone "Message guest" goes full width under the title (VAY-2605). */}
+      {messageGuest && (
+        <MessageGuestButton
+          action={messageGuest}
+          className="-mt-3 mb-6 flex min-h-11 w-full md:hidden"
+        />
+      )}
+      {otaStartError && (
+        <p role="alert" className="-mt-3 mb-6 text-sm text-red-600">
+          {otaStartError}
+        </p>
+      )}
 
       {/* VAY-2348: waiting for the guest's bank transfer (or PayPal): the deadline in hotel time. */}
       {hasDeadline && booking.awaitingPaymentConfirmation && (

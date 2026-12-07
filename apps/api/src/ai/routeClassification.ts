@@ -447,6 +447,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/pms/properties/:propertyId/manual-bookings/addons": later(),
   "GET /api/pms/properties/:propertyId/manual-bookings/capabilities": later(),
   "POST /api/pms/properties/:propertyId/manual-bookings/preview": later(),
+  "GET /api/pms/properties/:propertyId/messaging/bookings/:bookingId/conversation": later(),
+  "POST /api/pms/properties/:propertyId/messaging/bookings/:bookingId/conversation": later(),
   "GET /api/pms/properties/:propertyId/messaging/direct-bookings": later(),
   "GET /api/pms/properties/:propertyId/messaging/quick-replies": later(),
   "POST /api/pms/properties/:propertyId/messaging/quick-replies": later(),

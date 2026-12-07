@@ -982,6 +982,21 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
         },
       }),
   );
+  // VAY-2605: a Booking.com or Airbnb booking has no Inbox conversation unless a spec mocks one.
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/messaging/bookings/*/conversation`,
+    (route) =>
+      route.fulfill({
+        json: {
+          contractVersion: "native-guest-inbox.v2",
+          propertyId: PMS_WEB_PROPERTY_ID,
+          bookingId: decodeURIComponent(
+            new URL(route.request().url()).pathname.split("/").at(-2) ?? "",
+          ),
+          conversation: null,
+        },
+      }),
+  );
   await page.route(
     `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/messaging/quick-replies**`,
     (route) => {

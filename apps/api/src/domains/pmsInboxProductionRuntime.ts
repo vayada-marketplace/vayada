@@ -2,6 +2,7 @@ import pg, { type QueryResult, type QueryResultRow } from "pg";
 
 import type {
   PmsInboxAssistancePort,
+  PmsInboxBookingConversationPort,
   PmsInboxConciergePort,
   PmsInboxEmailReplyRouteReadPort,
   PmsInboxMarkReadPort,
@@ -17,6 +18,7 @@ import {
   createPgPmsInboxAssistancePort,
   type PmsInboxAssistanceServicePort,
 } from "./pmsInboxAssistance.js";
+import { createPgPmsInboxBookingConversationPort } from "./pmsInboxBookingConversation.js";
 import { createPgPmsInboxConciergePort } from "./pmsInboxConcierge.js";
 import { createPgPmsInboxMarkReadPort } from "./pmsInboxMarkReadCommand.js";
 import {
@@ -55,6 +57,7 @@ export type PmsInboxRuntimePool = {
 
 export type PmsInboxProductionRoutes = Readonly<{
   pmsInboxAssistancePort?: PmsInboxAssistancePort;
+  pmsInboxBookingConversationPort: PmsInboxBookingConversationPort;
   pmsInboxConciergePort: PmsInboxConciergePort;
   pmsInboxReadPort: PmsInboxReadPort;
   pmsInboxMarkReadPort: PmsInboxMarkReadPort;
@@ -123,6 +126,11 @@ export function createPmsInboxProductionRuntime(
 
   const routes: PmsInboxProductionRoutes = Object.freeze({
     ...(assistance ? { pmsInboxAssistancePort: assistance } : {}),
+    pmsInboxBookingConversationPort: createPgPmsInboxBookingConversationPort({
+      connectionString: input.connectionString,
+      pool,
+      otaReplyPropertyIds: input.otaReplyPropertyIds,
+    }),
     pmsInboxConciergePort: createPgPmsInboxConciergePort({ pool }),
     pmsInboxReadPort: createPgPmsInboxReadPort({
       connectionString: input.connectionString,

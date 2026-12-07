@@ -80,6 +80,28 @@ describe("Channex guest-message delivery", () => {
     });
   });
 
+  it("sends a conversation started from a booking to the Channex booking (VAY-2605)", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(json("message-1"));
+    await expect(
+      provider(request).send(
+        input({ providerConversationId: "booking:chx-booking/1", attachments: [] }),
+      ),
+    ).resolves.toEqual({ ok: true, providerReference: "message-1" });
+    expect(String(request.mock.calls[0]![0])).toBe(
+      "https://channex.test/api/v1/bookings/chx-booking%2F1/messages",
+    );
+    expect(request.mock.calls[0]![1]?.method).toBe("POST");
+    expect(JSON.parse(String(request.mock.calls[0]![1]?.body))).toEqual({
+      message: { message: "Welcome!" },
+    });
+
+    const empty = vi.fn<typeof fetch>();
+    await expect(
+      provider(empty).send(input({ providerConversationId: "booking: ", attachments: [] })),
+    ).resolves.toEqual({ ok: false, failure: "invalid_delivery_payload" });
+    expect(empty).not.toHaveBeenCalled();
+  });
+
   it("bounds the complete multipart operation below the delivery lease", async () => {
     const request = vi.fn<typeof fetch>(
       async (_url, options) =>

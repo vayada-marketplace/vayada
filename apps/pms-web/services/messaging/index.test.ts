@@ -99,4 +99,28 @@ describe("target Inbox client", () => {
       { cache: "no-store" },
     );
   });
+
+  it("reads and opens a booking's Booking.com or Airbnb conversation (VAY-2605)", async () => {
+    const thread = { id: "thread-1", attentionState: "needs_attention", unreadCount: 2 };
+    mocks.get.mockResolvedValueOnce({
+      conversation: { providerChannel: "booking.com", canStart: false, thread },
+    });
+    await expect(
+      messagingService.getBookingConversation("property-1", "booking/1"),
+    ).resolves.toEqual({ providerChannel: "booking.com", canStart: false, thread });
+    expect(mocks.get).toHaveBeenCalledWith(
+      "/api/pms/properties/property-1/messaging/bookings/booking%2F1/conversation",
+      { cache: "no-store" },
+    );
+
+    mocks.post.mockResolvedValueOnce({ created: true, thread: { ...thread, unreadCount: 0 } });
+    await expect(
+      messagingService.startBookingConversation("property-1", "booking-1"),
+    ).resolves.toEqual({ ...thread, unreadCount: 0 });
+    expect(mocks.post).toHaveBeenCalledWith(
+      "/api/pms/properties/property-1/messaging/bookings/booking-1/conversation",
+      {},
+      { cache: "no-store" },
+    );
+  });
 });

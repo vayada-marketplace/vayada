@@ -467,6 +467,8 @@ async function lockThread(
                  ('booking.com', 'booking_com', 'bookingcom', 'airbnb', 'expedia')
                AND ($3 = 'channex_close' OR ($3 = 'airbnb_preapprove' AND lower(BTRIM(thread.provider_channel)) = 'airbnb' AND thread.conversation_context_state = 'inquiry' AND thread.guest_booking_id IS NULL) OR ($3 = 'booking_com_no_reply_needed' AND lower(BTRIM(thread.provider_channel)) IN ('booking.com', 'booking_com', 'bookingcom')))
              AND BTRIM(thread.source_thread_id) <> ''
+             -- VAY-2605: a conversation started from a booking has no Channex thread yet.
+             AND thread.source_thread_id NOT LIKE 'booking:%'
 ) AS "providerCapable"
      FROM pms.message_threads thread
      WHERE thread.property_id = $1::uuid AND thread.id = $2::uuid
