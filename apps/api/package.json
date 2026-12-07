@@ -22,6 +22,8 @@
     "pms:pricing:publication-freshness": "tsx src/cli/pricingPublicationFreshness.ts",
     "pms:pricing:publication-freshness:dist": "node dist/cli/pricingPublicationFreshness.js",
     "identity:workos-user-resync:dist": "node dist/cli/workosUserResync.js",
+    "pms:channex-message-backfill": "tsx src/cli/channexMessageBackfill.ts",
+    "pms:channex-message-backfill:dist": "node dist/cli/channexMessageBackfill.js",
     "partner:register-app": "tsx src/cli/registerPartnerApp.ts",
     "partner:register-app:dist": "node dist/cli/registerPartnerApp.js",
     "partner:secret-to-keychain": "tsx src/cli/copyPartnerSecretToKeychain.ts",
