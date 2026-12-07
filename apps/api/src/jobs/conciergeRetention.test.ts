@@ -16,6 +16,7 @@ const empty: ConciergeRetentionBatch = {
   messageIds: 0,
   conversations: 0,
   threads: 0,
+  offers: 0,
 };
 
 function recordingPool(n = 1) {
@@ -37,7 +38,14 @@ describe("Concierge retention (VAY-2553)", () => {
 
     await expect(
       store.purgeExpiredBatch(new Date("2026-12-05T00:00:00.000Z"), 10),
-    ).resolves.toEqual({ messages: 2, previews: 2, messageIds: 2, conversations: 2, threads: 2 });
+    ).resolves.toEqual({
+      messages: 2,
+      previews: 2,
+      messageIds: 2,
+      conversations: 2,
+      threads: 2,
+      offers: 2,
+    });
     await expect(store.purgeExpiredBatch(new Date(), 0)).rejects.toThrow("positive integer");
 
     expect([CONCIERGE_TEXT_RETENTION, CONCIERGE_ANONYMISE_AFTER]).toEqual(["90 days", "12 months"]);
@@ -45,6 +53,7 @@ describe("Concierge retention (VAY-2553)", () => {
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
       ["2026-12-05T00:00:00.000Z", 10, "90 days"],
+      ["2026-12-05T00:00:00.000Z", 10, "12 months"],
       ["2026-12-05T00:00:00.000Z", 10, "12 months"],
       ["2026-12-05T00:00:00.000Z", 10, "12 months"],
     ]);
@@ -74,7 +83,7 @@ describe("Concierge retention (VAY-2553)", () => {
     expect(store.purgeExpiredBatch).toHaveBeenCalledTimes(3);
     expect(logger.info).toHaveBeenCalledOnce();
     expect(logger.info).toHaveBeenCalledWith(
-      { messages: 2, previews: 0, messageIds: 1, conversations: 2, threads: 1 },
+      { messages: 2, previews: 0, messageIds: 1, conversations: 2, threads: 1, offers: 0 },
       expect.any(String),
     );
     expect(store.close).toHaveBeenCalledOnce();

@@ -26,6 +26,7 @@ const offers = (): SearchOffers => ({
       offers: [
         {
           publicOfferKey: "double-flex",
+          rateId: "flex",
           currency: "EUR",
           mealPlan: "breakfast",
           cancellation: { kind: "free_until_days_before_arrival", days: 3 },
@@ -205,6 +206,8 @@ describe("live stay search (VAY-2533)", () => {
         rates: [
           {
             publicOfferKey: "double-flex",
+            // The hotel's own id for the rate, when the catalog names it (VAY-2543).
+            rateId: "flex",
             mealPlan: "breakfast",
             cancellation: { kind: "free_until_days_before_arrival", days: 3 },
             freeCancellationUntil: "2026-12-07",
@@ -216,6 +219,7 @@ describe("live stay search (VAY-2533)", () => {
           },
           {
             publicOfferKey: "double-nonref",
+            rateId: null,
             mealPlan: "room_only",
             cancellation: { kind: "non_refundable" },
             freeCancellationUntil: null,

@@ -336,7 +336,10 @@ import { createTargetPublicHotelProfileRepository } from "./routes/aiHotels.js";
 import { createPgTargetBookingAddonItemsRepository } from "./routes/bookingAddonItems.js";
 import { createPgTargetBookingPromoCodesRepository } from "./routes/bookingPromoCodes.js";
 import { promotePulledChannexBookingRevision } from "./routes/providerWebhooks.js";
-import { createTargetBookingWebCheckoutAdapter } from "./routes/bookingWebPublic.js";
+import {
+  bookingPagePaymentSwitches,
+  createTargetBookingWebCheckoutAdapter,
+} from "./routes/bookingWebPublic.js";
 import { createBookingWebDisplayRates } from "./routes/bookingWebExchangeRates.js";
 import {
   createPgTargetBookingSettingsRepository,
@@ -783,7 +786,7 @@ const airbnbAlterationRuntime = createAirbnbAlterationRuntime({
   config,
   connectionString: targetDatabaseUrl,
 });
-const bookingWebCheckoutAdapter = createTargetBookingWebCheckoutAdapter({
+const bookingWebCheckoutConfig = {
   airbnbAlterations: airbnbAlterationRuntime?.adapter,
   mediaServing: config.platformMediaServing,
   externalChanges: externalBookingChanges,
@@ -807,7 +810,8 @@ const bookingWebCheckoutAdapter = createTargetBookingWebCheckoutAdapter({
       pool: executor,
     }),
   stripePaymentProvider: stripeBookingPaymentProvider,
-});
+} satisfies Parameters<typeof createTargetBookingWebCheckoutAdapter>[0];
+const bookingWebCheckoutAdapter = createTargetBookingWebCheckoutAdapter(bookingWebCheckoutConfig);
 
 const pmsOperationsRepository =
   config.pmsOperationsSource === "target"
@@ -2094,6 +2098,7 @@ const conciergeRuntime = config.concierge
       allowedOrigins: config.authSession!.authAllowedOrigins,
       resolvePropertyId: (hotelId) =>
         bookingCustomDomainRepository.resolveCanonicalPropertyId(hotelId),
+      payments: bookingPagePaymentSwitches(bookingWebCheckoutConfig),
       log: { warn: (fields, message) => app.log.warn(fields, message) },
     })
   : undefined;
@@ -2218,6 +2223,7 @@ const app = buildApp({
           deauthorize: conciergeRuntime.deauthorize,
           webhooks: conciergeRuntime.webhooks,
         },
+        conciergeOffers: conciergeRuntime.offers,
       }
     : {}),
   databaseHealth: postgresRuntime.healthCheck(targetDatabaseUrl),

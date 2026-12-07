@@ -4,8 +4,8 @@ import type pg from "pg";
 
 /**
  * Concierge guest data in a test database, written by the admin client (VAY-2553): hotels with an
- * Instagram connection, Inbox threads and messages, conversations, seen message ids and Inbox
- * assist results, and readers for what the retention job and a deletion request change.
+ * Instagram connection, Inbox threads and messages, conversations, their offers, seen message ids
+ * and Inbox assist results, and readers for what the retention job and a deletion request change.
  */
 export type Hotel = { propertyId: string; account: string; connectionId: string };
 
@@ -69,6 +69,22 @@ export function conciergeGuestData(admin: pg.Client) {
                CASE WHEN $5::text IS NULL THEN NULL ELSE 'Mara Guest' END)
        RETURNING id`,
       [h.propertyId, h.connectionId, guest, last, username],
+    );
+    return rows[0]!.id;
+  }
+
+  // VAY-2543: an offer for a conversation, made at `at`.
+  async function offer(conversationId: string, at: Date) {
+    const { rows } = await admin.query<{ id: string }>(
+      `INSERT INTO booking.concierge_offers
+         (conversation_id, token_hash, check_in, check_out, adults, rooms, currency, expires_at,
+          created_at)
+       VALUES ($1, encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'),
+               '2027-03-05', '2027-03-08', 2,
+               '[{"roomTypeId":"44444444-4444-4444-8444-444444444444","rateId":"flex","name":"Garden villa","totalMinor":"90000"}]',
+               'EUR', $2::timestamptz + interval '7 days', $2)
+       RETURNING id`,
+      [conversationId, at],
     );
     return rows[0]!.id;
   }
@@ -153,6 +169,12 @@ export function conciergeGuestData(admin: pg.Client) {
       )
     ).rows,
     seen: await seenIds(h.connectionId),
+    offers: (
+      await admin.query(
+        "SELECT o.id FROM booking.concierge_offers o JOIN booking.concierge_conversations c ON c.id = o.conversation_id WHERE c.property_id = $1 ORDER BY o.id",
+        [h.propertyId],
+      )
+    ).rows.map((row: { id: string }) => row.id),
   });
 
   /** A name no other row in the database has. */
@@ -181,6 +203,7 @@ export function conciergeGuestData(admin: pg.Client) {
     thread,
     message,
     conversation,
+    offer,
     seen,
     assist,
     messages,

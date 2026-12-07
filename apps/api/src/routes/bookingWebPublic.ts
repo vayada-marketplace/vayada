@@ -28,6 +28,12 @@ import {
   readStaysWithPromoCode,
 } from "../domains/accountBookingPages.js";
 import { readFreeWindows } from "../domains/agencyNextFreeDates.js";
+import type { PricingPaymentSwitches } from "../domains/pricingRatePayability.js";
+import {
+  CONCIERGE_OFFER_PATH,
+  registerConciergeOfferRoutes,
+  type ConciergeOfferRoutesOptions,
+} from "./conciergeOffersPublic.js";
 import { createCurrentPricingQuoteStore } from "../domains/currentPricingQuoteStore.js";
 import { lockPricingManualPaymentTerms } from "../domains/pricingManualPayment.js";
 import type { VayadaPaymentCharges } from "../domains/pricingCardPayment.js";
@@ -471,6 +477,8 @@ export type BookingWebPublicRoutesOptions = {
   profileRepository: PublicHotelProfileRepository;
   checkoutAdapter: BookingWebCheckoutAdapter;
   attributionSink?: BookingWebAttributionSink;
+  /** VAY-2543: Concierge's offer links, only while Concierge is on. */
+  conciergeOffers?: Omit<ConciergeOfferRoutesOptions, "propertyIdOfSlug" | "now">;
   now?: () => Date;
 };
 
@@ -502,6 +510,14 @@ export async function registerBookingWebPublicRoutes(
   if (options.nearby) {
     const { registerPublicNearbyRoute } = await import("./publicNearby.js");
     await registerPublicNearbyRoute(app, options.profileRepository, options.nearby);
+  }
+  if (options.conciergeOffers) {
+    registerConciergeOfferRoutes(app, {
+      ...options.conciergeOffers,
+      propertyIdOfSlug: async (slug) =>
+        (await options.profileRepository.findProfileBySlug(slug))?.hotel.propertyId ?? null,
+      now,
+    });
   }
 
   if (checkoutAdapter.close) {
@@ -1160,12 +1176,14 @@ export const AGENCY_STAY_PRICES_PATH = /^\/api\/booking-web\/agency-pages\/[^/]+
 const AGENCY_STAY_PRICES_LIMIT = 30;
 const AGENCY_STAY_PRICES_BUSY = "AGENCY_STAY_PRICES_BUSY";
 
-/** A hotel's verified custom domain may read that hotel's lookups, and no other hotel's. */
+/** A hotel's verified custom domain may read that hotel's lookups and Concierge offers, and no
+ * other hotel's. */
 async function isOwnCustomDomainLookup(
   request: FastifyRequest,
   repository: PublicHotelProfileRepository,
 ): Promise<boolean> {
-  const slug = BOOKING_LOOKUP_PATH.exec(request.url.split("?", 1)[0] ?? "")?.[1];
+  const path = request.url.split("?", 1)[0] ?? "";
+  const slug = (BOOKING_LOOKUP_PATH.exec(path) ?? CONCIERGE_OFFER_PATH.exec(path))?.[1];
   const origin = request.headers.origin;
   if (!slug || !isHttpsOrigin(origin) || isAllowedBookingWebOrigin(origin)) return false;
   const profile = await repository.findProfileByCustomDomain?.(
@@ -1551,15 +1569,7 @@ export function createTargetBookingWebCheckoutAdapter(
   const manualMethods = bookingPageManualMethods(config);
   const catalogOptions = {
     mediaServing: config.mediaServing,
-    // VAY-2304: only rates guests can pay with what this booking page accepts now.
-    payments: {
-      card:
-        config.replacementPricingAcceptanceEnabled === true &&
-        config.replacementPricingCardAcceptanceEnabled === true &&
-        !!config.stripePaymentProvider,
-      deposits: config.replacementPricingDepositAcceptanceEnabled === true,
-      manual: manualMethods,
-    },
+    payments: bookingPagePaymentSwitches(config),
   };
   const pricingOffers = createPublicPricingOfferCatalog(pool, catalogOptions);
   const pricingAddons = createPublicPricingAddonCatalog(pool);
@@ -3164,6 +3174,30 @@ function bookingPagePaymentMethods(
 /** The bank-transfer and PayPal methods this booking page takes (VAY-2139): none while manual
  * payment acceptance is off, PayPal only with its own switch, and bank transfer only with the
  * bank-details binding (KMS settings). The offer catalog, quotes and checkout use the same list. */
+/** VAY-2304: what guests can pay with on the booking page now; it offers only rates they can pay
+ * with. Concierge's offers (VAY-2543) check rooms with the same switches. */
+export function bookingPagePaymentSwitches(
+  config: Pick<
+    PgTargetBookingWebCheckoutAdapterConfig,
+    | "replacementPricingAcceptanceEnabled"
+    | "replacementPricingCardAcceptanceEnabled"
+    | "stripePaymentProvider"
+    | "replacementPricingDepositAcceptanceEnabled"
+    | "replacementPricingManualPaymentAcceptanceEnabled"
+    | "replacementPricingPaypalAcceptanceEnabled"
+    | "bankTransfers"
+  >,
+): PricingPaymentSwitches {
+  return {
+    card:
+      config.replacementPricingAcceptanceEnabled === true &&
+      config.replacementPricingCardAcceptanceEnabled === true &&
+      !!config.stripePaymentProvider,
+    deposits: config.replacementPricingDepositAcceptanceEnabled === true,
+    manual: bookingPageManualMethods(config),
+  };
+}
+
 function bookingPageManualMethods(
   config: Pick<
     PgTargetBookingWebCheckoutAdapterConfig,

@@ -194,6 +194,7 @@ import {
   registerStaffInvitationRoutes,
   type StaffInvitationRoutesOptions,
 } from "./routes/staffInvitations.js";
+import { CONCIERGE_OFFER_PATH } from "./routes/conciergeOffersPublic.js";
 import {
   BOOKING_LOOKUP_PATH,
   AGENCY_STAY_PRICES_PATH,
@@ -560,6 +561,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
     deauthorize: Parameters<typeof registerMetaDeauthorizeRoute>[1];
     webhooks: Parameters<typeof registerMetaMessageWebhookRoutes>[1];
   };
+  /** VAY-2543: Concierge's offer page, on the booking page's routes (only while Concierge is on). */
+  conciergeOffers?: Parameters<typeof registerBookingWebPublicRoutes>[1]["conciergeOffers"];
   preparedImportRepository?: PreparedImportRepository;
   sharedHotelSetupStatusRepository?: SharedHotelSetupStatusRepository;
   propertyNearbyRepository?: PropertyNearbyRepository;
@@ -699,6 +702,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       BOOKING_LOOKUP_PATH.test(request.url.split("?", 1)[0] ?? "") ||
       // VAY-2458: and agency page prices.
       AGENCY_STAY_PRICES_PATH.test(request.url.split("?", 1)[0] ?? "") ||
+      // VAY-2543: and Concierge's offer page.
+      CONCIERGE_OFFER_PATH.test(request.url.split("?", 1)[0] ?? "") ||
       (request.url.startsWith("/api/pms/properties/") &&
         request.url.split("?", 1)[0]?.endsWith("/messaging/threads") === true),
   });
@@ -895,6 +900,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       nearby: options.publicNearby,
       checkoutAdapter: bookingWebCheckoutAdapter,
       attributionSink: options.bookingWebAttributionSink,
+      conciergeOffers: options.conciergeOffers,
       now: options.bookingWebPublicNow,
     });
     if (options.bookingWebDisplayRates) {

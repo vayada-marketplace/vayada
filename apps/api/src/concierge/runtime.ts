@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 import { createAwsFinanceFolioKms } from "../domains/financeFolioKms.js";
+import { createPgLiveStaySearch, type LiveStaySearch } from "../domains/liveStaySearch.js";
+import type { PricingPaymentSwitches } from "../domains/pricingRatePayability.js";
 import type { ConciergeConnectRoutesOptions } from "../routes/concierge.js";
 import type { OutboundMessage } from "./channel.js";
 import { createPgConciergeConnections } from "./connections.js";
@@ -10,6 +12,7 @@ import { createConnectStateSigner } from "./connectState.js";
 import { createConciergeCore } from "./core.js";
 import { createPgConciergeInbox } from "./inbox.js";
 import { createConciergeIntake } from "./intake.js";
+import { createPgConciergeOffers } from "./offers.js";
 import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
@@ -81,6 +84,8 @@ export function createConciergeRuntime(options: {
   connectionString: string;
   allowedOrigins: readonly string[];
   resolvePropertyId: ConciergeConnectRoutesOptions["resolvePropertyId"];
+  /** What the booking page takes now: an offer shows the rates it would book. */
+  payments: PricingPaymentSwitches;
   log: { warn(fields: object, message: string): void };
   fetcher?: typeof fetch;
 }) {
@@ -94,6 +99,12 @@ export function createConciergeRuntime(options: {
     allowedKeyArns: config.kms.allowedKeyArns,
   });
   const pool = new pg.Pool({ connectionString: options.connectionString, max: 4 });
+  // VAY-2543: offer pages check their rooms on a read-only pool of their own.
+  const liveStaySearch = createPgLiveStaySearch({
+    connectionString: options.connectionString,
+    payments: options.payments,
+    max: 1,
+  });
   const connections = createPgConciergeConnections(pool, tokens);
   const graph = createMetaGraph(config, options.fetcher);
   const allowed = new Set(config.propertyIds);
@@ -173,11 +184,15 @@ export function createConciergeRuntime(options: {
     } satisfies Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">,
     deauthorize: { appSecret: config.appSecret, connections },
     webhooks: { appSecret: config.appSecret, adapter: instagram, intake },
+    offers: {
+      offers: createPgConciergeOffers(pool),
+      search: (search: LiveStaySearch) => liveStaySearch.search(search),
+    },
     tokens,
     pool,
     async close() {
       await intake.idle();
-      await pool.end();
+      await Promise.all([pool.end(), liveStaySearch.close()]);
       kms.close();
     },
   };

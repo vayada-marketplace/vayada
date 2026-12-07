@@ -132,6 +132,12 @@ const ERASE_CONVERSATION = `
   UPDATE booking.concierge_conversations c SET ${ANONYMOUS_CONVERSATION}
    WHERE c.id = $2 AND c.anonymised_at IS NULL`;
 
+// VAY-2543: the offers of every conversation made anonymous (their dates and party), as its own
+// statement so it sees the conversations erased above.
+const ERASE_OFFERS = `
+  DELETE FROM booking.concierge_offers o USING booking.concierge_conversations c
+   WHERE c.id = o.conversation_id AND c.property_id = $1 AND c.anonymised_at IS NOT NULL`;
+
 const DEADLOCK = "40P01";
 
 const AUDIT = `
@@ -170,6 +176,7 @@ export function createPgConciergeGuestDeletion(config: {
       const now = new Date().toISOString();
       if (threadId) await client.query(ERASE_THREAD, [now, chat.propertyId, threadId]);
       await client.query(ERASE_CONVERSATION, [now, conversationId]);
+      await client.query(ERASE_OFFERS, [chat.propertyId]);
       await client.query(AUDIT, [
         `platform-concierge-guest-chat-delete:${randomUUID()}`,
         now,
