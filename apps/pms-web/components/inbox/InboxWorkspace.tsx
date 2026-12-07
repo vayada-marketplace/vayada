@@ -50,6 +50,7 @@ import {
   type InboxDirectBooking,
   type InboxMessage,
   type InboxQuickReply,
+  type InboxReplyDraft,
   type InboxThread,
   type InboxThreadDetailResponse,
   type InboxTimelineItem,
@@ -87,11 +88,21 @@ type Draft = {
   note: string;
   attachments: PmsInboxAttachmentUploadResult[];
   assisted: InboxAssistanceResponse | null;
+  /** VAY-2527: the AI app's saved draft this box holds, until it is sent or discarded. */
+  aiDraft: InboxReplyDraft | null;
+  /** The AI draft the person emptied the box of: it doesn't come back by itself. */
+  dismissedAiDraftId?: string;
 };
 type Drafts = Record<string, Draft>;
 type Toast = { threadId: string; version: number; guestName: string };
 
-const EMPTY_DRAFT: Draft = { reply: "", note: "", attachments: [], assisted: null };
+const EMPTY_DRAFT: Draft = {
+  reply: "",
+  note: "",
+  attachments: [],
+  assisted: null,
+  aiDraft: null,
+};
 const ATTENTION_OPTIONS: Array<{
   value: InboxAttentionState;
   labelKey: string;
@@ -658,6 +669,43 @@ export default function InboxWorkspace() {
       });
   }, [activeDetail, clearPropertyData, latestInbound, propertyId, unreadOnly]);
 
+  // VAY-2527: a draft an AI app saved goes into an empty reply box, marked; vayada never writes
+  // over text in the box. One sent, discarded or undone elsewhere leaves the box when its text is
+  // still the AI's.
+  const waitingAiDraft = activeDetail?.replyDraft ?? null;
+  useEffect(() => {
+    if (!selectedThreadId || !activeDetail) return;
+    setDrafts((current) => {
+      const local = current[selectedThreadId] ?? EMPTY_DRAFT;
+      if (waitingAiDraft) {
+        if (
+          local.aiDraft?.id === waitingAiDraft.id ||
+          local.dismissedAiDraftId === waitingAiDraft.id ||
+          local.reply.trim()
+        )
+          return current;
+        return {
+          ...current,
+          [selectedThreadId]: {
+            ...local,
+            reply: waitingAiDraft.text,
+            aiDraft: waitingAiDraft,
+            assisted: null,
+          },
+        };
+      }
+      if (!local.aiDraft) return current;
+      return {
+        ...current,
+        [selectedThreadId]: {
+          ...local,
+          reply: local.reply === local.aiDraft.text ? "" : local.reply,
+          aiDraft: null,
+        },
+      };
+    });
+  }, [activeDetail, selectedThreadId, waitingAiDraft]);
+
   useEffect(() => {
     if (!bookingFromUrl || !propertyId || canReply !== true) return;
     setDirectBookingId(bookingFromUrl);
@@ -1060,6 +1108,8 @@ export default function InboxWorkspace() {
                   (attachment) => !acceptedMediaIds.has(attachment.mediaId),
                 ),
                 assisted: replyUnchanged ? null : currentDraft.assisted,
+                // VAY-2527: the sent reply removed the AI draft that waited.
+                aiDraft: null,
               },
             };
           });
@@ -1075,12 +1125,48 @@ export default function InboxWorkspace() {
       if (parsed.code === "thread_version_conflict") {
         await loadDetail();
         setComposerError(t("inbox.errorConversationChangedDraftPreserved"));
+      } else if (parsed.code === "other_booking_details") {
+        setComposerError(t("inbox.errorOtherBookingDetails"));
       } else {
         setComposerError(parsed.message || t("inbox.errorMessageNotAccepted"));
       }
     } finally {
       setComposerBusy(false);
     }
+  }
+
+  /** VAY-2527: Discard on the AI draft's line. The box empties when it holds the AI's draft. */
+  async function discardAiDraft() {
+    const threadId = selectedThreadId;
+    const waiting = activeDetail?.replyDraft;
+    if (!propertyId || !threadId || !waiting || composerBusy) return;
+    setComposerError(null);
+    setComposerBusy(true);
+    try {
+      await messagingService.discardReplyDraft(propertyId, threadId, waiting.id);
+    } catch (error) {
+      const parsed = inboxError(error);
+      if (await handleCommandAccessDenial(parsed, t("inbox.errorReplyAccessRemovedDraftPreserved")))
+        return;
+      // Sent or discarded already: it is gone either way.
+      if (parsed.code !== "reply_draft_not_found") {
+        if (selectedThreadIdRef.current === threadId)
+          setComposerError(t("inbox.errorAiDraftDiscard"));
+        return;
+      }
+    } finally {
+      setComposerBusy(false);
+    }
+    setDrafts((current) => {
+      const local = current[threadId] ?? EMPTY_DRAFT;
+      return {
+        ...current,
+        [threadId]: { ...local, reply: local.aiDraft ? "" : local.reply, aiDraft: null },
+      };
+    });
+    setDetail((current) =>
+      current?.thread.id === threadId ? { ...current, replyDraft: null } : current,
+    );
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -1474,8 +1560,26 @@ export default function InboxWorkspace() {
                   assistLanguage={assistLanguage}
                   error={composerError}
                   latestInboundId={latestInbound?.id ?? null}
+                  waitingAiDraft={waitingAiDraft}
+                  onUseAiDraft={() =>
+                    waitingAiDraft &&
+                    updateDraft({
+                      reply: waitingAiDraft.text,
+                      aiDraft: waitingAiDraft,
+                      assisted: null,
+                    })
+                  }
+                  onDiscardAiDraft={() => void discardAiDraft()}
                   onMode={setComposerMode}
-                  onReply={(reply) => updateDraft({ reply })}
+                  onReply={(reply) =>
+                    // VAY-2527: emptying the box of the AI's draft ends its mark; what the
+                    // person types next is theirs.
+                    updateDraft(
+                      !reply.trim() && draft.aiDraft
+                        ? { reply, aiDraft: null, dismissedAiDraftId: draft.aiDraft.id }
+                        : { reply },
+                    )
+                  }
                   onNote={(note) => updateDraft({ note })}
                   onRemoveAttachment={(mediaId) =>
                     updateDraft({
@@ -2427,6 +2531,10 @@ function Composer(props: {
   assistLanguage: string;
   error: string | null;
   latestInboundId: string | null;
+  /** VAY-2527: a draft an AI app saved for this conversation, if one waits. */
+  waitingAiDraft: InboxReplyDraft | null;
+  onUseAiDraft: () => void;
+  onDiscardAiDraft: () => void;
   onMode: (mode: ComposerMode) => void;
   onReply: (value: string) => void;
   onNote: (value: string) => void;
@@ -2451,6 +2559,14 @@ function Composer(props: {
     props.draft.assisted?.basedThroughMessageId &&
     props.latestInboundId &&
     props.draft.assisted.basedThroughMessageId !== props.latestInboundId,
+  );
+  // VAY-2527: the AI draft in the box, or one that waits while the box holds other text.
+  const aiDraftInBox = Boolean(props.draft.aiDraft && value.trim());
+  const aiDraftWaiting = !aiDraftInBox && props.waitingAiDraft !== null;
+  const staleAiDraft = Boolean(
+    props.draft.aiDraft?.basedThroughMessageId &&
+    props.latestInboundId &&
+    props.draft.aiDraft.basedThroughMessageId !== props.latestInboundId,
   );
   const heldRecoveryPath =
     props.route.state === "held" ? heldRouteRecoveryPath(props.route.reasonCode) : null;
@@ -2641,7 +2757,42 @@ function Composer(props: {
           ))}
         </div>
       )}
-      {isReply && props.draft.assisted && (
+      {isReply && (aiDraftInBox || aiDraftWaiting) && (
+        <div
+          className={cn(
+            "mb-1 flex flex-wrap items-center gap-x-2 text-[11px] font-medium",
+            aiDraftInBox && staleAiDraft ? "text-amber-700" : "text-violet-700",
+          )}
+        >
+          <span>
+            <SparklesIcon className="mr-1 inline h-3.5 w-3.5" />
+            {aiDraftWaiting
+              ? t("inbox.aiDraftWaiting")
+              : staleAiDraft
+                ? t("inbox.aiDraftStale")
+                : t("inbox.aiDraftReview")}
+          </span>
+          {aiDraftWaiting && (
+            <button
+              type="button"
+              disabled={props.busy}
+              onClick={props.onUseAiDraft}
+              className="underline underline-offset-2 hover:text-violet-900 disabled:opacity-40"
+            >
+              {t("inbox.aiDraftUse")}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={props.busy}
+            onClick={props.onDiscardAiDraft}
+            className="underline underline-offset-2 hover:text-violet-900 disabled:opacity-40"
+          >
+            {t("inbox.aiDraftDiscard")}
+          </button>
+        </div>
+      )}
+      {isReply && props.draft.assisted && !aiDraftInBox && (
         <div
           className={cn(
             "mb-1 text-[11px] font-medium",
