@@ -13,6 +13,7 @@ import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookingCheckInOut.js";
 import { bookingCreate } from "./bookingCreate.js";
+import { bookingMarkPaid } from "./bookingMarkPaid.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
@@ -91,6 +92,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     promoCodeCreate,
     // VAY-2526
     pricesChange,
+    // VAY-2532 B2: a payment recorded, only for the balance on the card.
+    bookingMarkPaid,
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
     inboxReplyDraftSave,
     inboxReplyDraftDiscard,

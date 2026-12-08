@@ -99,6 +99,12 @@ const repository = {
       bookingReference: "VAY-1042",
       status: "confirmed",
       source: "pms",
+      pricing: {
+        amountStatus: "recorded",
+        totalAmount: { amountDecimal: "3090000.00", currency: "IDR" },
+        balanceAmount: { amountDecimal: "1545000.00", currency: "IDR" },
+      },
+      payment: { method: "card", expectedMethod: "card", status: "partially_paid" },
       stay: { checkIn: "2026-12-12", checkOut: "2026-12-15", adults: 2, children: 0 },
       primaryGuest: {
         displayName: "Anna Keller",
@@ -287,6 +293,15 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           name: "Breakfast",
         },
       ],
+      // VAY-2532 B2: the amounts and payment a mark-paid card shows.
+      payment: {
+        total: { amountDecimal: "3090000.00", currency: "IDR" },
+        balance: { amountDecimal: "1545000.00", currency: "IDR" },
+        method: "card",
+        status: "partially_paid",
+        amountUnverified: false,
+        awaitingConfirmation: false,
+      },
     });
     // Gone: the card closes the question as "changed".
     expect(await reader.booking(P1, "adadadad-0000-4000-8000-000000000099")).toBeNull();

@@ -205,6 +205,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       return `Took back the check-in of ${booking}${lineRoom()}`;
     case "booking_check_out@1":
       return `Checked out ${booking}${lineRoom()}`;
+    case "booking_mark_paid@1":
+      return `Marked ${booking} as paid`;
     case "booking_create@1": {
       // The guest's name is in the arguments: never read it.
       const stay = (Array.isArray(args["stays"]) ? args["stays"][0] : null) as Record<

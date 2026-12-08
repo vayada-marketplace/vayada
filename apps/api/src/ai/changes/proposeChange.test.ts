@@ -487,12 +487,19 @@ describe("an AI asking for a change (VAY-2524)", () => {
       },
     });
     // Of the registered changes only a check-out (no Undo, VAY-2559), a manual booking
-    // (VAY-2525), a promo code (VAY-2527) and a bulk price change (VAY-2526) always ask first.
+    // (VAY-2525), a promo code (VAY-2527), a bulk price change (VAY-2526) and a booking marked
+    // paid (VAY-2532) always ask first.
     expect(asked).toEqual([
       [
         CONVERSATION,
         "room_block_release",
-        ["booking_check_out", "booking_create", "promo_code_create", "prices_change"],
+        [
+          "booking_check_out",
+          "booking_create",
+          "promo_code_create",
+          "prices_change",
+          "booking_mark_paid",
+        ],
       ],
     ]);
     expect(reads).toEqual([]);
