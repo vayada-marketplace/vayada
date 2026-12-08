@@ -1366,5 +1366,8 @@
   "notifications.toast.dismiss": "通知を閉じる",
   "bookings.detail.notProvidedByChannel": "{channel}から提供されていません",
   "bookings.detail.phoneNotProvidedByBookingCom": "Booking.comから提供されていません – Booking.comの管理画面（エクストラネット）をご確認ください",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Airbnbから提供されていません – Airbnbアプリをご確認ください"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Airbnbから提供されていません – Airbnbアプリをご確認ください",
+  "bookings.detail.conciergeSource": "Concierge のオファー · Instagram",
+  "bookings.detail.conciergePerk": "Concierge オファーの特典",
+  "bookings.detail.perkIncluded": "込み"
 }

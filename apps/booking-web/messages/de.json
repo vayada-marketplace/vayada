@@ -636,7 +636,8 @@
         "per_guest": "{amount} pro Gast",
         "per_guest_night": "{amount} pro Gast und Nacht"
       }
-    }
+    },
+    "perkIncluded": "Inklusive mit Ihrem Angebot"
   },
   "requestChange": {
     "title": "Buchungsänderung anfragen",
@@ -908,7 +909,11 @@
       "priceDetails": "Preisdetails",
       "taxes": "Steuern und Gebühren",
       "included": "Inklusive",
-      "chargedIn": "Das Hotel rechnet in der Währung {currency} ab: <b>{amount}</b>. Die angezeigten {shown} beruhen auf dem heutigen Wechselkurs."
+      "chargedIn": "Das Hotel rechnet in der Währung {currency} ab: <b>{amount}</b>. Die angezeigten {shown} beruhen auf dem heutigen Wechselkurs.",
+      "perkFrom": "Aus Ihrem Instagram-Angebot",
+      "perkIncluded": "Inklusive",
+      "holdPerk": "Preis und Angebot für Sie reserviert: noch {time} Min.",
+      "perkEnded": "„{perk}“ endete am {time}. Sie können zu diesem Preis trotzdem buchen."
     },
     "checkingPrice": "Preis wird geprüft …",
     "busyConfirm": "Buchung wird bestätigt …",
@@ -1137,7 +1142,8 @@
       "forName": "Angebot für {name}",
       "yours": "Ihr Angebot",
       "expired": "Abgelaufenes Angebot",
-      "desktopFor": "Für {name}"
+      "desktopFor": "Für {name}",
+      "booked": "Gebucht"
     },
     "nav": {
       "label": "Dieses Angebot",
@@ -1154,7 +1160,8 @@
       "line2Name": "nur für Sie, {name}",
       "line2": "nur für Sie",
       "inTotal": "{total} insgesamt",
-      "was": "(vorher {was})"
+      "was": "(vorher {was})",
+      "booking": "Buchung {reference}"
     },
     "notice": {
       "roomGone": "{gone} wurde gerade für Ihre Daten gebucht. {room} ist frei.",
@@ -1258,6 +1265,16 @@
       "title": "Ihr Angebot konnte nicht geladen werden",
       "text": "Bitte versuchen Sie es gleich noch einmal.",
       "retry": "Erneut versuchen"
+    },
+    "booked": {
+      "line1": "Sie haben gebucht,",
+      "line2": "bis bald.",
+      "text": "{facts} Ihre Bestätigung ist in Ihrem E-Mail-Postfach.",
+      "textName": "{facts} {name}, Ihre Bestätigung ist in Ihrem E-Mail-Postfach.",
+      "view": "Meine Buchung ansehen",
+      "pendingLine1": "Ihre Buchung ist da,",
+      "pendingLine2": "fast geschafft.",
+      "pendingText": "{facts} Sie ist noch nicht bestätigt: Ihre Buchung zeigt, was noch offen ist."
     }
   }
 }

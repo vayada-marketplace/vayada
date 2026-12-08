@@ -134,6 +134,7 @@ const ICONS = {
   cross: "M6 18 18 6M6 6l12 12",
   calendar:
     "M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 7.5v11.25m-18 0A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75m-18 0v-7.5A2.25 2.25 0 0 1 5.25 9h13.5A2.25 2.25 0 0 1 21 11.25v7.5",
+  gift: "M21 11.25v8.25a1.5 1.5 0 0 1-1.5 1.5H5.25a1.5 1.5 0 0 1-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 1 0 9.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1 1 14.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z",
 } as const;
 
 function Icon({ name, className }: { name: keyof typeof ICONS; className: string }) {
@@ -1009,6 +1010,20 @@ export default function BookingConfirmationPageClient({
                     </div>
                   )}
                 </div>
+
+                {/* VAY-2545: the Concierge offer's perk, its own row (decision 272, 3A). */}
+                {booking.conciergePerk && (
+                  <div
+                    className="flex items-start gap-3 border-t border-dashed border-gray-300 bg-green-50 px-[18px] py-4 text-green-900 sm:px-7 sm:py-[18px]"
+                    data-testid="confirmation-perk"
+                  >
+                    <Icon name="gift" className="mt-0.5 h-5 w-5 shrink-0" />
+                    <p className="text-sm sm:text-base">
+                      <span className="block font-semibold">{t("perkIncluded")}</span>
+                      {booking.conciergePerk}
+                    </p>
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-3 border-t border-gray-100 px-[18px] py-4 sm:px-7 sm:py-[18px]">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">

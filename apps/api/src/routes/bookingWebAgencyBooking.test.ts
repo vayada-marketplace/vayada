@@ -125,3 +125,31 @@ it("lets a browser send the header across origins", async () => {
   });
   expect(preflight.headers["access-control-allow-headers"]).toContain("x-vayada-agency-page");
 });
+
+// VAY-2545: a booking from a Concierge offer carries the offer link's secret in
+// X-Vayada-Concierge-Offer; the writer checks it in the booking's transaction.
+it("hands the writer a Concierge offer's secret, and lets a browser send it", async () => {
+  const token = "A".repeat(43);
+  const offer = await app.inject({
+    method: "POST",
+    url: `/api/booking-web/hotels/escape-villa/bookings/quotes/${id}/accept`,
+    headers: { "idempotency-key": "accept-1", "x-vayada-concierge-offer": token },
+    payload,
+  });
+  expect(offer.statusCode).toBe(200);
+  expect(vi.mocked(writePricingAcceptance).mock.calls[0]![1]).toEqual({
+    slug: "escape-villa",
+    command: payload,
+    conciergeOffer: token,
+  });
+  const preflight = await app.inject({
+    method: "OPTIONS",
+    url: `/api/booking-web/hotels/escape-villa/bookings/quotes/${id}/accept`,
+    headers: {
+      origin: "https://escape-villa.next-booking.vayada.com",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type,idempotency-key,x-vayada-concierge-offer",
+    },
+  });
+  expect(preflight.headers["access-control-allow-headers"]).toContain("x-vayada-concierge-offer");
+});

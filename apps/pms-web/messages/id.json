@@ -1370,5 +1370,8 @@
   "notifications.toast.dismiss": "Tutup notifikasi",
   "bookings.detail.notProvidedByChannel": "Tidak diberikan oleh {channel}",
   "bookings.detail.phoneNotProvidedByBookingCom": "Tidak diberikan oleh Booking.com – lihat extranet Booking.com",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Tidak diberikan oleh Airbnb – lihat aplikasi Airbnb"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Tidak diberikan oleh Airbnb – lihat aplikasi Airbnb",
+  "bookings.detail.conciergeSource": "Penawaran Concierge · Instagram",
+  "bookings.detail.conciergePerk": "Bonus penawaran Concierge",
+  "bookings.detail.perkIncluded": "Termasuk"
 }

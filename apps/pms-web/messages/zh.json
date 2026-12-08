@@ -1366,5 +1366,8 @@
   "notifications.toast.dismiss": "关闭通知",
   "bookings.detail.notProvidedByChannel": "{channel} 未提供",
   "bookings.detail.phoneNotProvidedByBookingCom": "Booking.com 未提供 – 请在 Booking.com 管理后台（Extranet）查看",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Airbnb 未提供 – 请在 Airbnb App 中查看"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Airbnb 未提供 – 请在 Airbnb App 中查看",
+  "bookings.detail.conciergeSource": "Concierge 优惠 · Instagram",
+  "bookings.detail.conciergePerk": "Concierge 优惠赠品",
+  "bookings.detail.perkIncluded": "已包含"
 }

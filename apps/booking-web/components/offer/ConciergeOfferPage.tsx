@@ -107,7 +107,15 @@ export default function ConciergeOfferPage({ token }: { token: string }) {
         <span className="h-8 w-8 animate-spin rounded-full border-2 border-gray-200 border-t-primary-600" />
       </main>
     );
-  return <OfferView offer={load.offer} loadedAt={load.loadedAt} hotel={hotel} content={content} />;
+  return (
+    <OfferView
+      token={token}
+      offer={load.offer}
+      loadedAt={load.loadedAt}
+      hotel={hotel}
+      content={content}
+    />
+  );
 }
 
 /** The current time, every `interval` ms while it is set. */
@@ -122,11 +130,13 @@ function useNow(interval: number | null): number {
 }
 
 function OfferView({
+  token,
   offer,
   loadedAt,
   hotel,
   content,
 }: {
+  token: string;
   offer: ConciergeOffer;
   loadedAt: number;
   hotel: Hotel;
@@ -154,7 +164,7 @@ function OfferView({
   const money = (minor: string) => formatOfferMoney(minor, offer.currency, locale);
   const stayPath = useStayPath();
   const heroButton = useRef<HTMLAnchorElement>(null);
-  const bookSearch = offerBookSearch(offer, lead);
+  const bookSearch = offerBookSearch(offer, lead, token);
   const book = bookSearch && stayPath(`/book${bookSearch}`);
   const freeCancel = lead.freeCancellationUntil;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -166,15 +176,52 @@ function OfferView({
   }, []);
 
   const topLabel =
-    offer.state === "expired"
-      ? t("top.expired")
-      : name
-        ? t("top.forName", { name })
-        : t("top.yours");
+    offer.state === "booked" && !offer.bookingPending
+      ? t("top.booked")
+      : offer.state === "expired"
+        ? t("top.expired")
+        : name
+          ? t("top.forName", { name })
+          : t("top.yours");
   const footer = (
     <OfferFooter hotel={hotel} name={name} username={offer.instagramUsername} chat={chat} />
   );
   const seeAll = stayPath(`/?${offerSearch(offer)}`);
+
+  // VAY-2545: the offer gave a booking (board 3, "Booked"): the booked room leads. While its payment
+  // or the hotel's answer is still to come, the page says it isn't confirmed yet.
+  if (offer.state === "booked" && offer.bookingReference) {
+    const reference = offer.bookingReference;
+    const facts = `${lead.name} · ${stay} · ${party}.`;
+    const pending = offer.bookingPending;
+    return (
+      <div className="min-h-screen bg-white text-gray-900">
+        <TopBar hotel={hotel} label={topLabel} name={name} />
+        <main>
+          <Hero
+            eyebrow={t("hero.booking", { reference })}
+            line1={t(pending ? "booked.pendingLine1" : "booked.line1")}
+            line2={t(pending ? "booked.pendingLine2" : "booked.line2")}
+          >
+            <p className="mt-4 text-[17px] leading-relaxed text-gray-700">
+              {pending
+                ? t("booked.pendingText", { facts })
+                : name
+                  ? t("booked.textName", { facts, name })
+                  : t("booked.text", { facts })}
+            </p>
+            <div className="mt-6 grid gap-3 md:mx-auto md:max-w-md">
+              <ButtonLink href={stayPath(`/booking/${encodeURIComponent(reference)}`)} secondary>
+                {t("booked.view")}
+              </ButtonLink>
+            </div>
+          </Hero>
+          <Gallery room={lead} content={leadContent} hotel={hotel} />
+        </main>
+        {footer}
+      </div>
+    );
+  }
 
   if (offer.state === "expired") {
     const ended = Date.parse(offer.expiresAt) <= Date.parse(offer.serverNow);

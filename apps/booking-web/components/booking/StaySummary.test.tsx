@@ -125,6 +125,31 @@ it("counts the hold down and says when the price has run out", () => {
   expect(document.querySelector('[data-testid="stay-total"]')!.className).toContain("line-through");
 });
 
+// VAY-2545 (decision 272, 1A + 2A): from "Book this offer", the perk is a line of the price list and
+// the held price keeps it; a price quoted after the perk's deadline books without it, and says so.
+it("lists the Concierge offer's perk while the held price keeps it", () => {
+  const perk = {
+    label: "Free airport pickup",
+    until: "2026-10-25T12:00:00.000Z",
+    active: true,
+    untilText: "Sun 25 Oct, 19:00",
+  };
+  render({ perk });
+  expect(document.querySelector('[data-testid="stay-perk"]')!.textContent).toBe(
+    "Free airport pickupFrom your Instagram offerIncluded",
+  );
+  expect(text()).toContain("Price and offer held for you for 14:52 min");
+  expect(document.querySelector('[data-testid="stay-perk-ended"]')).toBeNull();
+
+  // The price was quoted after the deadline: no perk line, a note instead.
+  render({ perk: { ...perk, until: "2026-10-25T09:59:59.000Z", active: false } });
+  expect(document.querySelector('[data-testid="stay-perk"]')).toBeNull();
+  expect(document.querySelector('[data-testid="stay-perk-ended"]')!.textContent).toBe(
+    "“Free airport pickup” ended on Sun 25 Oct, 19:00. You can still book at this price.",
+  );
+  expect(text()).toContain("Price held for you for 14:52 min");
+});
+
 it("speaks the page's language", () => {
   render({ methods: ["pay_at_property", "card"] }, "de");
   expect(document.querySelector("aside")!.getAttribute("aria-label")).toBe("Ihr Aufenthalt");

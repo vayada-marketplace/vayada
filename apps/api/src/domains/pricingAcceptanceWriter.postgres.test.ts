@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import pg, { type PoolClient } from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { replacementStayKey } from "@vayada/domain-booking";
@@ -7,6 +7,7 @@ import { pricingDraftFixture } from "./pricingBookingDraft.fixtures.js";
 import { acceptanceFixture } from "./pricingAcceptanceHistory.fixtures.js";
 import { readPricingCheckInPlace } from "./pricingManualPaymentLead.js";
 import { writePricingAcceptance } from "./pricingAcceptanceWriter.js";
+import { newOfferToken, offerTokenHash } from "../concierge/offers.js";
 import {
   executePricingCardRefund,
   previewPricingCardRefund,
@@ -335,6 +336,90 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
       bookingId: accepted.bookingId,
     });
     await fixture.close();
+  });
+
+  // VAY-2545: booked from a Concierge offer: the booking is marked as Concierge's, with the perk
+  // its quote came in time for, and the offer takes the booking (offerBooking.integration.test.ts
+  // has the links that give nothing).
+  it("marks a booking from a Concierge offer, with its perk, and the offer takes it", async () => {
+    const fixture = await setupFixture();
+    mockOwners(fixture);
+    vi.mocked(finishCurrentQuoteAcceptanceTime).mockImplementation(async (client) => {
+      await client.query(
+        "UPDATE platform.jobs SET run_after=clock_timestamp()+interval '1 day' WHERE queue_name='pms-reservation-handoff' AND property_id=$1",
+        [fixture.propertyId],
+      );
+      return new Date().toISOString();
+    });
+    const { stay } = fixture.f.current.quote;
+    const token = newOfferToken();
+    const offer = await fixture.observer.query<{ id: string }>(
+      `WITH k AS (
+         INSERT INTO booking.concierge_connections
+           (property_id, channel, external_account_id, status, token_ciphertext, token_key_arn)
+         VALUES ($1, 'instagram', $2, 'active', $7, 'arn:aws:kms:eu-west-1:269416271598:key/test')
+         RETURNING id),
+       c AS (
+         INSERT INTO booking.concierge_conversations
+           (property_id, connection_id, guest_external_id, status, request, last_guest_message_at)
+         SELECT $1, k.id, '9400000000000099', 'offer_sent', '{"adults": 2}', now() FROM k
+         RETURNING id)
+       INSERT INTO booking.concierge_offers
+         (conversation_id, token_hash, check_in, check_out, adults, rooms, currency, expires_at,
+          perk, perk_until)
+       SELECT c.id, $3, $4, $5, 2, $6, 'EUR', now() + interval '7 days',
+              'Free airport pickup', now() + interval '1 day'
+         FROM c
+       RETURNING id`,
+      [
+        fixture.propertyId,
+        `1784${Date.now()}`,
+        offerTokenHash(token),
+        stay.checkIn,
+        stay.checkOut,
+        JSON.stringify(
+          stay.rooms.map((room) => ({
+            roomTypeId: room.roomTypeId,
+            rateId: room.offerId,
+            name: "Villa",
+            totalMinor: "10000",
+          })),
+        ),
+        randomBytes(32),
+      ],
+    );
+    const offerId = offer.rows[0]!.id;
+    try {
+      const accepted = (await writePricingAcceptance(fixture.pool, {
+        ...fixture.input,
+        conciergeOffer: token,
+      })) as { kind: string; bookingId: string };
+      expect(accepted.kind).toBe("accepted");
+      const booking = await fixture.observer.query(
+        `SELECT direct_booking_source AS source, booking_metadata->'conciergeOffer' AS mark
+           FROM booking.guest_bookings WHERE id=$1`,
+        [accepted.bookingId],
+      );
+      expect(booking.rows).toEqual([
+        {
+          source: "booking_engine",
+          mark: { offerId, channel: "instagram", perk: "Free airport pickup" },
+        },
+      ]);
+      const taken = await fixture.observer.query(
+        "SELECT booking_id FROM booking.concierge_offers WHERE id=$1",
+        [offerId],
+      );
+      expect(taken.rows).toEqual([{ booking_id: accepted.bookingId }]);
+      // The same request again is the same booking.
+      await expect(
+        writePricingAcceptance(fixture.pool, { ...fixture.input, conciergeOffer: token }),
+      ).resolves.toMatchObject({ kind: "replayed", bookingId: accepted.bookingId });
+    } finally {
+      // Offers have no property of their own: the fixture's cleanup doesn't reach them.
+      await fixture.observer.query("DELETE FROM booking.concierge_offers WHERE id=$1", [offerId]);
+      await fixture.close();
+    }
   });
 });
 

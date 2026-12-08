@@ -635,7 +635,8 @@
         "per_guest": "{amount} por huésped",
         "per_guest_night": "{amount} por huésped y noche"
       }
-    }
+    },
+    "perkIncluded": "Incluido con tu oferta"
   },
   "requestChange": {
     "title": "Solicitar un cambio de reserva",
@@ -907,7 +908,11 @@
       "priceDetails": "Detalles del precio",
       "taxes": "Impuestos y cargos",
       "included": "Incluidos",
-      "chargedIn": "El hotel cobra en {currency}: <b>{amount}</b>. Los {shown} que se muestran usan el tipo de cambio de hoy."
+      "chargedIn": "El hotel cobra en {currency}: <b>{amount}</b>. Los {shown} que se muestran usan el tipo de cambio de hoy.",
+      "perkFrom": "De tu oferta de Instagram",
+      "perkIncluded": "Incluido",
+      "holdPerk": "Precio y oferta reservados para ti durante {time} min",
+      "perkEnded": "«{perk}» terminó el {time}. Aún puedes reservar a este precio."
     },
     "checkingPrice": "Comprobando el precio…",
     "busyConfirm": "Confirmando la reserva…",
@@ -1136,7 +1141,8 @@
       "forName": "Oferta para {name}",
       "yours": "Tu oferta",
       "expired": "Oferta caducada",
-      "desktopFor": "Para {name}"
+      "desktopFor": "Para {name}",
+      "booked": "Reservado"
     },
     "nav": {
       "label": "Esta oferta",
@@ -1153,7 +1159,8 @@
       "line2Name": "solo para ti, {name}",
       "line2": "solo para ti",
       "inTotal": "{total} en total",
-      "was": "(antes {was})"
+      "was": "(antes {was})",
+      "booking": "Reserva {reference}"
     },
     "notice": {
       "roomGone": "{gone} se acaba de reservar para tus fechas. {room} está libre.",
@@ -1257,6 +1264,16 @@
       "title": "No pudimos cargar tu oferta",
       "text": "Inténtalo de nuevo en un momento.",
       "retry": "Reintentar"
+    },
+    "booked": {
+      "line1": "Ya está reservado,",
+      "line2": "hasta pronto.",
+      "text": "{facts} Tienes la confirmación en tu correo.",
+      "textName": "{facts} {name}, tienes la confirmación en tu correo.",
+      "view": "Ver mi reserva",
+      "pendingLine1": "Tenemos tu reserva,",
+      "pendingLine2": "ya casi está.",
+      "pendingText": "{facts} Aún no está confirmada: en tu reserva ves lo que falta."
     }
   }
 }

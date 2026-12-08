@@ -41,6 +41,7 @@ export default function ReplacementBookingConfirmation({
   attempt: heldAttempt,
   onAttemptChange,
   onBooked,
+  conciergeOffer,
   onConsentMissing,
   soldOutNotice,
   label,
@@ -66,6 +67,8 @@ export default function ReplacementBookingConfirmation({
     requested: boolean;
     confirmationUrl?: string;
   }) => void;
+  /** VAY-2545: the Concierge offer link's secret, for the offer's own stay; sent with the booking. */
+  conciergeOffer?: string | null;
   /** The page can point at the boxes still to tick (VAY-2306): Confirm then stays pressable and
    * a press before both are ticked calls this instead of booking. */
   onConsentMissing?: () => void;
@@ -178,6 +181,8 @@ export default function ReplacementBookingConfirmation({
         undefined,
         pending ? "uncertain-retry" : "fresh",
         agency?.slug,
+        // VAY-2545: the offer's own stay from "Book this offer": the booking is marked as Concierge's.
+        conciergeOffer ?? null,
       );
       if (accepted.kind === "payment_required") setCardPayment(accepted);
       else if (accepted.kind === "payment_pending") setManualPayment(accepted);

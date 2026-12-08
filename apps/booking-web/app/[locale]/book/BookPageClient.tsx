@@ -43,7 +43,14 @@ import StaySummary, {
   stayButton,
   type SummaryExtra,
   type SummaryRoom,
+  type SummaryPerk,
 } from "@/components/booking/StaySummary";
+import {
+  getConciergeOffer,
+  takeConciergeOfferToken,
+  type ConciergeOffer,
+} from "@/services/api/conciergeOffer";
+import { formatOfferMoment, offerFitsStay } from "@/lib/conciergeOffer";
 import StayBrief from "@/components/booking/StayBrief";
 import CancellationPolicy from "@/components/booking/CancellationPolicy";
 import GuestDetailsForm, {
@@ -182,10 +189,41 @@ function RoomQuoteForm({ slug }: { slug: string }) {
       });
     return () => controller.abort();
   }, [slug, addonReload]);
+  // VAY-2545: from "Book this offer", the Concierge offer as it is now. A link that isn't (or no
+  // longer is) bookable counts for nothing; the booking then goes on as usual.
+  const [concierge, setConcierge] = useState<{ token: string; offer: ConciergeOffer } | null>(null);
+  useEffect(() => {
+    const token = takeConciergeOfferToken(slug);
+    if (!token) return;
+    const controller = new AbortController();
+    void getConciergeOffer(slug, token, controller.signal)
+      .then((offer) => {
+        if (!controller.signal.aborted && offer?.state === "active") setConcierge({ token, offer });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [slug]);
   const [choices, setChoices] = useState<RoomChoice[]>([]);
   const [checkIn, setCheckIn] = useState("");
   const [checkOut, setCheckOut] = useState("");
   const [promoCode, setPromoCode] = useState("");
+  // Only for the offer's own stay (another room, rate or dates is a booking like any other): its
+  // perk in the price, and its secret with the booking.
+  const offerStay =
+    concierge &&
+    offerFitsStay(concierge.offer, {
+      checkIn,
+      checkOut,
+      offerKeys: choices.map((choice) => choice.publicOfferKey),
+    })
+      ? concierge
+      : null;
+  const perk: SummaryPerk | null = offerStay?.offer.perk
+    ? {
+        ...offerStay.offer.perk,
+        untilText: formatOfferMoment(offerStay.offer.perk.until, locale, hotel?.timezone),
+      }
+    : null;
   const [entry, setEntry] = useState<string | null>(null);
   // Set once the first page decided where a room card's hand-off opens.
   const handedOver = useRef(false);
@@ -284,6 +322,10 @@ function RoomQuoteForm({ slug }: { slug: string }) {
     }
     const children = Math.trunc(Number(params.get("children")) || 0);
     const childCount = Math.min(Math.max(children, 0), 99 - adults);
+    // VAY-2545: a Concierge offer knows the children's ages: one per child, 0 to 17.
+    const ages = (params.get("childAges") ?? "").split(",").filter(Boolean);
+    const knownAges =
+      ages.length === childCount && ages.every((age) => /^(1[0-7]|[0-9])$/.test(age)) ? ages : null;
     const roomCount = Math.min(
       Math.max(Math.trunc(Number(params.get("rooms")) || 1), 1),
       adults,
@@ -296,7 +338,8 @@ function RoomQuoteForm({ slug }: { slug: string }) {
         ...newRoom(),
         publicOfferKey: offer,
         adults: String(room.adults),
-        childAges: Array(room.children).fill(""),
+        // In order, as the rooms take the children.
+        childAges: knownAges?.splice(0, room.children) ?? Array(room.children).fill(""),
       })),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1221,6 +1264,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
         ? tAddons("chooseDayForTotal")
         : undefined,
     onChangeRoom: changeRoom,
+    perk,
   };
   // VAY-2495: Extras and Details have the slim bar on phones: how the guest pays beside the total,
   // the cancellation policy in its sheet (one sentence each), and "Continue" for the button (its
@@ -1400,6 +1444,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
                 <StaySummary
                   quote={quote}
                   charged={chargedFor(quote)}
+                  perk={perk}
                   rooms={summaryRooms}
                   guests={guestsLine}
                   rules={knownRules}
@@ -1627,6 +1672,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
                     attempt={attempt}
                     onAttemptChange={setAttempt}
                     onBooked={openConfirmation}
+                    conciergeOffer={offerStay?.token ?? null}
                     soldOutNotice={soldOutNotice}
                     label={pricedOption?.button}
                     busyLabel={pricedOption?.busy}

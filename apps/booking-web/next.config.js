@@ -25,9 +25,14 @@ const nextConfig = {
       { key: "Referrer-Policy", value: "no-referrer" },
       { key: "X-Robots-Tag", value: "noindex" },
     ];
+    // VAY-2545: checkout from "Book this offer" holds the secret until the page takes it out of
+    // its address; no referrer meanwhile either.
+    const book = [{ key: "Referrer-Policy", value: "no-referrer" }];
     return [
       { source: "/offer/:token", headers: offer },
       { source: "/:locale/offer/:token", headers: offer },
+      { source: "/book", headers: book },
+      { source: "/:locale/book", headers: book },
     ];
   },
   async rewrites() {

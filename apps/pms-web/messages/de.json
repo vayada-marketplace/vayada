@@ -4947,5 +4947,8 @@
   "aiApps.guest.locked": "Von Gästen geschriebener Text und Kontaktdaten können nicht beide an sein. Schalten Sie zuerst das andere aus.",
   "aiApps.guest.alsoSees": "Jede App hier sieht zusätzlich:",
   "aiApps.guest.yoursAlsoSee": "Ihre KI-Apps sehen zusätzlich:",
-  "aiApps.guest.setAbove": "Oben eingestellt."
+  "aiApps.guest.setAbove": "Oben eingestellt.",
+  "bookings.detail.conciergeSource": "Concierge-Angebot · Instagram",
+  "bookings.detail.conciergePerk": "Extra aus dem Concierge-Angebot",
+  "bookings.detail.perkIncluded": "Inklusive"
 }

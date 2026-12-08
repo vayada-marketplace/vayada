@@ -44,6 +44,8 @@ const activeOffer = () => ({
   perk: { label: "Free airport pickup", until: iso(NOW + 12 * 3_600_000), active: true },
   expiresAt: iso(NOW + 6 * 86_400_000),
   serverNow: iso(NOW),
+  bookingReference: null as string | null,
+  bookingPending: false,
 });
 type Offer = ReturnType<typeof activeOffer>;
 
@@ -109,11 +111,11 @@ test("an offer: the room, today's price, the perk's countdown and one button to 
   await expect(page.getByText(/2 adults · US\$1,140 in total/)).toBeVisible();
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute("content", "no-referrer");
-  // Checkout with the room, rate, dates and guests filled in.
+  // Checkout with the room, rate, dates and guests filled in, and the offer link's secret (VAY-2545).
   const book = page.getByRole("link", { name: "Book this offer" }).first();
   await expect(book).toHaveAttribute(
     "href",
-    `/book?checkIn=${day(12)}&checkOut=${day(15)}&adults=2&offer=${encodeURIComponent(KEY_FIVE)}`,
+    `/book?checkIn=${day(12)}&checkOut=${day(15)}&adults=2&offer=${encodeURIComponent(KEY_FIVE)}&concierge=${TOKEN}`,
   );
 
   // 01: the villa; 02: the perk with its countdown (decision 268, 3A); 03: the price (1A, 2A).
@@ -256,6 +258,71 @@ test("an expired offer keeps the request and asks for a new one on Instagram", a
   await expect(page.getByText("01 / What you asked for")).toBeVisible();
   await expect(page.getByRole("link", { name: "Book this offer" })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("offer-expired.png"), fullPage: true });
+});
+
+// VAY-2545 (board 3, "Booked"): the offer gave a booking. The booked villa leads, with the way to
+// the booking; nothing to book again, whatever the offer's days.
+test("a booked offer says so and leads to the booking", async ({ page }, testInfo) => {
+  await mockOffer(page, {
+    ...activeOffer(),
+    state: "booked",
+    bookingReference: "VAY-77777777",
+    // The API sends the booked villa first, none of them to book.
+    rooms: [
+      room(THREE, KEY_THREE, "Villa Three", "102000"),
+      room(FIVE, KEY_FIVE, "Villa Five", "114000"),
+    ].map((one) => ({
+      ...one,
+      status: "gone",
+      publicOfferKey: null as never,
+      totalMinor: null as never,
+    })),
+    perk: { ...activeOffer().perk, active: false },
+  });
+  await page.goto(OFFER_URL);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("You're booked,see you soon.");
+  await expect(page.getByText("Booking VAY-77777777")).toBeVisible();
+  await expect(page.getByText("Booked", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(/^Villa Three · .+ · 2 adults\. Anna, your confirmation is in your email\.$/),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "View my booking" })).toHaveAttribute(
+    "href",
+    "/booking/VAY-77777777",
+  );
+  await expect(page.getByRole("link", { name: "Book this offer" })).toHaveCount(0);
+  await expect(page.getByText(/if you book within/)).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("offer-booked.png"), fullPage: true });
+});
+
+// While the booking's payment or the hotel's answer is still to come, it isn't called booked.
+test("a booking from the offer that isn't confirmed yet says so", async ({ page }, testInfo) => {
+  await mockOffer(page, {
+    ...activeOffer(),
+    state: "booked",
+    bookingReference: "VAY-77777777",
+    bookingPending: true,
+    rooms: activeOffer().rooms.map((one) => ({
+      ...one,
+      status: "gone",
+      publicOfferKey: null as never,
+      totalMinor: null as never,
+    })),
+    perk: { ...activeOffer().perk, active: false },
+  });
+  await page.goto(OFFER_URL);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Your booking is in,almost there.",
+  );
+  await expect(
+    page.getByText(
+      /^Villa Five · .+ · 2 adults\. It isn't confirmed yet: your booking shows what's still open\.$/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByText("Booked", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "View my booking" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Book this offer" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("offer-booked-pending.png"), fullPage: true });
 });
 
 test("sold out: asks for other dates", async ({ page }) => {

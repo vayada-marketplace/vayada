@@ -283,6 +283,14 @@ describe("toConfirmationBooking", () => {
     expect(toConfirmationBooking({ paymentMethod: "future_wallet" }).paymentMethod).toBeNull();
   });
 
+  it("shows a Concierge offer's perk only as the booking API names it (VAY-2545)", () => {
+    expect(toConfirmationBooking({ conciergePerk: "Free airport pickup" }).conciergePerk).toBe(
+      "Free airport pickup",
+    );
+    expect(toConfirmationBooking({ conciergePerk: "  " })).not.toHaveProperty("conciergePerk");
+    expect(toConfirmationBooking({})).not.toHaveProperty("conciergePerk");
+  });
+
   it("normalizes invalid deposit percentages to zero", () => {
     const booking = toConfirmationBooking(
       { depositPercentage: Number.NaN },

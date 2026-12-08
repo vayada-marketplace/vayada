@@ -242,7 +242,8 @@ const optional = (value: string | null | undefined) => value?.trim() || null;
  * full online by card (the answer is then payment_required). The server re-reads and validates
  * every quote, policy and finance owner. VAY-2462: `agencyPage`, the agency page's address when
  * the guest books there, goes in a header beside the command (which stays exactly as it is); the
- * booking records it if that page shows this stay. */
+ * booking records it if that page shows this stay. VAY-2545: `conciergeOffer`, the Concierge offer
+ * link's secret when the guest came from "Book this offer", likewise in a header. */
 export async function acceptPricingQuote(
   slug: string,
   quote: PublicBookingQuote,
@@ -251,6 +252,7 @@ export async function acceptPricingQuote(
   signal?: AbortSignal,
   mode: "fresh" | "uncertain-retry" = "fresh",
   agencyPage?: string,
+  conciergeOffer?: string | null,
 ): Promise<PricingAcceptanceResult | PricingCardPaymentRequired | PricingManualPaymentPending> {
   const verifiedDisclosure = parsePublicQuoteGuestDisclosure(disclosure, quote);
   if (
@@ -293,6 +295,7 @@ export async function acceptPricingQuote(
         headers: {
           "Idempotency-Key": requestId,
           ...(agencyPage ? { "X-Vayada-Agency-Page": agencyPage } : {}),
+          ...(conciergeOffer ? { "X-Vayada-Concierge-Offer": conciergeOffer } : {}),
         },
         signal,
         cache: "no-store",

@@ -874,6 +874,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         `A guest booked and will pay by ${booking.paymentMethod === "paypal" ? "PayPal" : "bank transfer"}. The rooms are held until the payment deadline.`,
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostPerkLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         `Payment deadline: ${deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone)}`,
         "When the money arrives, mark the payment as received in your PMS. If it doesn't arrive by the deadline, the booking expires and the rooms become available again.",
@@ -940,6 +941,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         ...(reviewRequired && booking.propertyName ? [`Property: ${booking.propertyName}`] : []),
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostPerkLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         `Booking reference: ${booking.bookingReference}`,
         ...(reviewRequired
@@ -968,6 +970,18 @@ function emailCopy(input: BookingLifecycleEmailInput) {
   };
 }
 
+/** VAY-2545: the perk of the Concierge offer the booking came from, on one line; null without. */
+function conciergePerk(booking: Pick<BookingLifecycleEmailInput["booking"], "bookingMetadata">) {
+  const perk = record(record(booking.bookingMetadata)["conciergeOffer"])["perk"];
+  return typeof perk === "string" && perk.trim() ? perk.replace(/\s+/g, " ").trim() : null;
+}
+
+/** The hotel gives the perk, so its new-booking emails name it (decision 272, 4A). */
+function hostPerkLine(booking: Pick<BookingLifecycleEmailInput["booking"], "bookingMetadata">) {
+  const perk = conciergePerk(booking);
+  return perk ? [`Concierge offer perk: ${perk} (no charge)`] : [];
+}
+
 function confirmationDetails(booking: BookingLifecycleEmailInput["booking"]): string[] {
   const total = Math.round(Number(booking.totalAmount) * 100),
     balance = Math.round(Number(booking.balanceAmount) * 100);
@@ -989,6 +1003,8 @@ function confirmationDetails(booking: BookingLifecycleEmailInput["booking"]): st
       : [`Guests: ${booking.adults} adults, ${booking.children ?? 0} children`]),
     ...(booking.roomCount == null ? [] : [`Rooms: ${booking.roomCount}`]),
     ...(booking.accommodation ? [`Accommodation: ${booking.accommodation}`] : []),
+    // VAY-2545: the Concierge offer's perk, free (decision 272, 3A).
+    ...(conciergePerk(booking) ? [`Included with your offer: ${conciergePerk(booking)}`] : []),
     `Add-ons: ${booking.addons || "None"}`,
     ...(booking.specialRequests ? [`Special requests: ${booking.specialRequests}`] : []),
   ];

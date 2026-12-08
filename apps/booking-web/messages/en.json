@@ -636,7 +636,8 @@
         "per_guest": "{amount} per guest",
         "per_guest_night": "{amount} per guest per night"
       }
-    }
+    },
+    "perkIncluded": "Included with your offer"
   },
   "requestChange": {
     "title": "Request Booking Changes",
@@ -908,7 +909,11 @@
       "priceDetails": "Price details",
       "taxes": "Taxes & fees",
       "included": "Included",
-      "chargedIn": "The hotel charges in {currency}: <b>{amount}</b>. The {shown} shown uses today’s exchange rate."
+      "chargedIn": "The hotel charges in {currency}: <b>{amount}</b>. The {shown} shown uses today’s exchange rate.",
+      "perkFrom": "From your Instagram offer",
+      "perkIncluded": "Included",
+      "holdPerk": "Price and offer held for you for {time} min",
+      "perkEnded": "“{perk}” ended on {time}. You can still book at this price."
     },
     "checkingPrice": "Checking price…",
     "busyConfirm": "Confirming booking…",
@@ -1137,7 +1142,8 @@
       "forName": "Offer for {name}",
       "yours": "Your offer",
       "expired": "Expired offer",
-      "desktopFor": "For {name}"
+      "desktopFor": "For {name}",
+      "booked": "Booked"
     },
     "nav": {
       "label": "This offer",
@@ -1154,7 +1160,8 @@
       "line2Name": "just for you, {name}",
       "line2": "just for you",
       "inTotal": "{total} in total",
-      "was": "(was {was})"
+      "was": "(was {was})",
+      "booking": "Booking {reference}"
     },
     "notice": {
       "roomGone": "{gone} was just booked for your dates. {room} is free.",
@@ -1258,6 +1265,16 @@
       "title": "We couldn't load your offer",
       "text": "Please try again in a moment.",
       "retry": "Try again"
+    },
+    "booked": {
+      "line1": "You're booked,",
+      "line2": "see you soon.",
+      "text": "{facts} Your confirmation is in your email.",
+      "textName": "{facts} {name}, your confirmation is in your email.",
+      "view": "View my booking",
+      "pendingLine1": "Your booking is in,",
+      "pendingLine2": "almost there.",
+      "pendingText": "{facts} It isn't confirmed yet: your booking shows what's still open."
     }
   }
 }

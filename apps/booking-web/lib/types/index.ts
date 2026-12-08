@@ -211,6 +211,8 @@ export interface Booking extends RoomSelectionSnapshot {
   // if the addon is later renamed or removed.
   addonIds?: string[];
   addonNames?: string[];
+  /** VAY-2545: the perk of the Concierge offer the booking came from; free, the hotel gives it. */
+  conciergePerk?: string;
   addonQuantities?: Record<string, number>;
   addonPackageQuantities?: Record<string, number>;
   addonDates?: Record<string, string[]>;

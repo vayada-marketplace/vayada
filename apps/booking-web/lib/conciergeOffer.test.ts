@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ConciergeOffer, ConciergeOfferRoom } from "@/services/api/conciergeOffer";
-import { parseConciergeOffer } from "@/services/api/conciergeOffer";
+import { conciergeOfferToken, parseConciergeOffer } from "@/services/api/conciergeOffer";
 import {
   fewLeft,
   formatCountdown,
@@ -10,6 +10,7 @@ import {
   formatOfferStay,
   instagramChat,
   offerBookSearch,
+  offerFitsStay,
   offerLayout,
   perkMsLeft,
   roomsWord,
@@ -48,6 +49,8 @@ const offer = (over: Partial<ConciergeOffer> = {}): ConciergeOffer => ({
   perk: { label: "Free airport pickup", until: "2026-12-03T12:00:00.000Z", active: true },
   expiresAt: "2026-12-10T00:00:00.000Z",
   serverNow: "2026-12-03T00:00:00.000Z",
+  bookingReference: null,
+  bookingPending: false,
   ...over,
 });
 
@@ -138,11 +141,38 @@ describe("Concierge offer page (VAY-2543)", () => {
     );
   });
 
-  it("opens checkout with the room, rate, dates and guests filled in", () => {
-    expect(offerBookSearch(offer({ childAges: [4, 9] }), room())).toBe(
-      `?checkIn=2026-12-12&checkOut=2026-12-15&adults=2&children=2&offer=${encodeURIComponent(KEY)}`,
+  it("opens checkout with the room, rate, dates, guests and children's ages, and the link's secret", () => {
+    const token = "A".repeat(43);
+    expect(offerBookSearch(offer({ childAges: [4, 9] }), room(), token)).toBe(
+      `?checkIn=2026-12-12&checkOut=2026-12-15&adults=2&children=2&offer=${encodeURIComponent(KEY)}` +
+        `&childAges=4%2C9&concierge=${token}`,
     );
-    expect(offerBookSearch(offer(), room({ publicOfferKey: null }))).toBeNull();
+    expect(offerBookSearch(offer(), room(), token)).toBe(
+      `?checkIn=2026-12-12&checkOut=2026-12-15&adults=2&offer=${encodeURIComponent(KEY)}&concierge=${token}`,
+    );
+    expect(offerBookSearch(offer(), room({ publicOfferKey: null }), token)).toBeNull();
+    // Checkout reads the secret back only when it is one.
+    expect(conciergeOfferToken(`?offer=x&concierge=${token}`)).toBe(token);
+    for (const wrong of ["", "?concierge=short", `?concierge=${token}x`, "?offer=x"])
+      expect(conciergeOfferToken(wrong)).toBeNull();
+  });
+
+  // VAY-2545: only the offer's own stay gets the perk and sends the secret.
+  it("fits checkout's stay only with the offer's dates and its rooms at their offered rates", () => {
+    const stay = { checkIn: "2026-12-12", checkOut: "2026-12-15", offerKeys: [KEY] };
+    expect(offerFitsStay(offer(), stay)).toBe(true);
+    for (const other of [
+      { ...stay, checkIn: "2026-12-13" },
+      { ...stay, checkOut: "2026-12-16" },
+      // Another rate (or room) has another key.
+      { ...stay, offerKeys: [KEY, `pricing-offer.v2:${"b".repeat(64)}`] },
+      { ...stay, offerKeys: [] },
+    ])
+      expect(offerFitsStay(offer(), other)).toBe(false);
+    expect(offerFitsStay(offer({ state: "booked" }), stay)).toBe(false);
+    // A room that is gone has no key to match.
+    const gone = room({ status: "gone", publicOfferKey: null, totalMinor: null });
+    expect(offerFitsStay(offer({ rooms: [gone] }), stay)).toBe(false);
   });
 
   it("opens the hotel's Instagram chat only for a real handle", () => {
@@ -157,6 +187,25 @@ describe("parseConciergeOffer (VAY-2543)", () => {
     const parsed = parseConciergeOffer({ ...offer(), instagramUsername: "@aetherhilltopvillas" });
     expect(parsed?.instagramUsername).toBe("aetherhilltopvillas");
     expect(parsed?.rooms).toHaveLength(2);
+    // An API from before VAY-2545 names no booking.
+    const { bookingReference, bookingPending, ...older } = offer();
+    void bookingReference;
+    void bookingPending;
+    expect(parseConciergeOffer(older)).toMatchObject({
+      bookingReference: null,
+      bookingPending: false,
+    });
+    expect(
+      parseConciergeOffer({ ...offer(), state: "booked", bookingReference: "VAY-ABC123" }),
+    ).toMatchObject({ state: "booked", bookingReference: "VAY-ABC123", bookingPending: false });
+    expect(
+      parseConciergeOffer({
+        ...offer(),
+        state: "booked",
+        bookingReference: "VAY-ABC123",
+        bookingPending: true,
+      })?.bookingPending,
+    ).toBe(true);
   });
 
   it("refuses an answer the page can't show", () => {
@@ -170,6 +219,11 @@ describe("parseConciergeOffer (VAY-2543)", () => {
       { ...offer(), rooms: [{ ...room(), totalMinor: "-1" }] },
       { ...offer(), perk: { label: "", until: "2026-12-03T12:00:00.000Z", active: true } },
       { ...offer(), serverNow: "soon" },
+      // VAY-2545: a booked offer names its booking, and only a booked one does.
+      { ...offer(), state: "booked" },
+      { ...offer(), state: "booked", bookingReference: "AHV-1" },
+      { ...offer(), bookingReference: "VAY-ABC123" },
+      { ...offer(), bookingPending: "yes" },
     ];
     for (const value of wrong) expect(parseConciergeOffer(value)).toBeNull();
   });

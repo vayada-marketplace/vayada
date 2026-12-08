@@ -4933,5 +4933,8 @@
   "aiApps.guest.locked": "Guest-written text and contact details can't both be on. Turn the other one off first.",
   "aiApps.guest.alsoSees": "Every app here also sees:",
   "aiApps.guest.yoursAlsoSee": "Your AI apps also see:",
-  "aiApps.guest.setAbove": "Set above."
+  "aiApps.guest.setAbove": "Set above.",
+  "bookings.detail.conciergeSource": "Concierge offer · Instagram",
+  "bookings.detail.conciergePerk": "Concierge offer perk",
+  "bookings.detail.perkIncluded": "Included"
 }

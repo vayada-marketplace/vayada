@@ -22,8 +22,9 @@ export type ConciergeOfferRoom = {
 };
 
 export type ConciergeOffer = {
-  /** "expired": over 7 days, replaced by a newer offer, or the stay has begun. */
-  state: "active" | "sold_out" | "expired";
+  /** "expired": over 7 days, replaced by a newer offer, or the stay has begun. "booked": the offer
+   * gave a booking that is still on (VAY-2545); its room comes first. */
+  state: "active" | "sold_out" | "expired" | "booked";
   guestFirstName: string | null;
   /** The hotel's Instagram account the guest wrote to. */
   instagramUsername: string | null;
@@ -38,11 +39,16 @@ export type ConciergeOffer = {
   expiresAt: string;
   /** The server's clock when it answered, so countdowns don't depend on the guest's clock. */
   serverNow: string;
+  /** "booked": the booking's reference, for "View my booking". */
+  bookingReference: string | null;
+  /** "booked", but its payment or the hotel's answer is still to come. */
+  bookingPending: boolean;
 };
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MINOR = /^(0|[1-9]\d{0,17})$/;
+const REFERENCE = /^VAY-[A-Z0-9]{6,32}$/;
 
 const path = (slug: string, token: string) =>
   `/api/booking-web/hotels/${encodeURIComponent(slug)}/concierge-offers/${token}`;
@@ -92,8 +98,15 @@ export function parseConciergeOffer(value: unknown): ConciergeOffer | null {
   if (!object(value)) return null;
   const { state, guestFirstName, instagramUsername, checkIn, checkOut, adults, childAges } = value;
   const { currency, rooms, priceChanged, perk, expiresAt, serverNow } = value;
+  // An API from before VAY-2545 sends neither.
+  const bookingReference = value.bookingReference ?? null;
+  const bookingPending = value.bookingPending ?? false;
   if (
-    (state !== "active" && state !== "sold_out" && state !== "expired") ||
+    (state !== "active" && state !== "sold_out" && state !== "expired" && state !== "booked") ||
+    (state === "booked"
+      ? typeof bookingReference !== "string" || !REFERENCE.test(bookingReference)
+      : bookingReference !== null) ||
+    typeof bookingPending !== "boolean" ||
     !textOrNull(guestFirstName) ||
     !textOrNull(instagramUsername) ||
     typeof checkIn !== "string" ||
@@ -142,7 +155,41 @@ export function parseConciergeOffer(value: unknown): ConciergeOffer | null {
     perk: parsedPerk,
     expiresAt,
     serverNow,
+    bookingReference: bookingReference as string | null,
+    bookingPending: state === "booked" && bookingPending,
   };
+}
+
+/** VAY-2545: checkout's parameter for the offer link's secret, from "Book this offer". */
+export const CONCIERGE_BOOK_PARAM = "concierge";
+
+/** The offer link's secret in checkout's address; null without one. */
+export function conciergeOfferToken(search: string): string | null {
+  const token = new URLSearchParams(search).get(CONCIERGE_BOOK_PARAM);
+  return token && TOKEN.test(token) ? token : null;
+}
+
+const KEPT = "vayadaConciergeOffer";
+
+/**
+ * The offer link's secret for this hotel's checkout in this tab. Checkout takes it out of its
+ * address at once and keeps it in the tab's session: it never reaches a referrer, Stripe's return
+ * address or the browser's history, and survives "Change" on a room and a card check's return.
+ */
+export function takeConciergeOfferToken(slug: string): string | null {
+  const url = new URL(window.location.href);
+  const fresh = conciergeOfferToken(url.search);
+  if (url.searchParams.has(CONCIERGE_BOOK_PARAM)) {
+    url.searchParams.delete(CONCIERGE_BOOK_PARAM);
+    window.history.replaceState(window.history.state, "", url);
+  }
+  try {
+    if (fresh) sessionStorage.setItem(`${KEPT}:${slug}`, fresh);
+    const kept = sessionStorage.getItem(`${KEPT}:${slug}`);
+    return kept && TOKEN.test(kept) ? kept : fresh;
+  } catch {
+    return fresh;
+  }
 }
 
 /**

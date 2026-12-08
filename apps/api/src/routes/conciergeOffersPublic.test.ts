@@ -28,6 +28,9 @@ const stored = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   perkUntil: new Date("2027-03-02T10:00:00.000Z"),
   expiresAt: new Date("2027-03-07T10:00:00.000Z"),
   replacedAt: null,
+  bookingReference: null,
+  bookedRoomTypeId: null,
+  bookingPending: false,
   ...overrides,
 });
 
@@ -152,16 +155,18 @@ describe("Concierge offer page routes (VAY-2543)", () => {
     }
   });
 
-  it("doesn't search for an expired or replaced offer", async () => {
-    for (const offer of [
-      stored({ expiresAt: new Date("2027-03-01T10:00:00.000Z") }),
-      stored({ replacedAt: new Date("2027-02-28T10:00:00.000Z") }),
-    ]) {
+  it("doesn't search for an expired, replaced or booked offer", async () => {
+    for (const [offer, state] of [
+      [stored({ expiresAt: new Date("2027-03-01T10:00:00.000Z") }), "expired"],
+      [stored({ replacedAt: new Date("2027-02-28T10:00:00.000Z") }), "expired"],
+      // VAY-2545
+      [stored({ bookingReference: "VAY-ABC123" }), "booked"],
+    ] as const) {
       const { app: server, search } = app(offer);
       try {
         const reply = await server.inject({ method: "GET", url: OFFER_URL });
         expect(reply.json()).toMatchObject({
-          state: "expired",
+          state,
           rooms: [{ status: "gone", totalMinor: null }],
           perk: { active: false },
         });
