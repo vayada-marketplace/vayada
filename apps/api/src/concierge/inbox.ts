@@ -23,7 +23,7 @@ export type InboxMessage = {
 export type ConciergeInbox = ReturnType<typeof createPgConciergeInbox>;
 
 const SENDER_TYPE = { guest: "guest", concierge: "concierge", team: "property_user" } as const;
-const REPLY_WINDOW = "24 hours";
+export const REPLY_WINDOW = "24 hours";
 
 export function createPgConciergeInbox(pool: pg.Pool) {
   return {

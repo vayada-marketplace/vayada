@@ -50,7 +50,7 @@ export const ANONYMOUS_MESSAGE_ID = "source_message_id = 'anonymised:' || m.id::
 /** `$1` is the time it is made anonymous. */
 export const ANONYMOUS_CONVERSATION = `
   guest_external_id = 'anonymised:' || c.id::text, guest_username = NULL,
-  guest_display_name = NULL, request = NULL, anonymised_at = $1::timestamptz,
+  guest_display_name = NULL, request = NULL, booking_id = NULL, anonymised_at = $1::timestamptz,
   version = c.version + 1, updated_at = now()`;
 
 // [statement, how long the data is kept]; each statement takes $1 now, $2 limit, $3 that period.

@@ -6,6 +6,11 @@ import { createAwsFinanceFolioKms } from "../domains/financeFolioKms.js";
 import { createPgLiveStaySearch, type LiveStaySearch } from "../domains/liveStaySearch.js";
 import type { PricingPaymentSwitches } from "../domains/pricingRatePayability.js";
 import type { ConciergeConnectRoutesOptions } from "../routes/concierge.js";
+import {
+  createBookingConfirmations,
+  createPgBookingConfirmationStore,
+  startBookingConfirmationWorker,
+} from "./bookingConfirmations.js";
 import type { OutboundMessage } from "./channel.js";
 import { createPgConciergeConnections } from "./connections.js";
 import { createConnectStateSigner } from "./connectState.js";
@@ -86,7 +91,13 @@ export function createConciergeRuntime(options: {
   resolvePropertyId: ConciergeConnectRoutesOptions["resolvePropertyId"];
   /** What the booking page takes now: an offer shows the rates it would book. */
   payments: PricingPaymentSwitches;
-  log: { warn(fields: object, message: string): void };
+  log: {
+    info(fields: object, message: string): void;
+    warn(fields: object, message: string): void;
+    error(fields: object, message: string): void;
+  };
+  /** VAY-2549: the booking confirmations sweep runs where background workers run. */
+  backgroundWorkers: boolean;
   fetcher?: typeof fetch;
 }) {
   const { config } = options;
@@ -154,6 +165,18 @@ export function createConciergeRuntime(options: {
       }
     },
   });
+  // VAY-2549: a confirmed booking from an offer marks its chat booked and thanks the guest there.
+  const bookingConfirmations = createBookingConfirmations({
+    confirmations: createPgBookingConfirmationStore(pool),
+    store,
+    send: core.send,
+  });
+  const confirmationWorker = options.backgroundWorkers
+    ? startBookingConfirmationWorker({
+        run: (stopped) => bookingConfirmations.run(50, stopped),
+        logger: options.log,
+      })
+    : null;
   const intake = createConciergeIntake({
     connections: store,
     inbox,
@@ -191,6 +214,7 @@ export function createConciergeRuntime(options: {
     tokens,
     pool,
     async close() {
+      await confirmationWorker?.close();
       await intake.idle();
       await Promise.all([pool.end(), liveStaySearch.close()]);
       kms.close();
