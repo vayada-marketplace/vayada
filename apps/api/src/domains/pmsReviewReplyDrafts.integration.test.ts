@@ -248,6 +248,51 @@ describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
     expect(provider.send).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses a save that waited for Submit's lock, once Submit has reserved the response", async () => {
+    // Submit's own transaction, held open: the review locked and the response reserved, as
+    // Submit does before it calls the channel. The save starts while it is open.
+    const submit = new pg.Client({ connectionString: URL });
+    await submit.connect();
+    let saving: ReturnType<typeof save> | undefined;
+    try {
+      await submit.query("BEGIN");
+      const review = await submit.query<{ id: string; pid: number }>(
+        `SELECT id::text, pg_backend_pid() AS pid FROM pms.channel_reviews
+         WHERE property_id = $1::uuid AND provider_review_id = $2 FOR UPDATE`,
+        [PROPERTY, REVIEW],
+      );
+      const { id: reviewId, pid } = review.rows[0]!;
+      saving = save("Thank you.");
+      // The save waits for the lock before Submit commits.
+      let blocked = 0;
+      for (let poll = 0; poll < 200 && blocked === 0; poll++) {
+        blocked = (
+          await admin.query(
+            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            [pid],
+          )
+        ).rowCount!;
+        if (blocked === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(blocked).toBe(1);
+      await submit.query(
+        `INSERT INTO pms.review_reply_submissions (review_id, attempt_id, actor_user_id, body, state)
+         VALUES ($1::uuid, gen_random_uuid(), $2::uuid, 'Thank you for your review.', 'uncertain')`,
+        [reviewId, ACTOR],
+      );
+      await submit.query("COMMIT");
+      await expect(saving).resolves.toMatchObject({
+        ok: false,
+        error: { code: "review_replied" },
+      });
+      expect(await waiting()).toEqual([]);
+    } finally {
+      // If a step failed, let the save finish here, not in the next test's cleanup.
+      await submit.end();
+      await saving?.catch(() => undefined);
+    }
+  });
+
   it("reads the reviews and one review with whether each has a response (VAY-2527)", async () => {
     const repository = createPgPmsReviewRepository({
       connectionString: URL ?? "postgresql://integration-test-disabled",
