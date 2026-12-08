@@ -482,13 +482,13 @@ describe("an AI asking for a change (VAY-2524)", () => {
         message: "10 changes from this AI app are still waiting for an answer in vayada.",
       },
     });
-    // Of the registered changes only a manual booking (VAY-2525), a promo code (VAY-2527) and a
-    // bulk price change (VAY-2526) always ask first.
+    // Of the registered changes only a check-out (no Undo, VAY-2559), a manual booking
+    // (VAY-2525), a promo code (VAY-2527) and a bulk price change (VAY-2526) always ask first.
     expect(asked).toEqual([
       [
         CONVERSATION,
         "room_block_release",
-        ["booking_create", "promo_code_create", "prices_change"],
+        ["booking_check_out", "booking_create", "promo_code_create", "prices_change"],
       ],
     ]);
     expect(reads).toEqual([]);

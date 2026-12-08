@@ -446,12 +446,10 @@ describe("the change registry (VAY-2522)", () => {
         "thread_follow_up",
         "thread_reopen",
       ].map((name) => [name, ["mcp"], "do"]),
-      // VAY-2525: change batch 1 on MCP; a manual booking always asks first.
-      ...["booking_room_move", "booking_check_in", "booking_check_out"].map((name) => [
-        name,
-        ["mcp"],
-        "do",
-      ]),
+      // VAY-2525: change batch 1 on MCP; a manual booking always asks first, and so does a
+      // check-out (VAY-2559: no Undo takes its add-ons back).
+      ...["booking_room_move", "booking_check_in"].map((name) => [name, ["mcp"], "do"]),
+      ["booking_check_out", ["mcp"], "ask"],
       ["booking_create", ["mcp"], "ask"],
       // VAY-2527: in the app too, and always Ask first (no Undo).
       ["promo_code_create", ["mcp", "in_app"], "ask"],
