@@ -162,6 +162,12 @@ export async function registerConciergeConnectRoutes(
         throw error;
       }
       request.log.info({ propertyId: scope.propertyId }, "Concierge Instagram account connected");
+      // VAY-2552: the account Meta had ended while Concierge was live is back.
+      if (await options.connections.resumeAfterReconnect(outcome.connection))
+        request.log.info(
+          { propertyId: scope.propertyId },
+          "Concierge is live again after a reconnect",
+        );
       return summary(scope.propertyId);
     } catch (error) {
       if (!(error instanceof MetaGraphError)) throw error;

@@ -42,6 +42,14 @@ type BookingEmailPool = {
  * the same Idempotency-Key, so Resend never sends the email twice. */
 export const BOOKING_EMAIL_SEND_TIMEOUT_MS = 30_000;
 
+/** The provider refused a send; `status` is its HTTP status (VAY-2552: Concierge's hotel emails). */
+export class BookingEmailProviderError extends Error {
+  constructor(readonly status: number) {
+    super(`Booking email provider returned HTTP ${status}.`);
+    this.name = "BookingEmailProviderError";
+  }
+}
+
 export function createResendBookingEmailDelivery(config: {
   apiKey: string;
   from: string;
@@ -72,9 +80,7 @@ export function createResendBookingEmailDelivery(config: {
             : {}),
         }),
       });
-      if (!response.ok) {
-        throw new Error(`Booking email provider returned HTTP ${response.status}.`);
-      }
+      if (!response.ok) throw new BookingEmailProviderError(response.status);
     },
   };
 }

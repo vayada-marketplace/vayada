@@ -81,6 +81,7 @@ function fakes(pages: MetaPage[] = [page()]) {
     activeForProperty: vi.fn(async () => null),
     end: vi.fn(async () => true),
     revokeForUser: vi.fn(async () => 1),
+    resumeAfterReconnect: vi.fn(async () => false),
   };
   const tokens = { open: vi.fn(async () => PAGE_TOKEN) };
   const hotelName = vi.fn(async (): Promise<string | null> => "Test Villas");
@@ -232,6 +233,14 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
       pageToken: PAGE_TOKEN,
     });
     expect(done.body).not.toContain(PAGE_TOKEN);
+    // VAY-2552 pick 1A: turned back on (if Meta had ended it while live) only once subscribed.
+    expect(f.connections.resumeAfterReconnect).toHaveBeenCalledWith({
+      id: "30000000-0000-4000-8000-000000000001",
+      tokenRevision: 1,
+    });
+    expect(f.connections.resumeAfterReconnect.mock.invocationCallOrder[0]).toBeGreaterThan(
+      f.graph.subscribePage.mock.invocationCallOrder[0]!,
+    );
     await app.close();
   });
 
@@ -402,6 +411,8 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
       "disconnected",
       "subscribe_failed",
     );
+    // The note to turn Concierge back on stays for the next try (VAY-2552).
+    expect(f.connections.resumeAfterReconnect).not.toHaveBeenCalled();
     await app.close();
   });
 

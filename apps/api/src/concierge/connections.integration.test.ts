@@ -316,4 +316,74 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
       });
     });
   });
+
+  it("reconnecting the account Meta ended turns Concierge back on, unless the hotel chose otherwise (VAY-2552 pick 1A)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    const note = async () =>
+      (
+        await admin.query(
+          "SELECT settings ->> 'resumeAccountId' AS note FROM booking.concierge_settings WHERE property_id = $1",
+          [property],
+        )
+      ).rows[0]?.note ?? null;
+    const lose = async () =>
+      connections.lose((await connections.activeForProperty(property))!, new Date());
+    // As the connect route does: connect, subscribe the Page, then resume.
+    const reconnect = async (connect: ConnectInput) => {
+      const outcome = await connections.connect(connect);
+      if (outcome.status !== "connected") throw new Error(outcome.status);
+      return connections.resumeAfterReconnect(outcome.connection);
+    };
+
+    // Live, Meta ends it, the same account comes back: live again.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    expect(await lose()).toBe(true);
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await note()).toBe(first.account.id);
+    // Subscribing the Page failed on the first try: the note stays for the next.
+    const failed = await connections.connect(first);
+    if (failed.status !== "connected") throw new Error(failed.status);
+    await connections.end(failed.connection, "disconnected", "subscribe_failed");
+    expect(await note()).toBe(first.account.id);
+    // A resume for a connection reconnected since changes nothing.
+    expect(await connections.resumeAfterReconnect(failed.connection)).toBe(false);
+    expect(await reconnect(first)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+    expect(await note()).toBeNull();
+
+    // The hotel turned it off meanwhile: it stays off.
+    await lose();
+    await connections.setLive(property, false, null);
+    expect(await note()).toBeNull();
+    expect(await reconnect(first)).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+
+    // Off when Meta ended it: nothing to turn back on.
+    expect(await lose()).toBe(true);
+    expect(await note()).toBeNull();
+    expect(await reconnect(first)).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+
+    // Another account connected instead: off, and the note is gone.
+    await connections.setLive(property, true, null);
+    await lose();
+    expect(await reconnect(input(property))).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await note()).toBeNull();
+
+    // The app removed in Facebook counts as Meta's end too.
+    await connections.setLive(property, true, null);
+    const other = await newProperty();
+    const shared = { ...input(other), externalUserId: "900000000000777" };
+    await connections.connect(shared);
+    await connections.setLive(other, true, null);
+    expect(await connections.revokeForUser("900000000000777")).toBe(1);
+    expect(await connections.isLive(other)).toBe(false);
+    expect(await reconnect(shared)).toBe(true);
+    expect(await connections.isLive(other)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+  });
 });
