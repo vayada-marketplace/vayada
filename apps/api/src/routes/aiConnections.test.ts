@@ -52,6 +52,8 @@ async function routeApp(
     guestData?: AiAccountSettings["guestData"];
     permissions?: PermissionKey[];
     guestDataAnswer?: "saved" | "locked";
+    grantRevoker?: AiConnectionRoutesOptions["grantRevoker"];
+    grantsToClear?: { workosUserId: string; clientId: string }[];
   } = {},
 ) {
   const revokeAnswers = [...(options.revoked ?? [1])];
@@ -72,6 +74,8 @@ async function routeApp(
     list: vi.fn(async () => [item]),
     active: vi.fn(async () => true),
     revoke: vi.fn(async () => revokeAnswers.shift() ?? 0),
+    grantsToClear: vi.fn(async () => options.grantsToClear ?? []),
+    markGrantCleared: vi.fn(async () => undefined),
     connectionsEnabled: vi.fn(async () => options.connectionsEnabled ?? true),
     accountSettings: vi.fn(async () => ({
       accountName: "Hotel Alpenrose",
@@ -129,6 +133,7 @@ async function routeApp(
     allowedOrigins: [ORIGIN],
     ...(options.connect ? { connect: options.connect } : {}),
     ...(options.mcpAddress ? { mcpAddress: options.mcpAddress } : {}),
+    ...(options.grantRevoker ? { grantRevoker: options.grantRevoker } : {}),
   });
   // Every request comes from a vayada app unless a test says otherwise.
   const inject = (request: {
@@ -280,6 +285,62 @@ describe("Connected AI apps (VAY-2513)", () => {
       actorUserId: OWNER,
       reason: "owner",
     });
+  });
+
+  it("clears a removed AI app's grant at WorkOS at once; the Remove stands if WorkOS fails (VAY-2633)", async () => {
+    const pair = {
+      workosUserId: "user_1",
+      clientId: "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    };
+    const revoker = { revoke: vi.fn(async () => undefined) };
+    const cleared = await routeApp({ revoked: [1], grantRevoker: revoker, grantsToClear: [pair] });
+    const removed = await cleared.app.inject({
+      method: "POST",
+      url: `/api/ai/connections/${CONNECTION}/revoke`,
+    });
+    expect([removed.statusCode, removed.json()]).toEqual([200, { revoked: 1 }]);
+    expect(cleared.store.grantsToClear).toHaveBeenCalledWith({
+      organizationId: ORG,
+      connectionId: CONNECTION,
+    });
+    expect(revoker.revoke).toHaveBeenCalledWith(pair);
+    expect(cleared.store.markGrantCleared).toHaveBeenCalledWith(pair);
+
+    // WorkOS down: the Remove still answers, and nothing is marked cleared (the upkeep will).
+    const down = { revoke: vi.fn(async () => Promise.reject(new Error("WorkOS unavailable"))) };
+    const failing = await routeApp({ revoked: [1], grantRevoker: down, grantsToClear: [pair] });
+    const stands = await failing.app.inject({
+      method: "POST",
+      url: `/api/ai/connections/${CONNECTION}/revoke`,
+    });
+    expect([stands.statusCode, stands.json()]).toEqual([200, { revoked: 1 }]);
+    expect(down.revoke).toHaveBeenCalledTimes(1);
+    expect(failing.store.markGrantCleared).not.toHaveBeenCalled();
+
+    // "Remove all of mine" clears the person's grants; the owner's whole-account Off leaves them
+    // to the upkeep; nothing removed, nothing cleared.
+    const mine = await routeApp({ revoked: [2], grantRevoker: revoker, grantsToClear: [pair] });
+    await mine.app.inject({
+      method: "POST",
+      url: "/api/ai/connections/revoke-all",
+      payload: { scope: "mine" },
+    });
+    expect(mine.store.grantsToClear).toHaveBeenCalledWith({ organizationId: ORG, userId: STAFF });
+    const owner = await routeApp({
+      userId: OWNER,
+      roleKey: "hotel_owner",
+      revoked: [5],
+      grantRevoker: revoker,
+    });
+    await owner.app.inject({
+      method: "POST",
+      url: "/api/ai/connections/revoke-all",
+      payload: { scope: "account" },
+    });
+    expect(owner.store.grantsToClear).not.toHaveBeenCalled();
+    const none = await routeApp({ revoked: [0, 0], grantRevoker: revoker });
+    await none.app.inject({ method: "POST", url: `/api/ai/connections/${CONNECTION}/revoke` });
+    expect(none.store.grantsToClear).not.toHaveBeenCalled();
   });
 
   it("lets only the owner switch AI connections on or off", async () => {

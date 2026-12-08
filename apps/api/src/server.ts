@@ -2870,6 +2870,14 @@ const app = buildApp({
   aiActivityStore,
   aiConnections: {
     store: aiConnectionStore,
+    // VAY-2633: Remove clears the AI app's grant at WorkOS at once (the upkeep's own call).
+    ...(config.authSession?.workosApiKey
+      ? {
+          grantRevoker: createWorkOSAuthorizedAppRevoker({
+            apiKey: config.authSession.workosApiKey,
+          }),
+        }
+      : {}),
     allowedOrigins: config.authSession?.authAllowedOrigins ?? [],
     // VAY-2512: the connect page, only with MCP set up; open where staff's MCP switch is on for
     // the account (VAY-2510), the same switch /mcp answers by. The test week switches it on for

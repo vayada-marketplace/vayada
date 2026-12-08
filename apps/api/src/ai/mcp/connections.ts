@@ -26,6 +26,11 @@ export type ConnectionToken = {
   workosOrgId: string | null;
   clientId: string;
   consentId: string;
+  /**
+   * When the token was issued (`iat`, seconds). A removed connection comes back only for a token
+   * issued after the Remove (VAY-2633); without one, never.
+   */
+  issuedAt?: number | null;
 };
 
 export type ConnectionRefusal =
@@ -111,6 +116,9 @@ const MAY_CONNECT = (org: string, user: string) => `
      WHERE o.id = ${org} AND o.kind = 'hotel_group' AND o.status = 'active'
        AND u.status = 'active' AND m.status = 'active' AND m.pms_access_enabled)`;
 
+/** One person's grant for one AI app at WorkOS. */
+export type GrantPair = { workosUserId: string; clientId: string };
+
 export type AiConnectionStore = {
   check(token: ConnectionToken): Promise<ConnectionCheck>;
   /**
@@ -149,6 +157,18 @@ export type AiConnectionStore = {
     actorUserId: string;
     reason: "self" | "owner";
   }): Promise<number>;
+  /**
+   * VAY-2633: the WorkOS grants a Remove just ended for good, as (WorkOS user, AI app) pairs: those
+   * whose person has no live connection of that app left in any account, as the upkeep's rule says
+   * (WorkOS revokes per person and app). The Remove clears them at once instead of a minute later.
+   */
+  grantsToClear?(input: {
+    organizationId: string;
+    connectionId?: string;
+    userId?: string;
+  }): Promise<GrantPair[]>;
+  /** The grant is gone at WorkOS: the upkeep won't clear it again. */
+  markGrantCleared?(pair: GrantPair): Promise<void>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
   accountSettings(organizationId: string): Promise<AiAccountSettings | null>;
   /**
@@ -246,6 +266,11 @@ const FIND_CONNECTION_BY_ID = `${CONNECTION_ROW}
  * connect page's session had, which the member check pairs with the person. A live connection is
  * never replaced. Concurrent calls of one grant make one connection: the second waits for the
  * first's lock, then finds it. A Yes is used once.
+ *
+ * VAY-2633: a connection that ran out of time (idle, too old, or ended by the upkeep for that) may
+ * come back on a new Yes. A removed or offboarded one comes back only for a token issued after it
+ * ended ($5, the token's iat): the person signed in to that AI app again. A token from before the
+ * Remove never brings it back, and the Yes stays for the app it was meant for.
  */
 const BIND_APPROVAL = `
   WITH approval AS (
@@ -266,6 +291,9 @@ const BIND_APPROVAL = `
            status = 'active', created_at = now(), last_used_at = now(), revoked_at = NULL,
            revoked_by_user_id = NULL, revoked_reason = NULL, workos_revoked_at = NULL
      WHERE ${DEAD("existing")}
+       AND (existing.status <> 'revoked' OR existing.revoked_reason = 'vayada'
+            OR ($5::double precision IS NOT NULL
+                AND to_timestamp($5::double precision) > existing.revoked_at))
     RETURNING id
   )
   UPDATE platform.ai_connect_approvals
@@ -328,7 +356,13 @@ export function createPgAiConnectionStore(config: {
       if (!userId) return { ok: false, reason: "not_connected" };
       let row = await find(userId, token);
       if (!row || row.expired) {
-        await db.query(BIND_APPROVAL, [userId, token.clientId, token.consentId, token.workosOrgId]);
+        await db.query(BIND_APPROVAL, [
+          userId,
+          token.clientId,
+          token.consentId,
+          token.workosOrgId,
+          token.issuedAt ?? null,
+        ]);
         row = await find(userId, token);
       }
       if (!row) return { ok: false, reason: "not_connected" };
@@ -472,6 +506,33 @@ export function createPgAiConnectionStore(config: {
       // "Revoke all" also stops a Yes given in the last minutes from connecting another app.
       if (!connectionId) await db.query(CLOSE_OPEN_APPROVALS, [input.organizationId, userId]);
       return result.rows[0]?.revoked ?? 0;
+    },
+
+    async grantsToClear(input) {
+      const result = await db.query<GrantPair>(
+        `SELECT DISTINCT c.workos_user_id AS "workosUserId", c.client_id AS "clientId"
+           FROM platform.ai_connections c
+          WHERE c.organization_id = $1::uuid AND c.status = 'revoked'
+            AND c.workos_revoked_at IS NULL AND c.revoked_at > now() - interval '5 minutes'
+            AND ($2::uuid IS NULL OR c.id = $2::uuid)
+            AND ($3::uuid IS NULL OR c.user_id = $3::uuid)
+            AND NOT EXISTS (
+              SELECT 1 FROM platform.ai_connections live
+               WHERE live.workos_user_id = c.workos_user_id AND live.client_id = c.client_id
+                 AND NOT ${DEAD("live")})
+          LIMIT 20`,
+        [input.organizationId, input.connectionId ?? null, input.userId ?? null],
+      );
+      return result.rows;
+    },
+
+    async markGrantCleared(pair) {
+      await db.query(
+        `UPDATE platform.ai_connections SET workos_revoked_at = now()
+          WHERE workos_user_id = $1 AND client_id = $2
+            AND status = 'revoked' AND workos_revoked_at IS NULL`,
+        [pair.workosUserId, pair.clientId],
+      );
     },
 
     async connectionsEnabled(organizationId) {

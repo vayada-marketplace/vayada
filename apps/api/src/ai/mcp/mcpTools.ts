@@ -427,6 +427,7 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       workosOrgId: token.workosOrgId,
       clientId: token.clientId,
       consentId: token.consentId,
+      issuedAt: token.issuedAt,
     });
     if (!checked.ok) {
       if (SIGN_IN_AGAIN.has(checked.reason)) return signInAgain();
