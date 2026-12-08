@@ -83,6 +83,9 @@ export const bookingCheckOut = defineChangeAction({
   ...shared,
   ...onMcp,
   name: "booking_check_out",
+  // Always Ask first (VAY-2559): a check-out records the add-ons the guest got for good, and no
+  // Undo takes that back, so it never runs without a Yes.
+  groupAfterUndo: "ask",
   description:
     "Checks out the guest of a booking of a property that has one room, once they are checked " +
     "in (bookings with more rooms are checked out in the PMS). Use bookings_get for the " +

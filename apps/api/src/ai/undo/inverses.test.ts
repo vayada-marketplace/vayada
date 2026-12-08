@@ -4,6 +4,7 @@
 // that have passed, an undo without its change. Redo: an undo's own inverse, once.
 import { describe, expect, it } from "vitest";
 
+import { CHANGE_ACTIONS } from "../actions/registry.js";
 import type { AiOperation } from "../executor/operationStore.js";
 import { UNDO_SPECS, UNDO_WINDOW_MS, undoSpecOf } from "./inverses.js";
 import { undoPlan } from "./undoPlan.js";
@@ -411,6 +412,18 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(undoSpecOf("booking_note_delete@2")).toBeUndefined();
     // A check-out records the add-ons for good.
     expect(undoSpecOf("booking_check_out@1")).toBeUndefined();
+  });
+
+  it("has an Undo for every change an AI is offered that may run without a Yes (Just do it)", () => {
+    // Just do it only for a change Undo can take back (decision of 2026-11-22): a change with no
+    // inverse always asks first.
+    const doWithoutUndo = CHANGE_ACTIONS.filter(
+      (action) =>
+        action.surfaces.length > 0 &&
+        (action.group === "do" || action.groupAfterUndo === "do") &&
+        !undoSpecOf(`${action.name}@${action.version}`),
+    ).map((action) => `${action.name}@${action.version}`);
+    expect(doWithoutUndo).toEqual([]);
   });
 
   it("undoes only a done change, for 7 days, on its own property, and an undo only as a Redo", () => {
