@@ -57,6 +57,12 @@ export type RouteActionDefinition<Output extends z.ZodType = z.ZodType> = {
   guestData?: {
     fields: Readonly<Record<string, GuestDataKind>>;
     project: (body: unknown) => unknown;
+    /**
+     * VAY-2636: with any kind on for the call, at most this many rows per call (the route's
+     * `limit`), so a full page with guest data stays under the answer cap; the route's
+     * pagination says the smaller page and the AI pages on with `offset`.
+     */
+    rowsWithGuestData?: number;
   };
   /**
    * "pricing": the route takes the property's inventory lock or the account row while it reads

@@ -13,7 +13,12 @@ import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import type { GuestDataKind } from "../guestData/guestData.js";
 import { testLimits } from "../limits/limits.fixtures.js";
 import { WORLD, worldAuthorization, worldContext } from "./actionTestWorld.fixtures.js";
-import { bookingsGet, bookingsSearch } from "./bookings.js";
+import {
+  BOOKINGS_MAX_ROWS_WITH_GUEST_DATA,
+  SPECIAL_REQUEST_FULL_LENGTH,
+  bookingsGet,
+  bookingsSearch,
+} from "./bookings.js";
 import type { RouteAction } from "./defineRouteAction.js";
 import { runRouteAction } from "./runRouteAction.js";
 
@@ -320,5 +325,139 @@ describe("guest data on bookings (VAY-2529)", () => {
     } finally {
       email = "test.guest@example.test";
     }
+  });
+});
+
+describe("a page of bookings with guest data stays under the answer cap (VAY-2636)", () => {
+  const ALL: PermissionKey[] = [
+    "pms.reservation.read",
+    "pms.guest_contact.read",
+    "pms.finance.read",
+  ];
+  const id = (n: number, k: number) =>
+    `${String(n).padStart(8, "0")}-0000-4000-8000-${String(k).padStart(12, "0")}`;
+  // TEST ONLY bookings, as heavy as found when measuring: three rooms each, every kind of guest
+  // data, and a 2,000-character special request in Japanese (3 bytes a character).
+  const REQUEST = "到着が遅くなります。静かな部屋をお願いします。ベビーベッドもお願いします。"
+    .repeat(60)
+    .slice(0, SPECIAL_REQUEST_FULL_LENGTH);
+  const heavyBooking = (n: number) => ({
+    guestBookingId: id(n, 1),
+    bookingReference: `TEST-${4000000000 + n}`,
+    status: "confirmed",
+    source: "channel",
+    stay: { checkIn: "2027-03-01", checkOut: "2027-03-08", adults: 2, children: 1 },
+    roomCount: 3,
+    primaryGuest: {
+      displayName: "テスト太郎テスト花子",
+      email: "test.guest@example.test",
+      phone: "+10000000029",
+      specialRequests: REQUEST,
+    },
+    assignments: [0, 1, 2].map((room) => ({
+      assignmentId: id(n, 100 + room),
+      roomTypeId: id(n, 200 + room),
+      roomId: id(n, 300 + room),
+      roomNumber: `${100 + room}`,
+      assignmentStatus: "assigned",
+      channel: "booking_com",
+    })),
+    addOns: [],
+    checkin: { completedAt: null, pendingFlags: [] },
+    checkout: { completedAt: null, pendingFlags: [] },
+    pricing: {
+      amountStatus: "recorded",
+      totalAmount: { amountDecimal: "1234.56", currency: "EUR" },
+      balanceAmount: { amountDecimal: "1234.56", currency: "EUR" },
+    },
+    payment: { method: "card", status: "partially_paid" },
+  });
+  const asked: PmsReservationListFilters[] = [];
+  const heavyApp = buildApp({
+    logger: false,
+    pmsOperationsRepository: {
+      async listReservationsByPropertyId(_propertyId: string, filters: PmsReservationListFilters) {
+        asked.push(filters);
+        const rows = Math.min(filters.limit ?? 50, 50);
+        return {
+          items: Array.from({ length: rows }, (_, n) => heavyBooking(n)),
+          total: 50,
+          sourceFreshness: {},
+        };
+      },
+      async findReservationByGuestBookingId() {
+        return heavyBooking(0);
+      },
+    } as unknown as PmsOperationsReadRepository,
+    auth: worldAuthorization(ALL).auth,
+  });
+  afterAll(async () => {
+    await heavyApp.close();
+  });
+
+  const search = async (guestData: GuestDataKind[], input: Record<string, unknown> = {}) => {
+    const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, ALL, "mcp");
+    return runRouteAction(
+      heavyApp,
+      context,
+      bookingsSearch,
+      { propertyId: WORLD.P1, ...input },
+      { log: memoryAiActionLog(), limits: testLimits(), client: "test_app", guestData },
+    );
+  };
+
+  it("pages 25 with guest data on, under 64 KB, and 50 without it", async () => {
+    for (const kinds of [
+      ["finance", "guest_names", "guest_text"],
+      ["finance", "guest_names", "contact_details"],
+    ] as GuestDataKind[][]) {
+      for (const input of [{}, { limit: 50 }]) {
+        asked.length = 0;
+        const result = await search(kinds, input);
+        // The runner's own 64 KB cap would answer too_large.
+        expect(result, kinds.join("+")).toMatchObject({
+          ok: true,
+          data: { pagination: { total: 50, limit: BOOKINGS_MAX_ROWS_WITH_GUEST_DATA } },
+        });
+        const data = (result as { data: { items: unknown[] } }).data;
+        expect(data.items).toHaveLength(BOOKINGS_MAX_ROWS_WITH_GUEST_DATA);
+        expect(Buffer.byteLength(JSON.stringify(data))).toBeLessThan(64 * 1024);
+        expect(asked[0]).toMatchObject({ limit: BOOKINGS_MAX_ROWS_WITH_GUEST_DATA });
+      }
+    }
+    // A smaller page asked for stays as asked; the next page goes on from the offset.
+    asked.length = 0;
+    await search(["guest_names"], { limit: 10, offset: 25 });
+    expect(asked[0]).toMatchObject({ limit: 10, offset: 25 });
+    // Without guest data the page stays 50.
+    asked.length = 0;
+    expect(await search([])).toMatchObject({ ok: true, data: { pagination: { limit: 50 } } });
+    expect(asked[0]).toMatchObject({ limit: 50 });
+  });
+
+  it("shortens a special request in the search; bookings_get has the whole request", async () => {
+    const result = await search(["guest_text"], { limit: 1 });
+    const listed = (result as { data: { items: { specialRequests: { text: string } }[] } }).data
+      .items[0]!.specialRequests;
+    expect(listed).toMatchObject({ truncated: true });
+    expect(listed.text.length).toBeLessThanOrEqual(300);
+
+    const context = await worldContext(WORLD.OWNER, WORLD.ORG_A, ALL, "mcp");
+    const got = await runRouteAction(
+      heavyApp,
+      context,
+      bookingsGet,
+      { propertyId: WORLD.P1, guestBookingId: id(0, 1) },
+      {
+        log: memoryAiActionLog(),
+        limits: testLimits(),
+        client: "test_app",
+        guestData: ["guest_text"],
+      },
+    );
+    expect(got).toMatchObject({
+      ok: true,
+      data: { item: { specialRequests: { text: REQUEST, truncated: false } } },
+    });
   });
 });
