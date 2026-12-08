@@ -756,6 +756,31 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
         retry.operation.id,
       ]),
     ).rejects.toMatchObject({ code: "23514" });
+    // Another API task's clock ran ahead: the refused undo looks newer, but the done one counts
+    // (VAY-2559 review), in the list too.
+    await admin.query(
+      `UPDATE platform.ai_operations SET created_at = created_at + interval '1 hour'
+        WHERE id = $1::uuid`,
+      [winner.operation.id],
+    );
+    expect((await store.findUndo(id))!.id).toBe(retry.operation.id);
+    const [listed] = await store
+      .listChanges({
+        organizationId: done.organizationId,
+        limit: 50,
+      })
+      .then((rows) => rows.filter((row) => row.change.id === id));
+    expect(listed?.latestUndo?.id).toBe(retry.operation.id);
+    // Undo counts nights on the hotel's own calendar: its time zone, from its location.
+    expect(await store.propertyTimeZone(done.propertyId)).toBeNull();
+    await admin.query(
+      `INSERT INTO hotel_catalog.property_locations (property_id, timezone) VALUES ($1, 'Asia/Tokyo')`,
+      [done.propertyId],
+    );
+    expect(await store.propertyTimeZone(done.propertyId)).toBe("Asia/Tokyo");
+    await admin.query(`DELETE FROM hotel_catalog.property_locations WHERE property_id = $1`, [
+      done.propertyId,
+    ]);
     // An undo goes with the change it undoes.
     await admin.query(`DELETE FROM platform.ai_operations WHERE id = $1::uuid`, [id]);
     expect(await store.find(retry.operation.id)).toBeNull();

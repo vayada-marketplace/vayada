@@ -305,7 +305,8 @@ check-in): `{ commandId, idempotencyKey, expectedVersion, assignmentId? }`, with
 check-in left it (`reservation-vN` or its last-change time). Every stay must still
 be `checked_in` at that version and have its check-in record; otherwise nothing
 changes (`409 version_conflict`, or `400 invalid_status_transition` for a stay in
-house, checked out or checked in without a record). The stays go back to
+house, checked out or checked in without a record; `409 stay_ended` once a
+stay's departure day has passed on the hotel's calendar). The stays go back to
 `assigned`, their check-in records are deleted, and one audit event
 `pms.checkin_reverse` is written.
 

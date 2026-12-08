@@ -298,7 +298,7 @@ export const assistantEnglish: AssistantMessages = {
       "Not undone. Someone changed this after the AI did, so vayada left it as they set it.",
     undoFailed: "Couldn't undo. Nothing changed. Try again.",
     undoUnsure:
-      "vayada can't tell whether this was undone. Check it in vayada before you try again.",
+      "vayada can't tell whether this was undone. Check it in vayada and change it there if needed.",
     undoTooLate: "Too late to undo: 7 days have passed, or the nights are over.",
     undoUnknown:
       "We couldn't tell whether this was undone. Look at this card again in a moment before you try again.",
@@ -312,7 +312,7 @@ export const assistantEnglish: AssistantMessages = {
       "Not redone. Someone changed this after it was undone, so vayada left it as they set it.",
     redoFailed: "Couldn't redo. Nothing changed. Try again.",
     redoUnsure:
-      "vayada can't tell whether this was redone. Check it in vayada before you try again.",
+      "vayada can't tell whether this was redone. Check it in vayada and change it there if needed.",
     redoTooLate: "Too late to redo: 7 days have passed, or the nights are over.",
     redoUnknown:
       "We couldn't tell whether this was redone. Look at this card again in a moment before you try again.",
@@ -474,7 +474,7 @@ export const assistantGerman: AssistantMessages = {
     undoFailed:
       "Konnte nicht rückgängig gemacht werden. Es wurde nichts geändert. Versuchen Sie es nochmal.",
     undoUnsure:
-      "vayada kann nicht sagen, ob das rückgängig gemacht wurde. Prüfen Sie es in vayada, bevor Sie es nochmal versuchen.",
+      "vayada kann nicht sagen, ob das rückgängig gemacht wurde. Prüfen Sie es in vayada und ändern Sie es dort, falls nötig.",
     undoTooLate: "Zu spät zum Rückgängigmachen: 7 Tage sind vergangen oder die Nächte sind vorbei.",
     undoUnknown:
       "Wir konnten nicht feststellen, ob das rückgängig gemacht wurde. Schauen Sie gleich nochmal auf diese Karte, bevor Sie es erneut versuchen.",
@@ -491,7 +491,7 @@ export const assistantGerman: AssistantMessages = {
     redoFailed:
       "Konnte nicht wiederholt werden. Es wurde nichts geändert. Versuchen Sie es nochmal.",
     redoUnsure:
-      "vayada kann nicht sagen, ob das wiederholt wurde. Prüfen Sie es in vayada, bevor Sie es nochmal versuchen.",
+      "vayada kann nicht sagen, ob das wiederholt wurde. Prüfen Sie es in vayada und ändern Sie es dort, falls nötig.",
     redoTooLate: "Zu spät zum Wiederholen: 7 Tage sind vergangen oder die Nächte sind vorbei.",
     redoUnknown:
       "Wir konnten nicht feststellen, ob das wiederholt wurde. Schauen Sie gleich nochmal auf diese Karte, bevor Sie es erneut versuchen.",

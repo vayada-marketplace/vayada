@@ -99,13 +99,13 @@ const english: Words = {
   undoShort: {
     changed: "Not undone: changed since",
     failed: "Couldn't undo. Try again.",
-    unsure: "Not sure it was undone. Check before you try again.",
+    unsure: "Not sure it was undone. Check it in vayada.",
     tooLate: "Too late to undo",
   },
   redoShort: {
     changed: "Not redone: changed since",
     failed: "Couldn't redo. Try again.",
-    unsure: "Not sure it was redone. Check before you try again.",
+    unsure: "Not sure it was redone. Check it in vayada.",
     tooLate: "Too late to redo",
   },
   empty: "No AI changes yet. When AI changes something in this hotel, or asks to, it shows here.",
@@ -157,13 +157,13 @@ const german: Words = {
   undoShort: {
     changed: "Nicht rückgängig gemacht: hat sich inzwischen geändert",
     failed: "Konnte nicht rückgängig gemacht werden. Nochmal versuchen.",
-    unsure: "Unklar, ob es rückgängig gemacht wurde. Prüfen Sie es vorher.",
+    unsure: "Unklar, ob es rückgängig gemacht wurde. Prüfen Sie es in vayada.",
     tooLate: "Zu spät zum Rückgängigmachen",
   },
   redoShort: {
     changed: "Nicht wiederholt: hat sich inzwischen geändert",
     failed: "Konnte nicht wiederholt werden. Nochmal versuchen.",
-    unsure: "Unklar, ob es wiederholt wurde. Prüfen Sie es vorher.",
+    unsure: "Unklar, ob es wiederholt wurde. Prüfen Sie es in vayada.",
     tooLate: "Zu spät zum Wiederholen",
   },
   empty:

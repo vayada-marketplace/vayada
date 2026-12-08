@@ -12,9 +12,12 @@ export type UndoProblem = "failed" | "unknown" | "not_allowed" | "impersonated";
 /** Undo, or Redo: the Undo of an undo (VAY-2559), in the same states. */
 export type UndoKind = "undo" | "redo";
 
-/** Undo can be pressed: never pressed, or the last one changed nothing (or nobody knows). */
+/**
+ * Undo can be pressed: never pressed, or the last one changed nothing. Not after an undo nobody
+ * can tell went through: a second one could do it twice, so the person checks it in vayada.
+ */
 export const canPressUndo = (undo: UndoView | null | undefined): boolean =>
-  undo?.state === "available" || undo?.state === "failed" || undo?.state === "unsure";
+  undo?.state === "available" || undo?.state === "failed";
 
 /** "Thu 11 Dec, 14:05": when Undo stops working. */
 export function dateTimeOf(value: string | null, locale: string): string {

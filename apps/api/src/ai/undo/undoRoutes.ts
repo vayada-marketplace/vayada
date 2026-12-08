@@ -22,6 +22,13 @@ import type { AiOperation, AiOperationStore, ProposedUndo } from "../executor/op
 import { undoPlan } from "./undoPlan.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * Refusals of an undo that mean a person changed it since or it is gone, beyond the version
+ * conflicts every change shares: the old room taken, the block or note removed, the booking moved
+ * on, a room now with bookings or blocks.
+ */
+const GONE_OR_TAKEN_SINCE =
+  /^(room_unavailable|room_block_not_found|note_not_found|invalid_status_transition|physical_room_protected)$/;
 
 export type UndoState =
   /** Undo works now. */
@@ -62,7 +69,12 @@ export function undoView(
   latestUndo: AiOperation | null,
   now: Date,
   findAction?: (key: string) => ChangeAction | undefined,
-  options: { redo?: AiOperation | null; undid?: AiOperation } = {},
+  options: {
+    redo?: AiOperation | null;
+    undid?: AiOperation;
+    /** The hotel's time zone: nights count on its calendar. */
+    timeZone?: string | null;
+  } = {},
 ): UndoView | null {
   if (change.status !== "done" || (change.undoesOperationId && !options.undid)) return null;
   if (latestUndo?.status === "running") return { state: "running", until: null, undoneAt: null };
@@ -72,28 +84,45 @@ export function undoView(
       until: null,
       undoneAt: latestUndo.finishedAt,
       ...(options.redo !== undefined
-        ? { redo: undoView(latestUndo, options.redo, now, findAction, { undid: change }) }
+        ? {
+            redo: undoView(latestUndo, options.redo, now, findAction, {
+              undid: change,
+              timeZone: options.timeZone ?? null,
+            }),
+          }
         : {}),
     };
   }
-  const plan = undoPlan(change, now, findAction, options.undid);
+  const plan = undoPlan(change, now, findAction, options.undid, options.timeZone);
   if (!plan.ok && plan.reason === "not_undoable") return null;
   // A failed undo changed nothing: it can be pressed again (a changed record refuses it again).
   const last = latestUndo ? stateOf(latestUndo, now) : null;
-  const state: UndoState = !plan.ok
-    ? "too_late"
-    : last === "changed"
-      ? "changed"
-      : last === "unsure"
-        ? "unsure"
-        : last
-          ? "failed"
-          : "available";
-  return { state, until: plan.ok ? plan.until : null, undoneAt: null };
+  const refusedAs = latestUndo?.status === "failed" ? latestUndo.errorCode : null;
+  const state: UndoState =
+    !plan.ok || refusedAs === "stay_ended"
+      ? "too_late"
+      : last === "changed" || (refusedAs !== null && GONE_OR_TAKEN_SINCE.test(refusedAs))
+        ? "changed"
+        : last === "unsure"
+          ? "unsure"
+          : last
+            ? "failed"
+            : "available";
+  // After an unsure undo, never a second one: the first may have gone through (VAY-2559 review).
+  return {
+    state,
+    until: plan.ok && state !== "unsure" && state !== "too_late" ? plan.until : null,
+    undoneAt: null,
+  };
 }
 
+/** An undo (or Redo) vayada tried several times and can't tell went through. */
+export const isUnsureUndo = (undo: AiOperation | null) =>
+  undo?.status === "failed" && undo.errorCode === "gave_up";
+
 export type UndoRouteOptions = {
-  store: Pick<AiOperationStore, "find" | "findUndo">;
+  store: Pick<AiOperationStore, "find" | "findUndo"> &
+    Partial<Pick<AiOperationStore, "propertyTimeZone">>;
   /** The one executor's undo (executor.ts): one winner runs it; others get that undo. */
   startUndo(undo: ProposedUndo): Promise<AiOperation>;
   /** The vayada apps' origins (AUTH_ALLOWED_ORIGINS). */
@@ -208,11 +237,15 @@ export async function registerUndoRoutes(
   const answerOf = (
     change: AiOperation,
     latestUndo: AiOperation | null,
-    latestRedo: AiOperation | null = null,
+    latestRedo: AiOperation | null,
+    timeZone: string | null,
   ): UndoAnswer => ({
     id: change.id,
-    undo: undoView(change, latestUndo, now(), findAction, { redo: latestRedo }),
+    undo: undoView(change, latestUndo, now(), findAction, { redo: latestRedo, timeZone }),
   });
+  /** The hotel's time zone (null: UTC). */
+  const timeZoneOf = async (change: AiOperation) =>
+    (await options.store.propertyTimeZone?.(change.propertyId)) ?? null;
   /** A change's newest undo, and that undo's newest undo (its Redo) once it is undone. */
   const undosOf = async (change: AiOperation) => {
     const latest = await options.store.findUndo(change.id);
@@ -232,7 +265,7 @@ export async function registerUndoRoutes(
     try {
       const { operation } = loaded;
       const { latest, redo } = await undosOf(operation);
-      return answerOf(operation, latest, redo);
+      return answerOf(operation, latest, redo, await timeZoneOf(operation));
     } catch (error) {
       return unavailable(request, reply, error);
     }
@@ -247,21 +280,33 @@ export async function registerUndoRoutes(
       const { context, operation } = loaded;
       try {
         const { latest, redo } = await undosOf(operation);
+        const zone = await timeZoneOf(operation);
         if (latest?.status === "running" || latest?.status === "done") {
           return sendError(
             reply,
             { statusCode: 409, code: "already_undone", message: "This was undone already." },
-            answerOf(operation, latest, redo),
+            answerOf(operation, latest, redo, zone),
           );
         }
-        const plan = undoPlan(operation, now(), findAction);
+        if (isUnsureUndo(latest)) {
+          return sendError(
+            reply,
+            {
+              statusCode: 409,
+              code: "unsure",
+              message: "vayada can't tell whether the last undo went through. Check it in vayada.",
+            },
+            answerOf(operation, latest, null, zone),
+          );
+        }
+        const plan = undoPlan(operation, now(), findAction, null, zone);
         if (!plan.ok) {
           return sendError(
             reply,
             plan.reason === "too_late"
               ? { statusCode: 409, code: "too_late", message: "It's too late to undo this." }
               : { statusCode: 409, code: "not_undoable", message: "vayada can't undo this." },
-            answerOf(operation, latest),
+            answerOf(operation, latest, null, zone),
           );
         }
         if (!mayMakeChange(context, plan.action, operation.propertyId)) {
@@ -285,6 +330,7 @@ export async function registerUndoRoutes(
           operation,
           ran,
           ran.status === "done" ? await options.store.findUndo(ran.id) : null,
+          zone,
         );
       } catch (error) {
         return unavailable(request, reply, error);
@@ -302,28 +348,40 @@ export async function registerUndoRoutes(
       const { context, operation } = loaded;
       try {
         const { latest, redo } = await undosOf(operation);
+        const zone = await timeZoneOf(operation);
         if (latest?.status !== "done") {
           return sendError(
             reply,
             { statusCode: 409, code: "not_undone", message: "This was not undone." },
-            answerOf(operation, latest, redo),
+            answerOf(operation, latest, redo, zone),
           );
         }
         if (redo?.status === "running" || redo?.status === "done") {
           return sendError(
             reply,
             { statusCode: 409, code: "already_redone", message: "This was redone already." },
-            answerOf(operation, latest, redo),
+            answerOf(operation, latest, redo, zone),
           );
         }
-        const plan = undoPlan(latest, now(), findAction, operation);
+        if (isUnsureUndo(redo)) {
+          return sendError(
+            reply,
+            {
+              statusCode: 409,
+              code: "unsure",
+              message: "vayada can't tell whether the last redo went through. Check it in vayada.",
+            },
+            answerOf(operation, latest, redo, zone),
+          );
+        }
+        const plan = undoPlan(latest, now(), findAction, operation, zone);
         if (!plan.ok) {
           return sendError(
             reply,
             plan.reason === "too_late"
               ? { statusCode: 409, code: "too_late", message: "It's too late to redo this." }
               : { statusCode: 409, code: "not_undoable", message: "vayada can't redo this." },
-            answerOf(operation, latest, redo),
+            answerOf(operation, latest, redo, zone),
           );
         }
         if (!mayMakeChange(context, plan.action, operation.propertyId)) {
@@ -341,7 +399,7 @@ export async function registerUndoRoutes(
           action: plan.action,
           arguments: plan.arguments,
         });
-        return answerOf(operation, latest, ran);
+        return answerOf(operation, latest, ran, zone);
       } catch (error) {
         return unavailable(request, reply, error);
       }

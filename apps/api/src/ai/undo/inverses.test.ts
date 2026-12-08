@@ -269,6 +269,59 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(released(null, { roomId: null }))).toEqual({ ok: false, reason: "not_undoable" });
   });
 
+  it("counts nights on the hotel's own calendar, not on UTC's (VAY-2559 review)", () => {
+    const at = (iso: string, timeZone: string | null) => {
+      const planned = undoPlan(released, new Date(iso), undefined, null, timeZone);
+      return planned.ok ? { action: planned.action.key, arguments: planned.arguments } : planned;
+    };
+    const released = change(
+      "room_block_release@1",
+      { blockId: BLOCK, expectedVersion: "room-block-v1" },
+      {
+        propertyId: P,
+        items: [
+          block({
+            status: "released",
+            version: "room-block-v2",
+            startsOn: "2026-12-01",
+            endsOn: "2026-12-14",
+          }),
+        ],
+      },
+    );
+    // 02:00 UTC on 11 Dec is still 10 Dec, 21:00, in New York: tonight is blocked again too, where
+    // UTC would already start on the 11th.
+    expect(at("2026-12-11T02:00:00Z", "America/New_York")).toMatchObject({
+      arguments: { startsOn: "2026-12-10" },
+    });
+    expect(at("2026-12-11T02:00:00Z", null)).toMatchObject({
+      arguments: { startsOn: "2026-12-11" },
+    });
+    // 20:00 UTC on 10 Dec is 05:00 on 11 Dec in Tokyo: last night is not blocked again.
+    expect(at("2026-12-10T20:00:00Z", "Asia/Tokyo")).toMatchObject({
+      arguments: { startsOn: "2026-12-11" },
+    });
+    // An unknown time zone counts in UTC.
+    expect(at("2026-12-11T02:00:00Z", "Mars/Olympus")).toMatchObject({
+      arguments: { startsOn: "2026-12-11" },
+    });
+
+    // A block for tonight only can still be released in the evening in New York.
+    const tonight = change(
+      "room_block_create@1",
+      { roomTypeId: ROOM_TYPE, roomIds: [ROOM], startsOn: "2026-12-10", endsOn: "2026-12-10" },
+      { propertyId: P, items: [block({ startsOn: "2026-12-10", endsOn: "2026-12-10" })] },
+    );
+    const evening = new Date("2026-12-11T02:00:00Z");
+    expect(undoPlan(tonight, evening, undefined, null, "America/New_York")).toMatchObject({
+      ok: true,
+    });
+    expect(undoPlan(tonight, evening, undefined, null, null)).toEqual({
+      ok: false,
+      reason: "too_late",
+    });
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(

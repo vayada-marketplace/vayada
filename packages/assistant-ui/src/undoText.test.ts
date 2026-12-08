@@ -14,12 +14,12 @@ const view = (state: UndoView["state"], until: string | null = null): UndoView =
 
 describe("Undo's words (VAY-2559)", () => {
   it("can be pressed while never pressed, or when the last press changed nothing", () => {
-    expect(["available", "failed", "unsure"].map((s) => canPressUndo(view(s as never)))).toEqual([
-      true,
+    expect(["available", "failed"].map((s) => canPressUndo(view(s as never)))).toEqual([
       true,
       true,
     ]);
-    for (const state of ["running", "undone", "changed", "too_late"] as const) {
+    // Not after an undo nobody can tell went through: the person checks it in vayada.
+    for (const state of ["running", "undone", "changed", "unsure", "too_late"] as const) {
       expect(canPressUndo(view(state)), state).toBe(false);
     }
     expect(canPressUndo(null)).toBe(false);

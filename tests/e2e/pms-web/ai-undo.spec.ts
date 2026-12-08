@@ -190,6 +190,44 @@ test("a card says why Undo didn't change anything, and keeps Undo while it can b
   await healthy();
 });
 
+test("a card says when vayada can't tell whether Undo went through, and offers no second Undo", async ({
+  page,
+}, testInfo) => {
+  const healthy = watchPageHealth(page, testInfo);
+  const id = ids(4);
+  await openChat(page, "c-undo-unsure");
+  const seen = await routeAssistant(page, {
+    chats: [waitingChat("c-undo-unsure", id)],
+    pendingActions: { [id]: roomBlockAction(id, minutesFromNow(15)) },
+    onAnswer: () => ({
+      view: roomBlockAction(id, minutesFromNow(15), {
+        state: "done",
+        answerBy: null,
+        answeredAt: now(),
+        finishedAt: now(),
+        cardSha256: null,
+      }),
+    }),
+    undo: { [id]: available() },
+    // vayada tried several times and can't tell: a second undo could do it twice (VAY-2559 review).
+    onUndo: () => ({ undo: { state: "unsure", until: null, undoneAt: null } }),
+  });
+  await page.goto("/dashboard");
+  const panel = page.getByRole("complementary", { name: "Assistant" });
+  await panel.getByRole("button", { name: "Yes, block room 12" }).click();
+  const done = panel.getByRole("region", { name: "Done" });
+  await done.getByRole("button", { name: "Undo" }).click();
+  await expect(
+    done.getByText(
+      "vayada can't tell whether this was undone. Check it in vayada and change it there if needed.",
+    ),
+  ).toBeVisible();
+  await expect(done.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  expect(seen.undos).toHaveLength(1);
+  await shot(page, testInfo, "undo-unsure");
+  await healthy();
+});
+
 /** Settings › AI changes as the owner sees it: the hotel's changes, everyone's, newest first. */
 const list = () => [
   {

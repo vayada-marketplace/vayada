@@ -226,6 +226,41 @@ describe.skipIf(!DATABASE_URL)("PostgreSQL check-in reversal (VAY-2559)", () => 
     expect(await audits()).toBe(0);
   });
 
+  it("keeps the check-in of a stay that is over, by the hotel's own calendar", async () => {
+    await checkIn();
+    await pool.query(
+      `INSERT INTO hotel_catalog.property_locations (property_id, timezone)
+       VALUES ($1, 'America/New_York')`,
+      [propertyId],
+    );
+    const at = (instant: string) =>
+      createTargetPmsOperationsCommandRepository({
+        connectionString,
+        pool,
+        now: () => new Date(instant),
+        readRepository,
+      }).reverseCheckIn!({
+        propertyId,
+        guestBookingId: booking,
+        commandId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        expectedVersion: "reservation-v2",
+        reverse: "check_in",
+        audit: audit(),
+      });
+    // 12:00 UTC on 7 Dec: the departure day (6 Dec) has passed in New York too.
+    expect(await at("2026-12-07T12:00:00.000Z")).toMatchObject({
+      ok: false,
+      statusCode: 409,
+      code: "stay_ended",
+    });
+    expect(await state()).toEqual(["checked_in@reservation-v2/1", "checked_in@reservation-v2/1"]);
+    expect(await audits()).toBe(0);
+    // 03:00 UTC on 7 Dec is still 6 Dec, 22:00, in New York: the departure day, so not yet over.
+    expect(await at("2026-12-07T03:00:00.000Z")).toMatchObject({ ok: true });
+    expect(await state()).toEqual(["assigned@reservation-v3/0", "assigned@reservation-v3/0"]);
+  });
+
   it("answers not found for another property's booking", async () => {
     await checkIn();
     const mine = propertyId;

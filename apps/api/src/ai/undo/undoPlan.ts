@@ -6,6 +6,7 @@
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { findChangeAction } from "../actions/registry.js";
 import type { AiOperation } from "../executor/operationStore.js";
+import { hotelToday } from "./hotelDate.js";
 import { UNDO_WINDOW_MS, undoSpecOf } from "./inverses.js";
 
 export type UndoPlan =
@@ -28,6 +29,8 @@ export function undoPlan(
   findAction: (key: string) => ChangeAction | undefined = findChangeAction,
   /** For Redo, when `change` is an undo: the change it undid. */
   undid?: AiOperation | null,
+  /** The hotel's time zone: nights count on its own calendar (UTC without one). */
+  timeZone?: string | null,
 ): UndoPlan {
   // Only a change that happened.
   if (change.status !== "done" || !change.finishedAt) return NOT_UNDOABLE;
@@ -50,7 +53,12 @@ export function undoPlan(
         }) ?? null)
       : change.undoState;
   const inverse = spec?.inverse(
-    { arguments: change.arguments, result: change.result, undoState },
+    {
+      arguments: change.arguments,
+      result: change.result,
+      undoState,
+      today: hotelToday(now, timeZone),
+    },
     now,
   );
   if (!inverse) return NOT_UNDOABLE;

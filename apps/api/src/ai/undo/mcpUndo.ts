@@ -18,11 +18,11 @@ import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { CheckedConnection } from "../mcp/connections.js";
 import type { McpChanges } from "../mcp/mcpChanges.js";
 import { undoPlan } from "./undoPlan.js";
-import { undoView, type UndoState } from "./undoRoutes.js";
+import { isUnsureUndo, undoView, type UndoState } from "./undoRoutes.js";
 
 /** What undo_change needs of AI changes: Undo's own store and executor (runtime.ts `undo`). */
 export type McpUndo = {
-  store: Pick<AiOperationStore, "findUndo">;
+  store: Pick<AiOperationStore, "findUndo"> & Partial<Pick<AiOperationStore, "propertyTimeZone">>;
   startUndo(undo: ProposedUndo): Promise<AiOperation>;
 };
 
@@ -206,7 +206,10 @@ export function createMcpUndoCalls(options: {
         const redo = await options.undo.store.findUndo(latest.id);
         return answer(own, redo?.status === "done" ? "redone" : "undone", latest);
       }
-      const plan = undoPlan(own, now());
+      // Unsure whether the last undo went through: never a second one.
+      if (isUnsureUndo(latest)) return answer(own, "unsure", latest);
+      const timeZone = (await options.undo.store.propertyTimeZone?.(own.propertyId)) ?? null;
+      const plan = undoPlan(own, now(), undefined, null, timeZone);
       if (!plan.ok) return answer(own, plan.reason);
       if (!mayMakeChange(context, plan.action, own.propertyId)) {
         await log("denied", "not_allowed");
@@ -244,7 +247,7 @@ export function createMcpUndoCalls(options: {
       } finally {
         release();
       }
-      const view = undoView(own, ran, now());
+      const view = undoView(own, ran, now(), undefined, { timeZone });
       const state: UndoChangeState =
         !view || view.state === "available" ? "failed" : (view.state as UndoChangeState);
       return answer(own, state, ran);

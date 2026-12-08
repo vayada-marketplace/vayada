@@ -201,6 +201,22 @@ describe("undo_change (VAY-2559)", () => {
     expect(running.undo.startUndo).toHaveBeenCalledTimes(1);
   });
 
+  it("never starts a second undo after one vayada can't tell went through", async () => {
+    const change = made();
+    const { undo, call } = setUp([change], {
+      endsAs: (row) => ({ ...row, status: "failed", errorCode: "gave_up" }),
+    });
+    expect(await call({ pendingActionId: change.id })).toMatchObject({
+      ok: true,
+      data: { state: "unsure", undoneAt: null },
+    });
+    expect(await call({ pendingActionId: change.id })).toMatchObject({
+      ok: true,
+      data: { state: "unsure" },
+    });
+    expect(undo.startUndo).toHaveBeenCalledTimes(1);
+  });
+
   it("after a person's Redo in vayada, says redone and undoes nothing", async () => {
     const change = made();
     const { rows, undo, log, call } = setUp([change]);
