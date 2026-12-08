@@ -866,7 +866,9 @@ export type PmsOperationalCommandResult =
         | "version_conflict"
         | "idempotency_conflict"
         | "room_unavailable"
-        | "bank_transfer_unavailable";
+        | "bank_transfer_unavailable"
+        // A check-in taken back after the stay is over (VAY-2559).
+        | "stay_ended";
       message: string;
     };
 
@@ -1261,6 +1263,7 @@ export type PmsOperationsErrorCode =
   | "invalid_date_range"
   | "invalid_status_transition"
   | "bank_transfer_unavailable"
+  | "stay_ended"
   | "invalid_guest_pii"
   | "finance_bridge_required"
   | PmsAssignmentCommandConflictCode

@@ -29,6 +29,8 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
   const otherOrg = randomUUID();
   const hotel = randomUUID();
   const otherHotel = randomUUID();
+  // The other account's first hotel (made earlier, no AI changes): its time zone is the account's.
+  const firstHotel = randomUUID();
   const roomType = randomUUID();
   const room7 = randomUUID();
   const room12 = randomUUID();
@@ -154,9 +156,20 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
         [id, name],
       );
     await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name, created_at)
+       VALUES ($1::uuid, $1::text, $2, '2026-01-01T00:00:00Z')`,
+      [firstHotel, `First hotel ${tag}`],
+    );
+    await admin.query(
       `INSERT INTO hotel_catalog.property_locations (property_id, timezone)
-       VALUES ($1, 'Europe/Berlin'), ($2, 'Asia/Makassar')`,
-      [hotel, otherHotel],
+       VALUES ($1, 'Europe/Berlin'), ($2, 'Asia/Makassar'), ($3, 'Asia/Tokyo')`,
+      [hotel, otherHotel, firstHotel],
+    );
+    await admin.query(
+      `INSERT INTO identity.organization_resource_links
+         (organization_id, product, resource_type, resource_id, relationship)
+       VALUES ($1, 'pms', 'pms_property', $2, 'owner'), ($1, 'pms', 'pms_property', $3, 'owner')`,
+      [otherOrg, firstHotel, otherHotel],
     );
     await admin.query(
       `INSERT INTO pms.room_types (
@@ -281,9 +294,10 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
       args: { threadId: randomUUID() },
       at: berlin("06", "00:30"),
     });
+    // The other account's change names a room of this account's hotel: its number never shows.
     await change({
-      action: "thread_reopen",
-      args: { threadId: randomUUID() },
+      action: "room_status_set",
+      args: { roomTypeId: roomType, roomUnitId: room12, changes: { status: "maintenance" } },
       at: berlin("05", "12:00"),
       by: otherOwner,
       organizationId: otherOrg,
@@ -325,11 +339,15 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
         await admin.query(`DELETE FROM pms.rooms WHERE id = ANY($1::uuid[])`, [[room7, room12]]);
         await admin.query(`DELETE FROM pms.room_types WHERE id = $1`, [roomType]);
         await admin.query(
+          `DELETE FROM identity.organization_resource_links WHERE organization_id = ANY($1::uuid[])`,
+          [orgs],
+        );
+        await admin.query(
           `DELETE FROM hotel_catalog.property_locations WHERE property_id = ANY($1::uuid[])`,
-          [[hotel, otherHotel]],
+          [[hotel, otherHotel, firstHotel]],
         );
         await admin.query(`DELETE FROM hotel_catalog.properties WHERE id = ANY($1::uuid[])`, [
-          [hotel, otherHotel],
+          [hotel, otherHotel, firstHotel],
         ]);
         await admin.query(
           `DELETE FROM identity.organization_memberships WHERE organization_id = ANY($1::uuid[])`,
@@ -367,7 +385,8 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
        VALUES ($1, $2, '2026-08-01', 1, 'sent', now())`,
       [otherOrg, otherOwner.id],
     );
-    // 05:50 UTC on Sun 6 Dec: 06:50 in Berlin (not yet), 13:50 in Makassar (UTC+8, due).
+    // 05:50 UTC on Sun 6 Dec: 06:50 in Berlin (not yet), 14:50 in Tokyo (UTC+9, due): the other
+    // account's day is its first hotel's, not that of the hotel its AI change was in (Makassar).
     const result = await job(new Date("2026-12-06T05:50:00Z"));
     expect(result).toMatchObject({ emails: 1, failed: 0 });
     expect(result.purged).toBeGreaterThanOrEqual(1);
@@ -377,11 +396,10 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
     expect(theirs.map((email) => email.subject)).toEqual([
       `1 AI change in Other hotel ${tag} on Sat 5 Dec`,
     ]);
-    // Its change at 12:00 Berlin was at 19:00 in Makassar.
-    expect(theirs[0]!.text).toContain(
-      "- 19:00 Opened a guest conversation again. Otto Other with Claude.",
-    );
-    expect(theirs[0]!.text).toContain("Times are hotel time (Asia/Makassar).");
+    // Its change at 12:00 Berlin was at 20:00 in Tokyo; the room of the other account stays nameless.
+    expect(theirs[0]!.text).toContain("- 20:00 Set a room to maintenance. Otto Other with Claude.");
+    expect(theirs[0]!.text).not.toContain("room 12");
+    expect(theirs[0]!.text).toContain("Times are hotel time (Asia/Tokyo).");
   });
 
   it("emails every active owner once at 07:00 about the day before, with no guest data", async () => {

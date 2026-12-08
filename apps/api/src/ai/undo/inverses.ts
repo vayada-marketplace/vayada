@@ -25,6 +25,8 @@ export type UndoneChange = {
   result: unknown;
   /** What `before` picked when the AI asked; null if nothing. */
   undoState: Readonly<Record<string, unknown>> | null;
+  /** Today on the hotel's own calendar: the first night an undo still restores. */
+  today: string;
 };
 
 /** For Redo: the change an undo undid (its action as name@version, and its arguments). */
@@ -62,8 +64,6 @@ const run = (action: string, args: Record<string, unknown>): Inverse => ({
   action,
   arguments: args,
 });
-/** Today as a date (UTC): the last night an undo still restores. */
-const todayOf = (now: Date) => now.toISOString().slice(0, 10);
 const same = (a: unknown, b: unknown) =>
   typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
@@ -293,13 +293,13 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // The blocks it made (one per room), released at the versions it made them with: all of them
   // or none, so a block a person changed since stays, and so do the others.
   "room_block_create@1": {
-    inverse(change, now) {
+    inverse(change) {
       const answer = blockItems.safeParse(change.result);
       const blocks = answer.success ? answer.data.items : [];
       if (blocks.length === 0 || blocks.some((block) => block.status !== "active")) {
         return NOT_UNDOABLE;
       }
-      if (blocks.every((block) => block.endsOn < todayOf(now))) return TOO_LATE;
+      if (blocks.every((block) => block.endsOn < change.today)) return TOO_LATE;
       if (blocks.length === 1) {
         return run("room_block_release@1", {
           propertyId: change.arguments.propertyId,
@@ -330,13 +330,13 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       const found = block.data.items.find((item) => same(item.blockId, input.blockId));
       return found ? { reason: found.reason ?? null } : null;
     },
-    inverse(change, now) {
+    inverse(change) {
       const answer = blockItems.safeParse(change.result);
       const block = answer.success
         ? answer.data.items.find((item) => same(item.blockId, change.arguments.blockId))
         : undefined;
       if (!block?.roomId || block.status !== "released") return NOT_UNDOABLE;
-      const today = todayOf(now);
+      const today = change.today;
       if (block.endsOn < today) return TOO_LATE;
       const reason = change.undoState?.reason;
       return run("room_block_create@1", {
@@ -354,7 +354,7 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // still to come, with its reason. Only Undo releases blocks this way, so this is always a Redo.
   "room_block_release_many@1": {
     beforeUndo: reasonOf,
-    inverse(change, now) {
+    inverse(change) {
       const answer = blockItems.safeParse(change.result);
       const blocks = answer.success ? answer.data.items : [];
       const [first] = blocks;
@@ -371,7 +371,7 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       ) {
         return NOT_UNDOABLE;
       }
-      const today = todayOf(now);
+      const today = change.today;
       if (first.endsOn < today) return TOO_LATE;
       const reason = change.undoState?.reason;
       return run("room_block_create@1", {

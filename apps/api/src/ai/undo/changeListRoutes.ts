@@ -61,7 +61,8 @@ export type AiChangeListAnswer = {
 };
 
 export type ChangeListRouteOptions = {
-  store: Pick<AiOperationStore, "listChanges">;
+  store: Pick<AiOperationStore, "listChanges"> &
+    Partial<Pick<AiOperationStore, "propertyTimeZone">>;
   /** The app whose read routes write the titles, as the viewer (the root instance). */
   root: FastifyInstance;
   /** The vayada apps' origins (AUTH_ALLOWED_ORIGINS). */
@@ -224,6 +225,20 @@ export async function registerChangeListRoutes(
       const page = rows.slice(0, limit);
       // One reader for the page: a property's rooms and room types are read once.
       const reader = readerFor(request.headers.authorization ?? "");
+      // Each hotel's time zone, once: Undo counts nights on its calendar.
+      const zones = new Map<string, string | null>();
+      try {
+        for (const propertyId of new Set(page.map(({ change }) => change.propertyId)))
+          zones.set(propertyId, (await options.store.propertyTimeZone?.(propertyId)) ?? null);
+      } catch (error) {
+        request.log.error({ err: error }, "AI change list failed");
+        return sendError(
+          reply,
+          503,
+          "unavailable",
+          "vayada can't show AI changes right now. Try again.",
+        );
+      }
       const items = await Promise.all(
         page.map(async ({ change, latestUndo, latestRedo, person }): Promise<AiChangeListItem> => {
           const state = stateOf(change, at);
@@ -246,7 +261,10 @@ export async function registerChangeListRoutes(
             answerBy: state === "needs_answer" ? change.expiresAt : null,
             finishedAt: change.finishedAt,
             title: await titleOf(change, reader, at),
-            undo: undoView(change, latestUndo, at, findAction, { redo: latestRedo ?? null }),
+            undo: undoView(change, latestUndo, at, findAction, {
+              redo: latestRedo ?? null,
+              timeZone: zones.get(change.propertyId) ?? null,
+            }),
             mine: change.userId === self,
           };
         }),

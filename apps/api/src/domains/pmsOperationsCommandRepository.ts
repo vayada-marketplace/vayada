@@ -88,6 +88,7 @@ import {
 } from "./bookingPmsManualCancellationNightlyRevenueEvidence.js";
 import { appendPmsManualNoShowNightlyRevenueEvidence } from "./bookingPmsManualNoShowNightlyRevenueEvidence.js";
 import { publishedMinorToCents } from "../routes/pmsManualBookingPreviewCalculation.js";
+import { propertyLocalDate } from "./pricingManualPaymentLead.js";
 import {
   correctBookingPmsManualPrices,
   ManualPriceCorrectionEvidenceError,
@@ -6607,6 +6608,7 @@ async function applyCheckInCommandMutation(
 async function applyCheckInReverseMutation(
   client: PmsOperationsCommandClient,
   command: PmsCheckInReverseCommand,
+  acceptedAt: string,
 ): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
   const sources = await findAssignmentsForOperationalCommand(client, command);
   if (sources.length === 0) return reservationNotFound(command.guestBookingId);
@@ -6615,6 +6617,17 @@ async function applyCheckInReverseMutation(
   }
   const invalidSource = sources.find((source) => source.assignmentStatus !== "checked_in");
   if (invalidSource) return invalidStatusTransition(invalidSource.assignmentStatus, "assigned");
+  // Once the departure day has passed on the hotel's calendar the stay is over: its check-in stays.
+  const location = await client.query<{ timezone: string | null }>(
+    `SELECT timezone FROM hotel_catalog.property_locations WHERE property_id = $1::uuid`,
+    [command.propertyId],
+  );
+  const zone = location.rows[0]?.timezone;
+  const at = new Date(acceptedAt);
+  const today = (zone ? propertyLocalDate(at, zone) : null) ?? propertyLocalDate(at, "Etc/UTC")!;
+  if (sources.some((source) => source.checkOut < today)) {
+    return operationalConflict("stay_ended", "The stay is over, so its check-in stays.");
+  }
   const removed = await client.query<{ assignmentId: string }>(
     `DELETE FROM pms.booking_checkin_records
      WHERE property_id = $1::uuid
@@ -7937,7 +7950,8 @@ function operationalConflict(
     | "version_conflict"
     | "idempotency_conflict"
     | "room_unavailable"
-    | "bank_transfer_unavailable",
+    | "bank_transfer_unavailable"
+    | "stay_ended",
   message: string,
 ): Exclude<PmsOperationalCommandResult, { ok: true }> {
   return {

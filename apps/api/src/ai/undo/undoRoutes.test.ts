@@ -116,6 +116,8 @@ async function setUp(
     /** How the undo it starts ends ("done" unless said). */
     endsAs?: (undo: AiOperation) => AiOperation;
     startFails?: boolean;
+    /** The hotel's time zone, as the store reads it from its location. */
+    timeZone?: string;
   } = {},
 ) {
   const rows = new Map(operations.map((row) => [row.id, row]));
@@ -135,6 +137,8 @@ async function setUp(
     store: {
       find: async (id) => rows.get(id) ?? null,
       findUndo: async (id) => newestUndo(id),
+      propertyTimeZone: async (propertyId) =>
+        propertyId === P1 ? (options.timeZone ?? null) : null,
     },
     async startUndo(undo) {
       undos.push(undo);
@@ -246,6 +250,30 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect((await get(op.id)).json()).toMatchObject({ undo: { state: "changed" } });
     expect((await undo(op.id)).statusCode).toBe(200);
     expect(undos).toHaveLength(2);
+  });
+
+  it("counts the nights on the hotel's own calendar", async () => {
+    // 09:40 UTC on 9 Dec is still 8 Dec, 23:40, in Honolulu: a block whose last night is the 8th
+    // can still be given back there, not by UTC's date.
+    const op = made({ result: { propertyId: P1, items: [blockItem({ endsOn: "2026-12-08" })] } });
+    const inHonolulu = await setUp([op], { timeZone: "Pacific/Honolulu" });
+    expect((await inHonolulu.get(op.id)).json()).toMatchObject({ undo: { state: "available" } });
+    await app?.close();
+    const inUtc = await setUp([op]);
+    expect((await inUtc.get(op.id)).json()).toMatchObject({ undo: { state: "too_late" } });
+  });
+
+  it("never starts a second undo after one vayada can't tell went through", async () => {
+    const op = made();
+    const { get, undo, undos } = await setUp([op], {
+      endsAs: (row) => ({ ...row, status: "failed", errorCode: "gave_up" }),
+    });
+    expect((await undo(op.id)).json()).toMatchObject({ undo: { state: "unsure", until: null } });
+    const again = await undo(op.id);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: "unsure", undo: { state: "unsure", until: null } });
+    expect((await get(op.id)).json()).toMatchObject({ undo: { state: "unsure", until: null } });
+    expect(undos).toHaveLength(1);
   });
 
   it("undoes only for the person the AI asked, in their own vayada session", async () => {
@@ -415,6 +443,24 @@ describe("Redo of an undone AI change (VAY-2559)", () => {
     expect(undos).toHaveLength(3);
   });
 
+  it("never starts a second Redo after one vayada can't tell went through", async () => {
+    const op = made();
+    const { redo, undo, undos } = await setUp([op], {
+      endsAs: (row) =>
+        row.undoesOperationId === op.id
+          ? { ...row, status: "done" }
+          : { ...row, status: "failed", errorCode: "gave_up" },
+    });
+    expect((await undo(op.id)).statusCode).toBe(200);
+    expect((await redo(op.id)).json()).toMatchObject({
+      undo: { state: "undone", redo: { state: "unsure", until: null } },
+    });
+    const again = await redo(op.id);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: "unsure" });
+    expect(undos).toHaveLength(2);
+  });
+
   it("refuses a Redo whose time has passed", async () => {
     const op = made({ finishedAt: "2026-12-01T09:30:01.000Z" });
     const undone = made({
@@ -459,5 +505,27 @@ describe("undoView", () => {
       until: UNTIL,
       undoneAt: null,
     });
+  });
+
+  it("says changed for a record taken or gone since, and too late for a stay that is over", () => {
+    const op = made();
+    const refused = (errorCode: string) =>
+      undoView(
+        op,
+        made({ undoesOperationId: op.id, group: "do", status: "failed", errorCode }),
+        NOW,
+      );
+    for (const code of [
+      "room_unavailable",
+      "room_block_not_found",
+      "note_not_found",
+      "invalid_status_transition",
+      "physical_room_protected",
+    ]) {
+      expect(refused(code), code).toEqual({ state: "changed", until: UNTIL, undoneAt: null });
+    }
+    expect(refused("stay_ended")).toEqual({ state: "too_late", until: null, undoneAt: null });
+    // No second undo after an unsure one: no time to press it until.
+    expect(refused("gave_up")).toEqual({ state: "unsure", until: null, undoneAt: null });
   });
 });

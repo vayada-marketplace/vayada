@@ -3,6 +3,9 @@ import type pg from "pg";
 import { listText } from "../changes/changeCard.js";
 import type { AiConnectionOwnerEmailDelivery } from "../mcp/connectionUpkeep.js";
 import { KNOWN_AI_APPS } from "../mcp/knownAiApps.js";
+import { hotelClock, validTimeZone } from "./hotelDate.js";
+
+export { hotelClock, validTimeZone };
 
 /**
  * VAY-2559: the owner's daily email of AI changes (decision 262; design page "Daily email of AI
@@ -85,42 +88,6 @@ const clean = (value: string) =>
 export function dayText(date: string): string {
   const day = new Date(`${date}T00:00:00Z`);
   return `${WEEKDAYS[day.getUTCDay()]} ${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
-}
-
-/** The hotel's calendar day and clock at an instant. */
-export function hotelClock(
-  at: Date,
-  timeZone: string,
-): { date: string; hour: number; time: string } {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    })
-      .formatToParts(at)
-      .map((part) => [part.type, part.value]),
-  );
-  return {
-    date: `${parts["year"]}-${parts["month"]}-${parts["day"]}`,
-    hour: Number(parts["hour"]),
-    time: `${parts["hour"]}:${parts["minute"]}`,
-  };
-}
-
-/** A time zone Intl knows, else UTC. */
-export function validTimeZone(value: string | null | undefined): string {
-  if (!value?.trim()) return "UTC";
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: value.trim() });
-    return value.trim();
-  } catch {
-    return "UTC";
-  }
 }
 
 function previousDay(date: string): string {
@@ -398,13 +365,30 @@ export function createAiChangeDailyEmail(config: {
   const { pool } = config;
   const now = config.now ?? (() => new Date());
 
-  /** Accounts with an AI change in the last two days, and the time zone of their first hotel. */
+  /**
+   * Accounts with an AI change in the last two days, and their time zone: that of the account's
+   * first hotel (by when it was made), so its day never moves; without one, the first hotel with
+   * AI changes.
+   */
   async function accounts(at: Date) {
     return (
       await pool.query<{ organization_id: string; account_name: string; time_zone: string | null }>(
         `SELECT op.organization_id::text AS organization_id, o.name AS account_name,
-                (array_agg(loc.timezone ORDER BY prop.created_at, prop.id)
-                   FILTER (WHERE NULLIF(btrim(loc.timezone), '') IS NOT NULL))[1] AS time_zone
+                COALESCE(
+                  (SELECT first_loc.timezone
+                     FROM identity.organization_resource_links link
+                     JOIN hotel_catalog.properties first_prop ON first_prop.id::text = link.resource_id
+                     JOIN hotel_catalog.property_locations first_loc
+                       ON first_loc.property_id = first_prop.id
+                    WHERE link.organization_id = op.organization_id AND link.status = 'active'
+                      AND link.product = 'pms' AND link.resource_type = 'pms_property'
+                      AND link.relationship IN ('owner', 'operator')
+                      AND NULLIF(btrim(first_loc.timezone), '') IS NOT NULL
+                    ORDER BY first_prop.created_at, first_prop.id
+                    LIMIT 1),
+                  (array_agg(loc.timezone ORDER BY prop.created_at, prop.id)
+                     FILTER (WHERE NULLIF(btrim(loc.timezone), '') IS NOT NULL))[1]
+                ) AS time_zone
            FROM platform.ai_operations op
            JOIN identity.organizations o
              ON o.id = op.organization_id AND o.kind = 'hotel_group' AND o.status = 'active'
@@ -510,6 +494,8 @@ export function createAiChangeDailyEmail(config: {
 
   /** Room numbers, booking numbers and block nights by id: the only records the lines name. */
   async function factsOf(changes: readonly DailyChange[]): Promise<DailyFacts> {
+    // Only records of the account's own hotels: an id another account uses never prints its number.
+    const hotels = [...new Set(changes.map((change) => change.propertyId))];
     const roomIds = new Set<string>();
     const bookingIds = new Set<string>();
     const blockIds = new Set<string>();
@@ -536,8 +522,8 @@ export function createAiChangeDailyEmail(config: {
         ends_on: string;
       }>(
         `SELECT id::text, room_id::text, starts_on::text, ends_on::text
-           FROM pms.room_blocks WHERE id = ANY($1::uuid[])`,
-        [[...blockIds]],
+           FROM pms.room_blocks WHERE id = ANY($1::uuid[]) AND property_id = ANY($2::uuid[])`,
+        [[...blockIds], hotels],
       );
       for (const row of rows.rows) {
         blocks.set(row.id, { roomId: row.room_id, startsOn: row.starts_on, endsOn: row.ends_on });
@@ -547,16 +533,18 @@ export function createAiChangeDailyEmail(config: {
     const rooms = new Map<string, string>();
     if (roomIds.size > 0) {
       const rows = await pool.query<{ id: string; room_number: string }>(
-        `SELECT id::text, room_number FROM pms.rooms WHERE id = ANY($1::uuid[])`,
-        [[...roomIds]],
+        `SELECT id::text, room_number FROM pms.rooms
+          WHERE id = ANY($1::uuid[]) AND property_id = ANY($2::uuid[])`,
+        [[...roomIds], hotels],
       );
       for (const row of rows.rows) rooms.set(row.id, row.room_number);
     }
     const bookings = new Map<string, string>();
     if (bookingIds.size > 0) {
       const rows = await pool.query<{ id: string; public_reference: string }>(
-        `SELECT id::text, public_reference FROM booking.guest_bookings WHERE id = ANY($1::uuid[])`,
-        [[...bookingIds]],
+        `SELECT id::text, public_reference FROM booking.guest_bookings
+          WHERE id = ANY($1::uuid[]) AND property_id = ANY($2::uuid[])`,
+        [[...bookingIds], hotels],
       );
       for (const row of rows.rows) bookings.set(row.id, row.public_reference);
     }

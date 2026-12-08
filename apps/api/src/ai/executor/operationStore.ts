@@ -235,8 +235,13 @@ export type AiOperationStore = {
     holder: AiOperationHolder,
     now: Date,
   ): Promise<{ operation: AiOperation; won: boolean }>;
-  /** The newest undo of a change, whatever its state; null if none. */
+  /**
+   * The undo of a change that counts: the running or done one if there is one (at most one), else
+   * the newest; null if none.
+   */
   findUndo(operationId: string): Promise<AiOperation | null>;
+  /** The hotel's time zone, from its location: Undo counts nights on its calendar. */
+  propertyTimeZone(propertyId: string): Promise<string | null>;
   /**
    * An account's AI changes, newest first, each with its newest undo (VAY-2559: the AI changes
    * list). Undos are not listed on their own.
@@ -915,11 +920,20 @@ export function createPgAiOperationStore(config: {
         db,
         `SELECT ${COLUMNS} FROM platform.ai_operations
           WHERE undoes_operation_id = $1::uuid
-          ORDER BY created_at DESC, id
+          ORDER BY (status IN ('running', 'done')) DESC, created_at DESC, id
           LIMIT 1`,
         [operationId],
       );
       return result.rows[0] ? toOperation(result.rows[0]) : null;
+    },
+
+    async propertyTimeZone(propertyId) {
+      const result = await run<{ timezone: string | null }>(
+        db,
+        `SELECT timezone FROM hotel_catalog.property_locations WHERE property_id = $1::uuid`,
+        [propertyId],
+      );
+      return result.rows[0]?.timezone ?? null;
     },
 
     async listChanges(query) {
@@ -953,7 +967,7 @@ export function createPgAiOperationStore(config: {
         db,
         `SELECT DISTINCT ON (undoes_operation_id) ${COLUMNS} FROM platform.ai_operations
           WHERE undoes_operation_id = ANY($1::uuid[])
-          ORDER BY undoes_operation_id, created_at DESC, id`,
+          ORDER BY undoes_operation_id, (status IN ('running', 'done')) DESC, created_at DESC, id`,
         [changes.rows.map((row) => row.id)],
       );
       const latest = new Map(undos.rows.map((row) => [row.undoesOperationId, toOperation(row)]));
@@ -967,7 +981,7 @@ export function createPgAiOperationStore(config: {
                 db,
                 `SELECT DISTINCT ON (undoes_operation_id) ${COLUMNS} FROM platform.ai_operations
                   WHERE undoes_operation_id = ANY($1::uuid[])
-                  ORDER BY undoes_operation_id, created_at DESC, id`,
+                  ORDER BY undoes_operation_id, (status IN ('running', 'done')) DESC, created_at DESC, id`,
                 [undone],
               )
             ).rows;
