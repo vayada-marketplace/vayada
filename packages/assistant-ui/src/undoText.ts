@@ -19,6 +19,19 @@ export type UndoKind = "undo" | "redo";
 export const canPressUndo = (undo: UndoView | null | undefined): boolean =>
   undo?.state === "available" || undo?.state === "failed";
 
+/**
+ * Changes to what can be booked (VAY-2642): a booking made on a booking site in the meantime stays,
+ * whatever Undo or Redo does, so their card says so.
+ */
+const AFFECTS_BOOKINGS = new Set([
+  "room_block_create",
+  "room_block_release",
+  "room_status_set",
+  "booking_room_move",
+]);
+export const affectsBookings = (action: string): boolean =>
+  AFFECTS_BOOKINGS.has(action.split("@")[0] ?? "");
+
 /** "Thu 11 Dec, 14:05": when Undo stops working. */
 export function dateTimeOf(value: string | null, locale: string): string {
   if (!value || Number.isNaN(Date.parse(value))) return "";

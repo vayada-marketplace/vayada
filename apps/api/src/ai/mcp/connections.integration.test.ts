@@ -793,6 +793,39 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         [property],
       );
       expect(await caps(change(claude.id), askFirst, [threadMarkDone.name])).toBeNull();
+
+      // VAY-2642: undos and Redos are a person's presses (or undo_change), never an ask: however
+      // many there are, they count toward no limit; the change itself still counts.
+      const holder = { holder: "caps-test", ms: 60_000 };
+      const made = await operations.propose(change(claude.id), new Date());
+      const started = await operations.start(made.operation.id, holder, new Date());
+      await operations.finish(
+        made.operation.id,
+        started!.operation.leaseOwner!,
+        { status: "done", result: {} },
+        new Date(),
+      );
+      const done = (await operations.find(made.operation.id))!;
+      for (let index = 0; index < 10; index += 1) {
+        const undo = await operations.startUndo(
+          {
+            undoes: done,
+            userId: person,
+            client: CLAUDE,
+            action: threadMarkDone,
+            arguments: done.arguments,
+          },
+          holder,
+          new Date(),
+        );
+        await operations.finish(
+          undo.operation.id,
+          undo.operation.leaseOwner!,
+          { status: "failed", errorCode: "thread_version_conflict" },
+          new Date(),
+        );
+      }
+      expect(await caps(change(claude.id), askFirst, [threadMarkDone.name])).toBeNull();
     } finally {
       await operations.end();
       await pool.end();

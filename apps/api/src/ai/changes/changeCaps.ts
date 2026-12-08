@@ -31,7 +31,8 @@ export type ChangeCaps = (
 
 type Counts = { same_day: number; ask_first: number; waiting: number; joins: boolean };
 
-// The person's recent changes (the user index), narrowed to this connection.
+// The person's recent changes (the user index), narrowed to this connection. Undos and Redos are a
+// person's own presses in vayada (or undo_change), never an ask: they count toward no limit.
 const COUNTS = `
   SELECT count(*) FILTER (WHERE NOT (action = ANY($3::text[])
                                      OR (action = ANY($6::text[]) AND action_group = 'ask')))::int
@@ -44,6 +45,7 @@ const COUNTS = `
            OR finished_at > now() - make_interval(secs => $5))), false) AS joins
     FROM platform.ai_operations
    WHERE user_id = $1::uuid AND connection_id = $2::uuid AND surface = 'mcp'
+     AND undoes_operation_id IS NULL
      AND created_at > now() - interval '1 day'`;
 
 export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
