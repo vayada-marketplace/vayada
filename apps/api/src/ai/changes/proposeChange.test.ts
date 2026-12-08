@@ -16,6 +16,7 @@ import {
   createAiChangeProposer,
   GUEST_DATA_ASK_FIRST_MS,
   type GuestDataReadSince,
+  type GuestTextCheck,
 } from "./proposeChange.js";
 
 const { OWNER, MEMBER, ORG_A, P1, P2, CONVERSATION } = WORLD;
@@ -487,12 +488,19 @@ describe("an AI asking for a change (VAY-2524)", () => {
       },
     });
     // Of the registered changes only a check-out (no Undo, VAY-2559), a manual booking
-    // (VAY-2525), a promo code (VAY-2527) and a bulk price change (VAY-2526) always ask first.
+    // (VAY-2525), a promo code (VAY-2527), a bulk price change (VAY-2526) and a published review
+    // response (VAY-2532) always ask first.
     expect(asked).toEqual([
       [
         CONVERSATION,
         "room_block_release",
-        ["booking_check_out", "booking_create", "promo_code_create", "prices_change"],
+        [
+          "booking_check_out",
+          "booking_create",
+          "promo_code_create",
+          "prices_change",
+          "review_reply_publish",
+        ],
       ],
     ]);
     expect(reads).toEqual([]);
@@ -904,5 +912,109 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
     );
     expect(result).toMatchObject({ ok: true, status: "done" });
     expect([proposed.length, started.length, asked.length]).toEqual([0, 1, 0]);
+  });
+});
+
+describe("a text to a guest, checked before any card (VAY-2532)", () => {
+  const REVIEW = "abababab-0000-4000-8000-0000000000aa";
+  const publish = CHANGE_ACTIONS.find((action) => action.key === "review_reply_publish@1")!;
+  const INBOX = ["pms.inbox.reply", "pms.inbox.read"] as const;
+  const ask = (text: string) => ({
+    action: "review_reply_publish@1",
+    arguments: { propertyId: P1, reviewId: REVIEW, text },
+    client: "claude.ai",
+  });
+
+  function textSetUp(guestTextCheck?: GuestTextCheck) {
+    const proposed: ProposedChange[] = [];
+    const capped: string[] = [];
+    const log = memoryAiActionLog();
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          return {
+            operation: { id: OP, status: "pending", expiresAt: null } as AiOperation,
+            created: true,
+          };
+        },
+      },
+      log,
+      onLogFailure: () => {},
+      async readCurrentState() {
+        throw new Error("a new response reads no current state");
+      },
+      findAction: (key) => (key === publish.key ? publish : undefined),
+      caps: async (_change, action) => {
+        capped.push(action.name);
+        return null;
+      },
+      now: () => NOW,
+      ...(guestTextCheck ? { guestTextCheck } : {}),
+    });
+    return { propose, proposed, capped, log };
+  }
+
+  it("refuses in vayada's words before the caps and the card, and logs no text", async () => {
+    const checked: unknown[] = [];
+    const { propose, proposed, capped, log } = textSetUp(async (input) => {
+      checked.push(input);
+      return "vayada didn't ask: a public review response can't hold links or bank details.";
+    });
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      ask("Book direct at www.example.com"),
+    );
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "guest_text",
+        message: "vayada didn't ask: a public review response can't hold links or bank details.",
+      },
+    });
+    // A review response is public and belongs to no conversation: every booking counts.
+    expect(checked).toEqual([
+      { propertyId: P1, threadId: null, texts: ["Book direct at www.example.com"], public: true },
+    ]);
+    expect(capped).toEqual([]);
+    expect(proposed).toEqual([]);
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "guest_text" });
+    expect(JSON.stringify(log.rows)).not.toContain("example.com");
+  });
+
+  it("asks first when the text passes: one card, counted against the caps", async () => {
+    const { propose, proposed, capped } = textSetUp(async () => null);
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      ask("Thank you, we hope to see you again."),
+    );
+    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "pending" });
+    expect(capped).toEqual(["review_reply_publish"]);
+    expect(proposed).toHaveLength(1);
+    expect(proposed[0]).toMatchObject({
+      action: { key: "review_reply_publish@1", group: "ask" },
+      arguments: { propertyId: P1, reviewId: REVIEW, text: "Thank you, we hope to see you again." },
+    });
+  });
+
+  it("asks nothing when no check is wired, and logs a check that broke, then throws", async () => {
+    const unwired = textSetUp();
+    await expect(
+      unwired.propose(await worldContext(OWNER, ORG_A, INBOX, "mcp"), ask("Thank you.")),
+    ).resolves.toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(unwired.proposed).toEqual([]);
+
+    const broken = textSetUp(async () => {
+      throw new Error("guest text read failed (57P01)");
+    });
+    await expect(
+      broken.propose(await worldContext(OWNER, ORG_A, INBOX, "mcp"), ask("Thank you.")),
+    ).rejects.toThrow(/57P01/);
+    expect(broken.proposed).toEqual([]);
+    expect(broken.capped).toEqual([]);
+    expect(broken.log.rows.at(-1)).toMatchObject({ outcome: "failed", errorCode: "read_failed" });
   });
 });

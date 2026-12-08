@@ -5,6 +5,7 @@ import type {
   ReviewReplyProvider,
   ReviewReplyResult,
 } from "../integrations/channexReviewReplies.js";
+import { guestSendTextRefusal } from "./guestSendText.js";
 import {
   holdsBookingDetails,
   lockWaitingReviewReplyDraft,
@@ -19,6 +20,13 @@ export type ReviewReplyCommands = {
     propertyId: string,
     reviewId: string,
     text: string,
+    /**
+     * VAY-2532: an AI change someone said Yes to (review_reply_publish). Its text is always
+     * checked (no other booking's details, no link, no bank details: reason names the rule), and
+     * only its own response counts as done: one that went out before with the same text (a retry
+     * with the same key) answers its state; any other answers "failed", reason "review_replied".
+     */
+    options?: { aiChange?: boolean },
   ): Promise<ReviewReplyStatus>;
   close(): Promise<void>;
 };
@@ -125,9 +133,19 @@ export function createPgReviewReplyCommands(config: {
   }
   return {
     check,
-    async submit(context, propertyId, reviewId, text) {
+    async submit(context, propertyId, reviewId, text, options = {}) {
+      const aiChange = options.aiChange === true;
+      /** An AI change's answer when the review has a response, or one is being sent. */
+      const answered = (state: ReviewReplyStatus["state"], body: string | undefined) =>
+        (state === "accepted" || state === "uncertain") && body === text
+          ? { state, draft: text }
+          : { state: "failed" as const, reason: "review_replied" };
       const preflight = await check(context, propertyId, reviewId);
-      if (preflight.state !== "ready") return preflight;
+      if (preflight.state !== "ready") {
+        if (aiChange && (preflight.state === "accepted" || preflight.state === "uncertain"))
+          return answered(preflight.state, preflight.draft);
+        return preflight;
+      }
       const client = await pool.connect();
       let row: Row | undefined;
       try {
@@ -139,12 +157,26 @@ export function createPgReviewReplyCommands(config: {
         }
         if (row.replyBody || (row.state && row.state !== "failed")) {
           await client.query("ROLLBACK");
-          return { state: row.replyBody ? "accepted" : row.state!, draft: row.body ?? undefined };
+          const state = row.replyBody ? "accepted" : row.state!;
+          if (aiChange) return answered(state, row.body ?? undefined);
+          return { state, draft: row.body ?? undefined };
         }
-        // VAY-2527: while an AI draft waits, a public response naming any booking's email, phone
-        // number or reference is not sent; the text stays in the box to edit.
         const waitingDraftId = await lockWaitingReviewReplyDraft(client, row.id);
-        if (waitingDraftId && (await holdsBookingDetails(client, { propertyId, text }))) {
+        if (aiChange) {
+          // VAY-2532: checked again when the Yes runs it, as when the AI asked.
+          const refusal = await guestSendTextRefusal(client, {
+            propertyId,
+            threadId: null,
+            texts: [text],
+            public: true,
+          });
+          if (refusal) {
+            await client.query("ROLLBACK");
+            return { state: "failed", reason: refusal, draft: text };
+          }
+        } else if (waitingDraftId && (await holdsBookingDetails(client, { propertyId, text }))) {
+          // VAY-2527: while an AI draft waits, a public response naming any booking's email,
+          // phone number or reference is not sent; the text stays in the box to edit.
           await client.query("ROLLBACK");
           return { state: "failed", reason: "booking_details", draft: text };
         }

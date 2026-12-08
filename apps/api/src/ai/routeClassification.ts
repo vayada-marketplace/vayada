@@ -602,7 +602,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "side_effect_read",
     "checks with Channex; VAY-2567 rank 2",
   ),
-  "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply": later(),
   "GET /api/pms/properties/:propertyId/room-blocks": later(),
   "PATCH /api/pms/properties/:propertyId/room-blocks/:blockId": later(),
   "GET /api/pms/properties/:propertyId/room-publication-snapshot": later(),
