@@ -55,7 +55,7 @@ export type DiscardedReviewReplyDraft = {
 
 /** Reviews are named by the channel's review id (provider_review_id), as the review routes do. */
 export type PmsReviewReplyDraftPort = {
-  /** The drafts waiting for these reviews, by review id. */
+  /** The drafts waiting for these reviews, by review id; none where the review is answered. */
   findMany(
     propertyId: string,
     reviewIds: readonly string[],
@@ -94,6 +94,16 @@ type DraftRow = {
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 
+/**
+ * Whether the review has a response, or one is being sent from vayada. The one rule for both
+ * sides: no draft is saved for such a review, and a draft that still waits is not shown (one
+ * saved before a response that the channel confirmed without its text, or before VAY-2527's
+ * race fix). `review` names the pms.channel_reviews row.
+ */
+const REVIEW_ANSWERED = `(review.reply_body IS NOT NULL OR EXISTS (
+  SELECT 1 FROM pms.review_reply_submissions submission
+  WHERE submission.review_id = review.id AND submission.state IN ('uncertain', 'accepted')))`;
+
 /** The review's own id, by the channel's id; only Channex reviews take a response. */
 const REVIEW_BY_CHANNEL_ID = `SELECT id::text FROM pms.channel_reviews
   WHERE property_id = $1::uuid AND provider = 'channex' AND provider_review_id = $2`;
@@ -119,7 +129,7 @@ export function createPgPmsReviewReplyDraftPort(pool: RetrySafePool): PmsReviewR
          WHERE draft.property_id = $1::uuid AND review.provider = 'channex'
            AND review.provider_review_id = ANY($2::text[])
            -- Answered since (in vayada or on the channel's own site): the draft has no use.
-           AND review.reply_body IS NULL`,
+           AND NOT ${REVIEW_ANSWERED}`,
         [propertyId, [...reviewIds]],
       );
       for (const row of result.rows)
@@ -156,11 +166,7 @@ export function createPgPmsReviewReplyDraftPort(pool: RetrySafePool): PmsReviewR
           // This relies on READ COMMITTED (runRetrySafeWrite's plain BEGIN): each statement
           // reads anew.
           const replied = await client.query<{ replied: boolean }>(
-            `SELECT (review.reply_body IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM pms.review_reply_submissions submission
-                       WHERE submission.review_id = review.id
-                         AND submission.state IN ('uncertain', 'accepted')
-                     )) AS replied
+            `SELECT ${REVIEW_ANSWERED} AS replied
              FROM pms.channel_reviews review WHERE review.id = $1::uuid`,
             [row.id],
           );
