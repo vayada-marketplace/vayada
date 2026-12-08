@@ -220,7 +220,7 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
           chargesStatement: false,
         }),
       ),
-    ).toEqual({ code: "stale", reason: "charges_statement_needed" });
+    ).toEqual({ code: "charges_statement_needed", reason: undefined });
     expect(await head(g.propertyId)).toBe(statement.changeRevision);
   });
 });

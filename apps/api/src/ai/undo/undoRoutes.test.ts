@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { WORLD, worldAuthorization, worldIdentity } from "../actions/actionTestWorld.fixtures.js";
 import type { AiOperation, ProposedUndo } from "../executor/operationStore.js";
+import { undoPlan } from "./undoPlan.js";
 import { registerUndoRoutes, undoView, type UndoAnswer } from "./undoRoutes.js";
 
 const { OWNER, MEMBER, ORG_A, P1, CONVERSATION } = WORLD;
@@ -528,6 +529,12 @@ describe("undoView", () => {
     expect(
       undoView(made(), made({ undoesOperationId: op.id, group: "do" }), NOW),
     ).not.toHaveProperty("prices");
+    // Prices have no Redo (the card says so): none offered, and none planned.
+    expect(undoView(op, undone, NOW, undefined, { redo: null })).toMatchObject({
+      state: "undone",
+      redo: null,
+    });
+    expect(undoPlan(undone, NOW, undefined, op)).toEqual({ ok: false, reason: "not_undoable" });
   });
 
   it("says changed for a record taken or gone since, and too late for a stay that is over", () => {

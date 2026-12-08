@@ -331,6 +331,58 @@ describe("undo_change (VAY-2559)", () => {
     });
   });
 
+  it("says how many prices came back, and how many a person changed since (VAY-2641)", async () => {
+    const change = made({
+      action: "prices_change",
+      arguments: { propertyId: P1, from: "2026-12-20", through: "2026-12-29", minStayNights: 2 },
+      result: { revision: 8 },
+    });
+    const undone = (kept: number) =>
+      made({
+        action: "prices_change_undo",
+        group: "do",
+        arguments: { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: false },
+        result: { revision: 9, replayed: false, restored: 20 - kept, kept, keptCells: [] },
+        finishedAt: NOW.toISOString(),
+        undoesOperationId: change.id,
+      });
+    const all = setUp([change, undone(0)]);
+    expect(await all.call({ pendingActionId: change.id })).toEqual({
+      ok: true,
+      data: {
+        pendingActionId: change.id,
+        state: "undone",
+        undoneAt: NOW.toISOString(),
+        message:
+          "Undone: all 20 prices and minimum stays this change set are back to how they were.",
+        prices: { restored: 20, kept: 0 },
+      },
+    });
+    // That undo, never a second one.
+    expect(all.undo.startUndo).not.toHaveBeenCalled();
+    const some = setUp([change, undone(3)]);
+    expect(await some.call({ pendingActionId: change.id })).toMatchObject({
+      ok: true,
+      data: {
+        state: "undone",
+        message:
+          "Undone: 17 of the 20 prices and minimum stays this change set are back to how they " +
+          "were. 3 that a person changed since stay as they set them.",
+        prices: { restored: 17, kept: 3 },
+      },
+    });
+    // Counts only: never which rooms, rates or nights.
+    expect(JSON.stringify(await some.call({ pendingActionId: change.id }))).not.toContain(
+      "keptCells",
+    );
+    // Other changes carry no counts.
+    const block = made();
+    const other = setUp([block, made({ group: "do", undoesOperationId: block.id })]);
+    expect((await other.call({ pendingActionId: block.id })) as never).not.toHaveProperty(
+      "data.prices",
+    );
+  });
+
   it("reads nothing while staff's AI changes switch is off", async () => {
     const change = made();
     const { changes, undo, call } = setUp([change], { state: "off" });

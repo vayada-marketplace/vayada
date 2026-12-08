@@ -66,7 +66,7 @@ export type UndoView = {
 };
 
 /** What an undo of prices reports (prices_change_undo@1's answer), or nothing. */
-function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
+export function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
   const value = result as { restored?: unknown; kept?: unknown; keptCells?: unknown } | null;
   if (
     !value ||
@@ -80,6 +80,24 @@ function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
     kept: value.kept,
     keptCells: value.keptCells as NonNullable<UndoView["prices"]>["keptCells"],
   };
+}
+
+/**
+ * For an AI app (VAY-2641): how many of a price change's prices (and minimum stays) its done undo
+ * put back, and how many stayed as a person set them since; null for any other undo. Counts only.
+ */
+export function undoneCounts(
+  undo: AiOperation | null | undefined,
+): { restored: number; kept: number } | null {
+  const prices = undo?.status === "done" ? pricesOutcome(undo.result) : undefined;
+  return prices ? { restored: prices.restored, kept: prices.kept } : null;
+}
+
+/** What a price change set, in words: its prices, and its minimum stays when it set those too. */
+export function pricesNoun(change: Pick<AiOperation, "arguments">): string {
+  return (change.arguments as { minStayNights?: unknown } | null)?.minStayNights === undefined
+    ? "prices"
+    : "prices and minimum stays";
 }
 
 /** What the routes answer: the change and its Undo (null: it has none). */

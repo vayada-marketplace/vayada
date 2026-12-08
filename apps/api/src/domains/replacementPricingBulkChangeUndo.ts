@@ -120,7 +120,7 @@ export async function applyPricingBulkChangeUndo(
     // Every cell changed since: nothing to put back, nothing is published.
     if (undo.restored.length === 0) throw new PricingStorageError("stale", "changed_since");
     // Prices without a fixed charge policy need the person's statement (VAY-2641, decision 6).
-    if (!basis.chargesReference) throw new PricingStorageError("stale", "charges_statement_needed");
+    if (!basis.chargesReference) throw new PricingStorageError("charges_statement_needed");
     const revision = basis.revision + 1;
     const prepared = await commands.prepare(propertyId, {
       currency: basis.currency,

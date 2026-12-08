@@ -18,7 +18,7 @@ import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { CheckedConnection } from "../mcp/connections.js";
 import type { McpChanges } from "../mcp/mcpChanges.js";
 import { undoPlan } from "./undoPlan.js";
-import { isUnsureUndo, undoView, type UndoState } from "./undoRoutes.js";
+import { isUnsureUndo, pricesNoun, undoneCounts, undoView, type UndoState } from "./undoRoutes.js";
 
 /** What undo_change needs of AI changes: Undo's own store and executor (runtime.ts `undo`). */
 export type McpUndo = {
@@ -55,6 +55,11 @@ export const UNDO_ANSWER = z.object({
   /** When it was undone; null until then. */
   undoneAt: z.string().nullable(),
   message: z.string(),
+  /**
+   * An undone price change (VAY-2641): how many of its prices (and minimum stays) are back, and
+   * how many stay as a person set them since. Absent for every other change.
+   */
+  prices: z.object({ restored: z.number().int(), kept: z.number().int() }).optional(),
 });
 export type UndoAnswer = z.infer<typeof UNDO_ANSWER>;
 
@@ -75,6 +80,15 @@ const MESSAGE: Record<UndoChangeState, string> = {
   not_done:
     "This change was not made, so there is nothing to undo. change_status tells how it stands.",
 };
+
+/** An undone price change (VAY-2641): what came back, and what a person changed since and stays. */
+function pricesUndoneMessage(change: AiOperation, prices: { restored: number; kept: number }) {
+  const noun = pricesNoun(change);
+  return prices.kept === 0
+    ? `Undone: all ${prices.restored} ${noun} this change set are back to how they were.`
+    : `Undone: ${prices.restored} of the ${prices.restored + prices.kept} ${noun} this change set ` +
+        `are back to how they were. ${prices.kept} that a person changed since stay as they set them.`;
+}
 
 /** How each answer is logged: an undo that ran or is running is "ok", whatever it found. */
 const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
@@ -171,11 +185,13 @@ export function createMcpUndoCalls(options: {
         undo: AiOperation | null = null,
       ): Promise<ActionResult> => {
         await log(OUTCOME[state], OUTCOME[state] === "ok" ? null : state, undo?.id ?? null);
+        const prices = state === "undone" ? undoneCounts(undo) : null;
         const data: UndoAnswer = {
           pendingActionId: change.id,
           state,
           undoneAt: state === "undone" ? (undo?.finishedAt ?? null) : null,
-          message: MESSAGE[state],
+          message: prices ? pricesUndoneMessage(change, prices) : MESSAGE[state],
+          ...(prices ? { prices } : {}),
         };
         return { ok: true, data };
       };
