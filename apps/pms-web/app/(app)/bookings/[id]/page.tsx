@@ -2131,7 +2131,8 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         <Link href="/bookings" className="text-gray-400 hover:text-gray-600 -ml-1 p-1">
           <ArrowLeftIcon className="w-5 h-5" />
         </Link>
-        <h1 className="text-xl font-bold text-gray-900">
+        {/* A long booking number (direct bookings: VAY- and 32 characters) breaks on a phone (VAY-2605). */}
+        <h1 className="min-w-0 break-words text-xl font-bold text-gray-900">
           {t("bookings.detail.title", { reference: booking.bookingReference })}
         </h1>
         {booking.awaitingPaymentConfirmation ? (
