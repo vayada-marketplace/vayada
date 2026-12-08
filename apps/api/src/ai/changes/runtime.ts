@@ -19,6 +19,7 @@ import { readCurrentState } from "./currentState.js";
 import type { ChangeListRouteOptions } from "../undo/changeListRoutes.js";
 import type { UndoRouteOptions } from "../undo/undoRoutes.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
+import { createPgGuestDataReads } from "./guestDataReads.js";
 import { createAiChangeProposer } from "./proposeChange.js";
 
 export function createAiChangesRuntime(config: {
@@ -84,6 +85,8 @@ export function createAiChangesRuntime(config: {
         if (!executor) throw new Error("AI changes are not started");
         return executor.startNow(change);
       },
+      // VAY-2635: after guest data was read, any other change without a Yes asks first.
+      guestDataReadSince: createPgGuestDataReads(storePool),
     }),
     /** One change by id: how it stands, for an AI app's change_status (VAY-2528). */
     find: (id: string) => store.find(id),

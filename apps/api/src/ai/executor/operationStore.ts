@@ -613,9 +613,19 @@ export function createPgAiOperationStore(config: {
         await run(client, "BEGIN", []);
         // Two copies of one tool call at once start one change.
         await run(client, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [businessKey]);
+        // An unanswered card past its expiry is closed first, as when a change is asked.
+        await run(
+          client,
+          `UPDATE platform.ai_operations
+              SET status = 'closed', close_reason = 'expired', finished_at = $2::timestamptz
+            WHERE business_key = $1 AND status = 'pending' AND expires_at <= $2::timestamptz`,
+          [businessKey, now.toISOString()],
+        );
+        // VAY-2635: a retry of a change that asked first (guest data read) joins its card and
+        // never starts it: once asked, it stays asked, whatever the next check says.
         const existing = await run<Row>(
           client,
-          joinableSql("status = 'running'"),
+          joinableSql("status IN ('pending', 'running')"),
           joinableValues(businessKey, change, now),
         );
         if (existing.rows[0]) {

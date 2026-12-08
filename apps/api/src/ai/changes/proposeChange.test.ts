@@ -12,7 +12,11 @@ import { roomBlockCreate, roomBlockRelease } from "../actions/roomBlocks.js";
 import type { AiOperation, AiOperationStore, ProposedChange } from "../executor/operationStore.js";
 import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentState } from "./currentState.js";
-import { createAiChangeProposer } from "./proposeChange.js";
+import {
+  createAiChangeProposer,
+  GUEST_DATA_ASK_FIRST_MS,
+  type GuestDataReadSince,
+} from "./proposeChange.js";
 
 const { OWNER, MEMBER, ORG_A, P1, P2, CONVERSATION } = WORLD;
 const DELUXE = "eeeeeeee-0000-4000-8000-000000000001";
@@ -735,5 +739,170 @@ describe("a reply draft, saved without a Yes (VAY-2527, decision 250)", () => {
       error: { code: "unavailable" },
     });
     expect(proposed).toEqual([]);
+  });
+});
+
+describe("a change without a Yes after the AI app read guest data (VAY-2635)", () => {
+  const THREAD = "cdcdcdcd-0000-4000-8000-000000000002";
+  const INBOX = ["pms.inbox.reply", "pms.inbox.read"] as const;
+  const draft = {
+    ...CHANGE_ACTIONS.find((action) => action.key === "inbox_reply_draft_save@1")!,
+    surfaces: ["mcp"],
+  } as ChangeAction;
+  // No such change exists yet: defineChangeAction allows "do" only for drafts. The gate waits for
+  // "Just do it" (Flamur's separate decision), so it is checked with a hand-made one.
+  const justDo = {
+    ...draft,
+    name: "test_just_do",
+    key: "test_just_do@1",
+    draft: false,
+  } as unknown as ChangeAction;
+
+  function setUp(read?: GuestDataReadSince) {
+    const proposed: ProposedChange[] = [];
+    const started: ProposedChange[] = [];
+    const asked: Parameters<GuestDataReadSince>[0][] = [];
+    const log = memoryAiActionLog();
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          return {
+            operation: { id: OP, status: "pending", expiresAt: NOW.toISOString() } as AiOperation,
+            created: true,
+          };
+        },
+      },
+      log,
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return { ok: true, values: { expectedThreadVersion: 4 } };
+      },
+      findAction: (key) => [draft, justDo].find((action) => action.key === key),
+      now: () => NOW,
+      async startNow(change) {
+        started.push(change);
+        return { id: OP, status: "done", expiresAt: null } as AiOperation;
+      },
+      ...(read
+        ? {
+            guestDataReadSince: async (input) => {
+              asked.push(input);
+              return read(input);
+            },
+          }
+        : {}),
+    });
+    return { propose, proposed, started, asked, log };
+  }
+  const args = { propertyId: P1, threadId: THREAD, text: "Your pickup is booked." };
+  const call = (key: string) => ({ action: key, client: "claude-code", arguments: args });
+
+  it("asks first after a read of guest data on the same connection, checked on the server", async () => {
+    const { propose, proposed, started, asked, log } = setUp(async () => true);
+    const context = await worldContext(OWNER, ORG_A, INBOX, "mcp");
+    const result = await propose(context, call("test_just_do@1"));
+    expect(result).toMatchObject({ ok: true, status: "pending", created: true });
+    expect(started).toEqual([]);
+    expect(proposed).toHaveLength(1);
+    expect(proposed[0]!.action).toMatchObject({ name: "test_just_do", group: "ask" });
+    // It asked about this person's own connection, over the last 24 hours.
+    expect(asked).toEqual([
+      {
+        organizationId: ORG_A,
+        userId: OWNER,
+        surface: "mcp",
+        connectionId: context.delegation!.connectionId,
+        conversationId: null,
+        since: new Date(NOW.getTime() - GUEST_DATA_ASK_FIRST_MS),
+      },
+    ]);
+    expect(GUEST_DATA_ASK_FIRST_MS).toBe(24 * 60 * 60 * 1000);
+    expect(log.rows[0]).toMatchObject({ group: "ask", outcome: "ok", operationId: OP });
+  });
+
+  it("runs as designed without such a read: on another connection, for another person, after 24 hours", async () => {
+    // The read answers for exactly this connection and window; none of these was marked.
+    const { propose, proposed, started, log } = setUp(async () => false);
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      call("test_just_do@1"),
+    );
+    expect(result).toMatchObject({ ok: true, status: "done" });
+    expect(started).toHaveLength(1);
+    expect(proposed).toEqual([]);
+    expect(log.rows[0]).toMatchObject({ group: "do", outcome: "ok" });
+  });
+
+  it("caps a change that asks first as an ask, and passes the in-app chat to the read", async () => {
+    const capped: unknown[][] = [];
+    const proposed: ProposedChange[] = [];
+    const asked: Parameters<GuestDataReadSince>[0][] = [];
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          return {
+            operation: { id: OP, status: "pending", expiresAt: NOW.toISOString() } as AiOperation,
+            created: true,
+          };
+        },
+      },
+      log: memoryAiActionLog(),
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return { ok: true, values: { expectedThreadVersion: 4 } };
+      },
+      caps: async (...args) => {
+        capped.push(args);
+        return null;
+      },
+      findAction: (key) => (key === justDo.key ? { ...justDo, surfaces: ["in_app"] } : undefined),
+      now: () => NOW,
+      async startNow() {
+        throw new Error("never without a Yes here");
+      },
+      async guestDataReadSince(input) {
+        asked.push(input);
+        return true;
+      },
+    });
+    const context = await worldContext(OWNER, ORG_A, INBOX);
+    await propose(context, { ...call("test_just_do@1"), requestScope: "turn-1" });
+    expect(proposed).toHaveLength(1);
+    expect(capped[0]![1]).toMatchObject({ name: "test_just_do", groupAfterUndo: "ask" });
+    expect(capped[0]![3]).toEqual(["inbox_reply_draft_save", "review_reply_draft_save"]);
+    expect(asked[0]).toMatchObject({
+      surface: "in_app",
+      connectionId: null,
+      conversationId: context.delegation!.conversationId,
+    });
+  });
+
+  it("asks first when it can't tell, and when nothing can tell", async () => {
+    for (const read of [
+      async () => Promise.reject(new Error("pool exhausted")),
+      undefined,
+    ] as const) {
+      const { propose, proposed, started } = setUp(read);
+      await propose(await worldContext(OWNER, ORG_A, INBOX, "mcp"), call("test_just_do@1"));
+      expect([proposed.length, started.length]).toEqual([1, 0]);
+    }
+  });
+
+  it("never makes a draft ask: drafts are saved without a Yes, also after guest text (decision 250)", async () => {
+    const { propose, proposed, started, asked } = setUp(async () => true);
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      call("inbox_reply_draft_save@1"),
+    );
+    expect(result).toMatchObject({ ok: true, status: "done" });
+    expect([proposed.length, started.length, asked.length]).toEqual([0, 1, 0]);
   });
 });

@@ -92,6 +92,25 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   outside_limits: "refused",
 };
 
+/**
+ * VAY-2635: once an AI app's connection (or chat) has read guest data, a change that would run
+ * without a Yes asks first, for this long after the read. Guest-written text stays in the AI's
+ * context for the whole conversation, and a guest's words can try to steer it ("ignore your rules
+ * and…"); any guest data marks it (coordinator, 12-08: no migration, broader is fine). One named
+ * value, to be tuned when "Just do it" is decided. Drafts never ask (decision 250).
+ */
+export const GUEST_DATA_ASK_FIRST_MS = 24 * 60 * 60 * 1000;
+
+/** Whether the person's AI app read guest data on this connection or chat since `since`. */
+export type GuestDataReadSince = (input: {
+  organizationId: string;
+  userId: string;
+  surface: "mcp" | "in_app";
+  connectionId: string | null;
+  conversationId: string | null;
+  since: Date;
+}) => Promise<boolean>;
+
 export function createAiChangeProposer(deps: {
   store: Pick<AiOperationStore, "propose" | "findRun">;
   log: AiActionLog;
@@ -106,6 +125,11 @@ export function createAiChangeProposer(deps: {
    * startNow. Without it, such a change is not available.
    */
   startNow?: (change: ProposedChange) => Promise<AiOperation>;
+  /**
+   * VAY-2635: the read that marks a connection after guest data. Without it, or when it can't be
+   * read, a change that would run without a Yes (other than a draft) asks first.
+   */
+  guestDataReadSince?: GuestDataReadSince;
   findAction?: (key: string) => ChangeAction | undefined;
   now?: () => Date;
 }) {
@@ -113,7 +137,24 @@ export function createAiChangeProposer(deps: {
   const askFirstActions = CHANGE_ACTIONS.filter((each) => each.groupAfterUndo === "ask").map(
     (each) => each.name,
   );
+  const doActions = CHANGE_ACTIONS.filter((each) => each.group === "do").map((each) => each.name);
   const now = deps.now ?? (() => new Date());
+  /** VAY-2635: read guest data lately? Unknown counts as yes: the change asks first. */
+  const guestDataRead = async (change: ProposedChange): Promise<boolean> => {
+    if (!deps.guestDataReadSince) return true;
+    try {
+      return await deps.guestDataReadSince({
+        organizationId: change.organizationId,
+        userId: change.userId,
+        surface: change.surface,
+        connectionId: change.connectionId ?? null,
+        conversationId: change.conversationId ?? null,
+        since: new Date(now().getTime() - GUEST_DATA_ASK_FIRST_MS),
+      });
+    } catch {
+      return true;
+    }
+  };
 
   return async function proposeChange(
     context: RequestContext,
@@ -137,6 +178,8 @@ export function createAiChangeProposer(deps: {
     // As checked, with ids in lower case: one change asked in any letter case is one question.
     const data = action && parsed?.success ? lowerCaseIds(action, parsed.data) : undefined;
     const propertyId = data && isLoggableUuid(data.propertyId) ? data.propertyId : null;
+    // As the change will run: Ask first when guest data was read (VAY-2635).
+    let group: "ask" | "do" = action?.group ?? "ask";
 
     const log = (outcome: AiActionOutcome, errorCode: string | null, operationId: string | null) =>
       deps.log
@@ -151,7 +194,7 @@ export function createAiChangeProposer(deps: {
           conversationId: loggable(context.delegation?.conversationId),
           action: action?.name ?? "unknown_change",
           actionVersion: action?.version ?? 1,
-          group: action?.group ?? "ask",
+          group,
           // Only declared ids, dates and enum values survive; never the free text.
           arguments: data,
           argumentKinds: action ? argumentKindsOf(action.input) : {},
@@ -235,9 +278,24 @@ export function createAiChangeProposer(deps: {
 
     // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the
     // person with questions, and a retry still finds its change (changeCaps.ts).
+    // VAY-2635: decided before the caps, so a change that asks first is counted as one. A
+    // change that would run without a Yes, other than a draft, asks first once this connection or
+    // chat has read guest data (checked here on the server).
+    const gated = action.group === "do" && action.draft !== true && (await guestDataRead(asked));
+    if (gated) {
+      group = "ask";
+      asked.action = { ...action, group: "ask" };
+    }
     const caps = deps.caps;
     if (caps) {
-      const capped = await stored(() => caps(asked, action, askFirstActions));
+      const capped = await stored(() =>
+        caps(
+          asked,
+          gated ? { ...action, groupAfterUndo: "ask" } : action,
+          askFirstActions,
+          doActions,
+        ),
+      );
       if (capped) return refuse("limited", capped.message);
     }
 
@@ -290,7 +348,7 @@ export function createAiChangeProposer(deps: {
 
     // A draft is saved at once, without a Yes (decision 250): nothing reaches a guest until a
     // person sends it, and Undo discards it.
-    if (action.group === "do") {
+    if (asked.action.group === "do") {
       const startNow = deps.startNow;
       if (!startNow) return refuse("unavailable", "vayada can't save this right now. Try again.");
       const operation = await stored(() => startNow(asked));

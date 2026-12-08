@@ -672,6 +672,39 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
     await expect(store.startNow(change(), A, T0)).rejects.toThrow();
   });
 
+  it("never starts a change that asked first: a retry without a Yes joins its card (VAY-2635)", async () => {
+    // The first call asked first (the AI app had read guest data); the retry's check says not.
+    const asked = change({
+      action: { name: "test_just_do", version: 1, group: "ask" },
+      arguments: { propertyId: PROPERTY, threadId: randomUUID(), text: "Thanks." },
+    });
+    const card = await store.propose(asked, T0);
+    const retry = await store.startNow(
+      { ...asked, action: { ...asked.action, group: "do" } },
+      A,
+      at(1_000),
+    );
+    expect(retry).toMatchObject({
+      won: false,
+      operation: { id: card.operation.id, status: "pending", group: "ask" },
+    });
+    const rows = await admin.query(
+      `SELECT count(*)::int AS n FROM platform.ai_operations WHERE business_key = $1`,
+      [card.operation.businessKey],
+    );
+    expect(rows.rows[0]).toEqual({ n: 1 });
+    // A card past its expiry is closed first; then the change may start.
+    const late = at(PENDING_ANSWER_MS + 1_000);
+    const fresh = await store.startNow(
+      { ...asked, action: { ...asked.action, group: "do" } },
+      A,
+      late,
+    );
+    expect(fresh.won).toBe(true);
+    expect(fresh.operation.id).not.toBe(card.operation.id);
+    expect((await store.find(card.operation.id))!.status).toBe("closed");
+  });
+
   it("starts one undo of a done change at a time; a failed one can be tried again (VAY-2559)", async () => {
     const asked = await store.propose(change(), T0);
     const id = asked.operation.id;
