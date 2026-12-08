@@ -7,7 +7,8 @@ import {
   GUEST_DATA_PERMISSION,
   isGuestDataKind,
 } from "../ai/guestData/guestData.js";
-import type { AiConnectionStore } from "../ai/mcp/connections.js";
+import type { AiConnectionStore, GrantPair } from "../ai/mcp/connections.js";
+import type { WorkOSAuthorizedAppRevoker } from "../ai/mcp/workosAuthorizedApps.js";
 
 /**
  * VAY-2513: "Connected AI apps" (the pages come with VAY-2514).
@@ -27,6 +28,11 @@ import type { AiConnectionStore } from "../ai/mcp/connections.js";
 
 export type AiConnectionRoutesOptions = {
   store: AiConnectionStore;
+  /**
+   * VAY-2633: clears a removed AI app's grant at WorkOS at once, so its refresh token stops with
+   * the Remove. Without it (or when WorkOS fails) the upkeep clears it a minute later, as before.
+   */
+  grantRevoker?: WorkOSAuthorizedAppRevoker;
   /** The vayada apps' origins (AUTH_ALLOWED_ORIGINS). */
   allowedOrigins: readonly string[];
   /** The connect page's WorkOS side; without it the connect page says AI apps are not open. */
@@ -77,9 +83,46 @@ export async function registerAiConnectionRoutes(
   app: FastifyInstance,
   options: FastifyPluginOptions & AiConnectionRoutesOptions,
 ): Promise<void> {
-  const { store, allowedOrigins, connect, mcpAddress } = options;
+  const { store, allowedOrigins, connect, mcpAddress, grantRevoker } = options;
   const availableFor = async (organizationId: string) =>
     connect ? connect.available(organizationId) : false;
+
+  /**
+   * VAY-2633: after a Remove, the person's grant for that AI app is deleted at WorkOS at once, when
+   * no live connection of that app is left for them (the upkeep's rule), so the removed app can't
+   * get a new token and come back on the next Yes. The Remove stands whatever WorkOS answers: a
+   * grant not cleared here, the upkeep clears a minute later.
+   */
+  async function clearGrantsNow(
+    request: FastifyRequest,
+    target: { organizationId: string; connectionId?: string; userId?: string },
+  ) {
+    if (!grantRevoker || !store.grantsToClear || !store.grantStillFree || !store.markGrantCleared)
+      return;
+    let pairs: GrantPair[];
+    try {
+      pairs = await store.grantsToClear(target);
+    } catch (err) {
+      request.log.warn({ err }, "AI app grants to clear on Remove could not be read");
+      return;
+    }
+    // One app at a time would add WorkOS's timeout per app to "Remove all of mine".
+    await Promise.allSettled(
+      pairs.map(async (pair) => {
+        try {
+          // Asked again right before the call, as the upkeep does: a reconnect may have bound.
+          if (!(await store.grantStillFree!(pair))) return;
+          await grantRevoker.revoke(pair);
+          await store.markGrantCleared!(pair);
+        } catch (err) {
+          request.log.warn(
+            { err, clientId: pair.clientId },
+            "AI app grant not cleared at WorkOS on Remove; the upkeep will clear it",
+          );
+        }
+      }),
+    );
+  }
 
   /** The signed-in person in a hotel account, or null once the refusal is sent. */
   function personOf(request: FastifyRequest, reply: FastifyReply, changing: boolean) {
@@ -260,6 +303,7 @@ export async function registerAiConnectionRoutes(
             })
           : 0);
       if (!revoked) return sendError(reply, 404, "not_found", "No such AI connection.");
+      await clearGrantsNow(request, { organizationId: person.organizationId, connectionId });
       return reply.send({ revoked });
     },
   );
@@ -280,6 +324,12 @@ export async function registerAiConnectionRoutes(
         actorUserId: person.userId,
         reason: scope === "mine" ? "self" : "owner",
       });
+      // The person's own apps: cleared at once. The whole account's: the upkeep, as before.
+      if (scope === "mine" && revoked)
+        await clearGrantsNow(request, {
+          organizationId: person.organizationId,
+          userId: person.userId,
+        });
       return reply.send({ revoked });
     },
   );

@@ -56,6 +56,8 @@ describe("MCP token check", () => {
       consentId: "app_consent_01",
       clientId: claudeCode,
       expiresAt: expect.any(Number),
+      // VAY-2633: a removed connection comes back only for a token issued after the Remove.
+      issuedAt: expect.any(Number),
     });
     await expect(verify(await sign(connectClaims({ org_id: undefined })))).resolves.toMatchObject({
       workosOrgId: null,

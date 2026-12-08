@@ -18,6 +18,8 @@ export type McpTokenClaims = {
   /** The AI app, one of KNOWN_AI_APPS. */
   clientId: string;
   expiresAt: number;
+  /** When WorkOS issued the token (`iat`, seconds); null when it names none (VAY-2633). */
+  issuedAt?: number | null;
 };
 
 export type McpTokenVerifier = (token: string) => Promise<McpTokenClaims>;
@@ -74,6 +76,7 @@ export function createMcpTokenVerifier(config: {
       consentId: claims["sid"],
       clientId: claims["client_id"],
       expiresAt: payload.exp!,
+      issuedAt: typeof payload.iat === "number" ? payload.iat : null,
     };
   };
 }
