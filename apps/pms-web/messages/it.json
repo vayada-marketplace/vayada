@@ -1366,5 +1366,8 @@
   "notifications.toast.dismiss": "Chiudi la notifica",
   "bookings.detail.notProvidedByChannel": "Non fornito da {channel}",
   "bookings.detail.phoneNotProvidedByBookingCom": "Non fornito da Booking.com – vedi l’extranet di Booking.com",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Non fornito da Airbnb – vedi l’app di Airbnb"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Non fornito da Airbnb – vedi l’app di Airbnb",
+  "bookings.detail.conciergeSource": "Offerta Concierge · Instagram",
+  "bookings.detail.conciergePerk": "Extra dell'offerta Concierge",
+  "bookings.detail.perkIncluded": "Incluso"
 }

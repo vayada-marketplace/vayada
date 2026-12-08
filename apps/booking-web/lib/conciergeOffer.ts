@@ -3,7 +3,11 @@ import {
   pricingCurrencyScale,
 } from "@vayada/domain-booking/replacement-pricing";
 
-import type { ConciergeOffer, ConciergeOfferRoom } from "@/services/api/conciergeOffer";
+import {
+  CONCIERGE_BOOK_PARAM,
+  type ConciergeOffer,
+  type ConciergeOfferRoom,
+} from "@/services/api/conciergeOffer";
 import { resolveLocale } from "@/lib/utils";
 
 /**
@@ -185,15 +189,36 @@ export function offerSearch(
 }
 
 /** Checkout's search ("?checkIn=…&offer=…", for `/book`) with the room, rate, dates and guests
- * filled in, as a room card hands it over. The perk travels with the checkout later (VAY-2545). */
+ * filled in, as a room card hands it over, plus the children's ages and the offer link's secret:
+ * the booking is marked as Concierge's and takes the offer (VAY-2545). */
 export function offerBookSearch(
   offer: Pick<ConciergeOffer, "checkIn" | "checkOut" | "adults" | "childAges">,
   room: Pick<ConciergeOfferRoom, "publicOfferKey">,
+  token: string,
 ): string | null {
   if (!room.publicOfferKey) return null;
   const search = offerSearch(offer);
   search.set("offer", room.publicOfferKey);
+  if (offer.childAges.length) search.set("childAges", offer.childAges.join(","));
+  search.set(CONCIERGE_BOOK_PARAM, token);
   return `?${search}`;
+}
+
+/** VAY-2545: checkout's stay is the offer's: its dates, and every room one of the offer's at the
+ * rate it was offered (today's key). Only then does checkout show the perk and send the offer
+ * link's secret; the server checks the same. */
+export function offerFitsStay(
+  offer: Pick<ConciergeOffer, "state" | "checkIn" | "checkOut" | "rooms">,
+  stay: { checkIn: string; checkOut: string; offerKeys: readonly string[] },
+): boolean {
+  const offered = new Set(offer.rooms.map((room) => room.publicOfferKey).filter(Boolean));
+  return (
+    offer.state === "active" &&
+    offer.checkIn === stay.checkIn &&
+    offer.checkOut === stay.checkOut &&
+    stay.offerKeys.length > 0 &&
+    stay.offerKeys.every((key) => offered.has(key))
+  );
 }
 
 /** The hotel's Instagram chat, for "Ask for a new offer" and questions. */

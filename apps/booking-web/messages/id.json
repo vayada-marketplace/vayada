@@ -635,7 +635,8 @@
         "per_guest": "{amount} per tamu",
         "per_guest_night": "{amount} per tamu per malam"
       }
-    }
+    },
+    "perkIncluded": "Termasuk dalam penawaran Anda"
   },
   "requestChange": {
     "title": "Ajukan Perubahan Pemesanan",
@@ -907,7 +908,11 @@
       "priceDetails": "Rincian harga",
       "taxes": "Pajak & biaya",
       "included": "Termasuk",
-      "chargedIn": "Hotel menagih dalam {currency}: <b>{amount}</b>. {shown} yang ditampilkan memakai kurs hari ini."
+      "chargedIn": "Hotel menagih dalam {currency}: <b>{amount}</b>. {shown} yang ditampilkan memakai kurs hari ini.",
+      "perkFrom": "Dari penawaran Instagram Anda",
+      "perkIncluded": "Termasuk",
+      "holdPerk": "Harga dan penawaran ditahan untuk Anda selama {time} menit",
+      "perkEnded": "“{perk}” berakhir pada {time}. Anda tetap dapat memesan dengan harga ini."
     },
     "checkingPrice": "Memeriksa harga…",
     "busyConfirm": "Mengonfirmasi pemesanan…",
@@ -1136,7 +1141,8 @@
       "forName": "Penawaran untuk {name}",
       "yours": "Penawaran Anda",
       "expired": "Penawaran kedaluwarsa",
-      "desktopFor": "Untuk {name}"
+      "desktopFor": "Untuk {name}",
+      "booked": "Sudah dipesan"
     },
     "nav": {
       "label": "Penawaran ini",
@@ -1153,7 +1159,8 @@
       "line2Name": "khusus untuk Anda, {name}",
       "line2": "khusus untuk Anda",
       "inTotal": "total {total}",
-      "was": "(sebelumnya {was})"
+      "was": "(sebelumnya {was})",
+      "booking": "Pemesanan {reference}"
     },
     "notice": {
       "roomGone": "{gone} baru saja dipesan untuk tanggal Anda. {room} masih tersedia.",
@@ -1257,6 +1264,16 @@
       "title": "Kami tidak dapat memuat penawaran Anda",
       "text": "Silakan coba lagi sebentar lagi.",
       "retry": "Coba lagi"
+    },
+    "booked": {
+      "line1": "Sudah dipesan,",
+      "line2": "sampai jumpa.",
+      "text": "{facts} Konfirmasi ada di email Anda.",
+      "textName": "{facts} {name}, konfirmasi ada di email Anda.",
+      "view": "Lihat pesanan saya",
+      "pendingLine1": "Pemesanan Anda sudah masuk,",
+      "pendingLine2": "hampir selesai.",
+      "pendingText": "{facts} Pemesanan belum dikonfirmasi: lihat apa yang masih perlu diselesaikan di pemesanan Anda."
     }
   }
 }

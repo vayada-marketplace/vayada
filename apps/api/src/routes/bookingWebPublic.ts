@@ -298,6 +298,9 @@ export type BookingWebCheckoutAdapter = {
       log?: { warn(fields: object, message: string): void };
       /** VAY-2462: the agency page's address the guest booked on (X-Vayada-Agency-Page). */
       agencyPage?: unknown;
+      /** VAY-2545: the Concierge offer link's secret the guest booked from
+       * (X-Vayada-Concierge-Offer). */
+      conciergeOffer?: unknown;
     },
   ): Promise<unknown>;
   completePricingCardPayment?(slug: string, quoteId: string, requestId: string): Promise<unknown>;
@@ -672,6 +675,7 @@ export async function registerBookingWebPublicRoutes(
         response = await checkoutAdapter.acceptPricingQuote(request.params.slug, body, {
           log: request.log,
           agencyPage: request.headers["x-vayada-agency-page"],
+          conciergeOffer: request.headers["x-vayada-concierge-offer"],
         });
       } catch (error) {
         // The default error body has no room for which rooms sold out (VAY-2320).
@@ -1224,7 +1228,7 @@ function writeBookingWebCorsHeaders(
   reply.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   reply.header(
     "Access-Control-Allow-Headers",
-    "content-type,idempotency-key,x-vayada-session-id,x-vayada-request-id,x-vayada-agency-page",
+    "content-type,idempotency-key,x-vayada-session-id,x-vayada-request-id,x-vayada-agency-page,x-vayada-concierge-offer",
   );
   reply.header("Access-Control-Max-Age", "600");
   reply.header("Vary", "Origin");
@@ -2019,10 +2023,18 @@ export function createTargetBookingWebCheckoutAdapter(
                 vayada: config.vayadaPayment,
               }
             : undefined;
+        // VAY-2545: from a Concierge offer, the offer link's secret; the writer checks it in the
+        // booking's transaction.
+        const conciergeOffer = context?.conciergeOffer;
         const result = await writePricingAcceptance(
           pool,
-          // A hotel's own page names none: its call is exactly as before.
-          agencySlug ? { slug, command: request, agencyPage: shownOn } : { slug, command: request },
+          // A hotel's own page names neither: its call is exactly as before.
+          {
+            slug,
+            command: request,
+            ...(agencySlug ? { agencyPage: shownOn } : {}),
+            ...(conciergeOffer ? { conciergeOffer } : {}),
+          },
           cardPayments,
           config.replacementPricingRequestAcceptanceEnabled === true,
           config.replacementPricingManualPaymentAcceptanceEnabled
@@ -4203,7 +4215,14 @@ export function serializeTargetBooking(booking: TargetBookingRow): Record<string
       stringValue(metadata["hostResponseDeadlineAt"]) ?? stringValue(metadata["pendingExpiresAt"]),
     createdAt: toIsoDateTime(booking.createdAt),
     ...bookedAddons(booking),
+    ...conciergePerk(metadata),
   };
+}
+
+/** VAY-2545: the perk of the Concierge offer the booking came from (free; the hotel gives it). */
+function conciergePerk(metadata: Record<string, unknown>) {
+  const perk = stringValue(objectValue(metadata["conciergeOffer"])["perk"]);
+  return perk ? { conciergePerk: perk } : {};
 }
 
 /** VAY-2408: the booked extras as checkout lists them, grouped per extra as the PMS does (VAY-2391).

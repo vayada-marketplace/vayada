@@ -245,6 +245,9 @@ export type PmsOperationalReservation = {
   /** Pricing-v2 bank transfer or PayPal waiting for the payment, which the hotel confirms with
    * mark-paid; there is no separate accept step (VAY-2139). Present only when true. */
   awaitingHotelPaymentConfirmation?: true;
+  /** VAY-2545: booked from a Concierge offer: the chat's channel and the offer's perk, which the
+   * hotel gives free (decision 272, 4A). Present only for such bookings. */
+  conciergeOffer?: { channel: "instagram"; perk: string | null };
 };
 
 export type PmsReservationListFilters = {
@@ -979,6 +982,7 @@ type TargetPmsOperationalReservationRow = {
   paymentBreakdown: unknown;
   hostResponseDeadlineAt: string | null;
   awaitingHotelPaymentConfirmation?: boolean;
+  conciergeOffer?: unknown;
 };
 
 const PMS_OPERATIONAL_RESERVATION_STATUS_SQL = `CASE
@@ -1125,6 +1129,7 @@ function pmsOperationalReservationSelectSql(
     AND booking.booking_metadata ->> 'targetSource' = 'pricing_quote_draft'
     AND booking.booking_metadata ->> 'paymentMethod' IN ('bank_transfer', 'paypal')
   ) AS "awaitingHotelPaymentConfirmation",
+  booking.booking_metadata -> 'conciergeOffer' AS "conciergeOffer",
   COALESCE(assignments.items, '[]'::jsonb) AS "assignments",
   COALESCE(addons.items, '[]'::jsonb) AS "addOns",
   checkin.completed_at AS "checkinCompletedAt",
@@ -1661,6 +1666,20 @@ function toPmsOperationalReservation(
     ...(row.awaitingHotelPaymentConfirmation === true
       ? { awaitingHotelPaymentConfirmation: true as const }
       : {}),
+    ...conciergeOfferMark(row.conciergeOffer),
+  };
+}
+
+/** VAY-2545: what booking_metadata.conciergeOffer says, for the hotel. */
+function conciergeOfferMark(value: unknown): Pick<PmsOperationalReservation, "conciergeOffer"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const { channel, perk } = value as Record<string, unknown>;
+  if (channel !== "instagram") return {};
+  return {
+    conciergeOffer: {
+      channel,
+      perk: typeof perk === "string" && perk.trim() ? perk.trim() : null,
+    },
   };
 }
 

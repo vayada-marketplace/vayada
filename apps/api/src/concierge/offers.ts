@@ -59,6 +59,13 @@ export type StoredOffer = {
   perkUntil: Date | null;
   expiresAt: Date;
   replacedAt: Date | null;
+  /** VAY-2545: the booking the offer gave, while it is on; null otherwise. */
+  bookingReference: string | null;
+  /** That booking's (first) room. */
+  bookedRoomTypeId: string | null;
+  /** That booking isn't confirmed yet: its payment or the hotel's answer (a request waits in
+   * pending_payment too) is still to come. */
+  bookingPending: boolean;
 };
 
 /** 32 random bytes as base64url: 43 characters. */
@@ -76,6 +83,8 @@ export function offerTokenHash(token: unknown): string | null {
 }
 
 const MINOR = /^(0|[1-9]\d{0,17})$/;
+/** A booking in one of these no longer holds its offer (VAY-2545). */
+export const ENDED_BOOKING_STATES = "'canceled', 'declined', 'expired'";
 /** Any property id: the offer's own comes from its conversation. */
 const ANY_PROPERTY = "00000000-0000-4000-8000-000000000000";
 
@@ -120,10 +129,18 @@ const READ = `
          k.username AS "instagramUsername",
          o.check_in::text AS "checkIn", o.check_out::text AS "checkOut", o.adults,
          o.child_ages AS "childAges", o.currency, o.rooms, o.perk, o.perk_until AS "perkUntil",
-         o.expires_at AS "expiresAt", o.replaced_at AS "replacedAt"
+         o.expires_at AS "expiresAt", o.replaced_at AS "replacedAt",
+         b.public_reference AS "bookingReference",
+         b.booking_metadata->'pricingSelections'->0->>'roomTypeId' AS "bookedRoomTypeId",
+         COALESCE(b.lifecycle_status IN ('draft', 'pending_payment'), false)
+           AS "bookingPending"
     FROM booking.concierge_offers o
     JOIN booking.concierge_conversations c ON c.id = o.conversation_id
     LEFT JOIN booking.concierge_connections k ON k.id = c.connection_id
+    -- VAY-2545: the booking it gave, while that is on (offerBooking.ts).
+    LEFT JOIN booking.guest_bookings b
+      ON b.id = o.booking_id AND b.property_id = c.property_id
+     AND b.lifecycle_status NOT IN (${ENDED_BOOKING_STATES})
    WHERE o.token_hash = $1`;
 
 // Only a current, unexpired offer counts as opened, and only the first time.
@@ -231,9 +248,10 @@ export type OfferRoomView = {
   roomsLeft: number | null;
 };
 
-/** What the offer page shows. "expired": over 7 days, or a newer offer replaced it. */
+/** What the offer page shows. "expired": over 7 days, or a newer offer replaced it. "booked": the
+ * offer gave a booking that is still on (VAY-2545), whatever else holds; its room leads. */
 export type OfferView = {
-  state: "active" | "sold_out" | "expired";
+  state: "active" | "sold_out" | "expired" | "booked";
   guestFirstName: string | null;
   instagramUsername: string | null;
   checkIn: string;
@@ -248,6 +266,11 @@ export type OfferView = {
   expiresAt: string;
   /** For the perk's countdown: the page counts from the server's clock, not the phone's. */
   serverNow: string;
+  /** "booked": the booking's reference, for "View my booking". */
+  bookingReference: string | null;
+  /** "booked", but not confirmed yet (its payment or the hotel's answer is still to come): the page
+   * doesn't say "booked" or "confirmation in your email" then. */
+  bookingPending: boolean;
 };
 
 /** "Anna" from "Anna Müller"; null for a name that isn't one (an emoji, a handle, a business). */
@@ -261,17 +284,35 @@ export function isOfferExpired(offer: Pick<StoredOffer, "expiresAt" | "replacedA
   return offer.replacedAt !== null || offer.expiresAt <= now;
 }
 
+/** The live stay search is needed: the offer is neither expired nor booked. */
+export function isOfferOpen(
+  offer: Pick<StoredOffer, "expiresAt" | "replacedAt" | "bookingReference">,
+  now: Date,
+) {
+  return !offer.bookingReference && !isOfferExpired(offer, now);
+}
+
 /**
  * The offer as it stands now. `searches`: the live stay search for each of its rooms
- * (`offerRoomSearch`); none when the offer is expired. A stay that has begun counts as expired.
+ * (`offerRoomSearch`); none when the offer isn't open. A stay that has begun counts as expired.
  */
 export function offerView(
   offer: StoredOffer,
   searches: readonly LiveStaySearchResult[],
   now: Date,
 ): OfferView {
-  const expired = isOfferExpired(offer, now) || searches.some((search) => search.status === "past");
-  const rooms: OfferRoomView[] = offer.rooms.map((shown) => {
+  const booked = offer.bookingReference !== null;
+  const expired =
+    booked || isOfferExpired(offer, now) || searches.some((search) => search.status === "past");
+  // Booked: the booked room first.
+  const shownRooms = booked
+    ? [...offer.rooms].sort(
+        (a, b) =>
+          Number(b.roomTypeId === offer.bookedRoomTypeId) -
+          Number(a.roomTypeId === offer.bookedRoomTypeId),
+      )
+    : offer.rooms;
+  const rooms: OfferRoomView[] = shownRooms.map((shown) => {
     const room = searches
       .flatMap((search) => search.rooms)
       .find((candidate) => candidate.roomTypeId === shown.roomTypeId);
@@ -295,7 +336,7 @@ export function offerView(
   });
   const available = rooms.filter((room) => room.status === "available");
   return {
-    state: expired ? "expired" : available.length ? "active" : "sold_out",
+    state: booked ? "booked" : expired ? "expired" : available.length ? "active" : "sold_out",
     guestFirstName: guestFirstName(offer.guestName),
     instagramUsername: offer.instagramUsername,
     checkIn: offer.checkIn,
@@ -317,5 +358,7 @@ export function offerView(
         : null,
     expiresAt: offer.expiresAt.toISOString(),
     serverNow: now.toISOString(),
+    bookingReference: offer.bookingReference,
+    bookingPending: booked && offer.bookingPending,
   };
 }

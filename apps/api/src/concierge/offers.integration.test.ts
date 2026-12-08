@@ -98,6 +98,10 @@ describe.skipIf(!url)("Concierge offers (VAY-2543)", () => {
       ],
       perk: "Late check-out",
       perkUntil: new Date("2027-03-02T10:00:00.000Z"),
+      // VAY-2545: no booking from it yet.
+      bookingReference: null,
+      bookedRoomTypeId: null,
+      bookingPending: false,
       expiresAt: new Date(now.getTime() + OFFER_LIFETIME_MS),
       replacedAt: null,
     });

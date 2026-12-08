@@ -1366,5 +1366,8 @@
   "notifications.toast.dismiss": "Melding sluiten",
   "bookings.detail.notProvidedByChannel": "Niet doorgegeven door {channel}",
   "bookings.detail.phoneNotProvidedByBookingCom": "Niet doorgegeven door Booking.com – zie het Booking.com-extranet",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Niet doorgegeven door Airbnb – zie de Airbnb-app"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Niet doorgegeven door Airbnb – zie de Airbnb-app",
+  "bookings.detail.conciergeSource": "Concierge-aanbod · Instagram",
+  "bookings.detail.conciergePerk": "Extra uit het Concierge-aanbod",
+  "bookings.detail.perkIncluded": "Inbegrepen"
 }

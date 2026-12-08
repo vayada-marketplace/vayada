@@ -31,6 +31,9 @@ const offer = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
   perkUntil: new Date("2027-03-02T10:00:00.000Z"),
   expiresAt: new Date("2027-03-07T10:00:00.000Z"),
   replacedAt: null,
+  bookingReference: null,
+  bookedRoomTypeId: null,
+  bookingPending: false,
   ...overrides,
 });
 
@@ -96,6 +99,8 @@ describe("Concierge offers (VAY-2543)", () => {
       perk: { label: "Late check-out", until: "2027-03-02T10:00:00.000Z", active: true },
       expiresAt: "2027-03-07T10:00:00.000Z",
       serverNow: NOW.toISOString(),
+      bookingReference: null,
+      bookingPending: false,
     });
     expect(view.rooms).toEqual([
       {
@@ -172,6 +177,42 @@ describe("Concierge offers (VAY-2543)", () => {
       expect(expired.rooms.every((room) => room.status === "gone" && !room.totalMinor)).toBe(true);
     }
     expect(offerView(offer({ perk: null, perkUntil: null }), [], NOW).perk).toBeNull();
+  });
+
+  // VAY-2545: the offer gave a booking that is still on.
+  it("shows a booked offer as booked, its room first, even once expired or replaced", () => {
+    for (const booked of [
+      offer({ bookingReference: "VAY-ABC123", bookedRoomTypeId: "pool" }),
+      offer({
+        bookingReference: "VAY-ABC123",
+        bookedRoomTypeId: "pool",
+        replacedAt: NOW,
+        expiresAt: NOW,
+      }),
+    ]) {
+      const view = offerView(booked, [], NOW);
+      expect(view).toMatchObject({
+        state: "booked",
+        bookingReference: "VAY-ABC123",
+        bookingPending: false,
+        perk: { active: false },
+      });
+      expect(view.rooms.map((room) => [room.roomTypeId, room.status])).toEqual([
+        ["pool", "gone"],
+        ["garden", "gone"],
+      ]);
+    }
+  });
+
+  it("says when the booking it gave isn't confirmed yet", () => {
+    const pending = offer({
+      bookingReference: "VAY-ABC123",
+      bookedRoomTypeId: "pool",
+      bookingPending: true,
+    });
+    expect(offerView(pending, [], NOW)).toMatchObject({ state: "booked", bookingPending: true });
+    // No booking: nothing pending, whatever the row says.
+    expect(offerView(offer({ bookingPending: true }), [], NOW).bookingPending).toBe(false);
   });
 
   it("calls an offer expired once its stay has begun, not sold out", () => {

@@ -283,3 +283,38 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`pms-extras-dates-${width}.png`) });
   });
 }
+
+// VAY-2545 (decision 272, 4A): a booking from a Concierge offer says so under its source, and its
+// perk is a line of the price, given free.
+test("marks a booking from a Concierge offer and lists its perk as included", async ({
+  page,
+}, testInfo) => {
+  await mockBooking(page, {
+    ...manualBooking({ ratePlanId: null, pricingOfferId: null }),
+    source: "direct_booking",
+    conciergeOffer: { channel: "instagram", perk: "Free airport pickup" },
+  });
+  await page.goto(`/bookings/${PMS_WEB_RESERVATION_ID}`);
+
+  const main = page.locator("main");
+  await expect(main.getByText("Concierge offer · Instagram", { exact: true })).toBeVisible();
+  // The perk's row: its name, "Concierge offer perk" under it, and "Included".
+  const perk = main.getByText("Concierge offer perk", { exact: true }).locator("../..");
+  await expect(perk).toHaveText("Free airport pickupConcierge offer perkIncluded");
+  await page.screenshot({
+    path: testInfo.outputPath("booking-concierge-perk.png"),
+    fullPage: true,
+  });
+  await main.getByText("Concierge offer · Instagram", { exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("booking-concierge-source.png") });
+
+  // Without a perk: the mark, no perk line.
+  await mockBooking(page, {
+    ...manualBooking({ ratePlanId: null, pricingOfferId: null }),
+    source: "direct_booking",
+    conciergeOffer: { channel: "instagram", perk: null },
+  });
+  await page.reload();
+  await expect(main.getByText("Concierge offer · Instagram", { exact: true })).toBeVisible();
+  await expect(main.getByText("Concierge offer perk")).toHaveCount(0);
+});

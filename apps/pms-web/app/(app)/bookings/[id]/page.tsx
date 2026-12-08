@@ -2649,6 +2649,20 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                       </span>
                     </div>
                   )}
+                  {/* VAY-2545: the Concierge offer's perk, given free (decision 272, 4A). */}
+                  {booking.conciergeOffer?.perk && (
+                    <div className="flex justify-between gap-3 text-gray-700">
+                      <span className="min-w-0">
+                        {booking.conciergeOffer.perk}
+                        <span className="block text-xs text-gray-500">
+                          {t("bookings.detail.conciergePerk")}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-medium text-gray-900">
+                        {t("bookings.detail.perkIncluded")}
+                      </span>
+                    </div>
+                  )}
                   {(pricingBreakdown?.addonsCost ?? 0) > 0 && (
                     <div className="flex justify-between text-gray-700">
                       <span>{t("bookings.detail.addons")}</span>
@@ -2739,6 +2753,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                 <p className="font-medium text-gray-900">{channelLabel}</p>
                 {channelKey !== "direct" && (
                   <p className="text-xs text-gray-500">{t("bookings.detail.channelManaged")}</p>
+                )}
+                {booking.conciergeOffer && (
+                  <p className="text-xs text-gray-500">{t("bookings.detail.conciergeSource")}</p>
                 )}
               </div>
             </div>

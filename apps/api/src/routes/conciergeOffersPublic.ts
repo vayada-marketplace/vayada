@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import {
-  isOfferExpired,
+  isOfferOpen,
   offerRoomSearch,
   offerView,
   type ConciergeOffers,
@@ -76,7 +76,7 @@ export function registerConciergeOfferRoutes(
       // One search per room (at most 3), so each is priced: one search of the whole hotel prices
       // only its first rates.
       const searches: LiveStaySearchResult[] = [];
-      if (!isOfferExpired(offer, at))
+      if (isOfferOpen(offer, at))
         for (const room of offer.rooms) {
           const search = offerRoomSearch(offer, room.roomTypeId, offer.propertyId);
           if (search) searches.push(await options.search(search));

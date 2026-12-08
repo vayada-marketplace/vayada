@@ -6,6 +6,7 @@ import { parseBookingQuoteAcceptanceInput } from "./bookingQuoteAcceptanceInput.
 import { decodeCurrentPricingQuoteRecord } from "./currentPricingQuoteStore.js";
 import { persistPricingBookingAddons } from "./persistPricingBookingAddons.js";
 import { lockPublicPricingAuthority } from "./publicPricingAuthority.js";
+import type { ConciergeBookingMark } from "../concierge/offerBooking.js";
 import type { lockCurrentQuoteRevalidation } from "./currentQuoteRevalidation.js";
 import type { lockCurrentQuoteGuestDisclosure } from "./currentQuoteGuestDisclosure.js";
 import type { lockFinancePricingAcceptanceTerms } from "./financePricingAcceptanceTerms.js";
@@ -25,6 +26,8 @@ type Input = {
   /** VAY-2462: the live agency page (its address) the writer found showing this stay, which the
    * guest booked on. */
   agencyPage?: { slug: string } | null;
+  /** VAY-2545: the Concierge offer this booking came from, which the writer found and took. */
+  conciergeOffer?: ConciergeBookingMark | null;
 };
 const iso = (v: unknown): v is string =>
   typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
@@ -38,6 +41,7 @@ export async function stagePricingBookingDraft(client: PoolClient, slug: unknown
     throw new Error("Pricing booking draft is unavailable");
   };
   const { current, disclosure, command, finance, bookingId, publicReference, agencyPage } = input;
+  const { conciergeOffer } = input;
   const scope = await lockPublicPricingAuthority(client, slug);
   if (
     !scope ||
@@ -169,6 +173,9 @@ export async function stagePricingBookingDraft(client: PoolClient, slug: unknown
         ...(agencyPage
           ? { agencyPage: { organizationId: scope.organizationId, slug: agencyPage.slug } }
           : {}),
+        // VAY-2545: booked from a Concierge offer (which offer, and the chat it was sent in).
+        // Attribution only, like the agency page: still the booking page's own direct booking.
+        ...(conciergeOffer ? { conciergeOffer } : {}),
       },
       finance.billingPlanSnapshot,
       terms,

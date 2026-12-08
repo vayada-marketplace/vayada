@@ -42,6 +42,26 @@ function Row({ label, value, sub }: { label: ReactNode; value: ReactNode; sub?: 
   );
 }
 
+/** VAY-2545: the perk of the Concierge offer the guest came from, as its offer says it. */
+export type SummaryPerk = {
+  label: string;
+  /** The perk's deadline. */
+  until: string;
+  /** The deadline was still ahead when the offer was read. */
+  active: boolean;
+  /** The deadline in the hotel's time ("Thu 3 Dec, 20:13"). */
+  untilText: string;
+};
+
+/** The perk comes with a price quoted before its deadline: the held price keeps it (decision 272,
+ * 2A), as the booking does on the server. Without a price yet, as the offer said. */
+export function perkIncluded(
+  perk: SummaryPerk,
+  quote: Pick<PublicBookingQuote, "issuedAt"> | undefined,
+) {
+  return quote ? Date.parse(quote.issuedAt) < Date.parse(perk.until) : perk.active;
+}
+
 const sum = (lines: PublicBookingQuote["lines"]) =>
   lines.reduce((total, line) => total + BigInt(line.amountMinor), BigInt(0));
 const icon = (d: string, className: string) => (
@@ -114,6 +134,7 @@ export default function StaySummary({
   policy,
   brief = false,
   charged,
+  perk,
 }: {
   quote?: PublicBookingQuote;
   /** The stay's dates while there is no price. */
@@ -156,6 +177,8 @@ export default function StaySummary({
   /** VAY-2588 (Timo's board): shown in the guest's currency, the price names what the hotel
    * charges once, at the summary's end: the currency's name, the charged amount and the shown one. */
   charged?: { currency: string; amount: string; shown: string } | null;
+  /** VAY-2545: from "Book this offer", the Concierge offer's perk. */
+  perk?: SummaryPerk | null;
 }) {
   const t = useTranslations("reviewPay");
   const tRooms = useTranslations("extrasRooms");
@@ -187,6 +210,7 @@ export default function StaySummary({
     !!extras?.length && extras.every((extra) => extra.needsDay || extra.price !== null);
   const single = rooms.length === 1 ? rooms[0] : undefined;
   const ranOut = !!quote && (expired || !timeLeft);
+  const perkIn = !!perk && perkIncluded(perk, quote);
   // Bank transfer and PayPal confirm once the money arrives, so "instant" holds only without them.
   const instant =
     quote?.acceptanceMode === "instant" &&
@@ -440,6 +464,16 @@ export default function StaySummary({
           {extraLines.length > 0 && !extrasPriced && (
             <Row label={t("stay.extras")} value={money(sum(extraLines))} />
           )}
+          {/* VAY-2545: free, so the total stays the same (decision 272, 1A). */}
+          {perk && perkIn && (
+            <div data-testid="stay-perk">
+              <Row
+                label={perk.label}
+                sub={t("stay.perkFrom")}
+                value={<span className="text-green-700">{t("stay.perkIncluded")}</span>}
+              />
+            </div>
+          )}
           {charges.length > 0 && <Row label={t("stay.fees")} value={money(sum(charges))} />}
           {discount > BigInt(0) && <Row label={t("stay.discount")} value={`−${money(discount)}`} />}
           {/* Taxes and fees are a line (VAY-2588, Timo's board); with fees of their own, the line
@@ -449,6 +483,16 @@ export default function StaySummary({
               <span>{t("stay.taxes")}</span>
               <span>{t("stay.included")}</span>
             </div>
+          )}
+          {perk && !perkIn && (
+            <p
+              role="status"
+              data-testid="stay-perk-ended"
+              className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-900"
+            >
+              {icon("M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z", "mt-0.5")}
+              <span>{t("stay.perkEnded", { perk: perk.label, time: perk.untilText })}</span>
+            </p>
           )}
         </div>
       </div>
@@ -560,7 +604,9 @@ export default function StaySummary({
             className={`${hidden} flex items-center gap-2 text-sm ${ranOut ? "font-medium text-amber-700" : "text-gray-600"}`}
           >
             {icon("M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z", "")}
-            {ranOut ? t("stay.expired") : t("stay.hold", { time: timeLeft! })}
+            {ranOut
+              ? t("stay.expired")
+              : t(perkIn ? "stay.holdPerk" : "stay.hold", { time: timeLeft! })}
           </p>
         )}
         {/* Before paying it shows at every width; the slim steps' sheet keeps it for "Details". */}

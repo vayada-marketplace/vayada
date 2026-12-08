@@ -716,6 +716,40 @@ describe("booking lifecycle email jobs", () => {
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}|\b(AM|PM)\b|Pay at Property/);
   });
 
+  // VAY-2545 (decision 272, 3A and 4A): the guest's confirmation and the hotel's new-booking
+  // emails name the Concierge offer's perk; other emails and other bookings don't.
+  it("names a Concierge offer's perk in the guest's confirmation and the hotel's new-booking emails", async () => {
+    const text = async (kind: BookingLifecycleEmailInput["kind"], perk?: unknown) => {
+      const target = createTargetEmailStore();
+      const input = bookingEmailInput({ kind });
+      input.booking.bookingMetadata = {
+        conciergeOffer: { offerId: "o-1", channel: "instagram", ...(perk ? { perk } : {}) },
+      };
+      await enqueueBookingLifecycleEmailJob(target, input);
+      return String(
+        JSON.parse(String(target.requiredCall("INSERT INTO platform.jobs").values?.[8])).text,
+      );
+    };
+    for (const kind of ["final_confirmation", "booking_accepted"] as const)
+      expect(await text(kind, "Free airport\npickup")).toContain(
+        "\n\nIncluded with your offer: Free airport pickup\n\n",
+      );
+    for (const kind of [
+      "host_new_booking",
+      "host_review_required",
+      "host_payment_pending",
+    ] as const)
+      expect(await text(kind, "Free airport pickup")).toContain(
+        "\n\nConcierge offer perk: Free airport pickup (no charge)\n\n",
+      );
+    for (const kind of ["request_received", "booking_canceled"] as const)
+      expect(await text(kind, "Free airport pickup")).not.toContain("Free airport pickup");
+    for (const kind of ["final_confirmation", "host_new_booking"] as const) {
+      expect(await text(kind)).not.toContain("offer");
+      expect(await text(kind, "  ")).not.toContain("offer");
+    }
+  });
+
   it("falls back to UTC for a time zone the runtime doesn't know", async () => {
     const target = createTargetEmailStore();
     const input = bookingEmailInput({ paymentDeadlineAt: "2026-09-02T10:00:00.000Z" });

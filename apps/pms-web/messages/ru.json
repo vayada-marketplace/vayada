@@ -1366,5 +1366,8 @@
   "notifications.toast.dismiss": "Закрыть уведомление",
   "bookings.detail.notProvidedByChannel": "Не передано через {channel}",
   "bookings.detail.phoneNotProvidedByBookingCom": "Не передано через Booking.com – см. экстранет Booking.com",
-  "bookings.detail.phoneNotProvidedByAirbnb": "Не передано через Airbnb – см. приложение Airbnb"
+  "bookings.detail.phoneNotProvidedByAirbnb": "Не передано через Airbnb – см. приложение Airbnb",
+  "bookings.detail.conciergeSource": "Предложение Concierge · Instagram",
+  "bookings.detail.conciergePerk": "Бонус предложения Concierge",
+  "bookings.detail.perkIncluded": "Включено"
 }

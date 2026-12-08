@@ -224,3 +224,16 @@ it("sends empty extras for a booking without, and none from loaders that don't r
   });
   expect(serializeTargetBooking(row())).not.toHaveProperty("addonIds");
 });
+
+// VAY-2545: a booking from a Concierge offer names the perk it came with; others name none.
+it("names the perk of the Concierge offer the booking came from", () => {
+  const mark = (conciergeOffer: unknown) =>
+    serializeTargetBooking(
+      row({ bookingMetadata: { ...(row().bookingMetadata as object), conciergeOffer } }),
+    )["conciergePerk"];
+  expect(mark({ offerId: "o", channel: "instagram", perk: "Free airport pickup" })).toBe(
+    "Free airport pickup",
+  );
+  expect(mark({ offerId: "o", channel: "instagram" })).toBeUndefined();
+  expect(serializeTargetBooking(row())).not.toHaveProperty("conciergePerk");
+});

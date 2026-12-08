@@ -185,8 +185,9 @@ it("books with the guest's details and shows the public confirmation reference",
     },
     undefined,
     "fresh",
-    // A hotel's own page: no agency page to name.
+    // A hotel's own page: no agency page to name, and not from a Concierge offer.
     undefined,
+    null,
   );
   expect(document.body.textContent).toContain("Booking confirmed");
   expect(document.body.textContent).toContain(result.bookingReference);
@@ -195,6 +196,25 @@ it("books with the guest's details and shows the public confirmation reference",
     ["complete_booking_clicked", { paymentMethod: "pay_at_property", mode: "instant" }],
     ["booking_completed", { paymentMethod: "pay_at_property", outcome: "confirmed" }],
   ]);
+});
+
+// VAY-2545: for the offer's own stay, the checkout sends the offer link's secret with the booking.
+it("sends the Concierge offer's secret it is given", async () => {
+  const token = "A".repeat(43);
+  act(() =>
+    root.render(
+      createElement(ReplacementBookingConfirmation, {
+        slug: "hotel",
+        quote,
+        disclosure,
+        guest: ada,
+        termsAccepted: true,
+        conciergeOffer: token,
+      }),
+    ),
+  );
+  await submit();
+  expect(vi.mocked(acceptPricingQuote).mock.calls[0]![7]).toBe(token);
 });
 
 it("retires a rejected quote", async () => {
@@ -269,6 +289,7 @@ it("keeps an uncertain attempt retryable", async () => {
     undefined,
     "uncertain-retry",
     undefined,
+    null,
   ]);
   expect(document.body.textContent).toContain(result.bookingReference);
   // The retry is the same click; the booking is still counted once it is made.
@@ -332,6 +353,7 @@ it("sends a pay-at-property request and says the hotel still has to accept it", 
     undefined,
     "fresh",
     undefined,
+    null,
   );
   expect(document.body.textContent).toContain("Booking request sent");
   expect(document.body.textContent).toContain("Nothing has been charged");

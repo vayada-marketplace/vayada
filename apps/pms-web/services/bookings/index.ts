@@ -158,6 +158,8 @@ export interface Booking {
   hostResponseDeadline: string | null;
   /** The guest pays the hotel directly; "mark paid" confirms the booking, there is no accept step. */
   awaitingPaymentConfirmation: boolean;
+  /** VAY-2545: booked from a Concierge offer, with the offer's perk the hotel gives free. */
+  conciergeOffer?: { channel: "instagram"; perk: string | null } | null;
   platformFeeAmount: number | null;
   propertyPayoutAmount: number | null;
   addonIds: string[];
@@ -450,6 +452,8 @@ type PmsOperationalReservation = {
   hostResponseDeadlineAt?: string | null;
   /** Bank transfer or PayPal from the booking page: the hotel confirms the payment (VAY-2139). */
   awaitingHotelPaymentConfirmation?: boolean;
+  /** VAY-2545: present only for a booking from a Concierge offer. */
+  conciergeOffer?: { channel: "instagram"; perk: string | null };
 };
 
 type PmsOperationsListResponse<T> = {
@@ -1609,6 +1613,7 @@ function toBooking(
     checkedOutAt: reservation.checkout.completedAt,
     hostResponseDeadline: reservation.hostResponseDeadlineAt ?? null,
     awaitingPaymentConfirmation: reservation.awaitingHotelPaymentConfirmation === true,
+    ...(reservation.conciergeOffer && { conciergeOffer: reservation.conciergeOffer }),
     cancellationOutcome: reservation.cancellationOutcome ?? null,
     cardRefund: reservation.cardRefund ?? null,
     bookedAt: reservation.bookedAt ?? null,

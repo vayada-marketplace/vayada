@@ -29,6 +29,7 @@ import {
 import { pricingManualLeadTimeAllows } from "./pricingManualPaymentLead.js";
 import { pricingPaymentWindowAllows } from "./pricingPaymentWindows.js";
 import { redeemLockedCurrentQuotePromo } from "./currentQuotePromoRedemption.js";
+import { claimConciergeOffer } from "../concierge/offerBooking.js";
 
 export class PricingAcceptanceError extends Error {
   constructor(
@@ -69,6 +70,10 @@ export async function writePricingAcceptance(
      * read by the caller before this transaction; null when no live page has that address. The
      * booking records it only when the page shows this stay; otherwise it is booked as usual. */
     agencyPage?: { slug: string; propertyIds: readonly string[] } | null;
+    /** VAY-2545: the Concierge offer link's secret the checkout sent with the booking. A current
+     * offer for this stay marks the booking and takes it (one offer, one booking); anything else
+     * books as usual. */
+    conciergeOffer?: unknown;
   },
   /** Card quotes are accepted only with a payment provider (REPLACEMENT_PRICING_CARD_ACCEPTANCE_ENABLED);
    * those leaving the rest to pay at the property also need `deposits`
@@ -170,6 +175,19 @@ export async function writePricingAcceptance(
         : randomUUID();
     const publicReference = `VAY-${bookingId.replaceAll("-", "").toUpperCase()}`;
     const page = input.agencyPage;
+    const conciergeOffer = input.conciergeOffer
+      ? await claimConciergeOffer(client, input.conciergeOffer, {
+          id: bookingId,
+          propertyId: prepared.current.scope.propertyId,
+          checkIn: quote.stay.checkIn,
+          checkOut: quote.stay.checkOut,
+          rooms: quote.stay.rooms.map((room) => ({
+            roomTypeId: room.roomTypeId,
+            rateId: room.offerId,
+          })),
+          quotedAt: quote.evidence.issuedAt,
+        })
+      : null;
     await stagePricingBookingDraft(client, input.slug, {
       ...prepared,
       bookingId,
@@ -178,6 +196,7 @@ export async function writePricingAcceptance(
         page && page.propertyIds.includes(prepared.current.scope.propertyId)
           ? { slug: page.slug }
           : null,
+      conciergeOffer,
     });
     const lifecycle = await stagePricingBookingLifecycle(
       client,

@@ -340,6 +340,10 @@ export function toConfirmationBooking(
     addonQuantities: context.addonQuantities ?? source.addonQuantities,
     addonPackageQuantities: context.addonPackageQuantities ?? source.addonPackageQuantities,
     addonDates: context.addonDates ?? source.addonDates,
+    // VAY-2545: only the server's word: the booking holds the perk only if its offer gave it.
+    ...(nonEmptyString(source.conciergePerk) && {
+      conciergePerk: nonEmptyString(source.conciergePerk)!,
+    }),
     currency:
       nonEmptyString(source.currency)?.toUpperCase() ??
       nonEmptyString(context.currency)?.toUpperCase() ??
