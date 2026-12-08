@@ -63,16 +63,14 @@ const FINISHED: ReadonlySet<ConversationState["status"]> = new Set([
   "expired",
 ]);
 
+type SendFailure = Extract<SendResult, { ok: false }>["reason"];
+
 export type EventOutcome =
   | { outcome: "replied"; conversationId: string }
   | { outcome: "handed_over"; conversationId: string; reason: ConciergeLimit }
   | { outcome: "team_took_over"; conversationId: string }
   | { outcome: "silent"; reason: SilentReason }
-  | {
-      outcome: "send_failed";
-      conversationId: string;
-      reason: Extract<SendResult, { ok: false }>["reason"];
-    };
+  | { outcome: "send_failed"; conversationId: string; reason: SendFailure };
 
 export type ConciergeCoreDeps = {
   store: ConciergeStore;
@@ -204,35 +202,81 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
     )
       return silent("superseded");
 
+    const failed = await deliver(
+      adapter,
+      connection,
+      accessToken,
+      event.guestExternalId,
+      conversation.id,
+      turn.messages,
+    );
+    return failed
+      ? { outcome: "send_failed", conversationId: conversation.id, reason: failed }
+      : { outcome: "replied", conversationId: conversation.id };
+  }
+
+  /** Sends Concierge's messages in order, each recorded as its own; stops at the first that fails. */
+  async function deliver(
+    adapter: ConciergeChannelAdapter,
+    connection: ActiveConnection,
+    accessToken: string,
+    guestExternalId: string,
+    conversationId: string,
+    messages: readonly OutboundMessage[],
+  ): Promise<SendFailure | null> {
     const account = {
       channel: connection.channel,
       externalAccountId: connection.externalAccountId,
       externalPageId: connection.externalPageId,
       accessToken,
     };
-    for (const message of turn.messages) {
+    for (const message of messages) {
       let sent: SendResult;
       try {
-        sent = await adapter.send(account, event.guestExternalId, message);
+        sent = await adapter.send(account, guestExternalId, message);
       } catch {
         sent = { ok: false, reason: "failed" };
       }
       if (!sent.ok) {
-        await deps.store.noteSendFailed(conversation.id);
-        return { outcome: "send_failed", conversationId: conversation.id, reason: sent.reason };
+        await deps.store.noteSendFailed(conversationId);
+        return sent.reason;
       }
       if (sent.messageId) await deps.store.claimMessage(connection.id, sent.messageId, "concierge");
       if (message.kind !== "typing")
         await deps.onSent?.({
           connection,
-          guestExternalId: event.guestExternalId,
+          guestExternalId,
           messageId: sent.messageId,
           message,
           at: now(),
         });
     }
-    return { outcome: "replied", conversationId: conversation.id };
+    return null;
   }
 
-  return { handle };
+  /**
+   * Messages that answer no guest message (VAY-2549: the booking confirmation). The caller decides
+   * that Concierge may write; the channel still refuses once its window is closed.
+   */
+  async function send(
+    connection: ActiveConnection,
+    guestExternalId: string,
+    conversationId: string,
+    messages: readonly OutboundMessage[],
+  ): Promise<SendFailure | null> {
+    const adapter = deps.channels.find((channel) => channel.channel === connection.channel);
+    let accessToken: string | null = null;
+    try {
+      accessToken = adapter ? await deps.openToken(connection) : null;
+    } catch {
+      accessToken = null;
+    }
+    if (!adapter || !accessToken) {
+      await deps.store.noteSendFailed(conversationId);
+      return "failed";
+    }
+    return deliver(adapter, connection, accessToken, guestExternalId, conversationId, messages);
+  }
+
+  return { handle, send };
 }

@@ -535,4 +535,38 @@ describe("Concierge limits (VAY-2546, decision 256)", () => {
       offersSent: 0,
     });
   });
+
+  it("sends a message that answers no guest message, and notes when it can't (VAY-2549)", async () => {
+    const { store, channel, core, sentForInbox } = setup();
+    await core.handle(guestMessage("Is Villa Five free?"));
+    const chat = store.conversations.get(base.guestExternalId)!;
+    const thanks = { kind: "text", text: "Thank you!" } as const;
+
+    expect(await core.send(CONNECTION, base.guestExternalId, chat.id, [thanks])).toBeNull();
+    expect(channel.sent.at(-1)).toMatchObject({ message: thanks });
+    // Recorded as Concierge's: its echo isn't the team, and it goes to the Inbox.
+    expect(store.messageIds.get("fake-mid-2")).toBe("concierge");
+    expect(sentForInbox.at(-1)).toMatchObject({ messageId: "fake-mid-2", message: thanks });
+
+    channel.failNextSend({ ok: false, reason: "window_closed" });
+    expect(await core.send(CONNECTION, base.guestExternalId, chat.id, [thanks])).toBe(
+      "window_closed",
+    );
+    expect(store.conversations.get(base.guestExternalId)).toMatchObject({
+      statusReason: "send_failed",
+    });
+
+    // The token can't be opened: nothing is sent.
+    const locked = createConciergeCore({
+      store,
+      channels: [channel],
+      openToken: async () => {
+        throw new Error("kms down");
+      },
+      responder: askDates,
+    });
+    const before = channel.sent.length;
+    expect(await locked.send(CONNECTION, base.guestExternalId, chat.id, [thanks])).toBe("failed");
+    expect(channel.sent).toHaveLength(before);
+  });
 });

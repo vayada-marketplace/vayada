@@ -2099,7 +2099,13 @@ const conciergeRuntime = config.concierge
       resolvePropertyId: (hotelId) =>
         bookingCustomDomainRepository.resolveCanonicalPropertyId(hotelId),
       payments: bookingPagePaymentSwitches(bookingWebCheckoutConfig),
-      log: { warn: (fields, message) => app.log.warn(fields, message) },
+      // `app` is made further down: read it when a message is logged.
+      log: {
+        info: (fields, message) => app.log.info(fields, message),
+        warn: (fields, message) => app.log.warn(fields, message),
+        error: (fields, message) => app.log.error(fields, message),
+      },
+      backgroundWorkers: config.backgroundWorkersEnabled,
     })
   : undefined;
 // VAY-2247: the server's first run for the new setup in Booking Admin, behind HOTEL_FIRST_RUN_ENABLED.
