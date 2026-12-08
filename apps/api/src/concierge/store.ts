@@ -187,12 +187,17 @@ const RECORD_TEAM_REPLY = `
 // Handing a chat over to the team also starts the team's quiet period, so Concierge sends its
 // handover line once and then stays silent there. The connection and the hotel's switch are
 // checked again here, so Off or Disconnect stops a reply that was still being prepared. A reply
-// counts on its day (the old day's count starts again at 1), an offer for good.
+// counts on its day (the old day's count starts again at 1), an offer for good. A new handover is
+// timed and its email becomes due (VAY-2552); the SET expressions read the row before the update.
 const UPDATE_CONVERSATION = `
   UPDATE booking.concierge_conversations conversation
      SET status = $3, status_reason = $4, questions_asked = $5, request = $6::jsonb,
          team_active_until = CASE WHEN $3 = 'handed_over'
            THEN GREATEST(team_active_until, now() + $7::interval) ELSE team_active_until END,
+         handed_over_at = CASE WHEN $3 = 'handed_over' AND status <> 'handed_over'
+           THEN now() ELSE handed_over_at END,
+         handover_emailed_at = CASE WHEN $3 = 'handed_over' AND status <> 'handed_over'
+           THEN NULL ELSE handover_emailed_at END,
          replies_on_day = CASE WHEN NOT $9::boolean THEN replies_on_day
            WHEN replies_day = ${TODAY} THEN replies_on_day + 1 ELSE 1 END,
          replies_day = CASE WHEN $9::boolean THEN ${TODAY} ELSE replies_day END,

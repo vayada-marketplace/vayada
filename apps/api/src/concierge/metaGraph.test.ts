@@ -26,6 +26,64 @@ function fakeFetch(answers: Record<string, { status?: number; body: unknown }>) 
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
 }
 
+describe("Meta token check (VAY-2552)", () => {
+  const PAGE_TOKEN = "EAAG-page-token-for-tests-only";
+  const answer = (data: Record<string, unknown>) =>
+    fakeFetch({ "GET /v27.0/debug_token": { body: { data } } });
+
+  it("asks with the app's own token, sending the checked token only as the input", async () => {
+    const ends = 1_801_440_000;
+    const { fetch, calls } = answer({
+      app_id: config.appId,
+      type: "PAGE",
+      is_valid: true,
+      expires_at: 0,
+      data_access_expires_at: ends,
+      scopes: ["instagram_manage_messages"],
+    });
+
+    expect(await createMetaGraph(config, fetch).debugToken(PAGE_TOKEN)).toEqual({
+      valid: true,
+      dataAccessExpiresAt: new Date(ends * 1000),
+    });
+    const { url, init } = calls[0]!;
+    expect(url.searchParams.get("input_token")).toBe(PAGE_TOKEN);
+    expect(url.searchParams.has("access_token")).toBe(false);
+    expect((init.headers as Record<string, string>)["Authorization"]).toBe(
+      `Bearer ${config.appId}|${SECRET}`,
+    );
+  });
+
+  it("reads a dead token, another app's token and a missing end date", async () => {
+    const check = async (data: Record<string, unknown>) =>
+      createMetaGraph(config, answer(data).fetch).debugToken(PAGE_TOKEN);
+
+    expect(
+      await check({
+        app_id: config.appId,
+        is_valid: false,
+        data_access_expires_at: 1_801_440_000,
+        // Meta's answer after a password change.
+        error: { code: 190, subcode: 460, message: "The session has been invalidated." },
+      }),
+    ).toMatchObject({ valid: false });
+    expect(await check({ app_id: "999", is_valid: true })).toMatchObject({ valid: false });
+    expect(await check({ is_valid: true, data_access_expires_at: 0 })).toEqual({
+      valid: true,
+      dataAccessExpiresAt: null,
+    });
+  });
+
+  it("passes Meta's own failure on, so it is never read as a dead token", async () => {
+    const { fetch } = fakeFetch({
+      "GET /v27.0/debug_token": { status: 503, body: { error: { code: 2 } } },
+    });
+    await expect(createMetaGraph(config, fetch).debugToken(PAGE_TOKEN)).rejects.toBeInstanceOf(
+      MetaGraphError,
+    );
+  });
+});
+
 describe("Meta Graph client (VAY-2539)", () => {
   it("builds the Facebook Login for Business link with the configuration, not scopes", () => {
     const url = new URL(createMetaGraph(config).loginUrl("signed-state"));

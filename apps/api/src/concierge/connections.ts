@@ -42,6 +42,10 @@ export type ActivePageConnection = {
   token: SealedToken;
 };
 
+/** A connection claimed for its daily token check (VAY-2552). */
+export type TokenCheck = Omit<ActivePageConnection, "pageId">;
+type Held = Pick<ActivePageConnection, "id" | "tokenRevision">;
+
 const LOCK_ROWS = `
   SELECT id, property_id AS "propertyId", external_account_id AS "accountId", status,
          token_revision AS "tokenRevision"
@@ -66,6 +70,43 @@ const END = `
     RETURNING property_id),
   ${PAUSE_ENDED}`;
 
+// Meta says the token no longer works (VAY-2552): the connection ends and Concierge pauses. Past
+// the end of Meta's data access, that is the likely reason.
+const LOSE = `
+  WITH ended AS (
+    UPDATE booking.concierge_connections
+       SET status = 'revoked',
+           status_reason = CASE WHEN data_access_expires_at <= $3::timestamptz
+             THEN 'data_access_expired' ELSE 'token_invalid' END,
+           token_ciphertext = NULL, token_key_arn = NULL, ended_at = now(), updated_at = now()
+     WHERE id = $1 AND token_revision = $2 AND status = 'active'
+    RETURNING property_id),
+  ${PAUSE_ENDED}`;
+
+// A day after the last check, as of the caller's clock; two tasks never claim the same row.
+const CLAIM_TOKEN_CHECKS = `
+  WITH due AS (
+    SELECT id FROM booking.concierge_connections
+     WHERE channel = 'instagram' AND status = 'active' AND property_id = ANY($3::uuid[])
+       AND (token_checked_at IS NULL OR token_checked_at <= $2::timestamptz - interval '1 day')
+     ORDER BY token_checked_at NULLS FIRST, id
+     LIMIT $1
+       FOR UPDATE SKIP LOCKED)
+  UPDATE booking.concierge_connections connection SET token_checked_at = $2::timestamptz
+    FROM due WHERE connection.id = due.id
+  RETURNING connection.id, connection.property_id AS "propertyId",
+            connection.token_revision AS "tokenRevision",
+            connection.token_ciphertext AS "ciphertext", connection.token_key_arn AS "keyArn"`;
+
+// The reminder to reconnect belongs to an end date: a later one (Meta renewed it) is due again.
+// An answer without a date keeps the known one.
+const RECORD_TOKEN_CHECK = `
+  UPDATE booking.concierge_connections
+     SET data_access_expires_at = COALESCE($3::timestamptz, data_access_expires_at),
+         reconnect_emailed_at = CASE WHEN $3::timestamptz > data_access_expires_at
+           THEN NULL ELSE reconnect_emailed_at END
+   WHERE id = $1 AND token_revision = $2 AND status = 'active'`;
+
 // The update applies only to the row this connect locked and sealed the token for: a row made by
 // a parallel connect in the meantime has another id, and then nothing is stored.
 const UPSERT = `
@@ -81,7 +122,10 @@ const UPSERT = `
          token_ciphertext = EXCLUDED.token_ciphertext, token_key_arn = EXCLUDED.token_key_arn,
          token_revision = EXCLUDED.token_revision,
          connected_by_user_id = EXCLUDED.connected_by_user_id,
-         connected_at = now(), ended_at = NULL, updated_at = now()
+         connected_at = now(), ended_at = NULL, updated_at = now(),
+         -- A new login: Meta's dates and the alerts about the old one start again (VAY-2552).
+         token_checked_at = NULL, data_access_expires_at = NULL, lost_emailed_at = NULL,
+         reconnect_emailed_at = NULL
    WHERE booking.concierge_connections.id = EXCLUDED.id
      AND booking.concierge_connections.token_revision = EXCLUDED.token_revision - 1
   RETURNING id`;
@@ -253,6 +297,53 @@ export function createPgConciergeConnections(
         reason,
       ]);
       return rows[0]?.ended === 1;
+    },
+
+    /**
+     * VAY-2552: Meta refused the token (daily check, or error 190 on a send). False when the
+     * connection changed or ended since it was read.
+     */
+    async lose(connection: Held, now: Date): Promise<boolean> {
+      const { rows } = await pool.query<{ ended: number }>(LOSE, [
+        connection.id,
+        connection.tokenRevision,
+        now,
+      ]);
+      return rows[0]?.ended === 1;
+    },
+
+    /** Up to `limit` of these hotels' connections due for their daily token check, claimed now. */
+    async claimTokenChecks(
+      limit: number,
+      now: Date,
+      propertyIds: readonly string[],
+    ): Promise<TokenCheck[]> {
+      const { rows } = await pool.query<
+        Omit<TokenCheck, "token"> & { ciphertext: Buffer; keyArn: string }
+      >(CLAIM_TOKEN_CHECKS, [limit, now, propertyIds]);
+      return rows.map(({ ciphertext, keyArn, ...connection }) => ({
+        ...connection,
+        token: { ciphertext, keyArn },
+      }));
+    },
+
+    /** The token works; Meta's end of data access as it said now (null: not given). */
+    async recordTokenCheck(connection: Held, dataAccessExpiresAt: Date | null): Promise<void> {
+      await pool.query(RECORD_TOKEN_CHECK, [
+        connection.id,
+        connection.tokenRevision,
+        dataAccessExpiresAt,
+      ]);
+    },
+
+    /** The check couldn't ask Meta (Meta or KMS failed): it's due again in an hour. */
+    async retryTokenCheck(connection: Held, now: Date): Promise<void> {
+      await pool.query(
+        `UPDATE booking.concierge_connections
+            SET token_checked_at = $3::timestamptz - interval '23 hours'
+          WHERE id = $1 AND token_revision = $2 AND status = 'active'`,
+        [connection.id, connection.tokenRevision, now],
+      );
     },
 
     /** Meta says this person removed the app: end every connection they made. */

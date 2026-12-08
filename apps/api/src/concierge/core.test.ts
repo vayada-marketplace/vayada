@@ -364,6 +364,40 @@ describe("Concierge core (VAY-2537)", () => {
     expect(await core2.handle(guestMessage("Hi"))).toMatchObject({ outcome: "send_failed" });
     expect(noToken.store.conversations.get(base.guestExternalId)?.status).toBe("new");
   });
+
+  it("ends the connection at once when Meta refuses its token, on a reply or any other send (VAY-2552)", async () => {
+    const lost: string[] = [];
+    const { store, channel } = setup();
+    const core = createConciergeCore({
+      store,
+      channels: [channel],
+      openToken: async () => "page-token-for-tests-only",
+      responder: askDates,
+      now: () => NOW,
+      connectionLost: async (connection) => void lost.push(connection.id),
+    });
+    channel.failNextSend({ ok: false, reason: "connection_lost" });
+    expect(await core.handle(guestMessage("Hi"))).toMatchObject({
+      outcome: "send_failed",
+      reason: "connection_lost",
+    });
+    expect(lost).toEqual([CONNECTION.id]);
+
+    const chat = store.conversations.get(base.guestExternalId)!;
+    const thanks = { kind: "text", text: "Thank you!" } as const;
+    channel.failNextSend({ ok: false, reason: "connection_lost" });
+    expect(await core.send(CONNECTION, base.guestExternalId, chat.id, [thanks])).toBe(
+      "connection_lost",
+    );
+    expect(lost).toHaveLength(2);
+
+    // Any other refusal leaves the connection alone.
+    channel.failNextSend({ ok: false, reason: "window_closed" });
+    await core.send(CONNECTION, base.guestExternalId, chat.id, [thanks]);
+    channel.failNextSend({ ok: false, reason: "rate_limited" });
+    await core.send(CONNECTION, base.guestExternalId, chat.id, [thanks]);
+    expect(lost).toHaveLength(2);
+  });
 });
 
 describe("Concierge limits (VAY-2546, decision 256)", () => {

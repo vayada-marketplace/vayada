@@ -244,6 +244,67 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
     expect(rows[0]!.until.getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
   });
 
+  it("times each handover once, for the hotel's alert, and never the team's own take-over (VAY-2552)", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    await goLive(property);
+    const guest = await store.recordGuestMessage(connection, "9000000000000004", new Date());
+    let version = guest.version;
+    const move = async (status: "asking" | "handed_over", statusReason: string | null = null) => {
+      const update = { status, statusReason, questionsAsked: 0, request: null };
+      expect(
+        await store.updateConversation(
+          guest.id,
+          version,
+          connection.tokenRevision,
+          update,
+          NO_COUNT,
+        ),
+      ).toBe(true);
+      version += 1;
+    };
+    const read = async () =>
+      (
+        await admin.query<{ at: Date | null; emailed: Date | null }>(
+          `SELECT handed_over_at AS at, handover_emailed_at AS emailed
+             FROM booking.concierge_conversations WHERE id = $1`,
+          [guest.id],
+        )
+      ).rows[0]!;
+
+    await move("asking");
+    expect(await read()).toEqual({ at: null, emailed: null });
+    await move("handed_over", "templates_only");
+    const first = await read();
+    expect(first.at).toBeInstanceOf(Date);
+    expect(first.emailed).toBeNull();
+
+    // Emailed; a further update of the handed-over chat is no new handover.
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET handover_emailed_at = now() WHERE id = $1",
+      [guest.id],
+    );
+    await move("handed_over", "limit_guest_day");
+    const again = await read();
+    expect(again.at).toEqual(first.at);
+    expect(again.emailed).toBeInstanceOf(Date);
+
+    // Back with Concierge, then handed over again: a new handover, due for its own email.
+    await move("asking");
+    await move("handed_over", "limit_offers");
+    const second = await read();
+    expect(second.at!.getTime()).toBeGreaterThan(first.at!.getTime());
+    expect(second.emailed).toBeNull();
+
+    // The team writing first starts its quiet days, but hands nothing over.
+    const team = await store.recordTeamReply(connection, "9000000000000005", new Date());
+    const { rows } = await admin.query(
+      "SELECT handed_over_at FROM booking.concierge_conversations WHERE id = $1",
+      [team.id],
+    );
+    expect(rows[0]).toEqual({ handed_over_at: null });
+  });
+
   it("refuses a turn after the conversation moved on, the switch went off or the account was reconnected", async () => {
     const property = await newProperty();
     const { store, connection, id } = await connect(property);

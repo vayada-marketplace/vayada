@@ -4,6 +4,7 @@ import type { OutboundMessage, SendResult } from "./channel.js";
 import { REPLY_WINDOW } from "./inbox.js";
 import { guestFirstName } from "./offers.js";
 import type { ActiveConnection, ConciergeStore } from "./store.js";
+import { startConciergeWorker } from "./worker.js";
 
 /**
  * VAY-2549: when a booking from a Concierge offer is confirmed (a paid card booking, a request the
@@ -281,33 +282,14 @@ export function startBookingConfirmationWorker(options: {
     error(context: { err: unknown }, message: string): void;
   };
 }): { runNow(): Promise<void>; close(): Promise<void> } {
-  let activeRun: Promise<void> | undefined;
-  let closing = false;
-  const runNow = (): Promise<void> => {
-    if (closing) return Promise.resolve();
-    activeRun ??= options
-      .run(() => closing)
-      .then((run) => {
-        if (run.booked > 0) options.logger.info(run, "Concierge marked booked chats");
-      })
-      .catch((error: unknown) => {
-        options.logger.error({ err: error }, "Concierge booking confirmations failed");
-      })
-      .finally(() => {
-        activeRun = undefined;
-      });
-    return activeRun;
-  };
-  const timer = setInterval(() => {
-    void runNow();
-  }, options.intervalMs ?? CONCIERGE_CONFIRMATION_INTERVAL_MS);
-  timer.unref();
-  return {
-    runNow,
-    async close() {
-      closing = true;
-      clearInterval(timer);
-      await activeRun;
+  return startConciergeWorker({
+    run: options.run,
+    intervalMs: options.intervalMs ?? CONCIERGE_CONFIRMATION_INTERVAL_MS,
+    done(run) {
+      if (run.booked > 0) options.logger.info(run, "Concierge marked booked chats");
     },
-  };
+    failed(error) {
+      options.logger.error({ err: error }, "Concierge booking confirmations failed");
+    },
+  });
 }

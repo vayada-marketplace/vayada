@@ -22,7 +22,9 @@ import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
 import { createTemplateResponder } from "./templates.js";
+import { CONCIERGE_TOKEN_CHECK_INTERVAL_MS, createTokenChecks } from "./tokenChecks.js";
 import { createConciergeTokenCodec } from "./tokenCodec.js";
+import { startConciergeWorker } from "./worker.js";
 
 /**
  * Concierge's Meta connection (VAY-2539), off unless CONCIERGE_ENABLED=true. When on, every value
@@ -131,7 +133,9 @@ export function createConciergeRuntime(options: {
   const hotelName = (propertyId: string) => readHotelName(pool, propertyId);
   const inbox = createPgConciergeInbox(pool);
   const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
-  const openToken = (connection: ActiveConnection) =>
+  const openToken = (
+    connection: Pick<ActiveConnection, "propertyId" | "id" | "tokenRevision" | "token">,
+  ) =>
     tokens.open(
       {
         propertyId: connection.propertyId,
@@ -146,6 +150,17 @@ export function createConciergeRuntime(options: {
     openToken,
     // Fixed texts until Concierge understands requests (VAY-2542); only while the hotel is live.
     responder: createTemplateResponder({ hotelName }),
+    async connectionLost(connection) {
+      try {
+        if (await connections.lose(connection, new Date()))
+          options.log.warn(
+            { propertyId: connection.propertyId },
+            "Meta refused Concierge's Instagram token: the connection ended and Concierge paused",
+          );
+      } catch (error) {
+        options.log.error({ err: error }, "Concierge could not end a lost Instagram connection");
+      }
+    },
     async onSent(sent) {
       try {
         await inbox.record({
@@ -175,6 +190,26 @@ export function createConciergeRuntime(options: {
     ? startBookingConfirmationWorker({
         run: (stopped) => bookingConfirmations.run(50, stopped),
         logger: options.log,
+      })
+    : null;
+  // VAY-2552: a daily check that each connection's token still works.
+  const tokenChecks = createTokenChecks({
+    connections,
+    graph,
+    openToken,
+    propertyIds: config.propertyIds,
+  });
+  const tokenCheckWorker = options.backgroundWorkers
+    ? startConciergeWorker({
+        run: (stopped) => tokenChecks.run(20, stopped),
+        intervalMs: CONCIERGE_TOKEN_CHECK_INTERVAL_MS,
+        done(run) {
+          if (run.retried > 0 || run.lostPropertyIds.length > 0)
+            options.log.warn(run, "Concierge checked its Instagram tokens");
+        },
+        failed(error) {
+          options.log.error({ err: error }, "Concierge's token check failed");
+        },
       })
     : null;
   const intake = createConciergeIntake({
@@ -214,7 +249,7 @@ export function createConciergeRuntime(options: {
     tokens,
     pool,
     async close() {
-      await confirmationWorker?.close();
+      await Promise.all([confirmationWorker?.close(), tokenCheckWorker?.close()]);
       await intake.idle();
       await Promise.all([pool.end(), liveStaySearch.close()]);
       kms.close();

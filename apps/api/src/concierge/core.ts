@@ -78,6 +78,8 @@ export type ConciergeCoreDeps = {
   /** Decrypts the connection's token for one send (tokenCodec). */
   openToken(connection: ActiveConnection): Promise<string>;
   responder: ConciergeResponder;
+  /** VAY-2552: Meta refused the connection's token on a send (error 190): end it now. Must not throw. */
+  connectionLost?(connection: ActiveConnection): Promise<void>;
   /** Each message Concierge sent (not typing), for the PMS Inbox. Must not throw. */
   onSent?(sent: {
     connection: ActiveConnection;
@@ -239,6 +241,7 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
       }
       if (!sent.ok) {
         await deps.store.noteSendFailed(conversationId);
+        if (sent.reason === "connection_lost") await deps.connectionLost?.(connection);
         return sent.reason;
       }
       if (sent.messageId) await deps.store.claimMessage(connection.id, sent.messageId, "concierge");
