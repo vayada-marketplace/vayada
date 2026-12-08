@@ -111,6 +111,9 @@ export type ChangeMessages = {
   /** Undo of a done change (VAY-2559): one tap, it runs at once. */
   undo: string;
   undoUntil: string;
+  /** Under Undo (and Redo) of a change to what can be booked (VAY-2642). */
+  undoBookingsNote: string;
+  redoBookingsNote: string;
   undoing: string;
   undone: string;
   /** A bulk price change's table of every price (VAY-2526). */
@@ -277,6 +280,8 @@ export const assistantEnglish: AssistantMessages = {
     show: "Show",
     undo: "Undo",
     undoUntil: "until {date}",
+    undoBookingsNote: "Undo can't take back bookings made on booking sites in the meantime.",
+    redoBookingsNote: "Redo can't take back bookings made on booking sites in the meantime.",
     undoing: "Undoing...",
     undone: "Undone",
     seeAllPrices: "See all {count} prices",
@@ -452,6 +457,10 @@ export const assistantGerman: AssistantMessages = {
     show: "Anzeigen",
     undo: "Rückgängig",
     undoUntil: "bis {date}",
+    undoBookingsNote:
+      "Rückgängig nimmt keine Buchungen zurück, die inzwischen über Buchungsportale eingegangen sind.",
+    redoBookingsNote:
+      "Wiederholen nimmt keine Buchungen zurück, die inzwischen über Buchungsportale eingegangen sind.",
     undoing: "Wird rückgängig gemacht...",
     undone: "Rückgängig gemacht",
     seeAllPrices: "Alle {count} Preise ansehen",

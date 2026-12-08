@@ -59,6 +59,11 @@ export const CHANGE_ANSWER = z.object({
   /** While it waits: the answer is due by then. */
   answerBy: z.string().nullable(),
   message: z.string(),
+  /**
+   * Done, and a person undid it in vayada since ("undone"), or undid it and made it again
+   * ("redone"; VAY-2642). Absent otherwise.
+   */
+  undo: z.enum(["undone", "redone"]).optional(),
 });
 export type ChangeAnswer = z.infer<typeof CHANGE_ANSWER>;
 
@@ -67,7 +72,8 @@ export const CHANGE_STATUS_INPUT = z.strictObject({
 });
 export const CHANGE_STATUS_DESCRIPTION =
   "How a change this AI app asked for stands: waiting for the person's answer in vayada (with " +
-  "the link to give them), done, declined, expired or stopped. Changes nothing.";
+  "the link to give them), done, declined, expired or stopped, and whether a person undid it in " +
+  "vayada since. Changes nothing.";
 
 /** A tool's input as JSON Schema, as the registry lists a read's (registry.ts toolDefinition). */
 export function jsonInput(schema: z.ZodType): Record<string, unknown> {
@@ -93,6 +99,14 @@ const MESSAGE: Record<PendingActionState, string> = {
   unsure:
     "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
 };
+
+/** A done change a person undid in vayada since, or undid and made again (VAY-2642). */
+const UNDO_MESSAGE = {
+  undone:
+    "Done, then undone: vayada made the change, and later a person undid it in vayada, so it is back to how it was. Ask again only if the person still wants it.",
+  redone:
+    "Done: a person undid it in vayada and then made it again, so it stands as asked. It can't be undone again.",
+} as const;
 
 /**
  * A draft saved without a Yes (decision 250, VAY-2527): what the AI app hears. It never waits for
@@ -186,9 +200,16 @@ export function answerUrl(pmsOrigin: string, operation: Pick<AiOperation, "id" |
   return url.toString();
 }
 
-export function changeAnswer(operation: AiOperation, pmsOrigin: string, now: Date): ChangeAnswer {
+export function changeAnswer(
+  operation: AiOperation,
+  pmsOrigin: string,
+  now: Date,
+  /** A done change's Undo by a person since (VAY-2642). */
+  undo?: "undone" | "redone" | null,
+): ChangeAnswer {
   const state = stateOf(operation, now);
   const waiting = state === "needs_answer";
+  const undone = state === "done" && undo ? undo : null;
   return {
     pendingActionId: operation.id,
     state,
@@ -196,9 +217,12 @@ export function changeAnswer(operation: AiOperation, pmsOrigin: string, now: Dat
     answerBy: waiting ? operation.expiresAt : null,
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
-      : ((operation.group === "do" && !operation.undoesOperationId
-          ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
-          : undefined) ?? MESSAGE[state]),
+      : undone
+        ? UNDO_MESSAGE[undone]
+        : ((operation.group === "do" && !operation.undoesOperationId
+            ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
+            : undefined) ?? MESSAGE[state]),
+    ...(undone ? { undo: undone } : {}),
   };
 }
 
@@ -366,7 +390,17 @@ export function createMcpChangeCalls(options: {
           error: { code: "not_found", message: "This AI app asked for no change with this id." },
         };
       }
-      return { ok: true, data: changeAnswer(own, options.changes.pmsOrigin, now()) };
+      // VAY-2642: a done change a person undid since (its newest done undo), or undid and made
+      // again (that undo's own done undo, the Redo).
+      let undo: "undone" | "redone" | null = null;
+      if (own.status === "done" && options.changes.undo) {
+        const undos = options.changes.undo.store;
+        const latest = await undos.findUndo(own.id);
+        if (latest?.status === "done") {
+          undo = (await undos.findUndo(latest.id))?.status === "done" ? "redone" : "undone";
+        }
+      }
+      return { ok: true, data: changeAnswer(own, options.changes.pmsOrigin, now(), undo) };
     },
   };
 }

@@ -825,6 +825,54 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(refused.content[0].text).toBe("This AI app asked for no change with this id.");
   });
 
+  it("tells the AI app when a person undid its change in vayada, or undid it and made it again (VAY-2642)", async () => {
+    const done = operation({ status: "done" });
+    const undone = operation({
+      id: "aaaaaaaa-0000-4000-8000-0000000000a1",
+      status: "done",
+      undoesOperationId: done.id,
+    });
+    const redone = operation({
+      id: "aaaaaaaa-0000-4000-8000-0000000000a2",
+      status: "done",
+      undoesOperationId: undone.id,
+    });
+    const statusWith = async (undos: AiOperation[]) => {
+      const changes = {
+        ...changesFor("on", done),
+        undo: {
+          store: {
+            findUndo: vi.fn(
+              async (id: string) => undos.find((row) => row.undoesOperationId === id) ?? null,
+            ),
+          },
+          startUndo: vi.fn(),
+        },
+      };
+      const { post } = mcpApp({ permissions: blocks, changes });
+      const status = modern(4, "tools/call", {
+        name: "change_status",
+        arguments: { pendingActionId: PENDING },
+      });
+      return (await post(status.body, status.headers)).json().result.structuredContent;
+    };
+    expect(await statusWith([])).not.toHaveProperty("undo");
+    expect(await statusWith([undone])).toMatchObject({
+      state: "done",
+      undo: "undone",
+      message: expect.stringMatching(/^Done, then undone: .*back to how it was/),
+    });
+    expect(await statusWith([undone, redone])).toMatchObject({
+      state: "done",
+      undo: "redone",
+      message: expect.stringMatching(/undid it in vayada and then made it again/),
+    });
+    // An undo that changed nothing: the change stands as done.
+    expect(
+      await statusWith([{ ...undone, status: "failed", errorCode: "route_failed" }]),
+    ).not.toHaveProperty("undo");
+  });
+
   it("asks an AI app that can open links to open the page, then tells it how the change stands (URL elicitation)", async () => {
     const opensLinks = { elicitation: { url: {} } };
     const args = {

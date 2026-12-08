@@ -136,6 +136,7 @@ export function UndoRow({
   locale,
   kind = "undo",
   compact = false,
+  bookingsNote = false,
 }: {
   control: UndoControl;
   m: ChangeMessages;
@@ -143,6 +144,8 @@ export function UndoRow({
   kind?: UndoKind;
   /** In the list: no rule above it. */
   compact?: boolean;
+  /** A change to what can be booked: say bookings made in the meantime stay (VAY-2642). */
+  bookingsNote?: boolean;
 }) {
   const { busy, problem, problemKind } = control;
   const redo = kind === "redo";
@@ -180,6 +183,11 @@ export function UndoRow({
             {until && <span className="text-xs text-gray-500">{until}</span>}
           </div>
         )
+      )}
+      {bookingsNote && canPressUndo(undo) && (
+        <p className="mt-1.5 text-xs text-gray-500">
+          {redo ? m.redoBookingsNote : m.undoBookingsNote}
+        </p>
       )}
       {problemLine}
     </div>

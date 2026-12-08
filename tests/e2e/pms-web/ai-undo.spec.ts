@@ -93,6 +93,10 @@ for (const [name, viewport] of [
     // Every change still asks first: the card says the person said yes.
     await expect(done.getByText(/You said yes at \d\d:\d\d\./)).toBeVisible();
     await expect(done.getByText(/^until \w{3} \d{1,2} \w{3}, \d\d:\d\d$/)).toBeVisible();
+    // A block changes what can be booked (VAY-2642): bookings made meanwhile stay.
+    await expect(
+      done.getByText("Undo can't take back bookings made on booking sites in the meantime."),
+    ).toBeVisible();
     await shot(page, testInfo, `undo-card-${name}`);
 
     // One tap: no "Are you sure?".
@@ -103,6 +107,7 @@ for (const [name, viewport] of [
       back.getByText(/Undone at \d\d:\d\d\. It's back to how it was before the AI changed it\./),
     ).toBeVisible();
     await expect(back.getByRole("button", { name: "Undo" })).toHaveCount(0);
+    await expect(back.getByText(/^Undo can't take back bookings/)).toHaveCount(0);
     expect(seen.undos).toEqual([{ id, body: {} }]);
     await shot(page, testInfo, `undone-card-${name}`);
     await healthy();

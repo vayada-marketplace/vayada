@@ -151,6 +151,8 @@ export type PendingActionView = {
   state: PendingActionState;
   /** The hotel the change is for. */
   propertyId: string;
+  /** Which change it is ("room_block_create"), as the API sends it. */
+  action?: string;
   /** While it waits: the answer is due by then. */
   answerBy: string | null;
   answeredAt: string | null;

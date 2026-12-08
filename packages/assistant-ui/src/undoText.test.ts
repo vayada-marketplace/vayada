@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { UndoView } from "./assistantApi";
 import { assistantMessagesFor } from "./assistantMessages";
-import { canPressUndo, dateTimeOf, undoNote, undoProblemText, undoUntilText } from "./undoText";
+import {
+  affectsBookings,
+  canPressUndo,
+  dateTimeOf,
+  undoNote,
+  undoProblemText,
+  undoUntilText,
+} from "./undoText";
 
 const en = assistantMessagesFor("en").change;
 const de = assistantMessagesFor("de").change;
@@ -13,6 +20,24 @@ const view = (state: UndoView["state"], until: string | null = null): UndoView =
 });
 
 describe("Undo's words (VAY-2559)", () => {
+  it("notes that bookings made in the meantime stay, only for changes to what can be booked (VAY-2642)", () => {
+    for (const action of [
+      "room_block_create@1",
+      "room_block_release",
+      "room_status_set@1",
+      "booking_room_move@1",
+    ]) {
+      expect(affectsBookings(action), action).toBe(true);
+    }
+    for (const action of ["booking_note_add@1", "thread_mark_done@1", "booking_check_in@1", ""]) {
+      expect(affectsBookings(action), action).toBe(false);
+    }
+    expect(en.undoBookingsNote).toBe(
+      "Undo can't take back bookings made on booking sites in the meantime.",
+    );
+    expect(de.redoBookingsNote).toMatch(/^Wiederholen nimmt keine Buchungen zurück/);
+  });
+
   it("can be pressed while never pressed, or when the last press changed nothing", () => {
     expect(["available", "failed"].map((s) => canPressUndo(view(s as never)))).toEqual([
       true,

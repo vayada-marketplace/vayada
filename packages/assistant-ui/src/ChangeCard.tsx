@@ -25,6 +25,7 @@ import {
 import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
 import { PriceTable } from "./PriceTable";
 import { UndoRow, useUndo } from "./UndoRow";
+import { affectsBookings } from "./undoText";
 
 /**
  * vayada's Yes/No card for a change the AI asked for (VAY-2519 part 2; boards 03, 04 and 07). Its
@@ -331,8 +332,23 @@ export function ChangeCard({
           </h4>
         )}
         <p className="mt-1 text-sm text-gray-600">{fill(m[outcome.body], { time: at })}</p>
-        {view.state === "done" && !undone && <UndoRow control={undo} m={m} locale={locale} />}
-        {undone && !redone && <UndoRow control={undo} m={m} locale={locale} kind="redo" />}
+        {view.state === "done" && !undone && (
+          <UndoRow
+            control={undo}
+            m={m}
+            locale={locale}
+            bookingsNote={affectsBookings(view.action ?? "")}
+          />
+        )}
+        {undone && !redone && (
+          <UndoRow
+            control={undo}
+            m={m}
+            locale={locale}
+            kind="redo"
+            bookingsNote={affectsBookings(view.action ?? "")}
+          />
+        )}
         {outcome.askAgain && onAskAgain && (
           <button
             type="button"
