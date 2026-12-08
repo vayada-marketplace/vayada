@@ -135,8 +135,12 @@ export class ApiClient {
 
     const token = !endpoint.startsWith("/auth/") ? getAuthBearerToken() : null;
 
+    // A request without a body says no JSON: the API refuses an empty JSON body
+    // (FST_ERR_CTP_EMPTY_JSON_BODY), as it did a guest note's Delete (VAY-2523). The caller's own
+    // headers, an Idempotency-Key among them, always go.
+    const hasBody = options.body !== undefined && options.body !== null;
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+      ...(hasBody ? { "Content-Type": "application/json" } : {}),
       ...(options.headers as Record<string, string>),
     };
     delete headers[OMIT_HOTEL_CONTEXT_HEADER];
