@@ -778,6 +778,12 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       expect((await caps(change(claude.id), askFirst, [threadMarkDone.name]))?.message).toMatch(
         /asked for 10 changes of this kind/,
       );
+      // VAY-2635: cards of an action that runs without a Yes, asked first after a guest-data
+      // read, count as asks (10 a day), not against the 50 of changes that run at once.
+      expect((await caps(change(claude.id), askFirst, [], [threadMarkDone.name]))?.message).toMatch(
+        /asked for 10 changes of this kind/,
+      );
+      expect(await caps(change(claude.id), later, [], [threadMarkDone.name])).toBeNull();
       // A retry of a change that ended over 2 minutes ago is a new ask, and capped as one.
       expect(await caps(asked[0]!, askFirst, [threadMarkDone.name])).not.toBeNull();
       // Changes over 24 hours old count no more.

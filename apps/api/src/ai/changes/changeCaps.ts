@@ -25,14 +25,20 @@ export type ChangeCaps = (
   change: ProposedChange,
   action: Pick<ChangeAction, "name" | "groupAfterUndo">,
   askFirstActions: readonly string[],
+  /** Actions that run without a Yes: their cards that asked first (VAY-2635) count as asks. */
+  doActions?: readonly string[],
 ) => Promise<ChangeCapRefusal | null>;
 
 type Counts = { same_day: number; ask_first: number; waiting: number; joins: boolean };
 
 // The person's recent changes (the user index), narrowed to this connection.
 const COUNTS = `
-  SELECT count(*) FILTER (WHERE NOT (action = ANY($3::text[])))::int AS same_day,
-         count(*) FILTER (WHERE action = ANY($3::text[]))::int AS ask_first,
+  SELECT count(*) FILTER (WHERE NOT (action = ANY($3::text[])
+                                     OR (action = ANY($6::text[]) AND action_group = 'ask')))::int
+           AS same_day,
+         count(*) FILTER (WHERE action = ANY($3::text[])
+                            OR (action = ANY($6::text[]) AND action_group = 'ask'))::int
+           AS ask_first,
          count(*) FILTER (WHERE status = 'pending' AND expires_at > now())::int AS waiting,
          COALESCE(bool_or(business_key = $4 AND (status IN ('pending', 'running')
            OR finished_at > now() - make_interval(secs => $5))), false) AS joins
@@ -41,7 +47,7 @@ const COUNTS = `
      AND created_at > now() - interval '1 day'`;
 
 export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
-  return async (change, action, askFirstActions) => {
+  return async (change, action, askFirstActions, doActions = []) => {
     if (change.surface !== "mcp" || !change.connectionId) return null;
     const { rows } = await pool.query<Counts>(COUNTS, [
       change.userId,
@@ -49,6 +55,7 @@ export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
       askFirstActions,
       operationBusinessKey(change),
       UNSCOPED_RETRY_JOIN_MS / 1000,
+      doActions,
     ]);
     const counts = rows[0] ?? { same_day: 0, ask_first: 0, waiting: 0, joins: false };
     if (counts.joins) return null;

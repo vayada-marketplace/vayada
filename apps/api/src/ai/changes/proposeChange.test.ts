@@ -837,6 +837,54 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
     expect(log.rows[0]).toMatchObject({ group: "do", outcome: "ok" });
   });
 
+  it("caps a change that asks first as an ask, and passes the in-app chat to the read", async () => {
+    const capped: unknown[][] = [];
+    const proposed: ProposedChange[] = [];
+    const asked: Parameters<GuestDataReadSince>[0][] = [];
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          return {
+            operation: { id: OP, status: "pending", expiresAt: NOW.toISOString() } as AiOperation,
+            created: true,
+          };
+        },
+      },
+      log: memoryAiActionLog(),
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return { ok: true, values: { expectedThreadVersion: 4 } };
+      },
+      caps: async (...args) => {
+        capped.push(args);
+        return null;
+      },
+      findAction: (key) => (key === justDo.key ? { ...justDo, surfaces: ["in_app"] } : undefined),
+      now: () => NOW,
+      async startNow() {
+        throw new Error("never without a Yes here");
+      },
+      async guestDataReadSince(input) {
+        asked.push(input);
+        return true;
+      },
+    });
+    const context = await worldContext(OWNER, ORG_A, INBOX);
+    await propose(context, { ...call("test_just_do@1"), requestScope: "turn-1" });
+    expect(proposed).toHaveLength(1);
+    expect(capped[0]![1]).toMatchObject({ name: "test_just_do", groupAfterUndo: "ask" });
+    expect(capped[0]![3]).toEqual(["inbox_reply_draft_save", "review_reply_draft_save"]);
+    expect(asked[0]).toMatchObject({
+      surface: "in_app",
+      connectionId: null,
+      conversationId: context.delegation!.conversationId,
+    });
+  });
+
   it("asks first when it can't tell, and when nothing can tell", async () => {
     for (const read of [
       async () => Promise.reject(new Error("pool exhausted")),

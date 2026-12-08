@@ -137,6 +137,7 @@ export function createAiChangeProposer(deps: {
   const askFirstActions = CHANGE_ACTIONS.filter((each) => each.groupAfterUndo === "ask").map(
     (each) => each.name,
   );
+  const doActions = CHANGE_ACTIONS.filter((each) => each.group === "do").map((each) => each.name);
   const now = deps.now ?? (() => new Date());
   /** VAY-2635: read guest data lately? Unknown counts as yes: the change asks first. */
   const guestDataRead = async (change: ProposedChange): Promise<boolean> => {
@@ -277,9 +278,24 @@ export function createAiChangeProposer(deps: {
 
     // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the
     // person with questions, and a retry still finds its change (changeCaps.ts).
+    // VAY-2635: decided before the caps, so a change that asks first is counted as one. A
+    // change that would run without a Yes, other than a draft, asks first once this connection or
+    // chat has read guest data (checked here on the server).
+    const gated = action.group === "do" && action.draft !== true && (await guestDataRead(asked));
+    if (gated) {
+      group = "ask";
+      asked.action = { ...action, group: "ask" };
+    }
     const caps = deps.caps;
     if (caps) {
-      const capped = await stored(() => caps(asked, action, askFirstActions));
+      const capped = await stored(() =>
+        caps(
+          asked,
+          gated ? { ...action, groupAfterUndo: "ask" } : action,
+          askFirstActions,
+          doActions,
+        ),
+      );
       if (capped) return refuse("limited", capped.message);
     }
 
@@ -331,17 +347,12 @@ export function createAiChangeProposer(deps: {
     }
 
     // A draft is saved at once, without a Yes (decision 250): nothing reaches a guest until a
-    // person sends it, and Undo discards it. Any other change without a Yes asks first once this
-    // connection or chat has read guest data (VAY-2635), checked here on the server.
-    if (action.group === "do") {
-      if (action.draft === true || !(await guestDataRead(asked))) {
-        const startNow = deps.startNow;
-        if (!startNow) return refuse("unavailable", "vayada can't save this right now. Try again.");
-        const operation = await stored(() => startNow(asked));
-        return answer(operation, true);
-      }
-      group = "ask";
-      asked.action = { ...action, group: "ask" };
+    // person sends it, and Undo discards it.
+    if (asked.action.group === "do") {
+      const startNow = deps.startNow;
+      if (!startNow) return refuse("unavailable", "vayada can't save this right now. Try again.");
+      const operation = await stored(() => startNow(asked));
+      return answer(operation, true);
     }
     const { operation, created } = await stored(() => deps.store.propose(asked, now()));
     return answer(operation, created);

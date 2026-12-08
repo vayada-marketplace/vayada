@@ -23,6 +23,7 @@ export function createPgGuestDataReads(pool: Pick<pg.Pool, "query">): GuestDataR
        ) AS read`,
       [input.organizationId, input.userId, input.since.toISOString(), input.surface, channel],
     );
-    return result.rows[0]?.read === true;
+    // Anything but a plain "no" asks first.
+    return result.rows[0]?.read !== false;
   };
 }
