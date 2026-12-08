@@ -12,6 +12,7 @@ import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookingCheckInOut.js";
+import { bookingConfirmationEmailSend } from "./bookingConfirmationEmailSend.js";
 import { bookingCreate } from "./bookingCreate.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
@@ -91,6 +92,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     promoCodeCreate,
     // VAY-2526
     pricesChange,
+    // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
+    bookingConfirmationEmailSend,
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
     inboxReplyDraftSave,
     inboxReplyDraftDiscard,

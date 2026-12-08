@@ -459,7 +459,8 @@ export async function loadBookingNotificationSnapshot(
        FROM booking.booking_guests booking_guest
        WHERE booking_guest.guest_booking_id = booking.id
          AND booking_guest.guest_role IN ('booker', 'primary_guest')
-       ORDER BY (booking_guest.guest_role = 'booker') DESC, booking_guest.created_at
+       -- The id settles a tie, as the reservation read does, so a card shows this same guest.
+       ORDER BY (booking_guest.guest_role = 'booker') DESC, booking_guest.created_at, booking_guest.id
        LIMIT 1
      ) guest ON TRUE
      LEFT JOIN LATERAL (

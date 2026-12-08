@@ -396,14 +396,16 @@ describe("the change registry (VAY-2522)", () => {
     // reversal (Undo only). VAY-2527 adds a new promo code. VAY-2526 adds the bulk price change
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
-    // review, a review response draft's save and its discard (Undo only).
-    expect(reachable).toHaveLength(38);
+    // review, a review response draft's save and its discard (Undo only). VAY-2532 B1 adds the
+    // booking confirmation again.
+    expect(reachable).toHaveLength(39);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
         "GET /api/pms/properties/:propertyId/messaging/threads/:threadId",
         "GET /api/pms/properties/:propertyId/reviews/:reviewId",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email",
       ]),
     );
   });
@@ -455,6 +457,8 @@ describe("the change registry (VAY-2522)", () => {
       ["promo_code_create", ["mcp", "in_app"], "ask"],
       // VAY-2526: a bulk price change always asks first.
       ["prices_change", ["mcp"], "ask"],
+      // VAY-2532 B1: the booking confirmation again always asks first.
+      ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],

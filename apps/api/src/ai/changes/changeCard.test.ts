@@ -570,6 +570,94 @@ describe("the Yes/No card (VAY-2524)", () => {
     }
   });
 
+  it("asks to send the booking confirmation again, to the address on the booking (VAY-2532)", async () => {
+    const args = { propertyId: P, guestBookingId: BOOKING };
+    const withEmail = (
+      guestEmail: string | null,
+      guestName = "Anna Keller",
+      guestEmailHidden = false,
+      status = "confirmed",
+    ) =>
+      reader({
+        booking: async () => ({
+          guestName,
+          guestEmail,
+          guestEmailHidden,
+          reference: "VAY-1042",
+          status,
+          checkIn: "2026-12-12",
+          checkOut: "2026-12-15",
+          rooms: [],
+          addOns: [],
+        }),
+      });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(" anna@example.test ")),
+    ).toEqual({
+      question: "Send Anna Keller the booking confirmation again?",
+      doneTitle: "Sent Anna Keller the booking confirmation again",
+      yesLabel: "Yes, send it",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "To", value: "anna@example.test" },
+        { label: "Email", value: "The booking confirmation vayada sends. Nothing is added to it." },
+      ],
+      effects: [
+        "It goes only to the email address on the booking.",
+        "Nothing on the booking changes.",
+      ],
+    });
+    // A person who may not read guest contacts sees no address; a booking without a name is named
+    // by its booking number.
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null, " ", true)),
+    ).toMatchObject({
+      question: "Send the guest of booking VAY-1042 the booking confirmation again?",
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
+    // A no-show is the route's to decide, so the card still asks.
+    await expect(
+      write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "no_show"),
+      ),
+    ).resolves.toMatchObject({ yesLabel: "Yes, send it" });
+    // While it waits, a booking the route won't send for, or one the person can see has no
+    // address, closes the card as changed; a card already answered still shows.
+    for (const read of [
+      reader({ booking: async () => null }),
+      withEmail("a@b.test", "Anna", false, "cancelled"),
+      withEmail("a@b.test", "Anna", false, "pending"),
+      withEmail(null),
+      withEmail("  "),
+    ])
+      await expect(write("booking_confirmation_email_send@1", args, read)).rejects.toBeInstanceOf(
+        CardTargetMissingError,
+      );
+    expect(
+      await write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "cancelled"),
+        false,
+      ),
+    ).toMatchObject({ doneTitle: "Sent Anna the booking confirmation again" });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null), false),
+    ).toMatchObject({
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
+  });
+
   it("adds a private note, showing the note itself", async () => {
     const args = { propertyId: P, guestBookingId: BOOKING, body: "  Late arrival, keep room 12. " };
     expect(await write("booking_note_add@1", args)).toEqual({

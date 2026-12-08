@@ -569,7 +569,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges/:chargeId/waive":
     later(),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email/:jobId":
     notForAi("data_deny_list", "platform job rows"),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/correct-prices":
