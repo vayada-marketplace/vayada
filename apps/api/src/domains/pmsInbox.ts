@@ -287,6 +287,58 @@ export type PmsInboxStartDirectEmailPort = {
   close?(): Promise<void>;
 };
 
+/** VAY-2605: the Booking.com or Airbnb conversation of one booking, for the booking page's
+ * "Message guest" button. */
+export type PmsInboxBookingConversationThread = {
+  id: string;
+  attentionState: "needs_attention" | "follow_up" | "done";
+  unreadCount: number;
+};
+
+export type PmsInboxBookingConversation = {
+  propertyId: string;
+  bookingId: string;
+  providerChannel: "booking.com" | "airbnb";
+  /** No conversation yet, and staff may write the first message through Channex. */
+  canStart: boolean;
+  thread: PmsInboxBookingConversationThread | null;
+};
+
+export type PmsInboxBookingConversationPort = {
+  /** Null unless the booking is a Booking.com or Airbnb booking of this hotel. */
+  find(input: {
+    propertyId: string;
+    bookingId: string;
+  }): Promise<PmsInboxBookingConversation | null>;
+  /** Opens the booking's conversation: the existing one, or a new empty one whose first staff
+   * message goes out through the Channex booking (it takes the Channex thread id once Channex
+   * reports the message). Sends nothing itself. */
+  start(input: {
+    propertyId: string;
+    bookingId: string;
+    organizationId: string;
+    actorUserId: string;
+    actorMembershipId: string;
+    audit: { requestId: string; correlationId: string; requestedAt: string };
+  }): Promise<
+    | {
+        ok: true;
+        value: {
+          propertyId: string;
+          bookingId: string;
+          created: boolean;
+          thread: PmsInboxBookingConversationThread;
+        };
+      }
+    | { ok: false; error: { code: "ota_conversation_not_allowed"; message: string } }
+  >;
+  close?(): Promise<void>;
+};
+
+/** VAY-2605: a conversation started from a booking before Channex has a thread for it holds this
+ * placeholder as its source thread id until the webhook import adopts the real Channex thread. */
+export const PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX = "booking:";
+
 export type PmsInboxMarkReadPort = {
   markRead(input: {
     propertyId: string;

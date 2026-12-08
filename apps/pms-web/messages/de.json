@@ -367,6 +367,8 @@
   "bookings.detail.failedToCancel": "Buchung konnte nicht storniert werden",
   "bookings.detail.roomSlot": "Zimmerplatz {number}",
   "bookings.detail.messageGuest": "Gast kontaktieren",
+  "bookings.detail.messageGuestNew": "{count} neu",
+  "bookings.detail.messageGuestFailed": "Die Unterhaltung konnte nicht geöffnet werden. Bitte erneut versuchen.",
   "bookings.detail.checkInCompletedWithOutstanding": "Check-in mit {count} {item} abgeschlossen",
   "bookings.detail.outstandingItem": "offenem Punkt",
   "bookings.detail.outstandingItems": "offenen Punkten",

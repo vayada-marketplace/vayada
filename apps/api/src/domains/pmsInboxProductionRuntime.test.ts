@@ -21,6 +21,7 @@ describe("PMS Inbox production runtime", () => {
     });
 
     expect(Object.keys(runtime.routes).sort()).toEqual([
+      "pmsInboxBookingConversationPort",
       "pmsInboxConciergePort",
       "pmsInboxMarkReadPort",
       "pmsInboxProviderActionPort",

@@ -563,6 +563,43 @@ sender approval, or email policy does not invent a route; it creates the thread
 with the corresponding held `replyRoute` so staff can see the blocker. No
 message or delivery job is created.
 
+### Booking.com and Airbnb conversation of a booking
+
+The booking page's "Message guest" on Booking.com and Airbnb bookings (VAY-2605,
+decision 263) reads and opens the booking's conversation:
+
+```http
+GET /bookings/{bookingId}/conversation
+POST /bookings/{bookingId}/conversation
+```
+
+`GET` needs `pms.inbox.read`. It returns `conversation: null` unless the booking
+is a `booking_com` or `airbnb` booking of the URL property. Otherwise it returns
+the provider channel, the booking's newest Channex conversation (linked to the
+booking or carrying its Channex booking id) with its attention state and unread
+count, and `canStart`. `canStart` is true only when there is no conversation
+yet, the booking has exactly one active Channex booking on a connection with
+the Messages app, its lifecycle is `confirmed`, `canceled`, `completed` or
+`no_show`, and the hotel is on the OTA reply list.
+
+`POST` needs `pms.inbox.read` and `pms.inbox.reply` and takes no body. It
+returns the existing conversation (`200`), or creates an empty one (`201`) under
+the same conditions as `canStart`, else `409 ota_conversation_not_allowed`. It
+needs no idempotency key: there is at most one such conversation per booking. The
+new conversation is a `channex` thread with `delivery_channel=ota`, linked to the
+booking, `needs_attention`, with no messages, and the placeholder
+`source_thread_id=booking:<Channex booking id>`. It sends nothing.
+
+A reply in that conversation goes out through `POST
+/api/v1/bookings/{Channex booking id}/messages`, which opens the Channex thread.
+When the message webhook reports the first message of that booking's Channex
+thread, intake gives the waiting conversation the real thread id before it
+stores the message. The staff message's echo is then recognized as usual, and
+the guest's answers land in the same conversation. If the thread is already in
+the Inbox, the waiting conversation is left as it is. Close, "no reply needed"
+and pre-approve are not offered on a conversation that still has the
+placeholder.
+
 ### Manual reply
 
 ```http

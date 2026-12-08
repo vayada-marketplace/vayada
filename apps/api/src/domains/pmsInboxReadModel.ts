@@ -151,7 +151,9 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
         COALESCE((thread.source = 'channex' AND thread.delivery_channel = 'ota'
           AND lower(BTRIM(thread.provider_channel)) IN
             ('booking.com', 'booking_com', 'bookingcom', 'airbnb', 'expedia')
-          AND BTRIM(thread.source_thread_id) <> ''), FALSE) AS "providerActionAvailable",
+          AND BTRIM(thread.source_thread_id) <> ''
+          -- VAY-2605: a conversation started from a booking has no Channex thread to act on yet.
+          AND thread.source_thread_id NOT LIKE 'booking:%'), FALSE) AS "providerActionAvailable",
         COALESCE((SELECT jsonb_agg(result) FROM (
           SELECT DISTINCT ON (job.payload->>'action') job.payload->>'action' AS action,
             CASE WHEN job.status IN ('pending', 'running') THEN COALESCE(job.job_metadata->>'outcome', 'pending')

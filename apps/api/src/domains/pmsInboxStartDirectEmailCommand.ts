@@ -213,9 +213,10 @@ function normalizeInput(input: Input): Input | null {
   return { ...input, idempotencyKey: input.idempotencyKey.trim() };
 }
 
-async function lockActorScope(
+/** Locks the actor's hotel scope; true when they may read and reply in this hotel's Inbox. */
+export async function lockActorScope(
   client: PmsInboxStartDirectEmailClient,
-  input: Input,
+  input: Pick<Input, "organizationId" | "propertyId" | "actorUserId" | "actorMembershipId">,
   acceptedAt: Date,
 ): Promise<boolean> {
   const scope = await client.query<ScopeRow>(

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import pg from "pg";
 import { airbnbInquiryEvidence } from "../domains/airbnbInquiryEvidence.js";
+import { PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX } from "../domains/pmsInbox.js";
 
 import type { PlatformMediaInboundAttachmentWriter } from "../platform/platformMediaS3.js";
 
@@ -354,6 +355,26 @@ export async function persistChannexMessage(
         const sourceReference = message.inquiry
           ? (message.providerInquiryId ?? message.threadId)
           : message.sourceBookingId;
+        // VAY-2605: staff may have started this booking's conversation in the Inbox before Channex
+        // had a thread for it. That conversation waits under `booking:<Channex booking id>`; the
+        // first message of the booking's Channex thread gives it the real thread id, so the staff
+        // message's echo and the guest's answers land in it.
+        if (!message.inquiry && message.sourceBookingId)
+          await client.query(
+            `UPDATE pms.message_threads pending
+             SET source_thread_id = $2, updated_at = now()
+             WHERE pending.property_id = $1::uuid AND pending.source = 'channex'
+               AND pending.source_thread_id = $3
+               AND NOT EXISTS (
+                 SELECT 1 FROM pms.message_threads adopted
+                 WHERE adopted.property_id = $1::uuid AND adopted.source = 'channex'
+                   AND adopted.source_thread_id = $2)`,
+            [
+              scope.propertyId,
+              message.threadId,
+              `${PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX}${message.sourceBookingId}`,
+            ],
+          );
         const created = (
           await client.query<ThreadRow>(
             `INSERT INTO pms.message_threads

@@ -127,6 +127,7 @@ import type {
   PmsInboxReadPort,
   PmsInboxReplyPort,
   PmsInboxStartDirectEmailPort,
+  PmsInboxBookingConversationPort,
   PmsInboxStaffCommandPort,
   PmsInboxConciergePort,
   PmsInboxThreadSummary,
@@ -2677,6 +2678,7 @@ function buildAuthenticatedApp(
     bookingPromoCodesRepository?: BookingPromoCodesRepository;
     pmsOperationsRepository?: PmsOperationsReadRepository | null;
     pmsInboxAssistancePort?: PmsInboxAssistancePort;
+    pmsInboxBookingConversationPort?: PmsInboxBookingConversationPort;
     pmsInboxReadPort?: PmsInboxReadPort;
     pmsInboxMarkReadPort?: PmsInboxMarkReadPort;
     pmsInboxProviderActionPort?: PmsInboxProviderActionPort;
@@ -2735,6 +2737,7 @@ function buildAuthenticatedApp(
     pmsCheckoutChargeMarkPaidFreezeEnabled: options.pmsCheckoutChargeMarkPaidFreezeEnabled,
     pmsOperationsCommandRepository: options.pmsOperationsCommandRepository,
     pmsInboxAssistancePort: options.pmsInboxAssistancePort,
+    pmsInboxBookingConversationPort: options.pmsInboxBookingConversationPort,
     pmsInboxReadPort: options.pmsInboxReadPort,
     pmsInboxMarkReadPort: options.pmsInboxMarkReadPort,
     pmsInboxProviderActionPort: options.pmsInboxProviderActionPort,
@@ -14103,6 +14106,129 @@ describe("vayada-api", () => {
       }),
     ).resolves.toMatchObject({ statusCode: 403, body: { code: "missing_permission" } });
     expect(calls).toEqual([pmsPropertyId]);
+  });
+
+  it("reads and starts a booking's Booking.com or Airbnb conversation (VAY-2605)", async () => {
+    const bookingId = "26050200-0000-4000-8000-000000000001";
+    const directId = "26050200-0000-4000-8000-000000000002";
+    const threadId = "26050200-0000-4000-8000-000000000003";
+    const finds: unknown[] = [];
+    const starts: Parameters<PmsInboxBookingConversationPort["start"]>[0][] = [];
+    const port: PmsInboxBookingConversationPort = {
+      async find(input) {
+        finds.push(input);
+        if (input.bookingId === directId) return null;
+        return {
+          ...input,
+          providerChannel: "booking.com",
+          canStart: false,
+          thread: Object.assign(
+            { id: threadId, attentionState: "needs_attention" as const, unreadCount: 2 },
+            { sourceThreadId: "must-not-leak" },
+          ),
+        };
+      },
+      async start(input) {
+        starts.push(input);
+        if (input.bookingId === directId)
+          return {
+            ok: false,
+            error: { code: "ota_conversation_not_allowed", message: "Unavailable." },
+          };
+        return {
+          ok: true,
+          value: {
+            propertyId: input.propertyId,
+            bookingId: input.bookingId,
+            created: true,
+            thread: { id: threadId, attentionState: "needs_attention", unreadCount: 0 },
+          },
+        };
+      },
+    };
+    const url = (id: string) =>
+      `/api/pms/properties/${pmsPropertyId}/messaging/bookings/${id}/conversation`;
+    app = buildAuthenticatedApp({
+      permissions: ["pms.inbox.read", "pms.inbox.reply"],
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      pmsInboxBookingConversationPort: port,
+      pmsOperationsAllowedOrigins: ["https://pms.localhost"],
+    });
+    const request = (method: "GET" | "POST", id: string) =>
+      injectJson(app!, { method, url: url(id), headers: { authorization: "Bearer valid-token" } });
+
+    await expect(
+      app.inject({
+        method: "OPTIONS",
+        url: url(bookingId),
+        headers: { origin: "https://pms.localhost" },
+      }),
+    ).resolves.toMatchObject({ statusCode: 204 });
+    const read = await request("GET", bookingId);
+    expect(read).toMatchObject({
+      statusCode: 200,
+      body: {
+        contractVersion: "native-guest-inbox.v2",
+        propertyId: pmsPropertyId,
+        bookingId,
+        conversation: {
+          providerChannel: "booking.com",
+          canStart: false,
+          thread: { id: threadId, attentionState: "needs_attention", unreadCount: 2 },
+        },
+      },
+    });
+    expect(JSON.stringify(read.body)).not.toContain("must-not-leak");
+    await expect(request("GET", directId)).resolves.toMatchObject({
+      statusCode: 200,
+      body: { conversation: null },
+    });
+    await expect(request("GET", "not-a-booking")).resolves.toMatchObject({
+      statusCode: 400,
+      body: { code: "validation_failed" },
+    });
+    expect(finds).toEqual([
+      { propertyId: pmsPropertyId, bookingId },
+      { propertyId: pmsPropertyId, bookingId: directId },
+    ]);
+
+    await expect(request("POST", bookingId)).resolves.toMatchObject({
+      statusCode: 201,
+      body: { created: true, thread: { id: threadId, unreadCount: 0 } },
+    });
+    await expect(request("POST", directId)).resolves.toMatchObject({
+      statusCode: 409,
+      body: { code: "ota_conversation_not_allowed" },
+    });
+    expect(starts[0]).toMatchObject({
+      propertyId: pmsPropertyId,
+      bookingId,
+      organizationId: "org_hotel_group",
+      actorUserId: "user_hotel_owner",
+      actorMembershipId: "membership_hotel_owner",
+    });
+    await app.close();
+
+    // Reading needs Inbox read; starting also needs reply.
+    app = buildAuthenticatedApp({
+      permissions: ["pms.inbox.read"],
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      pmsInboxBookingConversationPort: port,
+    });
+    await expect(request("GET", bookingId)).resolves.toMatchObject({ statusCode: 200 });
+    await expect(request("POST", bookingId)).resolves.toMatchObject({
+      statusCode: 403,
+      body: { code: "missing_permission" },
+    });
+    expect(starts).toHaveLength(2);
+    await app.close();
+    app = buildAuthenticatedApp({
+      permissions: [],
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      pmsInboxBookingConversationPort: port,
+    });
+    await expect(request("GET", bookingId)).resolves.toMatchObject({ statusCode: 403 });
+    expect(finds).toHaveLength(3);
   });
 
   it("creates or returns a protected direct-email Inbox thread", async () => {

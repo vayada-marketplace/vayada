@@ -1,3 +1,4 @@
+import { PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX } from "../domains/pmsInbox.js";
 import type {
   PmsInboxDeliveryAttachmentContent,
   PmsInboxDeliveryProvider,
@@ -101,11 +102,19 @@ async function postMessage(
     ...(input.text ? { message: input.text } : {}),
     ...(input.attachmentId ? { attachment_id: input.attachmentId } : {}),
   };
+  // VAY-2605: a conversation staff started from a booking has no Channex thread yet. Its messages
+  // go to the Channex booking, which opens the thread; the webhook import then adopts it.
+  const bookingId = input.conversationId.startsWith(PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX)
+    ? input.conversationId.slice(PMS_INBOX_CHANNEX_BOOKING_THREAD_PREFIX.length).trim()
+    : null;
+  if (bookingId === "") return { ok: false, failure: "invalid_delivery_payload" };
   return providerRequest(
     request,
     baseUrl,
     apiKey,
-    `/api/v1/message_threads/${encodeURIComponent(input.conversationId)}/messages`,
+    bookingId
+      ? `/api/v1/bookings/${encodeURIComponent(bookingId)}/messages`
+      : `/api/v1/message_threads/${encodeURIComponent(input.conversationId)}/messages`,
     { message },
     "send",
     deliverySignal,

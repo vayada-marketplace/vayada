@@ -273,6 +273,7 @@ import type {
   PmsInboxReadPort,
   PmsInboxReplyPort,
   PmsInboxStartDirectEmailPort,
+  PmsInboxBookingConversationPort,
   PmsInboxStaffCommandPort,
   PmsInboxTriagePort,
 } from "./domains/pmsInbox.js";
@@ -449,6 +450,7 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   pmsInboxReplyDraftPort?: PmsInboxReplyDraftPort;
   pmsInboxSendingEnabled?: boolean;
   pmsInboxStartDirectEmailPort?: PmsInboxStartDirectEmailPort;
+  pmsInboxBookingConversationPort?: PmsInboxBookingConversationPort;
   pmsInboxTriagePort?: PmsInboxTriagePort;
   pmsInboxStaffCommandPort?: PmsInboxStaffCommandPort;
   pmsInboxAttachmentMedia?: Omit<PmsInboxAttachmentMediaRoutesOptions, "propertyAccessRepository">;
@@ -1238,6 +1240,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       inboxReplyDraftPort: options.pmsInboxReplyDraftPort,
       inboxSendingEnabled: options.pmsInboxSendingEnabled,
       inboxStartDirectEmailPort: options.pmsInboxStartDirectEmailPort,
+      inboxBookingConversationPort: options.pmsInboxBookingConversationPort,
       inboxTriagePort: options.pmsInboxTriagePort,
       inboxStaffCommandPort: options.pmsInboxStaffCommandPort,
       publicBookabilityPublisher: options.publicBookabilityPublisher,

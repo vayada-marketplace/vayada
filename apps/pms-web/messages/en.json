@@ -369,6 +369,8 @@
   "bookings.detail.failedToCancel": "Failed to cancel booking",
   "bookings.detail.roomSlot": "Room slot {number}",
   "bookings.detail.messageGuest": "Message guest",
+  "bookings.detail.messageGuestNew": "{count} new",
+  "bookings.detail.messageGuestFailed": "The conversation could not be opened. Try again.",
   "bookings.detail.checkInCompletedWithOutstanding": "Check-in completed with {count} {item}",
   "bookings.detail.outstandingItem": "outstanding item",
   "bookings.detail.outstandingItems": "outstanding items",

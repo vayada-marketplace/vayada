@@ -1700,6 +1700,7 @@ jobs:
             src/ai/executor/operationStore.integration.test.ts \
             src/domains/channexOfferPreviewReader.integration.test.ts \
             src/domains/pmsInboxAssistance.integration.test.ts \
+            src/domains/pmsInboxBookingConversation.integration.test.ts \
             src/domains/pmsInboxMarkReadCommand.integration.test.ts \
             src/domains/pmsInboxQuickReply.integration.test.ts \
             src/domains/pmsInboxReplyCommand.integration.test.ts \
