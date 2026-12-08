@@ -598,3 +598,26 @@ key conflicts. No schema change is required.
 This command continues to support confirmed manual PMS bookings only. Direct and
 channel bookings remain unavailable in this UI until their cancellation contracts
 are implemented. The UI requests no retained charge and does not issue refunds.
+
+## VAY-2643: manual refund record
+
+`POST /properties/:propertyId/reservations/:guestBookingId/refund` records a
+manual refund of a PMS-made booking's manual payment. It moves no money and
+calls no payment provider. Body: `{ commandId, idempotencyKey, expectedVersion,
+paymentEvidenceId, accountingDate, reason?, allocations }`. Callers need
+`pms.operations.manage`, `pms.finance.manage` and the `direct-booking-finance`
+entitlement, and both an operations role (owner, operator or front desk) and a
+finance role (owner or finance manager) on the property: the owner, or a finance
+manager who also runs operations. An AI caller (any
+delegated or agent context) gets `403 delegation_refused`: the route stays closed
+to AI (VAY-2560).
+
+`expectedVersion` is required (`400 invalid_body` without it). It is the version
+of a room line as the booking was read: the version every line still has, or the
+one of the line changed last. Once any line changed after it, nothing is recorded
+(`409 version_conflict`). The same `idempotencyKey` with the same request answers
+the first result again (`replayed`); with a different request, `409
+idempotency_conflict`. A new key is a new refund, also with a `commandId` used
+before, within what is left to refund. Each refund writes one
+`pms.manual_refund` and one `finance.manual_booking_refund` audit event with the
+person; a refused or replayed call writes none.

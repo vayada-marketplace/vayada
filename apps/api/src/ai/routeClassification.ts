@@ -592,7 +592,7 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/refund": notForAi(
     "no_caller",
-    "Ask first after hardening (VAY-2560)",
+    "a person records a manual refund; closed to AI (VAY-2560), the route refuses one (VAY-2643)",
   ),
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/status": notForAi(
     "no_caller",

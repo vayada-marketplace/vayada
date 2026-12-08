@@ -77,6 +77,19 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
     connectionString: TEST_DATABASE_URL ?? "postgresql://disabled",
     pool: admin,
   });
+  /** The booking's version as a caller reads it (VAY-2643): its room line changed last. */
+  const bookingVersion = async (guestBookingId: string): Promise<string> => {
+    const reservation = await readRepository.findReservationByGuestBookingId(
+      propertyId,
+      guestBookingId,
+    );
+    const versions = (reservation?.assignments ?? [])
+      .map((assignment) => assignment.version)
+      .filter((version): version is string => typeof version === "string")
+      .sort();
+    if (versions.length === 0) throw new Error("The booking has no version to refund against");
+    return versions.at(-1)!;
+  };
 
   beforeAll(async () => {
     const databaseName = new URL(TEST_DATABASE_URL!).pathname.replace(/^\//, "");
@@ -1285,6 +1298,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
       guestBookingId: created.guestBookingId,
       commandId: `refund-before-price-${kind}`,
       idempotencyKey: `refund-before-price-${kind}`,
+      expectedVersion: await bookingVersion(created.guestBookingId),
       paymentEvidenceId: evidence.rows[0]!.payment,
       accountingDate: "2026-08-21",
       allocations: amounts.map((amountDecimal, index) => ({
@@ -1357,6 +1371,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
         guestBookingId: created.guestBookingId,
         commandId: "refund-price-race",
         idempotencyKey: "refund-price-race",
+        expectedVersion: await bookingVersion(created.guestBookingId),
         paymentEvidenceId: evidence.rows[0]!.payment,
         accountingDate: "2026-08-21",
         allocations: [
@@ -1663,6 +1678,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
       guestBookingId: created.guestBookingId,
       commandId: "refund-command",
       idempotencyKey: "refund-key",
+      expectedVersion: await bookingVersion(created.guestBookingId),
       paymentEvidenceId: evidence.rows[0].payment as string,
       accountingDate: "2026-08-21",
       reason: "partial guest refund",
@@ -1780,6 +1796,123 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
     });
   });
 
+  it("refunds only the booking as it was read, replays a key, and audits each refund once (VAY-2643)", async () => {
+    // Two room lines, so they can change one by one.
+    const created = await repository.createManualBooking(
+      command("refund-version", "paid", "cash", "2026-08-20", true),
+    );
+    const evidence = await admin.query<{ payment: string; target: string }>(
+      `SELECT payment.id::text AS payment,
+         (SELECT id::text FROM booking.nightly_revenue_evidence
+          WHERE guest_booking_id=booking.id ORDER BY stay_date,line_position LIMIT 1) AS target
+       FROM booking.guest_bookings booking JOIN finance.payments payment
+         ON payment.guest_booking_id=booking.id AND payment.payment_kind='manual'
+       WHERE booking.id=$1::uuid`,
+      [created.guestBookingId],
+    );
+    const payment = evidence.rows[0]!.payment;
+    const read = await bookingVersion(created.guestBookingId);
+    // A person changes the second room line after the refund was read.
+    await admin.query(
+      `UPDATE pms.operational_booking_assignments
+          SET updated_at = updated_at + interval '1 minute'
+        WHERE guest_booking_id = $1::uuid AND position = 2`,
+      [created.guestBookingId],
+    );
+    const refund = {
+      propertyId,
+      guestBookingId: created.guestBookingId,
+      commandId: "refund-version-command",
+      idempotencyKey: "refund-version-key",
+      expectedVersion: read,
+      paymentEvidenceId: payment,
+      accountingDate: "2026-08-21",
+      reason: "guest refund",
+      allocations: [
+        {
+          evidenceId: evidence.rows[0]!.target,
+          amount: { amountDecimal: "25.00", currency: "EUR" },
+        },
+      ],
+      audit: {
+        actor: { kind: "user" as const, userId: actorId, organizationId },
+        requestId: "refund-version",
+        reason: "Refund manual booking",
+        requestedAt: acceptedAt.toISOString(),
+      },
+    };
+    const refunded = async () =>
+      Number(
+        (
+          await admin.query<{ refunded: string }>(
+            `SELECT refunded_amount::text AS refunded FROM finance.payments WHERE id=$1::uuid`,
+            [payment],
+          )
+        ).rows[0]!.refunded,
+      );
+    const audits = async () =>
+      (
+        await admin.query<{ pms: number; finance: number; actors: string[] | null }>(
+          `SELECT count(*) FILTER (WHERE action='pms.manual_refund')::int AS pms,
+                  count(*) FILTER (WHERE action='finance.manual_booking_refund')::int AS finance,
+                  array_agg(DISTINCT actor_user_id::text)
+                    FILTER (WHERE action='pms.manual_refund') AS actors
+             FROM platform.product_audit_events
+            WHERE (action='pms.manual_refund' AND private_payload->>'paymentEvidenceId'=$1)
+               OR (action='finance.manual_booking_refund' AND target_resource_id=$1)`,
+          [payment],
+        )
+      ).rows[0]!;
+
+    // Read before a line changed: refused; nothing recorded, no audit.
+    await expect(operations.refundManualBooking!(refund)).resolves.toMatchObject({
+      ok: false,
+      statusCode: 409,
+      code: "version_conflict",
+    });
+    await expect(
+      operations.refundManualBooking!({ ...refund, expectedVersion: "reservation-v0" }),
+    ).resolves.toMatchObject({ ok: false, code: "version_conflict" });
+    expect(await refunded()).toBe(0);
+    expect(await audits()).toEqual({ pms: 0, finance: 0, actors: null });
+
+    // Read again: the line changed last is the booking's version, though the two lines differ.
+    const current = { ...refund, expectedVersion: await bookingVersion(created.guestBookingId) };
+    expect(current.expectedVersion).not.toBe(read);
+    await expect(operations.refundManualBooking!(current)).resolves.toMatchObject({ ok: true });
+    expect(await refunded()).toBe(25);
+    expect(await audits()).toEqual({ pms: 1, finance: 1, actors: [actorId] });
+
+    // The same key and request: the first answer again. The same key, another request: refused.
+    await expect(operations.refundManualBooking!(current)).resolves.toMatchObject({
+      ok: true,
+      replayed: true,
+    });
+    await expect(
+      operations.refundManualBooking!({ ...current, reason: "another reason" }),
+    ).resolves.toMatchObject({ ok: false, code: "idempotency_conflict" });
+    expect(await refunded()).toBe(25);
+    expect(await audits()).toEqual({ pms: 1, finance: 1, actors: [actorId] });
+
+    // The key is what makes a refund once: a new key is a new refund, also with a commandId used
+    // before (within what is left to refund, against the night's evidence as it is now).
+    const tip = await admin.query<{ id: string }>(
+      `SELECT id::text FROM booking.nightly_revenue_evidence
+        WHERE guest_booking_id=$1::uuid
+        ORDER BY stay_date,line_position,source_revision DESC,created_at DESC,id DESC LIMIT 1`,
+      [created.guestBookingId],
+    );
+    await expect(
+      operations.refundManualBooking!({
+        ...current,
+        idempotencyKey: "refund-version-key-2",
+        allocations: [{ ...current.allocations[0]!, evidenceId: tip.rows[0]!.id }],
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(await refunded()).toBe(50);
+    expect(await audits()).toEqual({ pms: 2, finance: 2, actors: [actorId] });
+  });
+
   it("atomically allocates a manual refund to current add-on evidence", async () => {
     const created = await repository.createManualBooking(
       command("refund-addon", "paid", "cash", "2026-08-20", true),
@@ -1807,6 +1940,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
       guestBookingId: created.guestBookingId,
       commandId: "refund-addon-command",
       idempotencyKey: "refund-addon-key",
+      expectedVersion: await bookingVersion(created.guestBookingId),
       paymentEvidenceId: scope.rows[0]!.payment,
       accountingDate: "2026-08-21",
       allocations: [
@@ -1909,6 +2043,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
         guestBookingId: created.guestBookingId,
         commandId: "refund-retained-command",
         idempotencyKey: "refund-retained-key",
+        expectedVersion: await bookingVersion(created.guestBookingId),
         paymentEvidenceId: evidence.rows[0].payment,
         accountingDate: "2026-08-22",
         allocations: [
@@ -1963,6 +2098,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
         guestBookingId: created.guestBookingId,
         commandId: "refund-rollback-command",
         idempotencyKey: "refund-rollback-key",
+        expectedVersion: await bookingVersion(created.guestBookingId),
         paymentEvidenceId: evidence.rows[0].payment,
         accountingDate: "2026-08-21",
         allocations: [

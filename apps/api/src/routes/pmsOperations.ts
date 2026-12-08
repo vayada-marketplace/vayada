@@ -416,7 +416,11 @@ export type PmsManualRefundCommand = {
   guestBookingId: string;
   commandId: string;
   idempotencyKey: string;
-  expectedVersion?: string;
+  /**
+   * The booking as the refund was read (VAY-2643): a room line's version, refused once any line
+   * changed since (see the repository's refund version check).
+   */
+  expectedVersion: string;
   paymentEvidenceId: string;
   accountingDate: string;
   reason?: string;
@@ -4916,6 +4920,15 @@ export async function registerPmsOperationsRoutes(
             message: "PMS operations origin is not allowed.",
           });
         const { propertyId, guestBookingId } = request.params;
+        // VAY-2643: a person records a refund; no AI, whatever rights it was given.
+        const caller = request.authContext;
+        if (caller && (caller.delegation || caller.audit.source === "agent"))
+          return sendPmsOperationsError(reply, {
+            statusCode: 403,
+            code: "delegation_refused",
+            category: "authorization",
+            message: "Only a person records a refund.",
+          });
         if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
         if (!enforcePmsFinanceManagePolicy(request, reply, propertyId)) return reply;
         const command = toManualRefundCommand(propertyId, guestBookingId, request);
@@ -8227,6 +8240,14 @@ function toManualRefundCommand(
     raw.allocations.length > 20 * 366
   )
     return { error: invalidBody("Refund command contains unknown or invalid fields.") };
+  // VAY-2643: always against the booking as it was read.
+  const expectedVersion = metadata.value.expectedVersion;
+  if (!expectedVersion)
+    return {
+      error: invalidBody(
+        "Refund requires expectedVersion: the booking's version the refund was read against.",
+      ),
+    };
   const paymentEvidenceId = stringField(raw.paymentEvidenceId);
   const accountingDate = stringField(raw.accountingDate);
   const reason = optionalStringField(raw.reason);
@@ -8269,6 +8290,7 @@ function toManualRefundCommand(
       propertyId,
       guestBookingId,
       ...metadata.value,
+      expectedVersion,
       paymentEvidenceId,
       accountingDate,
       reason,

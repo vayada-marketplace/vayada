@@ -6775,11 +6775,11 @@ async function applyManualRefundCommandMutation(
 ): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
   const sources = await findAssignmentsForOperationalCommand(client, command);
   if (sources.length === 0) return reservationNotFound(command.guestBookingId);
-  if (
-    command.expectedVersion &&
-    sources.some((source) => !assignmentVersionMatches(source, command.expectedVersion!))
-  )
-    return operationalConflict("version_conflict", "Reservation refund version is stale.");
+  if (!bookingVersionMatches(sources, command.expectedVersion))
+    return operationalConflict(
+      "version_conflict",
+      "The booking changed since it was read. Read it again before recording the refund.",
+    );
   try {
     const financeTransaction = await financeManualBookingRefundTransaction(client);
     await refundPmsManualBooking(
@@ -7912,6 +7912,23 @@ function assignmentVersionMatches(row: PmsAssignmentRow, expectedVersion: string
   const updatedAt =
     row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt);
   return expectedVersion === row.version || expectedVersion === updatedAt;
+}
+
+/**
+ * A whole-booking command's version check (VAY-2643, the refund): the version every room line
+ * still has, or that of the line changed last (its updated_at). So a booking whose lines changed
+ * one by one can still be refunded, and any line changed after the version that was read refuses it.
+ */
+function bookingVersionMatches(
+  rows: readonly PmsAssignmentRow[],
+  expectedVersion: string,
+): boolean {
+  if (rows.every((row) => assignmentVersionMatches(row, expectedVersion))) return true;
+  const newest = rows.reduce<Date | null>((latest, row) => {
+    const at = row.updatedAt instanceof Date ? row.updatedAt : new Date(String(row.updatedAt));
+    return Number.isNaN(at.getTime()) || (latest && latest >= at) ? latest : at;
+  }, null);
+  return newest !== null && expectedVersion === newest.toISOString();
 }
 
 function nextAssignmentVersion(row: PmsAssignmentRow): string {
