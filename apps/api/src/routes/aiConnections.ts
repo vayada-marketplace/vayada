@@ -7,7 +7,7 @@ import {
   GUEST_DATA_PERMISSION,
   isGuestDataKind,
 } from "../ai/guestData/guestData.js";
-import type { AiConnectionStore } from "../ai/mcp/connections.js";
+import type { AiConnectionStore, GrantPair } from "../ai/mcp/connections.js";
 import type { WorkOSAuthorizedAppRevoker } from "../ai/mcp/workosAuthorizedApps.js";
 
 /**
@@ -97,21 +97,31 @@ export async function registerAiConnectionRoutes(
     request: FastifyRequest,
     target: { organizationId: string; connectionId?: string; userId?: string },
   ) {
-    if (!grantRevoker || !store.grantsToClear || !store.markGrantCleared) return;
+    if (!grantRevoker || !store.grantsToClear || !store.grantStillFree || !store.markGrantCleared)
+      return;
+    let pairs: GrantPair[];
     try {
-      for (const pair of await store.grantsToClear(target)) {
+      pairs = await store.grantsToClear(target);
+    } catch (err) {
+      request.log.warn({ err }, "AI app grants to clear on Remove could not be read");
+      return;
+    }
+    // One app at a time would add WorkOS's timeout per app to "Remove all of mine".
+    await Promise.allSettled(
+      pairs.map(async (pair) => {
         try {
+          // Asked again right before the call, as the upkeep does: a reconnect may have bound.
+          if (!(await store.grantStillFree!(pair))) return;
           await grantRevoker.revoke(pair);
-          await store.markGrantCleared(pair);
-        } catch {
+          await store.markGrantCleared!(pair);
+        } catch (err) {
           request.log.warn(
+            { err, clientId: pair.clientId },
             "AI app grant not cleared at WorkOS on Remove; the upkeep will clear it",
           );
         }
-      }
-    } catch {
-      request.log.warn("AI app grants to clear on Remove could not be read; the upkeep will");
-    }
+      }),
+    );
   }
 
   /** The signed-in person in a hotel account, or null once the refusal is sent. */

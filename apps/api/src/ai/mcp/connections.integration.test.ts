@@ -416,8 +416,14 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     });
     // The person gives a new Yes, meant for another AI app.
     await yes(hotelA);
-    // The removed app calls with its old token, and without one that names a time.
-    for (const old of [token({ issuedAt: iat(-60) }), token({ issuedAt: null }), token()])
+    // The removed app calls with its old token, without one that names a time, and with a token
+    // it refreshed after the Remove while WorkOS still holds its grant.
+    for (const old of [
+      token({ issuedAt: iat(-60) }),
+      token({ issuedAt: null }),
+      token(),
+      token({ issuedAt: iat(2) }),
+    ])
       expect(await store.check(old)).toEqual({ ok: false, reason: "revoked" });
     const open = await admin.query(
       `SELECT count(*)::int AS n FROM platform.ai_connect_approvals
@@ -444,8 +450,14 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       actorUserId: person,
       reason: "self",
     });
-    // WorkOS may still have the grant, so the app signs in again under the same consent id.
+    // The Remove cleared the grant at WorkOS; should WorkOS still hand out the same consent id, the
+    // app's new sign-in comes after that.
+    await store.markGrantCleared!({ workosUserId: personWorkos, clientId: CLAUDE });
     await yes(hotelA);
+    expect(await store.check(token({ issuedAt: iat(-60) }))).toEqual({
+      ok: false,
+      reason: "revoked",
+    });
     const back = await store.check(token({ issuedAt: iat(2) }));
     expect(back).toEqual({ ok: true, connection: { ...connection } });
     const row = await admin.query(
@@ -477,6 +489,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(await store.grantsToClear!({ organizationId: hotelA, connectionId: one.id })).toEqual(
       [],
     );
+    expect(await store.grantStillFree!(pair)).toBe(false);
     await store.revoke({
       organizationId: hotelB,
       target: { connectionId: other.id, userId: person },
@@ -488,6 +501,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(await store.grantsToClear!({ organizationId: hotelB, connectionId: one.id })).toEqual(
       [],
     );
+    expect(await store.grantStillFree!(pair)).toBe(true);
     await store.markGrantCleared!(pair);
     const marked = await admin.query(
       `SELECT count(*) FILTER (WHERE workos_revoked_at IS NOT NULL)::int AS cleared,
@@ -500,7 +514,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     expect(await store.grantsToClear!({ organizationId: hotelB, userId: person })).toEqual([]);
   });
 
-  it("lets a new Yes bring back a connection that only ran out of time, whatever its token", async () => {
+  it("lets a new Yes bring back a connection that only ran out of time, for a token from after", async () => {
     const connection = await connect(hotelA, { issuedAt: iat(-60) });
     // The upkeep ends connections past their time with reason "vayada".
     await admin.query(
@@ -515,9 +529,28 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     });
     await yes(hotelA);
     expect(await store.check(token({ issuedAt: iat(-60) }))).toEqual({
+      ok: false,
+      reason: "revoked",
+    });
+    expect(await store.check(token({ issuedAt: iat(2) }))).toEqual({
       ok: true,
       connection: { ...connection },
     });
+  });
+
+  it("keeps an offboarded connection away until its grant is gone at WorkOS (VAY-2633)", async () => {
+    const connection = await connect(hotelA, { issuedAt: iat(-60) });
+    await admin.query(
+      `UPDATE platform.ai_connections
+          SET status = 'revoked', revoked_at = now(), revoked_reason = 'offboarded'
+        WHERE id = $1`,
+      [connection.id],
+    );
+    await yes(hotelA);
+    for (const issuedAt of [iat(-60), iat(2)])
+      expect(await store.check(token({ issuedAt }))).toEqual({ ok: false, reason: "revoked" });
+    await store.markGrantCleared!({ workosUserId: personWorkos, clientId: CLAUDE });
+    expect(await store.check(token({ issuedAt: iat(2) }))).toMatchObject({ ok: true });
   });
 
   it("notes when a connection was last used, at most every few minutes", async () => {

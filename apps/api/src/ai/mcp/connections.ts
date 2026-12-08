@@ -167,6 +167,8 @@ export type AiConnectionStore = {
     connectionId?: string;
     userId?: string;
   }): Promise<GrantPair[]>;
+  /** Asked again right before the call: still no live connection of that app for the person. */
+  grantStillFree?(pair: GrantPair): Promise<boolean>;
   /** The grant is gone at WorkOS: the upkeep won't clear it again. */
   markGrantCleared?(pair: GrantPair): Promise<void>;
   connectionsEnabled(organizationId: string): Promise<boolean>;
@@ -267,10 +269,12 @@ const FIND_CONNECTION_BY_ID = `${CONNECTION_ROW}
  * never replaced. Concurrent calls of one grant make one connection: the second waits for the
  * first's lock, then finds it. A Yes is used once.
  *
- * VAY-2633: a connection that ran out of time (idle, too old, or ended by the upkeep for that) may
- * come back on a new Yes. A removed or offboarded one comes back only for a token issued after it
- * ended ($5, the token's iat): the person signed in to that AI app again. A token from before the
- * Remove never brings it back, and the Yes stays for the app it was meant for.
+ * VAY-2633: a connection that ran out of time comes back on a new Yes: one still marked active at
+ * once (its old tokens expired long ago), one the upkeep ended for that ("vayada") only for a token
+ * issued after it ended ($5, the token's iat). A removed or offboarded one comes back only once its
+ * grant is gone at WorkOS, for a token issued after that: a refresh token dies with the grant, so
+ * only a new sign-in gets there. A token from before, or a refreshed one while WorkOS still holds
+ * the grant, never brings it back, and the Yes stays for the app it was meant for.
  */
 const BIND_APPROVAL = `
   WITH approval AS (
@@ -291,9 +295,11 @@ const BIND_APPROVAL = `
            status = 'active', created_at = now(), last_used_at = now(), revoked_at = NULL,
            revoked_by_user_id = NULL, revoked_reason = NULL, workos_revoked_at = NULL
      WHERE ${DEAD("existing")}
-       AND (existing.status <> 'revoked' OR existing.revoked_reason = 'vayada'
+       AND (existing.status <> 'revoked'
             OR ($5::double precision IS NOT NULL
-                AND to_timestamp($5::double precision) > existing.revoked_at))
+                AND to_timestamp($5::double precision) > CASE
+                      WHEN existing.revoked_reason = 'vayada' THEN existing.revoked_at
+                      ELSE existing.workos_revoked_at END))
     RETURNING id
   )
   UPDATE platform.ai_connect_approvals
@@ -524,6 +530,17 @@ export function createPgAiConnectionStore(config: {
         [input.organizationId, input.connectionId ?? null, input.userId ?? null],
       );
       return result.rows;
+    },
+
+    async grantStillFree(pair) {
+      const result = await db.query<{ free: boolean }>(
+        `SELECT NOT EXISTS (
+                  SELECT 1 FROM platform.ai_connections live
+                   WHERE live.workos_user_id = $1 AND live.client_id = $2
+                     AND NOT ${DEAD("live")}) AS free`,
+        [pair.workosUserId, pair.clientId],
+      );
+      return result.rows[0]?.free === true;
     },
 
     async markGrantCleared(pair) {

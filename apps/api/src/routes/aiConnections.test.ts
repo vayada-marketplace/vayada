@@ -53,7 +53,8 @@ async function routeApp(
     permissions?: PermissionKey[];
     guestDataAnswer?: "saved" | "locked";
     grantRevoker?: AiConnectionRoutesOptions["grantRevoker"];
-    grantsToClear?: { workosUserId: string; clientId: string }[];
+    grantsToClear?: { workosUserId: string; clientId: string }[] | "fails";
+    grantStillFree?: boolean;
   } = {},
 ) {
   const revokeAnswers = [...(options.revoked ?? [1])];
@@ -74,7 +75,11 @@ async function routeApp(
     list: vi.fn(async () => [item]),
     active: vi.fn(async () => true),
     revoke: vi.fn(async () => revokeAnswers.shift() ?? 0),
-    grantsToClear: vi.fn(async () => options.grantsToClear ?? []),
+    grantsToClear: vi.fn(async () => {
+      if (options.grantsToClear === "fails") throw new Error("database unavailable");
+      return options.grantsToClear ?? [];
+    }),
+    grantStillFree: vi.fn(async () => options.grantStillFree ?? true),
     markGrantCleared: vi.fn(async () => undefined),
     connectionsEnabled: vi.fn(async () => options.connectionsEnabled ?? true),
     accountSettings: vi.fn(async () => ({
@@ -341,6 +346,24 @@ describe("Connected AI apps (VAY-2513)", () => {
     const none = await routeApp({ revoked: [0, 0], grantRevoker: revoker });
     await none.app.inject({ method: "POST", url: `/api/ai/connections/${CONNECTION}/revoke` });
     expect(none.store.grantsToClear).not.toHaveBeenCalled();
+
+    // A reconnect bound meanwhile: asked again right before the call, nothing is cleared.
+    const busy = { revoke: vi.fn(async () => undefined) };
+    const rebound = await routeApp({
+      revoked: [1],
+      grantRevoker: busy,
+      grantsToClear: [pair],
+      grantStillFree: false,
+    });
+    await rebound.app.inject({ method: "POST", url: `/api/ai/connections/${CONNECTION}/revoke` });
+    expect(busy.revoke).not.toHaveBeenCalled();
+    // The grants can't be read: the Remove still answers.
+    const unread = await routeApp({ revoked: [1], grantRevoker: busy, grantsToClear: "fails" });
+    const answered = await unread.app.inject({
+      method: "POST",
+      url: `/api/ai/connections/${CONNECTION}/revoke`,
+    });
+    expect([answered.statusCode, answered.json()]).toEqual([200, { revoked: 1 }]);
   });
 
   it("lets only the owner switch AI connections on or off", async () => {
