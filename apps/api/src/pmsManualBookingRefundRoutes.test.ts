@@ -21,7 +21,11 @@ type Auth = Partial<{
   token: boolean;
   financePermission: boolean;
   financeEntitlement: boolean;
-  relationship: "operator" | "owner" | "finance_manager";
+  relationship: "operator" | "owner" | "finance_manager" | "front_desk";
+  /** More than one role on the property (one linked resource each). */
+  relationships: ("operator" | "owner" | "finance_manager" | "front_desk")[];
+  /** An AI app's call: an agent with a delegation (VAY-2643). */
+  agent: boolean;
 }>;
 
 describe("manual booking refund route", () => {
@@ -36,6 +40,7 @@ describe("manual booking refund route", () => {
     expect(state.calls[0]).toMatchObject({
       propertyId,
       guestBookingId: bookingId,
+      expectedVersion: "2026-08-13T09:00:00.000Z",
       paymentEvidenceId: paymentId,
       accountingDate: "2026-08-13",
       allocations: [{ evidenceId, amount: { amountDecimal: "25.00", currency: "EUR" } }],
@@ -43,8 +48,46 @@ describe("manual booking refund route", () => {
     });
   });
 
+  it("needs both roles: a finance manager who also runs operations may record a refund (VAY-2643)", async () => {
+    const state: State = { calls: [] };
+    app = await testApp(state, { relationships: ["operator", "finance_manager"] });
+    expect((await request(app, body())).statusCode).toBe(200);
+    expect(state.calls).toHaveLength(1);
+    await app.close();
+    // A finance manager alone has no operations role on the property: refused, like the other
+    // manual-booking finance commands.
+    app = await testApp(state, { relationship: "finance_manager" });
+    expect((await request(app, body())).statusCode).toBe(403);
+    expect(state.calls).toHaveLength(1);
+  });
+
+  it("refuses an AI app, whatever rights it was given (VAY-2643)", async () => {
+    const state: State = { calls: [] };
+    app = await testApp(state, { agent: true });
+    const response = await request(app, body());
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ code: "delegation_refused" });
+    expect(state.calls).toEqual([]);
+  });
+
+  it("refuses a refund without the version it was read at (VAY-2643)", async () => {
+    const state: State = { calls: [] };
+    app = await testApp(state);
+    const { expectedVersion: _read, ...unread } = body();
+    const response = await request(app, unread);
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      code: "invalid_body",
+      message:
+        "Refund requires expectedVersion: the booking's version the refund was read against.",
+    });
+    expect((await request(app, { ...body(), expectedVersion: "" })).statusCode).toBe(400);
+    expect(state.calls).toEqual([]);
+  });
+
   it.each([
     ["operator relationship", { relationship: "operator" }],
+    ["front desk relationship", { relationship: "front_desk" }],
     ["Finance permission", { financePermission: false }],
     ["Finance entitlement", { financeEntitlement: false }],
   ] as const)("denies missing %s before parsing", async (_name, auth) => {
@@ -143,16 +186,17 @@ async function testApp(state: State, auth: Auth = {}) {
               },
             ]),
       ],
-      linkedResources: [
-        {
+      linkedResources: (auth.relationships ?? [auth.relationship ?? "owner"]).map(
+        (relationship) => ({
           product: "pms",
           resourceType: "pms_property",
           resourceId: propertyId,
-          relationship: auth.relationship ?? "owner",
+          relationship,
           status: "active",
-        },
-      ],
-      audit: { requestId: "request-1", source: "api", receivedAt: now },
+        }),
+      ),
+      audit: { requestId: "request-1", source: auth.agent ? "agent" : "api", receivedAt: now },
+      ...(auth.agent ? { delegation: { access: "change", clientId: "claude-code" } } : {}),
     } as RequestContext;
   });
   await app.register(registerPmsOperationsRoutes, {
@@ -182,6 +226,7 @@ function body() {
   return {
     commandId: "refund-command",
     idempotencyKey: "refund-key",
+    expectedVersion: "2026-08-13T09:00:00.000Z",
     paymentEvidenceId: paymentId,
     accountingDate: "2026-08-13",
     reason: "guest refund",
