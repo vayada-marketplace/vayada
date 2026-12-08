@@ -228,3 +228,58 @@ export const pricesChange = defineChangeAction({
   surfaces: ["mcp"],
   reviewedBy: "VAY-2526",
 });
+
+const undoCell = z.object({
+  roomTypeId: z.string(),
+  offerId: z.string(),
+  date: z.string(),
+  kind: z.enum(["price", "min_stay"]),
+});
+
+/**
+ * The Undo of a bulk price change (VAY-2641): puts back the prices and minimum stays the change
+ * set, only where they are still as it left them (from the revision it was planned from to the
+ * one it published); a price someone changed since stays as they set it. Only Undo makes this
+ * change, as the inverse of prices_change@1; no AI is offered it, and it has no Undo of its own
+ * (prices have no Redo).
+ */
+export const pricesChangeUndo = defineChangeAction({
+  name: "prices_change_undo",
+  version: 1,
+  description:
+    "Puts back the prices and minimum stays an AI bulk price change set, where nobody changed " +
+    "them since. Only Undo makes this change.",
+  route: "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change/undo",
+  body: z.strictObject({
+    baseRevision: z.number().int().min(1).max(2_147_483_646),
+    changeRevision: z.number().int().min(2).max(2_147_483_647),
+    chargesStatement: z.boolean(),
+  }),
+  idempotency: { in: "header" },
+  preconditions: ["baseRevision", "changeRevision"],
+  // The change's revision is published, or prices published since: what Undo starts from.
+  currentState: {
+    route: "GET /api/pms/properties/:propertyId/pricing-v2/bulk-change",
+    pick(answer, input) {
+      const basis = parsePricesChangeBasis(answer);
+      const changeRevision = input.changeRevision;
+      if (!basis || typeof changeRevision !== "number" || basis.revision < changeRevision)
+        return null;
+      return { baseRevision: input.baseRevision, changeRevision };
+    },
+  },
+  authoritySites: ["replacement_pricing"],
+  group: "ask",
+  // Undo's own change: it runs at once as part of an Undo, never asked for by an AI.
+  groupAfterUndo: "do",
+  permission: "pms.rooms_rates.manage",
+  output: z.object({
+    revision: z.number(),
+    replayed: z.boolean(),
+    restored: z.number(),
+    kept: z.number(),
+    keptCells: z.array(undoCell),
+  }),
+  surfaces: [],
+  reviewedBy: "VAY-2641",
+});

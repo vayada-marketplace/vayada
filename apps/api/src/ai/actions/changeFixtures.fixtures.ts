@@ -203,6 +203,18 @@ const pricingRoutes = (): Partial<AppOptions> => ({
           priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
           return { revision: 8, replayed: false, prices: 2, minStay: 0, requestHash: FORBIDDEN };
         },
+        // VAY-2641: the Undo of a bulk price change.
+        async bulkChangeUndo(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return {
+            revision: 9,
+            replayed: false,
+            restored: 2,
+            kept: 0,
+            keptCells: [],
+            requestHash: FORBIDDEN,
+          };
+        },
       }) as unknown as PricingCommands,
   },
 });
@@ -548,6 +560,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       priceCount: 2,
       minStayCount: 0,
       chargesStatement: true,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "prices_change_undo@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      baseRevision: 7,
+      changeRevision: 8,
+      chargesStatement: false,
     }),
     commands: () => priceCommands,
     narrowing: () => priceCommands.at(-1)?.narrowing,

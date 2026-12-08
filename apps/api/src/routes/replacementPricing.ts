@@ -486,6 +486,27 @@ export async function registerReplacementPricingRoutes(
       chargesStatement: body.chargesStatement,
     });
   });
+  // VAY-2641: the Undo of an AI bulk price change, run by Undo only (prices_change_undo@1): puts
+  // back the prices still as the change (from baseRevision to changeRevision) left them.
+  route("POST", "/bulk-change/undo", (commands, id, request) => {
+    const requestId = key(request),
+      body = request.body;
+    if (
+      !exact(body, ["baseRevision", "changeRevision", "chargesStatement"]) ||
+      !revision(body.baseRevision) ||
+      body.baseRevision === 0 ||
+      !revision(body.changeRevision) ||
+      (body.changeRevision as number) <= (body.baseRevision as number) ||
+      typeof body.chargesStatement !== "boolean"
+    )
+      return invalid();
+    return commands.bulkChangeUndo(id, {
+      requestId,
+      baseRevision: body.baseRevision as number,
+      changeRevision: body.changeRevision as number,
+      chargesStatement: body.chargesStatement,
+    });
+  });
   route("POST", "/publish", (commands, id, request) => {
     const requestId = key(request),
       body = request.body;

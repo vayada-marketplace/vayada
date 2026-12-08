@@ -28,7 +28,7 @@ import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
 import { reviewGet, reviewsList } from "./reviews.js";
-import { pricesChange } from "./pricesChange.js";
+import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
@@ -91,6 +91,7 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     promoCodeCreate,
     // VAY-2526
     pricesChange,
+    pricesChangeUndo,
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
     inboxReplyDraftSave,
     inboxReplyDraftDiscard,

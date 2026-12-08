@@ -54,7 +54,33 @@ export type UndoView = {
    * it has none. Only on an undone change's view from the routes.
    */
   redo?: UndoView | null;
+  /**
+   * An undone price change (VAY-2641): how many prices and minimum stays it put back, how many
+   * stayed as someone set them since, and the first of those.
+   */
+  prices?: {
+    restored: number;
+    kept: number;
+    keptCells: { roomTypeId: string; offerId: string; date: string; kind: "price" | "min_stay" }[];
+  };
 };
+
+/** What an undo of prices reports (prices_change_undo@1's answer), or nothing. */
+function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
+  const value = result as { restored?: unknown; kept?: unknown; keptCells?: unknown } | null;
+  if (
+    !value ||
+    typeof value.restored !== "number" ||
+    typeof value.kept !== "number" ||
+    !Array.isArray(value.keptCells)
+  )
+    return undefined;
+  return {
+    restored: value.restored,
+    kept: value.kept,
+    keptCells: value.keptCells as NonNullable<UndoView["prices"]>["keptCells"],
+  };
+}
 
 /** What the routes answer: the change and its Undo (null: it has none). */
 export type UndoAnswer = { id: string; undo: UndoView | null };
@@ -79,10 +105,12 @@ export function undoView(
   if (change.status !== "done" || (change.undoesOperationId && !options.undid)) return null;
   if (latestUndo?.status === "running") return { state: "running", until: null, undoneAt: null };
   if (latestUndo?.status === "done") {
+    const prices = pricesOutcome(latestUndo.result);
     return {
       state: "undone",
       until: null,
       undoneAt: latestUndo.finishedAt,
+      ...(prices ? { prices } : {}),
       ...(options.redo !== undefined
         ? {
             redo: undoView(latestUndo, options.redo, now, findAction, {

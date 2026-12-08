@@ -507,6 +507,29 @@ describe("undoView", () => {
     });
   });
 
+  it("says how many prices an undone price change put back, and which stayed (VAY-2641)", () => {
+    const op = made({ action: "prices_change", arguments: { propertyId: P1 } });
+    const keptCells = [
+      { roomTypeId: DELUXE, offerId: "flex", date: "2026-12-12", kind: "price" as const },
+    ];
+    const undone = made({
+      undoesOperationId: op.id,
+      group: "do",
+      action: "prices_change_undo",
+      result: { revision: 9, replayed: false, restored: 11, kept: 1, keptCells },
+    });
+    expect(undoView(op, undone, NOW)).toEqual({
+      state: "undone",
+      until: null,
+      undoneAt: undone.finishedAt,
+      prices: { restored: 11, kept: 1, keptCells },
+    });
+    // Other undos carry no counts.
+    expect(
+      undoView(made(), made({ undoesOperationId: op.id, group: "do" }), NOW),
+    ).not.toHaveProperty("prices");
+  });
+
   it("says changed for a record taken or gone since, and too late for a stay that is over", () => {
     const op = made();
     const refused = (errorCode: string) =>

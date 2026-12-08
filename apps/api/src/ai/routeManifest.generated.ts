@@ -546,6 +546,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/pms/properties/:propertyId/operating-calendar/impact-preview",
   "POST /api/pms/properties/:propertyId/operating-calendar/refresh",
   "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change",
+  "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change/undo",
   "POST /api/pms/properties/:propertyId/pricing-v2/charges",
   "POST /api/pms/properties/:propertyId/pricing-v2/prepare",
   "POST /api/pms/properties/:propertyId/pricing-v2/publish",

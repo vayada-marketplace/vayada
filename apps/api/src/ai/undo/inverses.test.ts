@@ -323,6 +323,49 @@ describe("Undo's inverses (VAY-2559)", () => {
     });
   });
 
+  it("puts back a bulk price change's prices from the revision it published, until its nights pass (VAY-2641)", () => {
+    const prices = (args: Record<string, unknown>, result: unknown) =>
+      change(
+        "prices_change@1",
+        {
+          from: "2026-12-12",
+          through: "2026-12-14",
+          change: { kind: "percent", basisPoints: 1000 },
+          rounding: "whole",
+          expectedRevision: 7,
+          planSha256: "a".repeat(64),
+          priceCount: 6,
+          minStayCount: 0,
+          chargesStatement: false,
+          ...args,
+        },
+        result,
+      );
+    const published = { revision: 8, replayed: false, prices: 6, minStay: 0 };
+    expect(plan(prices({}, published))).toMatchObject({
+      action: "prices_change_undo@1",
+      arguments: { propertyId: P, baseRevision: 7, changeRevision: 8, chargesStatement: false },
+    });
+    // Its last night has passed (today is 10 Dec): too late.
+    expect(plan(prices({ from: "2026-12-01", through: "2026-12-09" }, published))).toEqual({
+      ok: false,
+      reason: "too_late",
+    });
+    // No revision it published, or one not after the one it started from: no Undo.
+    expect(plan(prices({}, null))).toEqual({ ok: false, reason: "not_undoable" });
+    // Prices that needed the person's charges statement: no Undo without it (decision 6).
+    expect(plan(prices({ chargesStatement: true }, published))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(plan(prices({}, { ...published, revision: 7 }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    // Prices have no Redo: the undo has no inverse.
+    expect(undoSpecOf("prices_change_undo@1")).toBeUndefined();
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(
@@ -452,6 +495,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "booking_room_move@1",
       // VAY-2527: Undo discards a saved draft.
       "inbox_reply_draft_save@1",
+      // VAY-2641: the prices a bulk price change set, where they are still as it left them.
+      "prices_change@1",
       "review_reply_draft_save@1",
       "room_block_create@1",
       "room_block_release@1",

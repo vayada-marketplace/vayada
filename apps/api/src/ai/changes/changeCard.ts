@@ -415,6 +415,18 @@ const roomBlockRelease: CardWriter = async (input) => {
 };
 
 /** Undo of a block made on several rooms (VAY-2559): their blocks, released together. */
+/**
+ * The Undo of a bulk price change (VAY-2641): only Undo runs it, so its card is never asked; its
+ * words say what it does wherever an undo is named.
+ */
+const pricesChangeUndo: CardWriter = async () => ({
+  question: "Put back the prices an AI price change set?",
+  doneTitle: "Put back the prices an AI price change set",
+  yesLabel: "Yes, put them back",
+  details: [],
+  effects: ["A price someone changed since stays as they set it."],
+});
+
 const roomBlockReleaseMany: CardWriter = async (input) => {
   const ids = Array.isArray(input.arguments.blockIds) ? input.arguments.blockIds.map(str) : [];
   const versions = Array.isArray(input.arguments.expectedVersions)
@@ -1411,6 +1423,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
   "room_block_release@1": roomBlockRelease,
   "room_block_release_many@1": roomBlockReleaseMany,
+  "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
