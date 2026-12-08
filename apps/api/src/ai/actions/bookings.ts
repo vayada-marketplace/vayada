@@ -16,6 +16,16 @@ import { defineRouteAction } from "./defineRouteAction.js";
 
 /** The most bookings one call returns (VAY-2510's 50-row rule for AI lists; the route's default). */
 export const BOOKINGS_MAX_ROWS = 50;
+/**
+ * VAY-2636: with guest data on, a page of 50 can pass the 64 KB answer cap (measured: 65 KB with
+ * German requests, 94 KB with Japanese ones, 117 KB with three rooms each), so a page is 25.
+ */
+export const BOOKINGS_MAX_ROWS_WITH_GUEST_DATA = 25;
+/**
+ * VAY-2636: one booking's whole special request, up to the checkout's own 2,000 characters; the
+ * search keeps the 300-character preview (`truncated` says when there is more).
+ */
+export const SPECIAL_REQUEST_FULL_LENGTH = 2_000;
 /** The statuses the reservations list filters by (the PMS's own, as the list shows them). */
 export const BOOKING_STATUSES = [
   "pending_payment",
@@ -107,7 +117,7 @@ const moneyOf = (value: unknown) => {
 };
 
 /** The guest data fields of one booking, from the route's own fields (VAY-2529). */
-function withGuestData(value: unknown): unknown {
+function withGuestData(value: unknown, requestLength?: number): unknown {
   if (value === null || typeof value !== "object") return value;
   const item = value as Record<string, unknown>;
   const guest = record(item.primaryGuest);
@@ -120,7 +130,11 @@ function withGuestData(value: unknown): unknown {
     ...item,
     guestName: wrapGuestText("guest_name", text(guest.displayName)),
     guestContact: email || phone ? { email, phone } : null,
-    specialRequests: wrapGuestText("special_request", text(guest.specialRequests)),
+    specialRequests: wrapGuestText(
+      "special_request",
+      text(guest.specialRequests),
+      requestLength ? { maxLength: requestLength } : {},
+    ),
     finance:
       total && balance
         ? {
@@ -161,13 +175,15 @@ export const bookingsSearch = defineRouteAction({
   name: "bookings_search",
   version: 2,
   description:
-    "Finds bookings of one property, earliest arrival first, up to 50 per call. Give `search` (a " +
+    "Finds bookings of one property, earliest arrival first, up to 50 per call (25 when guest " +
+    "data comes along). Give `search` (a " +
     "whole booking reference, OTA reservation number, first name, last name or full name; not " +
     "part of one, never an email or phone number), or arrivals between `arrivalFrom` and " +
     "`arrivalTo`, or stays overlapping `stayFrom` to `stayTo` (at most 62 nights, including " +
     "canceled and declined bookings; not combined with the other filters). `status` narrows to " +
     "one status. Returns references, dates, rooms, status and guest counts. Page with `limit` " +
-    `and \`offset\`. ${GUEST_DATA_NOTE}`,
+    "and `offset`. Special requests are shortened here (`truncated`); bookings_get has the whole " +
+    `request. ${GUEST_DATA_NOTE}`,
   route: "GET /api/pms/properties/:propertyId/reservations",
   query: {
     search: z
@@ -216,9 +232,10 @@ export const bookingsSearch = defineRouteAction({
     project: (body) => {
       const answer = record(body);
       return Array.isArray(answer.items)
-        ? { ...answer, items: answer.items.map(withGuestData) }
+        ? { ...answer, items: answer.items.map((item) => withGuestData(item)) }
         : body;
     },
+    rowsWithGuestData: BOOKINGS_MAX_ROWS_WITH_GUEST_DATA,
   },
   permission: "pms.reservation.read",
   tier: "R1",
@@ -271,7 +288,9 @@ export const bookingsGet = defineRouteAction({
     fields: guestDataFields("item"),
     project: (body) => {
       const answer = record(body);
-      return answer.item ? { ...answer, item: withGuestData(answer.item) } : body;
+      return answer.item
+        ? { ...answer, item: withGuestData(answer.item, SPECIAL_REQUEST_FULL_LENGTH) }
+        : body;
     },
   },
   permission: "pms.reservation.read",

@@ -366,6 +366,10 @@ async function callRoute(
     if (action.pathParamNames.includes(name)) params[name] = String(value);
     else query[name] = value as string | number | boolean;
   }
+  const rows = action.guestData?.rowsWithGuestData;
+  if (rows !== undefined && guestData.allowed.size > 0) {
+    query.limit = typeof query.limit === "number" ? Math.min(query.limit, rows) : rows;
+  }
 
   let response: { statusCode: number; body: unknown };
   try {
