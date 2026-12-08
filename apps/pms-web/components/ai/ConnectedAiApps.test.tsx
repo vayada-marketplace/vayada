@@ -324,6 +324,10 @@ describe("guest data for AI apps (VAY-2529)", () => {
     expect(page).toContain("The account owner decides what AI apps may see");
     expect(page).toContain("Turned on by Test Owner on 5 Dec.");
     expect(page).toContain("Only the account owner can change these.");
+    // VAY-2634: who hears about unusually many guest data reads.
+    expect(page).toContain(
+      "The account owners get an email when an AI app reads unusually much guest data.",
+    );
     expect(view.root.findAllByProps({ role: "switch" })).toHaveLength(0);
     // What their own apps get, by their own rights (the server works it out).
     expect(page).not.toContain("Your AI apps also see:");

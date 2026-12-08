@@ -288,7 +288,10 @@ export default function GuestDataForAiApps({
         ) : (
           <LockClosedIcon className="h-4 w-4 shrink-0" aria-hidden />
         )}
-        <span>{t(owner ? "aiApps.guest.footer" : "aiApps.guest.footerStaff")}</span>
+        <span>
+          {t(owner ? "aiApps.guest.footer" : "aiApps.guest.footerStaff")}{" "}
+          {t("aiApps.guest.readAlerts")}
+        </span>
       </p>
 
       {asking && (

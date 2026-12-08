@@ -62,7 +62,12 @@ async function read(action: RouteAction, guestData: GuestDataKind[]) {
   );
   expect(result).toMatchObject({ ok: true });
   const data = (result as { data: Record<string, unknown> }).data;
-  return { data, json: JSON.stringify(data), sensitive: log.rows[0]!.sensitive };
+  return {
+    data,
+    json: JSON.stringify(data),
+    sensitive: log.rows[0]!.sensitive,
+    kinds: log.rows[0]!.guestDataKinds,
+  };
 }
 
 /** Never leaves, whatever is on: the draft's text and person, a submitted response's text. */
@@ -72,9 +77,10 @@ describe("guest reviews for AI apps (VAY-2527)", () => {
   it.each([reviewsList, reviewGet])(
     "$name: no reviewer name or review text without the owner's opt-in",
     async (action) => {
-      const { json, sensitive } = await read(action, []);
+      const { json, sensitive, kinds } = await read(action, []);
       for (const value of [...NEVER, "Anna", "Lovely pool"]) expect(json).not.toContain(value);
       expect(sensitive).toBe(false);
+      expect(kinds).toEqual([]);
     },
   );
 
@@ -124,7 +130,9 @@ describe("guest reviews for AI apps (VAY-2527)", () => {
   });
 
   it("gives name, text and response with both opt-ins, still nothing of the draft", async () => {
-    const { json } = await read(reviewGet, ["guest_names", "guest_text"]);
+    const { json, kinds } = await read(reviewGet, ["guest_names", "guest_text"]);
+    // VAY-2634: the log row names both kinds that left, never their values.
+    expect(kinds).toEqual(["guest_names", "guest_text"]);
     for (const value of ["Anna Test", "Lovely pool", "Dear Anna"]) expect(json).toContain(value);
     for (const value of NEVER) expect(json).not.toContain(value);
   });

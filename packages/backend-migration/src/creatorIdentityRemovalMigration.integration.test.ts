@@ -371,6 +371,9 @@ const REFERENCES = [
   "identity.users <- pms.inbox_reply_drafts(made_for_user_id) c",
   // 0573 (VAY-2527): an AI response draft for a review goes with the person the AI app acted for.
   "identity.users <- pms.review_reply_drafts(made_for_user_id) c",
+  // 0575 (VAY-2634): an AI read alert goes with the account and with the person.
+  "identity.organizations <- platform.ai_read_alerts(organization_id) c",
+  "identity.users <- platform.ai_read_alerts(user_id) c",
   // 0540 (VAY-2457): the agency page's header image clears with its media.
   "platform.media_objects <- booking.account_booking_pages(header_image_media_object_id) n",
   "platform.media_objects <- booking.booking_settings(header_logo_media_object_id) n",

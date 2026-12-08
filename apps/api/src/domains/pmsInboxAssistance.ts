@@ -655,6 +655,8 @@ async function insertAiAction(
     action: `inbox_${input.kind}`,
     group: readsGuestText ? "R2" : "R1",
     sensitive: readsGuestText,
+    // VAY-2634: the kinds that left (the guest's messages went to the model).
+    guestDataKinds: readsGuestText ? ["guest_text"] : [],
     arguments:
       "throughMessageId" in input
         ? { kind: input.kind, throughMessageId: input.throughMessageId }

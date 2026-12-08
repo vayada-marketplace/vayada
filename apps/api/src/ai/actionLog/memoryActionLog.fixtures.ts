@@ -27,6 +27,7 @@ const COLUMNS = [
   "operationId",
   "externalCallId",
   "model",
+  "guestDataKinds",
 ] as const;
 const JSON_COLUMNS = new Set<string>(["arguments", "recordsRead", "recordsChanged"]);
 

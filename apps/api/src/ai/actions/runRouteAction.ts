@@ -220,7 +220,12 @@ export async function runRouteAction(
         }
         const recordsRead = propertyId ? [{ type: "property", id: propertyId }] : [];
         // Guest data that left is a security event (VAY-2529), whatever the action's tier.
-        return { value: result, recordsRead, ...(returned.size > 0 ? { sensitive: true } : {}) };
+        return {
+          value: result,
+          recordsRead,
+          // VAY-2634: which kinds left, by name only.
+          ...(returned.size > 0 ? { sensitive: true, guestDataKinds: [...returned] } : {}),
+        };
       },
       { clock: options.clock },
     );

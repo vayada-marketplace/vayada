@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import pg from "pg";
 
+import { GUEST_DATA_KINDS, type GuestDataKind } from "../guestData/guestData.js";
+
 /**
  * VAY-2508: one `platform.ai_tool_calls` row per AI action (design note §7). It says who acted
  * (user, account, property), through which AI surface and app or feature, which action, which
@@ -59,6 +61,8 @@ export type AiActionEntry = {
   latencyMs: number;
   /** Guest text, contact data or finance read (R2): a security event. */
   sensitive?: boolean;
+  /** VAY-2634: the guest data kinds the call returned; kinds only, never the values. */
+  guestDataKinds?: readonly GuestDataKind[];
   /** The tool-call id, also the request id the route saw. */
   requestId: string;
   correlationId?: string | null;
@@ -222,6 +226,8 @@ export function toAiToolCallRow(entry: AiActionEntry): unknown[] {
     uuid(entry.operationId, "operationId"),
     token(entry.externalCallId, ID_TOKEN),
     token(entry.model, NAME),
+    // Known kinds only, each once, in the list's order.
+    GUEST_DATA_KINDS.filter((kind) => entry.guestDataKinds?.includes(kind)),
   ];
 }
 
@@ -235,10 +241,10 @@ export async function insertAiToolCall(
        (occurred_at, organization_id, property_id, user_id, surface, client, connection_id,
         conversation_id, action, action_version, action_group, arguments, records_read,
         records_changed, outcome, error_code, latency_ms, sensitive, request_id, correlation_id,
-        idempotency_key_hash, operation_id, external_call_id, model)
+        idempotency_key_hash, operation_id, external_call_id, model, guest_data_kinds)
      VALUES ($1::timestamptz, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7::uuid, $8::uuid, $9, $10,
              $11, $12::jsonb, $13::jsonb, $14::jsonb, $15, $16, $17, $18, $19, $20, $21,
-             $22::uuid, $23, $24)`,
+             $22::uuid, $23, $24, $25::text[])`,
     toAiToolCallRow(entry),
   );
 }
@@ -266,6 +272,8 @@ export type AiActionRunResult<T> = {
   recordsChanged?: readonly AiRecordRef[];
   /** The run read guest data after all (VAY-2529): the row becomes a security event. */
   sensitive?: boolean;
+  /** Which guest data kinds it returned (VAY-2634). */
+  guestDataKinds?: readonly GuestDataKind[];
 };
 
 /**
@@ -306,6 +314,7 @@ export async function withAiActionLog<T>(
     recordsRead: result.recordsRead,
     recordsChanged: result.recordsChanged,
     sensitive: entry.sensitive || result.sensitive === true,
+    guestDataKinds: result.guestDataKinds ?? entry.guestDataKinds,
   });
   return result.value;
 }

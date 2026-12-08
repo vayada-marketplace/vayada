@@ -4909,6 +4909,7 @@
   "aiApps.guest.onOn": "Turned on on {date}.",
   "aiApps.guest.footer": "Turn any of these off at any time. It works on each AI app's next call.",
   "aiApps.guest.footerStaff": "Only the account owner can change these.",
+  "aiApps.guest.readAlerts": "The account owners get an email when an AI app reads unusually much guest data.",
   "aiApps.guest.offFinance": "Finance figures are off. AI apps stop seeing them on their next call.",
   "aiApps.guest.offGuestNames": "Guest names are off. AI apps stop seeing them on their next call.",
   "aiApps.guest.offGuestText": "Guest-written text is off. AI apps stop seeing it on their next call.",

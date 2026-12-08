@@ -16,6 +16,7 @@ import { createPgAiConnectionStore, type AiConnectionStore } from "./connections
 const url = process.env["TEST_DATABASE_URL"];
 const CLAUDE = "https://claude.ai/oauth/mcp-oauth-client-metadata";
 const CHATGPT = "https://chatgpt.com/oauth/client.json";
+const CLAUDE_CODE = "https://claude.ai/oauth/claude-code-client-metadata";
 
 type Person = { id: string; workos: string; email: string };
 
@@ -39,6 +40,7 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
   const staff = [1, 2, 3, 4].map((n) => person(`staff${n}`));
   const staffB = person("staffb");
   const everyone = [owner, owner2, formerOwner, ...staff, staffB];
+  const properties = [1, 2, 3, 4, 5].map(() => randomUUID());
   let fixture: HotelSetupOrdinaryLoginFixture;
   let runtime: pg.Pool;
   let store: AiConnectionStore & { close(): Promise<void> };
@@ -103,13 +105,24 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
          VALUES ($1, $2, $3, $4, 'agency', 'all')`,
         [org, who.id, status, role],
       );
+    for (const property of properties)
+      await admin.query(
+        `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+        [property, `${prefix}-${property}`],
+      );
     fixture = await createHotelSetupOrdinaryLoginFixture(admin, url!);
     runtime = new pg.Pool({ connectionString: fixture.connectionString });
     store = createPgAiConnectionStore({ connectionString: fixture.connectionString });
   });
 
   beforeEach(async () => {
-    for (const table of ["ai_connect_approvals", "ai_connections", "ai_account_settings"])
+    for (const table of [
+      "ai_tool_calls",
+      "ai_read_alerts",
+      "ai_connect_approvals",
+      "ai_connections",
+      "ai_account_settings",
+    ])
       await admin.query(`DELETE FROM platform.${table} WHERE organization_id = ANY($1::uuid[])`, [
         [hotelA, hotelB],
       ]);
@@ -135,6 +148,13 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
       await runtime?.end();
       if (fixture) await fixture.drop();
       if (url) {
+        await admin.query(
+          `DELETE FROM platform.ai_tool_calls WHERE organization_id = ANY($1::uuid[])`,
+          [[hotelA, hotelB]],
+        );
+        await admin.query(`DELETE FROM hotel_catalog.properties WHERE id = ANY($1::uuid[])`, [
+          properties,
+        ]);
         await admin.query(
           `DELETE FROM identity.organization_memberships WHERE organization_id = ANY($1::uuid[])`,
           [[hotelA, hotelB]],
@@ -317,6 +337,189 @@ describe.skipIf(!url)("AI connection upkeep on PostgreSQL (VAY-2513)", () => {
       [hotelA],
     );
     expect((await upkeep()).ownerEmails).toBe(0);
+  });
+
+  // VAY-2634: alerts on AI apps reading unusually much guest data.
+  it("alerts the owners once when an AI app reads unusually much guest data, never for normal use", async () => {
+    const sends: Parameters<AiConnectionOwnerEmailDelivery["send"]>[0][] = [];
+    // The read alert emails only, not the new-connection ones.
+    const delivery = {
+      send: vi.fn(async (input: (typeof sends)[number]) => {
+        if (input.idempotencyKey.startsWith("ai-read-alert:")) sends.push(input);
+      }),
+    };
+    const warnings: { details: object; message: string }[] = [];
+    const log = {
+      warn: (details: object, message: string) => void warnings.push({ details, message }),
+    };
+    const upkeep = createAiConnectionUpkeep({
+      pool: runtime,
+      delivery,
+      pmsOrigin: "https://pms.vayada.test",
+      log,
+    });
+    const alerts = async () =>
+      (
+        await admin.query<{ kind: string; connection_id: string | null; reads: number }>(
+          `SELECT kind, connection_id::text, reads, properties, guest_data_kinds, user_id::text,
+                  emailed_at IS NOT NULL AS emailed
+             FROM platform.ai_read_alerts WHERE organization_id = $1 ORDER BY created_at, kind`,
+          [hotelA],
+        )
+      ).rows;
+    /** `count` sensitive reads by the AI app, `ago` back. */
+    const reads = (
+      who: Person,
+      connectionId: string,
+      count: number,
+      options: {
+        property?: string;
+        kinds?: string[];
+        ago?: string;
+        surface?: string;
+        outcome?: string;
+      } = {},
+    ) =>
+      admin.query(
+        `INSERT INTO platform.ai_tool_calls
+           (occurred_at, organization_id, property_id, user_id, surface, client, connection_id,
+            action, action_group, outcome, latency_ms, sensitive, request_id, guest_data_kinds)
+         SELECT now() - $1::interval, $2::uuid, $3::uuid, $4::uuid, $5, 'claude', $6::uuid,
+                'pms.inbox.read', 'R2', $9, 1, true, 'req-' || g, $7::text[]
+           FROM generate_series(1, $8::int) g`,
+        [
+          options.ago ?? "1 minute",
+          hotelA,
+          options.property ?? null,
+          who.id,
+          options.surface ?? "mcp",
+          connectionId,
+          options.kinds ?? ["guest_names"],
+          count,
+          options.outcome ?? "ok",
+        ],
+      );
+
+    // Normal use: 100 reads in 10 minutes; older or refused reads, and vayada's own assistant, don't
+    // count.
+    const app = await connect(staff[0]!, hotelA);
+    await reads(staff[0]!, app.id, 100);
+    await reads(staff[0]!, app.id, 150, { ago: "11 minutes" });
+    await reads(staff[0]!, app.id, 150, { outcome: "refused" });
+    await reads(staff[0]!, app.id, 150, { surface: "in_app" });
+    expect(await upkeep()).toMatchObject({ readAlerts: 0, readAlertEmails: 0, failed: [] });
+    expect(warnings).toEqual([]);
+
+    // The 101st read in 10 minutes is a burst: one WARN line, even from two API tasks at once, and
+    // one email to each active owner.
+    await reads(staff[0]!, app.id, 1, { kinds: ["guest_text", "guest_names"] });
+    const quiet = createAiConnectionUpkeep({ pool: runtime, log });
+    const both = await Promise.all([quiet(), quiet()]);
+    expect(both.map((run) => run.readAlerts).sort()).toEqual([0, 1]);
+    expect(both.flatMap((run) => run.failed)).toEqual([]);
+    expect(await upkeep()).toMatchObject({ readAlerts: 0, readAlertEmails: 2, failed: [] });
+    expect(await alerts()).toEqual([
+      expect.objectContaining({
+        kind: "burst",
+        connection_id: app.id,
+        reads: 101,
+        properties: 0,
+        guest_data_kinds: ["guest_names", "guest_text"],
+        emailed: true,
+      }),
+    ]);
+    // Ids, counts and kinds only.
+    expect(warnings).toEqual([
+      {
+        message: "AI app read unusually much guest data",
+        details: {
+          alert: "burst",
+          alertId: expect.any(String),
+          organizationId: hotelA,
+          userId: staff[0]!.id,
+          connectionId: app.id,
+          reads: 101,
+          properties: 0,
+          kinds: ["guest_names", "guest_text"],
+        },
+      },
+    ]);
+    expect(sends.map((send) => send.to).sort()).toEqual([owner.email, owner2.email].sort());
+    expect(sends[0]).toMatchObject({
+      subject: `An AI app read a lot of guest data in Hotel ${prefix} a`,
+      emailProduct: "platform",
+    });
+    expect(sends[0]!.text).toContain(
+      `Claude, connected by ${staff[0]!.email}, read guest data 101 times in 10 minutes.`,
+    );
+    expect(sends[0]!.text).toContain("It read: guest names, guest-written text.");
+    expect(sends[0]!.text).toContain("https://pms.vayada.test/settings/ai-apps");
+    expect(new Set(sends.map((send) => send.idempotencyKey)).size).toBe(2);
+
+    // Once per window: more reads don't alert again.
+    await reads(staff[0]!, app.id, 50);
+    expect(await upkeep()).toMatchObject({ readAlerts: 0, readAlertEmails: 0 });
+
+    // One person across their AI apps: 140 reads is fine, 210 is a burst (no app over 100).
+    sends.length = 0;
+    warnings.length = 0;
+    const apps = [
+      await connect(owner, hotelA),
+      await connect(owner, hotelA, CHATGPT),
+      await connect(owner, hotelA, CLAUDE_CODE),
+    ];
+    await reads(owner, apps[0]!.id, 70);
+    await reads(owner, apps[1]!.id, 70, { kinds: ["finance"] });
+    expect(await upkeep()).toMatchObject({ readAlerts: 0 });
+    await reads(owner, apps[2]!.id, 70);
+    expect(await upkeep()).toMatchObject({ readAlerts: 1, readAlertEmails: 2 });
+    expect((await alerts()).at(-1)).toMatchObject({
+      kind: "person_burst",
+      connection_id: null,
+      user_id: owner.id,
+      reads: 210,
+      guest_data_kinds: ["finance", "guest_names"],
+    });
+    expect(sends[0]!.text).toContain(
+      `The AI apps of Olivia Owner (${owner.email}) read guest data 210 times in 10 minutes.`,
+    );
+    expect(sends[0]!.text).toContain("It read: finance figures, guest names.");
+
+    // One app alone over 200: its own alert, not a second one about its person.
+    sends.length = 0;
+    const busy = await connect(staff[2]!, hotelA);
+    await reads(staff[2]!, busy.id, 201);
+    expect(await upkeep()).toMatchObject({ readAlerts: 1, readAlertEmails: 2 });
+    expect((await alerts()).at(-1)).toMatchObject({
+      kind: "burst",
+      connection_id: busy.id,
+      reads: 201,
+    });
+
+    // Guest data at 5 properties within an hour; an email that fails is sent on the next run.
+    sends.length = 0;
+    const spread = await connect(staff[1]!, hotelA, CHATGPT);
+    for (const property of properties.slice(0, 4))
+      await reads(staff[1]!, spread.id, 1, { property, ago: "40 minutes" });
+    expect(await upkeep()).toMatchObject({ readAlerts: 0 });
+    await reads(staff[1]!, spread.id, 1, { property: properties[4]! });
+    const failing = createAiConnectionUpkeep({
+      pool: runtime,
+      delivery: { send: vi.fn(async () => Promise.reject(new Error("provider down"))) },
+    });
+    expect(await failing()).toMatchObject({ readAlerts: 1 });
+    expect((await failing()).failed).toContain("read_alert_email");
+    expect(await upkeep()).toMatchObject({ readAlerts: 0, readAlertEmails: 2, failed: [] });
+    expect((await alerts()).at(-1)).toMatchObject({
+      kind: "spread",
+      connection_id: spread.id,
+      reads: 5,
+      properties: 5,
+      emailed: true,
+    });
+    expect(sends[0]!.text).toContain(
+      `ChatGPT, connected by ${staff[1]!.email}, read guest data at 5 properties within an hour (5 times).`,
+    );
   });
 
   it("deletes approvals after 30 days and revoked connections after 2 years, once cleared at WorkOS", async () => {

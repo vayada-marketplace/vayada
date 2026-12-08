@@ -2,6 +2,7 @@ import type pg from "pg";
 
 import { DEAD } from "./connections.js";
 import { KNOWN_AI_APPS } from "./knownAiApps.js";
+import { emailReadAlerts, purgeReadAlerts, raiseReadAlerts } from "./readAlerts.js";
 import type { WorkOSAuthorizedAppRevoker } from "./workosAuthorizedApps.js";
 
 /**
@@ -15,7 +16,10 @@ import type { WorkOSAuthorizedAppRevoker } from "./workosAuthorizedApps.js";
  * 2. WorkOS clean-up: once a person has no live connection left for an AI app, their grant for
  *    that app is deleted at WorkOS too (WorkOS revokes per person and app, across accounts).
  * 3. Owner email: every owner of the account hears about each new (or revived) connection once.
- * 4. Retention: approvals after 30 days; revoked connections after 2 years.
+ * 4. Retention: approvals after 30 days; revoked connections after 2 years; read alerts after a
+ *    year.
+ * 5. Read alerts (VAY-2634): an AI app reading unusually much guest data logs a WARN line and the
+ *    account's owners get an email (readAlerts.ts).
  */
 export const APPROVAL_RETENTION = "30 days";
 export const REVOKED_CONNECTION_RETENTION = "2 years";
@@ -37,6 +41,10 @@ export type AiConnectionUpkeepResult = {
   offboarded: number;
   workosCleared: number;
   ownerEmails: number;
+  /** VAY-2634: alerts raised this run, and the emails sent about them. */
+  readAlerts: number;
+  readAlertEmails: number;
+  purgedReadAlerts: number;
   purgedApprovals: number;
   purgedConnections: number;
   /** The steps that failed this run. */
@@ -267,6 +275,9 @@ export function createAiConnectionUpkeep(config: {
       offboarded: 0,
       workosCleared: 0,
       ownerEmails: 0,
+      readAlerts: 0,
+      readAlertEmails: 0,
+      purgedReadAlerts: 0,
       purgedApprovals: 0,
       purgedConnections: 0,
       failed: [],
@@ -291,6 +302,17 @@ export function createAiConnectionUpkeep(config: {
       await step("owner_email", async () => {
         result.ownerEmails = await emailOwners(delivery);
       });
+    // Raised and logged even without email delivery; emailed when there is one.
+    await step("read_alerts", async () => {
+      result.readAlerts = await raiseReadAlerts(pool, config.log);
+    });
+    if (delivery)
+      await step("read_alert_email", async () => {
+        result.readAlertEmails = await emailReadAlerts(pool, delivery, config.pmsOrigin);
+      });
+    await step("read_alert_retention", async () => {
+      result.purgedReadAlerts = await purgeReadAlerts(pool);
+    });
     await step("retention", async () => {
       const purged = await purge();
       result.purgedApprovals = purged.approvals;

@@ -211,7 +211,20 @@ describe("toAiToolCallRow and insertAiToolCall", () => {
     expect(row[19]).toBe("c-1");
     expect(row[22]).toBe("42");
     expect(row[23]).toBe("bedrock:eu.anthropic.claude-sonnet-5-5:eu-west-1");
+    // No guest data kinds: an empty list.
+    expect(row[24]).toEqual([]);
     expect(JSON.stringify(row)).not.toContain("Anna");
+  });
+
+  it("keeps the guest data kinds a call returned, by name only, each once (VAY-2634)", () => {
+    const row = toAiToolCallRow({
+      ...base,
+      outcome: "ok",
+      latencyMs: 1,
+      sensitive: true,
+      guestDataKinds: ["guest_text", "guest_names", "guest_text", "passport" as never],
+    });
+    expect(row[24]).toEqual(["guest_names", "guest_text"]);
   });
 
   it("throws only for what the calling code got wrong", () => {
