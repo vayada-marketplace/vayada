@@ -3,7 +3,11 @@ import type { RequestContext } from "@vayada/backend-auth";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { createFixedChargePolicyStore } from "./fixedChargePolicyStore.js";
-import { planPricingBulkChange, type PricingBulkChangeRequest } from "./pricingBulkChange.js";
+import {
+  planPricingBulkChange,
+  pricingBulkChangePlanSha256,
+  type PricingBulkChangeRequest,
+} from "./pricingBulkChange.js";
 import { paymentRepublishFixture } from "./pricingPaymentRepublish.fixtures.js";
 import { createReplacementPricingCommands } from "./replacementPricingCommands.js";
 import { PricingStorageError } from "./replacementPricingStore.js";
@@ -33,12 +37,13 @@ describe.skipIf(!url)("bulk price changes", () => {
     nights = 2,
     commands: ReturnType<typeof createReplacementPricingCommands> = f.commands,
     chargesStatement = true,
+    basisPoints = 1500,
   ) {
     const basis = (await commands.bulkChangeBasis(f.propertyId))!;
     const request: PricingBulkChangeRequest = {
       from: day(basis.today, 10),
       through: day(basis.today, 9 + nights),
-      change: { kind: "percent", basisPoints: 1500 },
+      change: { kind: "percent", basisPoints },
       rounding: "whole",
     };
     const plan = planPricingBulkChange(basis.rooms, request, basis.today);
@@ -46,12 +51,15 @@ describe.skipIf(!url)("bulk price changes", () => {
     return {
       basis,
       request,
+      plan: plan.plan,
+      // VAY-2641: the card keeps the plan's fingerprint and counts, not every price.
       command: {
         requestId: randomUUID(),
         expectedRevision: basis.revision,
         request,
-        prices: plan.plan.prices,
-        minStay: plan.plan.minStay,
+        planSha256: pricingBulkChangePlanSha256(plan.plan),
+        priceCount: plan.plan.prices.length,
+        minStayCount: plan.plan.minStay.length,
         chargesStatement,
       },
     };
@@ -71,9 +79,9 @@ describe.skipIf(!url)("bulk price changes", () => {
 
   it("publishes the change with the person's charges statement, once", async () => {
     const f = await published();
-    const { basis, request, command } = await asked(f);
+    const { basis, request, plan, command } = await asked(f);
     expect(basis).toMatchObject({ revision: 1, currency: "EUR", charges: "statement" });
-    expect(command.prices).toEqual([
+    expect(plan.prices).toEqual([
       {
         roomTypeId: expect.any(String),
         offerId: "flex",
@@ -124,12 +132,37 @@ describe.skipIf(!url)("bulk price changes", () => {
     expect(await f.served()).toMatchObject({ publication: { revision: 2 } });
   });
 
+  it("publishes 90 nights in one go, from the plan's fingerprint (VAY-2641)", async () => {
+    const f = await published();
+    const { plan, command } = await asked(f, 90);
+    expect(plan.prices).toHaveLength(90);
+    expect(command).toMatchObject({ priceCount: 90, minStayCount: 0 });
+    expect(await f.commands.bulkChange(f.propertyId, command)).toEqual({
+      revision: 2,
+      replayed: false,
+      prices: 90,
+      minStay: 0,
+    });
+    expect(await head(f.propertyId)).toBe(2);
+    const configuration = (
+      await pool.query(
+        "SELECT configuration FROM pms.pricing_v2_rooms WHERE property_id=$1 AND revision=2",
+        [f.propertyId],
+      )
+    ).rows[0].configuration;
+    expect(configuration.offers[0].price.calendar.dates).toHaveLength(90);
+  });
+
   it("refuses a change planned from other prices, or without the statement, and publishes nothing", async () => {
     const f = await published();
-    const { command } = await asked(f);
+    const { plan, command } = await asked(f);
+    // A card that showed other prices: their fingerprint differs.
     const moved = {
       ...command,
-      prices: [{ ...command.prices[0]!, toMinor: "11600" }, command.prices[1]!],
+      planSha256: pricingBulkChangePlanSha256({
+        ...plan,
+        prices: [{ ...plan.prices[0]!, toMinor: "11600" }, plan.prices[1]!],
+      }),
     };
     expect(await refusal(f.commands.bulkChange(f.propertyId, moved))).toEqual({
       code: "stale",
@@ -250,13 +283,12 @@ describe.skipIf(!url)("bulk price changes", () => {
       code: "denied",
       reason: undefined,
     });
-    // Change access: 31 prices go past an AI app's 30.
+    // Change access: a move of 16% goes past an AI app's 15% (VAY-2641: 1,000 prices at once).
     const changer = delegated("change");
-    const many = await asked(f, 31, changer);
-    expect(await refusal(changer.bulkChange(f.propertyId, many.command))).toEqual({
+    const steep = await asked(f, 2, changer, true, 1600);
+    expect(await refusal(changer.bulkChange(f.propertyId, steep.command))).toEqual({
       code: "outside_limits",
-      reason:
-        "This is 31 prices. AI can change 30 at once. Ask for fewer nights or fewer room types.",
+      reason: "AI can move a price by 15% at most. Make bigger changes in Rooms & Rates.",
     });
     expect(await head(f.propertyId)).toBe(1);
     // Inside the limits it publishes.

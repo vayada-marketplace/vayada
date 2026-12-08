@@ -72,13 +72,13 @@ const bulkRequest = {
   change: { kind: "percent", basisPoints: 1500 },
   rounding: "whole",
 };
+// VAY-2641: the plan's fingerprint and counts, not every price.
 const bulk = {
   ...bulkRequest,
   expectedRevision: 3,
-  prices: [
-    { roomTypeId: id, offerId: "flex", date: "2026-12-20", fromMinor: "14000", toMinor: "16100" },
-  ],
-  minStay: [],
+  planSha256: "b".repeat(64),
+  priceCount: 1,
+  minStayCount: 0,
   chargesStatement: true,
 };
 const endpoints = [
@@ -496,21 +496,24 @@ describe("replacement pricing HTTP boundary", () => {
       requestId: "request-1",
       expectedRevision: 3,
       request: bulkRequest,
-      prices: bulk.prices,
-      minStay: [],
+      planSha256: "b".repeat(64),
+      priceCount: 1,
+      minStayCount: 0,
       chargesStatement: true,
     });
-    const cell = bulk.prices[0];
     for (const body of [
       { ...bulk, actorUserId: id },
       { ...bulk, chargesStatement: undefined },
       { ...bulk, chargesStatement: "yes" },
       { ...bulk, expectedRevision: 0 },
-      { ...bulk, prices: undefined },
-      { ...bulk, prices: [{ ...cell, extra: true }] },
-      { ...bulk, prices: [{ ...cell, toMinor: "-1" }] },
-      { ...bulk, prices: [{ ...cell, roomTypeId: "room" }] },
-      { ...bulk, minStay: [{ ...cell }] },
+      { ...bulk, planSha256: undefined },
+      { ...bulk, planSha256: "B".repeat(64) },
+      { ...bulk, planSha256: "b".repeat(63) },
+      { ...bulk, priceCount: -1 },
+      { ...bulk, priceCount: 5001 },
+      { ...bulk, minStayCount: 1.5 },
+      // The old form, every price, is no longer taken.
+      { ...bulk, prices: [] },
       { ...bulk, from: "2026-12-22" },
       { ...bulk, change: { kind: "percent", basisPoints: "15" } },
       { ...bulk, weekdays: [8] },

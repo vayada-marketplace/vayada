@@ -5,7 +5,11 @@
 import { describe, expect, it } from "vitest";
 
 import { GARDEN, pricedRoom, pricesBasis, VILLA } from "../actions/pricesChange.fixtures.js";
-import { pricesChange, type PricesChangeBasis } from "../actions/pricesChange.js";
+import {
+  assessPricesChange,
+  pricesChange,
+  type PricesChangeBasis,
+} from "../actions/pricesChange.js";
 import {
   CardReadError,
   CardTargetMissingError,
@@ -237,6 +241,11 @@ describe("the card of a bulk price change (VAY-2526)", () => {
     await changed(pricesBasis(P, { today: "2026-12-21" }));
     await changed(pricesBasis(P, { charges: "fixed_policy" }));
     await changed(null);
+    // VAY-2641: prices other than the fingerprint names, or another count, are not the card asked.
+    await expect(write({ ...args, planSha256: "0".repeat(64) })).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    await expect(write({ ...args, priceCount: 7 })).rejects.toThrow(CardTargetMissingError);
     // Without the read, no card.
     await expect(
       write(args, reader(pricesBasis(P), { pricesChangeBasis: undefined })),
@@ -252,6 +261,23 @@ describe("the card of a bulk price change (VAY-2526)", () => {
       ],
       effects: [],
     });
+  });
+
+  it("still writes a change asked before VAY-2641, which kept every price", async () => {
+    const answer = pricesBasis(P);
+    const { planned } = assessPricesChange(answer, ask);
+    if (!planned.ok) throw new Error("not planned");
+    const before = {
+      ...ask,
+      expectedRevision: 7,
+      prices: planned.plan.prices,
+      minStay: planned.plan.minStay,
+      chargesStatement: true,
+    };
+    expect((await write(before)).yesLabel).toBe("Yes, change 8 prices");
+    expect((await write(before, reader(pricesBasis(P, { revision: 9 })), false)).doneTitle).toBe(
+      "Raised 8 prices by 15% for Sun 20 and Mon 21 Dec",
+    );
   });
 
   it("refuses what no card could show, and limits the request alone already goes past", () => {
@@ -281,15 +307,19 @@ describe("the card of a bulk price change (VAY-2526)", () => {
     ).toBe("rounding: a change of 0 (a minimum stay alone) takes rounding none");
     expect(changeArgumentProblem("prices_change@1", { ...zero, rounding: "none" })).toBeNull();
     expect(changeLimitProblem("prices_change@1", ask, NOW)).toBeNull();
-    // More nights still to come than AI may change prices: no read, no planning (71 nights).
-    const winter = { ...ask, through: "2027-02-28" };
+    // 71 nights are inside the 90 (VAY-2641); more nights still to come than that: no read, no
+    // planning (132 nights).
+    expect(
+      changeLimitProblem("prices_change@1", { ...ask, through: "2027-02-28" }, NOW),
+    ).toBeNull();
+    const winter = { ...ask, through: "2027-04-30" };
     expect(changeLimitProblem("prices_change@1", winter, NOW)).toEqual({
       message: expect.stringContaining("vayada can't make this change."),
       limits: [
-        "This asks for 71 nights. AI can change 30 prices at once, so at most 30 nights. Ask for fewer nights.",
+        "This asks for 132 nights. AI can change prices for 90 nights at most. Ask for fewer nights.",
       ],
     });
-    // Only the weekdays asked count (20 Fridays and Saturdays), and not nights before yesterday.
+    // Only the weekdays asked count (38 Fridays and Saturdays), and not nights before yesterday.
     expect(changeLimitProblem("prices_change@1", { ...winter, weekdays: [4, 5] }, NOW)).toBeNull();
     expect(
       changeLimitProblem(
