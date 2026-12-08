@@ -53,6 +53,38 @@ describe("PMS API client", () => {
     }
   });
 
+  it("says JSON only when a request has a body, and always sends the caller's headers (VAY-2523)", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("https://api.localhost");
+    const keyed = { headers: { "Idempotency-Key": "key-1" } };
+    await client.delete("/api/pms/properties/p/guests/g/notes/n", keyed);
+    await client.post("/api/pms/properties/p/guests/g/notes", { body: "Note" }, keyed);
+    await client.delete("/api/pms/properties/p/reservations/r/notes/n", {
+      body: JSON.stringify({ commandId: "c" }),
+    });
+    await client.post("/api/pms/properties/p/messaging/threads/t/read", undefined, keyed);
+    await client.get("/api/pms/properties/p/rooms");
+    const sent = fetchMock.mock.calls.map((call) => {
+      const init = (call as unknown as [string, RequestInit])[1];
+      const headers = new Headers(init.headers);
+      return [init.method, headers.get("Content-Type"), headers.get("Idempotency-Key")];
+    });
+    expect(sent).toEqual([
+      // A Delete without a body (a guest note's) has no JSON content type, and keeps its key.
+      ["DELETE", null, "key-1"],
+      ["POST", "application/json", "key-1"],
+      // A Delete with a body (a booking note's) still says JSON.
+      ["DELETE", "application/json", null],
+      // A POST with no data has no body either.
+      ["POST", null, "key-1"],
+      ["GET", null, null],
+    ]);
+  });
+
   it("refreshes an expired AuthKit session and retries the request once", async () => {
     setAuthKitSession({
       accessToken: "expired-workos-token",
