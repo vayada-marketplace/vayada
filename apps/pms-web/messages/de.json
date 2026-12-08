@@ -4923,6 +4923,7 @@
   "aiApps.guest.onOn": "Am {date} eingeschaltet.",
   "aiApps.guest.footer": "Sie können jede davon jederzeit ausschalten. Das gilt ab dem nächsten Aufruf jeder KI-App.",
   "aiApps.guest.footerStaff": "Nur der Kontoinhaber kann diese ändern.",
+  "aiApps.guest.readAlerts": "Die Kontoinhaber erhalten eine E-Mail, wenn eine KI-App ungewöhnlich viele Gästedaten liest.",
   "aiApps.guest.offFinance": "Finanzzahlen sind aus. KI-Apps sehen sie ab ihrem nächsten Aufruf nicht mehr.",
   "aiApps.guest.offGuestNames": "Gästenamen sind aus. KI-Apps sehen sie ab ihrem nächsten Aufruf nicht mehr.",
   "aiApps.guest.offGuestText": "Von Gästen geschriebener Text ist aus. KI-Apps sehen ihn ab ihrem nächsten Aufruf nicht mehr.",

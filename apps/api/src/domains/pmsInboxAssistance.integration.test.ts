@@ -144,6 +144,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox assistance", () => {
       action: "inbox_translate_message",
       action_group: "R2",
       sensitive: true,
+      guest_data_kinds: ["guest_text"],
       arguments: { kind: "translate_message", targetLanguage: "en-GB" },
       records_read: [{ type: "message_thread", id: THREAD }],
       records_changed: [],
