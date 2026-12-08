@@ -19,12 +19,14 @@ async function openBooking(
   page: Page,
   channel: string,
   conversation: Record<string, unknown> | null,
+  bookingReference = "VAY-ADA",
 ): Promise<string[]> {
   const starts: string[] = [];
   await mockPmsWebAuthenticatedSession(page);
   await mockPmsWebTargetRoutes(page);
   const item = {
     ...pmsWebReservation,
+    bookingReference,
     source: "channel",
     assignments: [{ ...pmsWebReservation.assignments[0]!, channel }],
   };
@@ -62,23 +64,39 @@ async function openBooking(
     });
   });
   await page.goto(`/bookings/${PMS_WEB_RESERVATION_ID}`);
-  await expect(page.getByRole("heading", { name: "Booking VAY-ADA" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: `Booking ${bookingReference}` })).toBeVisible();
   return starts;
 }
 
-test("opens a Booking.com booking's conversation, with what the guest wrote unread (VAY-2605)", async ({
+test("opens a Booking.com booking's conversation, with what the guest wrote unread, on one line (VAY-2605)", async ({
   page,
 }, testInfo) => {
   const assertHealthy = watchPageHealth(page, testInfo);
-  await openBooking(page, "booking_com", {
-    providerChannel: "booking.com",
-    canStart: false,
-    thread: { id: PMS_WEB_INBOX_THREAD_ID, attentionState: "needs_attention", unreadCount: 2 },
-  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await openBooking(
+    page,
+    "booking_com",
+    {
+      providerChannel: "booking.com",
+      canStart: false,
+      thread: { id: PMS_WEB_INBOX_THREAD_ID, attentionState: "needs_attention", unreadCount: 2 },
+    },
+    "VAY-C4AA21AFCC61452EACFE8934EE76702B",
+  );
   const messageGuest = page.getByRole("link", { name: /Message guest/ });
   await expect(messageGuest).toHaveCount(1);
   await expect(messageGuest).toContainText("2 new");
   await expect(messageGuest).toHaveAttribute("href", inboxHref);
+  // Next to a long booking number the label and its badge stay on one line.
+  const lineCenters = await messageGuest.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return [...range.getClientRects()]
+      .filter((rect) => rect.width > 0 && rect.height > 0)
+      .map((rect) => rect.top + rect.height / 2);
+  });
+  expect(lineCenters.length).toBeGreaterThan(0);
+  expect(Math.max(...lineCenters) - Math.min(...lineCenters)).toBeLessThan(4);
   await assertHealthy();
 });
 

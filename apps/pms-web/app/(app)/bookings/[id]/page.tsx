@@ -227,7 +227,8 @@ function MessageGuestButton({
   className: string;
 }) {
   const { t } = useTranslation();
-  const classes = `items-center justify-center gap-2 rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60 ${className}`;
+  // One line, also next to a long booking number (VAY-2605).
+  const classes = `items-center justify-center gap-2 whitespace-nowrap rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60 ${className}`;
   const label = (
     <>
       {t("bookings.detail.messageGuest")}
