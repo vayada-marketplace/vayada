@@ -72,6 +72,14 @@ const pagesResponse = z.object({
     }),
   ),
 });
+// Meta answers 200 for a dead token too, with is_valid false.
+const debugTokenResponse = z.object({
+  data: z.object({
+    app_id: z.string().optional(),
+    is_valid: z.boolean(),
+    data_access_expires_at: z.number().nonnegative().optional(),
+  }),
+});
 const errorBody = z.object({
   error: z.object({ code: z.number().optional(), error_subcode: z.number().optional() }),
 });
@@ -204,6 +212,28 @@ export function createMetaGraph(config: MetaAppConfig, fetchImpl: typeof fetch =
 
     async unsubscribePage(pageId: string, pageToken: string): Promise<void> {
       await call("DELETE", `/${id.parse(pageId)}/subscribed_apps`, { token: pageToken });
+    },
+
+    /**
+     * VAY-2552: whether a token still works, and when Meta's data access for the person behind it
+     * ends (null: Meta named no date). Asked with the app's own token. Meta takes the checked token
+     * only in the query; we never log Graph URLs.
+     */
+    async debugToken(
+      inputToken: string,
+    ): Promise<{ valid: boolean; dataAccessExpiresAt: Date | null }> {
+      const { data } = debugTokenResponse.parse(
+        await call("GET", "/debug_token", {
+          token: `${config.appId}|${config.appSecret}`,
+          query: { input_token: inputToken },
+        }),
+      );
+      return {
+        valid: data.is_valid && (data.app_id === undefined || data.app_id === config.appId),
+        dataAccessExpiresAt: data.data_access_expires_at
+          ? new Date(data.data_access_expires_at * 1000)
+          : null,
+      };
     },
 
     call,

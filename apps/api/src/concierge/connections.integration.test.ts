@@ -195,4 +195,125 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
       statusReason: "app_removed",
     });
   });
+
+  describe("token checks (VAY-2552)", () => {
+    const HOUR = 60 * 60 * 1000;
+    const checks = async (propertyId: string) =>
+      (
+        await admin.query(
+          `SELECT token_checked_at AS "checkedAt", data_access_expires_at AS "expiresAt",
+                  lost_emailed_at AS "lostEmailedAt", reconnect_emailed_at AS "reconnectEmailedAt"
+             FROM booking.concierge_connections
+            WHERE property_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+          [propertyId],
+        )
+      ).rows[0];
+
+    it("claims each listed hotel's connection once a day on the caller's clock, and an hour after a failed check", async () => {
+      const connections = createPgConciergeConnections(pool, codec);
+      const property = await newProperty();
+      const unlisted = await newProperty();
+      await connections.connect(input(property));
+      await connections.connect(input(unlisted));
+      const day0 = new Date("2027-01-10T08:00:00Z");
+      const claim = (now: Date) => connections.claimTokenChecks(5, now, [property]);
+
+      // Two tasks at once: one gets it, with its sealed token.
+      const [a, b] = await Promise.all([claim(day0), claim(day0)]);
+      const claimed = [...a, ...b];
+      expect(claimed).toHaveLength(1);
+      expect(claimed[0]).toMatchObject({ propertyId: property, tokenRevision: 1 });
+      expect(claimed[0]!.token.keyArn).toBe(KEY);
+      expect(await checks(unlisted)).toMatchObject({ checkedAt: null });
+
+      expect(await claim(new Date(day0.getTime() + 23 * HOUR))).toEqual([]);
+      const next = await claim(new Date(day0.getTime() + 24 * HOUR));
+      expect(next).toHaveLength(1);
+
+      // Meta didn't answer: due again an hour later, not a day.
+      const failedAt = new Date(day0.getTime() + 24 * HOUR);
+      await connections.retryTokenCheck(next[0]!, failedAt);
+      expect(await claim(new Date(failedAt.getTime() + 59 * 60 * 1000))).toEqual([]);
+      expect(await claim(new Date(failedAt.getTime() + HOUR))).toHaveLength(1);
+    });
+
+    it("records Meta's end of data access at the read revision; a later date makes the reminder due again", async () => {
+      const connections = createPgConciergeConnections(pool, codec);
+      const property = await newProperty();
+      const first = input(property);
+      await connections.connect(first);
+      const [held] = await connections.claimTokenChecks(5, new Date(), [property]);
+      const ends = new Date("2027-03-01T00:00:00Z");
+
+      await connections.recordTokenCheck(held!, ends);
+      expect(await checks(property)).toMatchObject({ expiresAt: ends });
+      await admin.query(
+        "UPDATE booking.concierge_connections SET reconnect_emailed_at = now() WHERE property_id = $1",
+        [property],
+      );
+      await connections.recordTokenCheck(held!, ends);
+      expect((await checks(property)).reconnectEmailedAt).toBeInstanceOf(Date);
+      // An answer without a date keeps the known date and the reminder.
+      await connections.recordTokenCheck(held!, null);
+      expect(await checks(property)).toMatchObject({ expiresAt: ends });
+      expect((await checks(property)).reconnectEmailedAt).toBeInstanceOf(Date);
+      const renewed = new Date("2027-05-30T00:00:00Z");
+      await connections.recordTokenCheck(held!, renewed);
+      expect(await checks(property)).toMatchObject({
+        expiresAt: renewed,
+        reconnectEmailedAt: null,
+      });
+
+      // A reconnect in between: the old check changes nothing.
+      await connections.connect(first);
+      await connections.recordTokenCheck(held!, renewed);
+      expect(await checks(property)).toMatchObject({ expiresAt: null });
+    });
+
+    it("a lost token ends the connection and pauses Concierge; past the data access end, that is the reason", async () => {
+      const connections = createPgConciergeConnections(pool, codec);
+      const property = await newProperty();
+      const first = input(property);
+      await connections.connect(first);
+      expect(await connections.setLive(property, true, null)).toBe(true);
+      const held = (await connections.activeForProperty(property))!;
+
+      // A reconnect since the read: nothing ends.
+      await connections.connect(first);
+      expect(await connections.lose(held, new Date())).toBe(false);
+      const current = (await connections.activeForProperty(property))!;
+      expect(await connections.lose(current, new Date())).toBe(true);
+      expect(await row(property, first.account.id)).toMatchObject({
+        status: "revoked",
+        statusReason: "token_invalid",
+        hasToken: false,
+      });
+      expect(await connections.isLive(property)).toBe(false);
+
+      // Connecting again clears Meta's dates and the alerts of the old login.
+      await admin.query(
+        `UPDATE booking.concierge_connections
+            SET token_checked_at = now(), data_access_expires_at = now() + interval '3 days',
+                lost_emailed_at = now(), reconnect_emailed_at = now()
+          WHERE property_id = $1`,
+        [property],
+      );
+      await connections.connect(first);
+      expect(await checks(property)).toEqual({
+        checkedAt: null,
+        expiresAt: null,
+        lostEmailedAt: null,
+        reconnectEmailedAt: null,
+      });
+
+      const again = (await connections.activeForProperty(property))!;
+      const ends = new Date("2027-02-01T00:00:00Z");
+      await connections.recordTokenCheck(again, ends);
+      expect(await connections.lose(again, new Date(ends.getTime() + 1000))).toBe(true);
+      expect(await row(property, first.account.id)).toMatchObject({
+        status: "revoked",
+        statusReason: "data_access_expired",
+      });
+    });
+  });
 });
