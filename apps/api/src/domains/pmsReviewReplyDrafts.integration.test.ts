@@ -236,6 +236,40 @@ describe.skipIf(!URL)("review response drafts (PostgreSQL)", () => {
     expect((await drafts.findMany(PROPERTY, [REVIEW])).size).toBe(0);
   });
 
+  it("hides a draft once a response from vayada went out, even when the channel confirms it without its text", async () => {
+    const shown = async () => (await drafts.findMany(PROPERTY, [REVIEW])).size;
+    // A response that failed leaves the review open, so an AI app may save a draft.
+    await admin.query(
+      `INSERT INTO pms.review_reply_submissions (review_id, attempt_id, actor_user_id, body, state)
+       SELECT id, gen_random_uuid(), $3::uuid, 'Thank you for your review.', 'failed'
+       FROM pms.channel_reviews WHERE property_id = $1::uuid AND provider_review_id = $2`,
+      [PROPERTY, REVIEW, ACTOR],
+    );
+    await expect(save("Thank you.")).resolves.toMatchObject({ ok: true });
+    expect(await shown()).toBe(1);
+    // The channel then says that response went out after all, and gives no text.
+    vi.mocked(provider.check).mockResolvedValueOnce({ state: "accepted" });
+    await expect(replies.check(context, PROPERTY, REVIEW)).resolves.toMatchObject({
+      state: "accepted",
+    });
+    const review = await admin.query<{ replyBody: string | null; state: string }>(
+      `SELECT review.reply_body AS "replyBody", submission.state
+       FROM pms.channel_reviews review
+       JOIN pms.review_reply_submissions submission ON submission.review_id = review.id
+       WHERE review.property_id = $1::uuid AND review.provider_review_id = $2`,
+      [PROPERTY, REVIEW],
+    );
+    expect(review.rows).toEqual([{ replyBody: null, state: "accepted" }]);
+    expect(await shown()).toBe(0);
+    // Nor while a response is being sent.
+    await admin.query(
+      `UPDATE pms.review_reply_submissions SET state = 'uncertain'
+       WHERE review_id IN (SELECT id FROM pms.channel_reviews WHERE property_id = $1::uuid)`,
+      [PROPERTY],
+    );
+    expect(await shown()).toBe(0);
+  });
+
   it("never leaves a draft beside a response when a save and Submit run at once", async () => {
     const [saved, submitted] = await Promise.all([
       save("Thank you."),

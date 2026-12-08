@@ -5,6 +5,9 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { createPgReviewReplyCommands } from "./pmsReviewReplies.js";
 import type { ReviewReplyProvider } from "../integrations/channexReviewReplies.js";
 
+// Run this file in its own database, never beside a file that needs the migrated schema: each
+// test drops and rebuilds the pms, identity, hotel_catalog and platform schemas. CI does so in
+// its "guest-reviews" group (scripts/ci/integration-suites.mjs, pr-checks.yml).
 const url = process.env.TEST_DATABASE_URL;
 const property = "10000000-0000-4000-8000-000000000001";
 const actor = "10000000-0000-4000-8000-000000000002";
