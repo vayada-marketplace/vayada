@@ -142,22 +142,29 @@ export function createPgPmsReviewReplyDraftPort(pool: RetrySafePool): PmsReviewR
         resolvePropertyId: reviewOf(input.propertyId, input.reviewId),
         async run(client, propertyId) {
           // The same lock Submit takes (pmsReviewReplies.ts), so a draft and a response never cross.
-          const review = await client.query<{ id: string; replied: boolean }>(
-            `SELECT review.id::text,
-                    (review.reply_body IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM pms.review_reply_submissions submission
-                       WHERE submission.review_id = review.id
-                         AND submission.state IN ('uncertain', 'accepted')
-                     )) AS replied
-             FROM pms.channel_reviews review
-             WHERE review.property_id = $1::uuid AND review.provider = 'channex'
-               AND review.provider_review_id = $2
-             FOR UPDATE OF review`,
+          const review = await client.query<{ id: string }>(
+            `SELECT id::text FROM pms.channel_reviews
+             WHERE property_id = $1::uuid AND provider = 'channex' AND provider_review_id = $2
+             FOR UPDATE`,
             [propertyId, input.reviewId],
           );
           const row = review.rows[0];
           if (!row) return null;
-          if (row.replied) {
+          // Checked in its own statement, once the lock is held. A statement that waited for the
+          // lock still reads other tables as they were when it started, so it would miss the
+          // submission that Submit committed meanwhile, and leave a draft beside the response.
+          // This relies on READ COMMITTED (runRetrySafeWrite's plain BEGIN): each statement
+          // reads anew.
+          const replied = await client.query<{ replied: boolean }>(
+            `SELECT (review.reply_body IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM pms.review_reply_submissions submission
+                       WHERE submission.review_id = review.id
+                         AND submission.state IN ('uncertain', 'accepted')
+                     )) AS replied
+             FROM pms.channel_reviews review WHERE review.id = $1::uuid`,
+            [row.id],
+          );
+          if (replied.rows[0]?.replied) {
             refusal = {
               code: "review_replied",
               message:
