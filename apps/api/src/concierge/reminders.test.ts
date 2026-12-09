@@ -66,7 +66,7 @@ const storedOffer = (overrides: Partial<StoredOffer> = {}): StoredOffer => ({
 
 /** One room's live search: free at the offer's rate unless named in `gone`. */
 const searchOf =
-  (gone: string[] = []) =>
+  (gone: string[] = [], total = "114000") =>
   async (input: LiveStaySearch): Promise<LiveStaySearchResult> =>
     ({
       status: "available",
@@ -82,7 +82,7 @@ const searchOf =
                 {
                   publicOfferKey: `pricing-offer.v2:${input.roomTypeId}`,
                   rateId: "flex",
-                  totalMinor: "114000",
+                  totalMinor: total,
                   currency: "USD",
                   freeCancellationUntil: null,
                 },
@@ -97,6 +97,8 @@ function setup(
     claim?: ClaimedReminder | null;
     offer?: StoredOffer | null;
     gone?: string[];
+    /** Each free room's total now. */
+    total?: string;
     hotelToday?: number;
     found?: ActiveConnection | null;
     bookingPage?: string | null;
@@ -132,7 +134,7 @@ function setup(
       findActiveConnection: async () => (options.found === undefined ? connection : options.found),
       hotelRepliesToday: async () => options.hotelToday ?? 10,
     },
-    search: searchOf(options.gone),
+    search: searchOf(options.gone, options.total),
     bookingPage: async () => (options.bookingPage === undefined ? PAGE : options.bookingPage),
     async send(_connection, guest, conversation, messages) {
       sent.push({ guest, conversation, messages });
@@ -200,6 +202,23 @@ describe("Concierge offer reminders (VAY-2550)", () => {
     expect(url.startsWith(`${PAGE}/en/offer/`)).toBe(true);
     // Only the link's hash is stored, with the claim.
     expect(claims[0]!.linkHash).toBe(offerTokenHash(token));
+  });
+
+  it("names the guest as the offer did, and shows a room's total now when it changed", async () => {
+    const { reminders, sent } = setup({
+      due: [{ offerId: OFFER, stage: 2 }],
+      offer: storedOffer({ guestName: "anna berger" }),
+      total: "120000",
+    });
+    await reminders.run();
+    const [text, cards] = sent[0]!.messages;
+    expect(text).toMatchObject({
+      text: expect.stringMatching(/^Hi anna, your offer for Villa Five/),
+    });
+    expect(cards?.kind === "offer_cards" && cards.cards.map((card) => card.subtitle)).toEqual([
+      "3 nights · 2 adults · US$1,200 total",
+      "3 nights · 2 adults · US$1,200 total",
+    ]);
   });
 
   it("sends nothing over a daily limit, without a handover", async () => {

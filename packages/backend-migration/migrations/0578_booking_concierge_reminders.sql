@@ -12,11 +12,17 @@
 --   and books the offer.
 -- - An index on concierge_offers.created_at: the reminders' sweep reads the offers of the last 23
 --   hours every minute.
+-- - concierge_settings.live_since: when Concierge last turned on for the hotel (its switch, or
+--   reconnecting the account Meta had cut off). A pause or an outage ends the reminders of the
+--   offers made before it: guest messages that came meanwhile were not read. Null for a hotel that
+--   hasn't turned on since this migration.
 --
 -- Times and a hash only, no guest data: the offer's own deletion (deletion request, 12 months)
 -- removes them with the row. No grants (the table's own privileges cover them).
 
 SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE booking.concierge_settings ADD COLUMN live_since TIMESTAMPTZ;
 
 ALTER TABLE booking.concierge_offers
   ADD COLUMN reminder_1_at       TIMESTAMPTZ,
@@ -29,6 +35,8 @@ ALTER TABLE booking.concierge_offers
 CREATE INDEX idx_booking_concierge_offers_created_at
   ON booking.concierge_offers (created_at);
 
+COMMENT ON COLUMN booking.concierge_settings.live_since IS
+  'VAY-2550: when Concierge last turned on for the hotel; offers made before it get no reminders.';
 COMMENT ON COLUMN booking.concierge_offers.reminder_1_at IS
   'VAY-2550: when Concierge handled the offer''s first reminder (3 h after the guest''s last message), sent or not.';
 COMMENT ON COLUMN booking.concierge_offers.reminder_2_at IS

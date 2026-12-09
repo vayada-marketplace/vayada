@@ -13,7 +13,7 @@ import {
   type ConciergeOffers,
   type OfferView,
 } from "./offers.js";
-import { offerCards, shortRange } from "./rulesResponder.js";
+import { firstName, offerCards, shortRange } from "./rulesResponder.js";
 import { TODAY, type ActiveConnection, type ConciergeStore } from "./store.js";
 
 /**
@@ -24,8 +24,10 @@ import { TODAY, type ActiveConnection, type ConciergeStore } from "./store.js";
  * A reminder is not sent when the guest wrote again, booked, or the chat went to the team (handover,
  * "Take over", a team reply); when Concierge is paused, Instagram is disconnected or the booking
  * page isn't live; 23 hours or more after the guest's last message; when the offer expired or a newer
- * one replaced it; when none of its rooms is free now (the live stay search, when the reminder is
- * due); or over the daily limits, quietly, without a handover. Pick 5A: no switch of its own.
+ * one replaced it, or never fully reached the guest; when none of its rooms is free now (the live
+ * stay search, when the reminder is due); or over the daily limits, quietly, without a handover.
+ * Pick 5A: no switch of its own. A pause, or an outage of the connection, ends the reminders of the
+ * offers made before it, as guest messages that came meanwhile weren't read.
  *
  * Each reminder goes out at most once: it is marked handled first, then checked and sent. English,
  * like every Concierge reply until it knows the guest's language (VAY-2542).
@@ -33,9 +35,15 @@ import { TODAY, type ActiveConnection, type ConciergeStore } from "./store.js";
 
 /**
  * Pick 1A: timed from the guest's last message (approved board note, decision 4), both inside
- * Instagram's 24 hours. Nothing goes out 23 hours or more after it.
+ * Instagram's 24 hours. Nothing goes out 23 hours or more after it. A reminder 1 not sent by 19 hours
+ * (Concierge was down) is left out, so the two never come minutes apart.
  */
-export const REMINDER_AFTER = { first: "3 hours", second: "20 hours", last: "23 hours" } as const;
+export const REMINDER_AFTER = {
+  first: "3 hours",
+  firstUntil: "19 hours",
+  second: "20 hours",
+  last: "23 hours",
+} as const;
 
 export const REMINDER_TEXTS = {
   // Pick 2A: the board's line without its perk sentence ("Book by {time} and your airport pickup
@@ -55,16 +63,17 @@ export type ReminderStage = 1 | 2;
 
 /**
  * What a reminder says, about the offer's rooms that are free now (the first one by name; pick 4A:
- * no "Only 1 left"). Reminder 2 sends the offer's card again, with its shown totals, for those rooms.
+ * no "Only 1 left"). `name` as the offer's own message named the guest. Reminder 2 sends the offer's
+ * card again for those rooms, with their total now (the offer page's), not an older one.
  */
 export function reminderMessages(
   stage: ReminderStage,
   view: OfferView,
+  name: string | null,
   url: string | null,
 ): OutboundMessage[] {
   const free = view.rooms.filter((room) => room.status === "available");
   const dates = shortRange(view.checkIn, view.checkOut);
-  const name = view.guestFirstName;
   if (stage === 1)
     return [{ kind: "text", text: REMINDER_TEXTS.first(name, free[0]!.name, dates) }];
   return [
@@ -73,7 +82,10 @@ export function reminderMessages(
       kind: "offer_cards",
       cards: offerCards(
         { ...view, children: view.childAges.length },
-        free.map((room) => ({ name: room.name, totalMinor: room.shownTotalMinor })),
+        free.map((room) => ({
+          name: room.name,
+          totalMinor: room.totalMinor ?? room.shownTotalMinor,
+        })),
         url!,
       ),
     },
@@ -111,22 +123,35 @@ export type ReminderStore = {
 };
 
 // The offer is its chat's current one, open and never booked (a booking the hotel declined or that
-// lapsed doesn't bring reminders back); the chat is Concierge's (no handover, no team), its guest
-// hasn't written since the offer was made and wrote less than 23 hours ago; Concierge is on there.
+// lapsed doesn't bring reminders back); the chat is Concierge's (no handover, no team) and every
+// message of its last turn went out (no 'send_failed': the guest may never have seen the offer, and
+// a reminder that failed ends the reminders); its guest hasn't written since the offer was made and
+// wrote less than 23 hours ago; Concierge is on there, and has been since the offer was made.
+// The Inbox holds every message, also one Concierge's own record missed (its handling failed, or a
+// team reply in the Instagram app not recorded yet): none from the guest or the team since either.
 const OPEN = `
   o.replaced_at IS NULL AND o.expires_at > now() AND o.booking_id IS NULL
   AND c.id = o.conversation_id AND c.status IN ('offer_sent', 'offer_opened')
+  AND c.status_reason IS DISTINCT FROM 'send_failed'
   AND c.anonymised_at IS NULL
   AND (c.team_active_until IS NULL OR c.team_active_until <= now())
   AND c.last_guest_message_at <= o.created_at
   AND now() < c.last_guest_message_at + interval '${REMINDER_AFTER.last}'
   AND k.id = c.connection_id AND k.status = 'active'
-  AND s.property_id = c.property_id AND s.live`;
+  AND s.property_id = c.property_id AND s.live
+  AND (s.live_since IS NULL OR s.live_since <= o.created_at)
+  AND NOT EXISTS (
+    SELECT 1 FROM pms.message_threads t
+      JOIN pms.messages m ON m.thread_id = t.id
+     WHERE t.property_id = c.property_id AND t.source = 'meta'
+       AND t.source_thread_id = k.external_account_id || ':' || c.guest_external_id
+       AND m.sender_type IN ('guest', 'property_user') AND m.sent_at > o.created_at)`;
 
-// Reminder 1 from 3 hours, reminder 2 from 20: a reminder 1 not handled by then gives way to 2.
+// Reminder 1 from 3 to 19 hours, reminder 2 from 20.
 const STAGE = `
   CASE WHEN now() >= c.last_guest_message_at + interval '${REMINDER_AFTER.second}' THEN 2
-       WHEN now() >= c.last_guest_message_at + interval '${REMINDER_AFTER.first}' THEN 1 END`;
+       WHEN now() >= c.last_guest_message_at + interval '${REMINDER_AFTER.first}'
+        AND now() < c.last_guest_message_at + interval '${REMINDER_AFTER.firstUntil}' THEN 1 END`;
 const NOT_HANDLED = `
   CASE ${STAGE} WHEN 1 THEN o.reminder_1_at IS NULL WHEN 2 THEN o.reminder_2_at IS NULL
     ELSE false END`;
@@ -244,7 +269,12 @@ export function createReminders(deps: {
       }
     const view = offerView(offer, searches, at);
     if (view.state !== "active") return "not_free";
-    const messages = reminderMessages(due.stage, view, token && offerLink(bookingPage, token));
+    const messages = reminderMessages(
+      due.stage,
+      view,
+      firstName(offer.guestName),
+      token && offerLink(bookingPage, token),
+    );
     if (!(await deps.reminders.countReply(due.offerId))) return "superseded";
     return (
       (await deps.send(connection, claimed.guestExternalId, claimed.conversationId, messages)) ??

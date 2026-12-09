@@ -284,7 +284,7 @@ export function offerCards(
   }));
 }
 /** "Anna" from "Anna Berger": a plain first word only, else no name. */
-const firstName = (name: string | null) => {
+export const firstName = (name: string | null) => {
   const word = name?.trim().split(/\s+/)[0] ?? "";
   return /^\p{L}[\p{L}'-]{0,29}$/u.test(word) ? word : null;
 };

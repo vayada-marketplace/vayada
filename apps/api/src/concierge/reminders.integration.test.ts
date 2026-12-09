@@ -8,6 +8,7 @@ import {
   createHotelSetupOrdinaryLoginFixture,
   type HotelSetupOrdinaryLoginFixture,
 } from "../hotelSetupOrdinaryLogin.fixture.js";
+import { createPgConciergeConnections } from "./connections.js";
 import { createConciergeCore } from "./core.js";
 import { createFakeChannel, type FakeChannel } from "./fakeChannel.fixture.js";
 import { conciergeGuestData, type Hotel } from "./guestData.fixture.js";
@@ -35,6 +36,10 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
   let live: Hotel;
   let paused: Hotel;
   let disconnected: Hotel;
+  // The fakes below: no room free, no live booking page.
+  let full: Hotel;
+  let pageless: Hotel;
+  let crowded: Hotel;
   let fake: FakeChannel;
   let recorded: string[];
   let offers: ConciergeOffers;
@@ -51,7 +56,7 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
         {
           roomTypeId: input.roomTypeId,
           name: "Garden villa",
-          status: "available",
+          status: input.propertyId === full.propertyId ? "unavailable" : "available",
           roomsLeft: 2,
           rates: [
             {
@@ -61,7 +66,7 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
               currency: "EUR",
               freeCancellationUntil: null,
             },
-          ],
+          ].filter(() => input.propertyId !== full.propertyId),
         },
       ],
     }) as unknown as LiveStaySearchResult;
@@ -127,10 +132,21 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
     live = await data.hotel();
     paused = await data.hotel();
     disconnected = await data.hotel();
+    full = await data.hotel();
+    pageless = await data.hotel();
+    crowded = await data.hotel();
     await admin.query(
       `INSERT INTO booking.concierge_settings (property_id, live, went_live_at)
-       VALUES ($1, true, now()), ($2, false, now()), ($3, true, now())`,
-      [live.propertyId, paused.propertyId, disconnected.propertyId],
+       VALUES ($1, true, now()), ($2, false, now()), ($3, true, now()), ($4, true, now()),
+              ($5, true, now()), ($6, true, now())`,
+      [
+        live.propertyId,
+        paused.propertyId,
+        disconnected.propertyId,
+        full.propertyId,
+        pageless.propertyId,
+        crowded.propertyId,
+      ],
     );
     await admin.query(
       `UPDATE booking.concierge_connections
@@ -162,7 +178,7 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
       offers,
       store: conciergeStore,
       search: freeSearch,
-      bookingPage: async () => PAGE,
+      bookingPage: async (propertyId) => (propertyId === pageless.propertyId ? null : PAGE),
       send: core.send,
     });
   });
@@ -177,6 +193,18 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
   it("sends reminder 1 from 3 hours after the guest's last message, once, as a reply", async () => {
     const early = await quietOffer(live, 3 * HOUR - 2 * MINUTE);
     const due = await quietOffer(live, 3 * HOUR + MINUTE);
+    // Its Inbox thread holds the guest's message from before the offer.
+    const thread = await data.thread(
+      live.propertyId,
+      `${live.account}:${due.guest}`,
+      new Date(Date.now() - 3 * HOUR - MINUTE),
+    );
+    await data.message(
+      live.propertyId,
+      thread,
+      data.unique("mid"),
+      new Date(Date.now() - 3 * HOUR - MINUTE),
+    );
     const before = await chatRow(due.chat);
     await run();
     expect(sentTo(early.guest)).toEqual([]);
@@ -261,10 +289,13 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
     expect(await chatRow(one.chat)).toMatchObject({ replies_on_day: 2 });
   });
 
-  it("a reminder 1 not sent by 20 hours gives way to reminder 2; nothing from 23 hours", async () => {
+  it("a reminder 1 not sent by 19 hours gives way to reminder 2; nothing from 23 hours", async () => {
+    const gap = await quietOffer(live, 19 * HOUR + MINUTE);
     const late = await quietOffer(live, 20 * HOUR + MINUTE);
     const over = await quietOffer(live, 23 * HOUR + MINUTE);
     await run();
+    expect(sentTo(gap.guest)).toEqual([]);
+    expect(await offerRow(gap.offerId)).toMatchObject({ reminder_1_at: null, reminder_2_at: null });
     expect(sentTo(late.guest)).toHaveLength(2);
     expect(await offerRow(late.offerId)).toMatchObject({ reminder_1_at: null });
     expect((await offerRow(late.offerId)).reminder_2_at).not.toBeNull();
@@ -293,7 +324,21 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
       "UPDATE booking.concierge_conversations SET team_active_until = now() + interval '7 days' WHERE id = $1",
       [takenOver.chat],
     );
-    const ended = [wroteAgain, booked, handedOver, takenOver];
+    // The Inbox has a guest message after the offer that Concierge's own record missed.
+    const inboxOnly = await quietOffer(live, 3 * HOUR + MINUTE);
+    const thread = await data.thread(
+      live.propertyId,
+      `${live.account}:${inboxOnly.guest}`,
+      new Date(Date.now() - HOUR),
+    );
+    await data.message(live.propertyId, thread, data.unique("mid"), new Date(Date.now() - HOUR));
+    // The offer's own messages didn't all go out: the guest may never have seen it.
+    const unsent = await quietOffer(live, 3 * HOUR + MINUTE);
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET status_reason = 'send_failed' WHERE id = $1",
+      [unsent.chat],
+    );
+    const ended = [wroteAgain, booked, handedOver, takenOver, inboxOnly, unsent];
     await run();
     for (const one of ended) {
       expect(sentTo(one.guest)).toEqual([]);
@@ -318,12 +363,40 @@ describe.skipIf(!url)("Concierge offer reminders (VAY-2550)", () => {
       expect(sentTo(one.guest)).toEqual([]);
       expect(await offerRow(one.offerId)).toMatchObject({ reminder_1_at: null });
     }
-    // Switched on again before 20 hours: reminder 1 goes out then.
-    await admin.query("UPDATE booking.concierge_settings SET live = true WHERE property_id = $1", [
-      paused.propertyId,
-    ]);
+    // Switched on again, the pause ended the reminders of older offers: guest messages that came
+    // meanwhile weren't read. Offers made since get theirs.
+    await age(off.chat, 2 * HOUR);
+    const connections = createPgConciergeConnections(pool, {} as never);
+    expect(await connections.setLive(paused.propertyId, true, null)).toBe(true);
     await run();
-    expect(sentTo(off.guest)).toHaveLength(1);
+    expect(sentTo(off.guest)).toEqual([]);
+    await admin.query(
+      "UPDATE booking.concierge_settings SET live_since = now() - interval '4 hours' WHERE property_id = $1",
+      [paused.propertyId],
+    );
+    const since = await quietOffer(paused, 3 * HOUR + MINUTE);
+    await run();
+    expect(sentTo(off.guest)).toEqual([]);
+    expect(sentTo(since.guest)).toHaveLength(1);
+  });
+
+  it("no room free, no live booking page, or the hotel over its day: handled, nothing sent", async () => {
+    const soldOut = await quietOffer(full, 3 * HOUR + MINUTE);
+    const noPage = await quietOffer(pageless, 3 * HOUR + MINUTE);
+    const busyHotel = await quietOffer(crowded, 3 * HOUR + MINUTE);
+    const other = await data.conversation(crowded, "9600000000009999", new Date());
+    await admin.query(
+      `UPDATE booking.concierge_conversations
+          SET replies_day = (now() AT TIME ZONE 'UTC')::date, replies_on_day = 500
+        WHERE id = $1`,
+      [other],
+    );
+    await run();
+    for (const one of [soldOut, noPage, busyHotel]) {
+      expect(sentTo(one.guest)).toEqual([]);
+      expect((await offerRow(one.offerId)).reminder_1_at).not.toBeNull();
+      expect(await chatRow(one.chat)).toMatchObject({ status: "offer_sent", replies_on_day: 0 });
+    }
   });
 
   it("over the guest's daily limit it is handled quietly: nothing sent, no handover", async () => {
