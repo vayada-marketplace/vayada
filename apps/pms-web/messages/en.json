@@ -3921,6 +3921,7 @@
   "channelManager.problems.pricesRetryingBody": "The update didn't go through. We try again by ourselves, next at {time}. Nothing to do for now. Booking.com and Airbnb keep showing your previous prices until then.",
   "channelManager.problems.pricesFailedTitle": "New prices aren't reaching Booking.com and Airbnb",
   "channelManager.problems.pricesFailedBody": "Booking.com and Airbnb keep showing your previous prices and open nights. Contact the vayada team.",
+  "channelManager.problems.pricesRefusedBody": "Channex refused the last update. Contact the vayada team.",
   "channelManager.problems.pricesFailedBodySyncNow": "Booking.com and Airbnb keep showing your previous prices and open nights. Press Sync now to send them again. If it keeps failing, contact the vayada team.",
   "channelManager.problems.pricesPartialTitle": "Some rooms' prices didn't reach Booking.com and Airbnb",
   "channelManager.problems.pricesPartialBody": "The last update went out, but not for every room. Contact the vayada team if a room's prices or open nights look wrong there.",

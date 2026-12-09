@@ -111,6 +111,8 @@ export function problemCards(
   const prices = view.sync.prices;
   if (prices.status === "retrying" || prices.status === "failed") {
     const retrying = prices.status === "retrying" && prices.retryAt !== null;
+    // VAY-2432: Channex refused the update, so sending it again won't help: no Sync now here.
+    const refused = !retrying && prices.refused === true;
     cards.push({
       key: "prices",
       alertId: null,
@@ -127,11 +129,13 @@ export function problemCards(
             time: clock(locale).format(new Date(prices.retryAt!)),
           })
         : t(
-            options.canSyncNow
-              ? "channelManager.problems.pricesFailedBodySyncNow"
-              : "channelManager.problems.pricesFailedBody",
+            refused
+              ? "channelManager.problems.pricesRefusedBody"
+              : options.canSyncNow
+                ? "channelManager.problems.pricesFailedBodySyncNow"
+                : "channelManager.problems.pricesFailedBody",
           ),
-      syncNow: !retrying && Boolean(options.canSyncNow),
+      syncNow: !retrying && !refused && Boolean(options.canSyncNow),
       meta: prices.lastSuccessAt
         ? t("channelManager.sync.lastSent", {
             when: whenText(prices.lastSuccessAt, locale, t, now),
