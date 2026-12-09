@@ -101,3 +101,55 @@ export async function lockMemberPermissions(
       (!permission.startsWith("booking.") || membership.booking),
   );
 }
+
+/**
+ * The staff fallback of a check that joins the role grants on the owner key (VAY-2617): a member
+ * without that key still passes when their real permissions hold `permission` for this property
+ * (lockMemberPermissions, property access included), the user is active and the organization
+ * holds the property with one of `resource.relationships`. It locks in the owner checks' order
+ * (organization, property link, user, then the membership) unless readOnly.
+ */
+export async function lockStaffPropertyPermission(
+  client: MemberPermissionClient,
+  member: {
+    organizationId: string;
+    propertyId: string;
+    actorUserId: string;
+    resource: Readonly<{
+      product: string;
+      resourceType: string;
+      allowedRelationships: readonly string[];
+    }>;
+  },
+  permission: PermissionKey,
+  options: { readOnly?: boolean } = {},
+): Promise<boolean> {
+  const lock = options.readOnly ? "" : "\n     FOR SHARE OF organization, resource, actor";
+  const scope = await client.query(
+    `SELECT resource.id
+     FROM identity.organizations organization
+     JOIN identity.organization_resource_links resource
+       ON resource.organization_id = organization.id
+      AND resource.product = $4 AND resource.resource_type = $5
+      AND resource.resource_id = $2::uuid::text
+      AND resource.relationship = ANY($6::text[]) AND resource.status = 'active'
+     JOIN identity.users actor ON actor.id = $3::uuid AND actor.status = 'active'
+     WHERE organization.id = $1::uuid AND organization.kind = 'hotel_group'
+       AND organization.status = 'active'${lock}`,
+    [
+      member.organizationId,
+      member.propertyId,
+      member.actorUserId,
+      member.resource.product,
+      member.resource.resourceType,
+      [...member.resource.allowedRelationships],
+    ],
+  );
+  if (scope.rows.length < 1) return false;
+  const permissions = await lockMemberPermissions(
+    client,
+    { organizationId: member.organizationId, actorUserId: member.actorUserId },
+    { propertyId: member.propertyId, readOnly: options.readOnly },
+  );
+  return permissions?.includes(permission) ?? false;
+}

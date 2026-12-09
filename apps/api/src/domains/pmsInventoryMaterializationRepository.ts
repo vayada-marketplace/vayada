@@ -24,6 +24,7 @@ import {
   type PmsOperatingCalendarConfigurationSnapshot,
   type PmsOperatingCalendarPropertyProfileEvidencePort,
   type PmsOperatingCalendarReadPort,
+  type PmsRoomChangeFollowUpAccess,
   type RoomCapacityReadPort,
   type RoomFactsCommandAudit,
 } from "@vayada/domain-pms";
@@ -59,6 +60,7 @@ export type PmsInventoryMaterializationAuthorizationPort = {
       propertyId: string;
       audit: RoomFactsCommandAudit;
     }>,
+    access?: PmsRoomChangeFollowUpAccess,
   ): Promise<boolean>;
 };
 
@@ -194,15 +196,18 @@ export function createPgPmsInventoryMaterializationRepository(
   const now = config.now ?? (() => new Date());
 
   return {
-    async materializeInventory(command) {
+    async materializeInventory(command, access) {
       const normalized = normalizeMaterializationCommand(command);
       if (!normalized) return failure("inventory_invariant_violation");
       if (
-        !(await config.authorization.authorizeInventoryMaterialization({
-          organizationId: normalized.organizationId,
-          propertyId: normalized.propertyId,
-          audit: normalized.audit,
-        }))
+        !(await config.authorization.authorizeInventoryMaterialization(
+          {
+            organizationId: normalized.organizationId,
+            propertyId: normalized.propertyId,
+            audit: normalized.audit,
+          },
+          access,
+        ))
       ) {
         return failure("configuration_not_found");
       }

@@ -3,6 +3,7 @@ import {
   type PmsOperatingCalendarConfigurationSnapshot,
   type PmsOperatingCalendarRoomBinding,
   type PmsOperatingCalendarSourceRevision,
+  type PmsRoomChangeFollowUpAccess,
 } from "./operatingCalendar.js";
 import type { RoomFactsCommandAudit } from "./roomFacts.js";
 
@@ -197,6 +198,7 @@ export type PmsInventoryMaterializationPort = {
    */
   materializeInventory(
     command: PmsInventoryMaterializationCommand,
+    access?: PmsRoomChangeFollowUpAccess,
   ): Promise<PmsInventoryMaterializationResult>;
 };
 

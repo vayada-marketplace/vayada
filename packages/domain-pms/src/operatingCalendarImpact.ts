@@ -8,6 +8,7 @@ import {
   type PmsOperatingCalendarProposal,
   type PmsOperatingCalendarProposalRequest,
   type PmsOperatingCalendarSourceConflict,
+  type PmsRoomChangeFollowUpAccess,
 } from "./operatingCalendar.js";
 
 export const PMS_OPERATING_CALENDAR_IMPACT_CATEGORIES = Object.freeze([
@@ -117,6 +118,7 @@ export type PmsOperatingCalendarImpactPreviewPort = Readonly<{
    */
   previewOperatingCalendarImpact(
     command: PreviewPmsOperatingCalendarImpactCommand,
+    access?: PmsRoomChangeFollowUpAccess,
   ): Promise<PmsOperatingCalendarImpactPreviewResult>;
 }>;
 

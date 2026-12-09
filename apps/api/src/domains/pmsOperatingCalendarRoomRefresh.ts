@@ -12,6 +12,7 @@ import {
   type PmsOperatingCalendarReadPort,
   type PmsOperatingCalendarRoomBinding,
   type PmsOperatingCalendarRoomEvidencePorts,
+  type PmsRoomChangeFollowUpAccess,
   type PmsStartingSellableLimitInput,
   type RoomFactsCommandAudit,
 } from "@vayada/domain-pms";
@@ -87,7 +88,15 @@ export async function refreshPmsOperatingCalendarRooms(
    * VAY-2582: "Save calendar again" in PMS Settings › Calendar also takes the hotel's new time zone,
    * as the person asked for it. Room changes and the hourly repair never move a calendar's time zone.
    */
-  options: Readonly<{ acceptTimeZone?: boolean }> = {},
+  options: Readonly<{
+    acceptTimeZone?: boolean;
+    /**
+     * VAY-2617: a room change's follow-up, saved as the staff member who made it, also passes
+     * with the permission that allowed the change. "Save calendar again" and the hourly repair
+     * never pass it.
+     */
+    access?: PmsRoomChangeFollowUpAccess;
+  }> = {},
 ): Promise<PmsOperatingCalendarRoomRefreshResult> {
   const { propertyId } = actor;
   const current = await ports.calendarRead.getCurrentOperatingCalendarConfiguration(propertyId);
@@ -183,7 +192,10 @@ export async function refreshPmsOperatingCalendarRooms(
     if (!proposal || !previewCommand) {
       return Object.freeze({ outcome: "failed", step: "preview", error: "proposal_invalid" });
     }
-    const preview = await ports.preview.previewOperatingCalendarImpact(previewCommand);
+    const preview = await ports.preview.previewOperatingCalendarImpact(
+      previewCommand,
+      options.access,
+    );
     if (!preview.ok)
       return Object.freeze({ outcome: "failed", step: "preview", error: preview.error });
     const command = parseUpsertPmsOperatingCalendarCommand({
@@ -197,7 +209,7 @@ export async function refreshPmsOperatingCalendarRooms(
     if (!command) {
       return Object.freeze({ outcome: "failed", step: "save", error: "command_invalid" });
     }
-    const saved = await ports.calendar.upsertOperatingCalendar(command);
+    const saved = await ports.calendar.upsertOperatingCalendar(command, options.access);
     if (!saved.ok) return Object.freeze({ outcome: "failed", step: "save", error: saved.error });
     calendarRevision = saved.response.configuration.calendarRevision;
     savedCalendar = true;
@@ -226,16 +238,19 @@ export async function refreshPmsOperatingCalendarRooms(
 
   const through = coverage.through < year.through ? coverage.through : year.through;
   const materialize = (from: string) =>
-    ports.materialization.materializeInventory({
-      organizationId: actor.organizationId,
-      propertyId,
-      configurationSource: createPmsOperatingCalendarSourceRevision(propertyId, calendarRevision),
-      expectedMaterializedRevision: calendarRevision,
-      horizon: { from, through },
-      // Per attempt, so a failure isn't replayed once its cause is fixed.
-      idempotencyKey: `pms.calendar-room-refresh.inventory.${randomUUID()}`,
-      audit,
-    });
+    ports.materialization.materializeInventory(
+      {
+        organizationId: actor.organizationId,
+        propertyId,
+        configurationSource: createPmsOperatingCalendarSourceRevision(propertyId, calendarRevision),
+        expectedMaterializedRevision: calendarRevision,
+        horizon: { from, through },
+        // Per attempt, so a failure isn't replayed once its cause is fixed.
+        idempotencyKey: `pms.calendar-room-refresh.inventory.${randomUUID()}`,
+        audit,
+      },
+      options.access,
+    );
   let materialized = await materialize(year.from);
   // VAY-2582: a time zone moved west starts a date before the old one. A hotel whose nights began
   // on the old date (set up that day) has none for it, which preparing can't fill in front of
@@ -465,6 +480,11 @@ export type PmsRoomChangeCommand = Readonly<{
  * calendar was behind, so trying again works. The room change itself has already committed or
  * failed: a calendar that can't follow is logged, never an error, and the hourly repair tries again.
  */
+/** Who may change rooms besides the owner (VAY-2612): the calendar follows their changes too. */
+const ROOM_CHANGE_FOLLOW_UP: PmsRoomChangeFollowUpAccess = Object.freeze({
+  staffPermission: "pms.rooms_rates.manage",
+});
+
 export function followRoomChangesInCalendar<
   Command extends PmsRoomChangeCommand,
   Result extends { ok: boolean },
@@ -484,13 +504,19 @@ export function followRoomChangesInCalendar<
     }
     try {
       if (await roomsAwaitNames(ports.pool, command.propertyId, command.roomTypeId)) return result;
-      const refreshed = await refreshPmsOperatingCalendarRooms(ports, {
-        organizationId: command.organizationId,
-        propertyId: command.propertyId,
-        userId: command.audit.actor.userId,
-        requestId: command.audit.requestId,
-        correlationId: command.audit.correlationId,
-      });
+      // VAY-2617: as the person who changed the rooms, with the permission that allowed it, so a
+      // staff member's room change reaches the calendar and inventory at once, not an hour later.
+      const refreshed = await refreshPmsOperatingCalendarRooms(
+        ports,
+        {
+          organizationId: command.organizationId,
+          propertyId: command.propertyId,
+          userId: command.audit.actor.userId,
+          requestId: command.audit.requestId,
+          correlationId: command.audit.correlationId,
+        },
+        { access: ROOM_CHANGE_FOLLOW_UP },
+      );
       if (refreshed.outcome === "failed" || refreshed.outcome === "not_room_change") {
         log(
           { propertyId: command.propertyId, ...refreshed },

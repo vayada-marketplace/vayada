@@ -224,8 +224,17 @@ export type PmsOperatingCalendarCommandPort = {
    */
   upsertOperatingCalendar(
     command: UpsertPmsOperatingCalendarCommand,
+    access?: PmsRoomChangeFollowUpAccess,
   ): Promise<PmsOperatingCalendarCommandResult>;
 };
+
+/**
+ * VAY-2617: the calendar and inventory follow-up of a room change a staff member made, saved as
+ * them. Besides the owner key, a member whose real permissions hold `staffPermission` passes, the
+ * permission that allowed the room change. Only the follow-up passes it: a calendar edit itself
+ * stays with the owner key.
+ */
+export type PmsRoomChangeFollowUpAccess = Readonly<{ staffPermission: "pms.rooms_rates.manage" }>;
 
 export type PmsOperatingCalendarReadPort = {
   getCurrentOperatingCalendarConfiguration(
