@@ -779,8 +779,9 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
   });
 
   it("atomically corrects heterogeneous stay dates, room assignment, and current revenue tips", async () => {
+    // Without extras: moving the nights of a booking with extras is refused (VAY-2434, below).
     const created = await repository.createManualBooking(
-      command("stay-correction", "unpaid", "cash", "2026-08-20", true),
+      command("stay-correction", "unpaid", "cash", "2026-08-20", true, false),
     );
     const correction = await stayCorrection(created.guestBookingId, "stay-correction", [
       { roomId: roomIds[1]!, checkIn: "2026-08-21" },
@@ -904,6 +905,68 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
       assignmentCheckIn: "2026-08-20",
       evidence: 2,
       keys: 0,
+    });
+  });
+
+  // VAY-2434: the extras' days don't move with the stay, so a correction that moves nights of a
+  // booking with extras, booked or asked for, is refused and changes nothing. A room change that
+  // keeps the nights still goes through.
+  it("refuses to move the nights of a booking with extras, and still changes its rooms", async () => {
+    const created = await repository.createManualBooking(
+      command("stay-correction-extras", "unpaid", "cash", "2026-08-20", true),
+    );
+    const stays = async () =>
+      (
+        await admin.query(
+          `SELECT jsonb_agg(jsonb_build_object('room',room_id::text,'from',check_in::text,
+             'to',check_out::text) ORDER BY position) AS stays,
+             (SELECT check_in::text FROM booking.guest_bookings WHERE id=$1::uuid) AS "checkIn"
+           FROM pms.operational_booking_assignments WHERE guest_booking_id=$1::uuid`,
+          [created.guestBookingId],
+        )
+      ).rows[0];
+    const before = await stays();
+    const moved = await stayCorrection(created.guestBookingId, "extras-moved", [
+      { roomId: roomIds[0]!, checkIn: "2026-08-22" },
+      { roomId: roomIds[1]!, checkIn: "2026-08-23" },
+    ]);
+    await expect(operations.correctManualBookingStays!(moved)).resolves.toMatchObject({
+      ok: false,
+      statusCode: 409,
+      code: "stay_has_extras",
+    });
+    expect(await stays()).toEqual(before);
+
+    // The same nights in the other rooms: allowed.
+    const roomsOnly = await stayCorrection(created.guestBookingId, "extras-rooms", [
+      { roomId: roomIds[1]!, checkIn: "2026-08-20" },
+      { roomId: roomIds[0]!, checkIn: "2026-08-21" },
+    ]);
+    await expect(operations.correctManualBookingStays!(roomsOnly)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(await stays()).toMatchObject({
+      stays: [
+        { room: roomIds[1], from: "2026-08-20", to: "2026-08-22" },
+        { room: roomIds[0], from: "2026-08-21", to: "2026-08-23" },
+      ],
+    });
+
+    // Extras the guest asked for count too, while the request waits or was accepted.
+    const asked = await repository.createManualBooking(
+      command("stay-correction-asked", "unpaid", "cash", "2026-10-10", false),
+    );
+    await admin.query(
+      `INSERT INTO booking.booking_change_requests (guest_booking_id,request_type,requested_by,status)
+       VALUES ($1::uuid,'addon_change','guest','pending')`,
+      [asked.guestBookingId],
+    );
+    const askedMove = await stayCorrection(asked.guestBookingId, "asked-moved", [
+      { roomId: roomIds[0]!, checkIn: "2026-10-14" },
+    ]);
+    await expect(operations.correctManualBookingStays!(askedMove)).resolves.toMatchObject({
+      ok: false,
+      code: "stay_has_extras",
     });
   });
 
@@ -2738,6 +2801,7 @@ function command(
   expectedMethod: PmsManualBookingCreateCommand["payment"]["expectedMethod"],
   checkIn: string,
   heterogeneous: boolean,
+  withAddOns = heterogeneous,
 ): PmsManualBookingCreateCommand {
   const stay = (position: number, roomId: string, from: string) => ({
     position,
@@ -2771,7 +2835,7 @@ function command(
     stays: heterogeneous
       ? [stay(1, roomIds[0]!, checkIn), stay(2, roomIds[1]!, addDays(checkIn, 1))]
       : [stay(1, roomIds[0]!, checkIn)],
-    addOns: heterogeneous
+    addOns: withAddOns
       ? [{ addonId, packageCount: 1, serviceUnits: [{ serviceDate: checkIn, guestCount: 2 }] }]
       : [],
     payment: {

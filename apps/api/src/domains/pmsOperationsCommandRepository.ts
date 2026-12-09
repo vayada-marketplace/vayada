@@ -107,6 +107,7 @@ import {
 } from "./bookingAddonRevenueEvidence.js";
 import {
   ManualStayCorrectionEvidenceError,
+  ManualStayCorrectionExtrasError,
   ManualStayCorrectionStateError,
 } from "./bookingPmsManualStayCorrection.js";
 import {
@@ -6856,6 +6857,8 @@ async function applyManualStayCorrectionCommandMutation(
   } catch (error) {
     if (error instanceof ManualStayCorrectionAvailabilityError)
       return operationalConflict("room_unavailable", error.message);
+    if (error instanceof ManualStayCorrectionExtrasError)
+      return operationalConflict("stay_has_extras", error.message);
     if (
       error instanceof ManualStayCorrectionScopeError ||
       error instanceof ManualStayCorrectionEvidenceError
@@ -8003,7 +8006,8 @@ function operationalConflict(
     | "idempotency_conflict"
     | "room_unavailable"
     | "bank_transfer_unavailable"
-    | "stay_ended",
+    | "stay_ended"
+    | "stay_has_extras",
   message: string,
 ): Exclude<PmsOperationalCommandResult, { ok: true }> {
   return {

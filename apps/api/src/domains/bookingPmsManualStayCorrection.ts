@@ -50,6 +50,8 @@ type CurrentNight = {
 type RequestedNight = CurrentNight & { amount: string | null };
 
 export class ManualStayCorrectionEvidenceError extends Error {}
+/** VAY-2434: a correction that moves nights of a booking with extras; their days don't move with it. */
+export class ManualStayCorrectionExtrasError extends Error {}
 export class ManualStayCorrectionStateError extends Error {
   constructor(
     message: string,
@@ -102,6 +104,19 @@ export async function correctBookingPmsManualStays(
     throw new ManualStayCorrectionEvidenceError(
       "Manual stay correction nightly revenue evidence is unavailable",
     );
+
+  // VAY-2434: extras are booked, priced and served for the stay's days, and a correction can't move
+  // them yet. So, as the booking page's date change does, a correction that moves any night is
+  // refused while the booking has extras, booked or asked for (waiting or accepted). Checked under
+  // the booking row's lock, which the guest's extras request takes too. A room change that keeps
+  // every night is fine.
+  const activeKeys = new Set(active.map(key));
+  if (
+    (requested.length !== active.length ||
+      requested.some((night) => !activeKeys.has(key(night)))) &&
+    (await hasExtras(transaction, command))
+  )
+    throw new ManualStayCorrectionExtrasError("Bookings with extras can't change dates here yet.");
 
   const requestedByKey = new Map(requested.map((night) => [key(night), night]));
   const unchanged = new Set<string>();
@@ -315,6 +330,26 @@ function sameKnownTotal(
     right.reduce((sum, amount) => sum + units(amount!), 0n)
   );
 }
+async function hasExtras(
+  transaction: ExternalRevenueEvidenceClient,
+  command: Pick<Command, "propertyId" | "guestBookingId">,
+): Promise<boolean> {
+  const result = await transaction.query<{ extras: boolean }>(
+    `SELECT EXISTS (
+         SELECT 1 FROM booking.booking_addon_selection_items item
+         JOIN booking.active_booking_addon_selections selection
+           ON selection.id=item.selection_id AND selection.property_id=item.property_id
+          AND selection.guest_booking_id=item.guest_booking_id
+         WHERE item.property_id=$1::uuid AND item.guest_booking_id=$2::uuid)
+       OR EXISTS (
+         SELECT 1 FROM booking.booking_change_requests request
+         WHERE request.guest_booking_id=$2::uuid AND request.request_type='addon_change'
+           AND request.status IN ('pending','accepted')) AS extras`,
+    [command.propertyId, command.guestBookingId],
+  );
+  return result.rows[0]?.extras === true;
+}
+
 const key = (value: { stayDate: string; linePosition: number }) =>
   `${value.stayDate}:${value.linePosition}`;
 const latest = (...values: Array<string | undefined>) => values.filter(Boolean).sort().at(-1)!;

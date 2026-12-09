@@ -1319,6 +1319,41 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           request: null,
           accepted: [],
         });
+        // VAY-2434: a date change that held the booking's row while the request waited for it. Here it
+        // lands just as the request takes that lock (one connection, so nothing waits): the order a race
+        // leaves. The extras are priced for the two nights the stay has now, not the one it had.
+        await db.query("SAVEPOINT extras_race");
+        let moved = false;
+        const racing = createTargetBookingWebCheckoutAdapter({
+          pool: {
+            query: async (text: string, values?: unknown[]) => {
+              if (
+                !moved &&
+                /FROM booking\.guest_bookings\s+WHERE id = \$1::uuid\s+FOR UPDATE/.test(text)
+              ) {
+                moved = true;
+                await db.query(
+                  "UPDATE booking.guest_bookings SET check_out = check_out + 1 WHERE id=$1",
+                  [bookingId],
+                );
+              }
+              return nested.query(text, values);
+            },
+          } as unknown as pg.Pool,
+          connectionString: url!,
+          externalChanges: externalBookingChanges,
+          inventoryReservationPort: createTargetPmsInventoryReservationPort(),
+        });
+        const raced = (await racing.requestExtras(
+          propertyId,
+          bookingId,
+          { guest_email: "jane@example.test", addonIds: [breakfast] },
+          context("e-race"),
+        )) as { request: { totalMinor: string } };
+        expect(moved).toBe(true);
+        // Breakfast for 9 guests: 2 nights × €108, not the 1 night read before the lock.
+        expect(raced.request.totalMinor).toBe("21600");
+        await db.query("ROLLBACK TO SAVEPOINT extras_race");
         const asked = (await adapter.requestExtras(
           propertyId,
           bookingId,
