@@ -120,6 +120,13 @@ describe("Undo's words (VAY-2559)", () => {
     expect(undonePricesText(back(1, 0), "min_stays", "10:40", en)).toBe(
       "Undone at 10:40. The minimum stay is back to how it was before.",
     );
+    // Exactly one stayed: singular.
+    expect(undonePricesText(back(46, 1), "prices", "10:40", en)).toBe(
+      "Undone at 10:40. 46 of 47 prices are back. 1 that someone changed since stays as they set it.",
+    );
+    expect(undonePricesText(back(46, 1), "prices", "10:40", de)).toBe(
+      "Um 10:40 rückgängig gemacht. 46 von 47 Preise sind wieder so wie vorher. Einer, den jemand seitdem geändert hat, bleibt so, wie er gesetzt wurde.",
+    );
     expect(undonePricesText(back(680, 12), "prices", "10:40", de)).toBe(
       "Um 10:40 rückgängig gemacht. 680 von 692 Preise sind wieder so wie vorher. 12, die jemand seitdem geändert hat, bleiben so, wie sie gesetzt wurden.",
     );

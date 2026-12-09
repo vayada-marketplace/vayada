@@ -136,7 +136,7 @@ export function undonePricesText(
     return fill(what === "min_stays" ? m.undoneMinStayOne : m.undonePriceOne, { time });
   return prices.kept === 0
     ? fill(m.undonePricesAll, { time, count: String(total), what: whatText(what, m) })
-    : fill(m.undonePricesSome, {
+    : fill(prices.kept === 1 ? m.undonePricesKeptOne : m.undonePricesSome, {
         time,
         restored: String(prices.restored),
         total: String(total),

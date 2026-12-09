@@ -13,6 +13,7 @@ import {
   dateTimeText,
   listText,
   nightsText,
+  undoKeptText,
   writeChangeCard,
   type CardBookingPayment,
   type CardBookingRoom,
@@ -168,6 +169,9 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect(listText(["1"])).toBe("1");
     expect(listText(["1", "2"])).toBe("1 and 2");
     expect(listText(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4 and 3 more");
+    // After a price Undo: one price that stayed is singular.
+    expect(undoKeptText(1)).toBe("1 that a person changed since stays as they set it");
+    expect(undoKeptText(2)).toBe("2 that a person changed since stay as they set them");
     // A last night before the first is no change anyone asked for.
     expect(() => nightsText("2026-12-14", "2026-12-12", NOW)).toThrow(CardTargetMissingError);
   });
