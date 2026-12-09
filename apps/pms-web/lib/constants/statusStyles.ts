@@ -20,6 +20,7 @@ export const BOOKING_STATUS_LABEL_KEYS: Record<string, string> = {
   pending: "bookings.statusPending",
   confirmed: "bookings.statusConfirmed",
   checked_in: "bookings.statusCheckedIn",
+  checked_out: "bookings.statusCheckedOut",
   in_house: "bookings.statusInHouse",
   cancelled: "bookings.statusCancelled",
   declined: "bookings.statusDeclined",

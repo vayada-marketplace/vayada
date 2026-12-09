@@ -132,6 +132,8 @@
   "invite.accept": "承諾してセットアップに進む",
   "invite.accepting": "セットアップを準備中…",
   "layout.header.noProperties": "物件なし",
+  "layout.header.propertiesUnavailable": "物件を読み込めませんでした",
+  "layout.header.retryProperties": "再試行",
   "layout.header.switchProperty": "物件を切り替え",
   "layout.header.viewAllHotels": "すべてのホテルを表示...",
   "layout.header.addProperty": "物件を追加",

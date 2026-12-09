@@ -53,6 +53,9 @@ it("shows the charged amount with cents first and the conversion as approximate"
   expect(currency().availableCurrencies).toEqual(["EUR", "USD", "JPY"]);
   expect(currency().formatPrice(610.25, "EUR")).toBe("€610.25");
   expect(currency().formatPrice(600, "EUR")).toBe("€600");
+  // VAY-2164: cents as charged, never one decimal; a three-decimal currency keeps all three.
+  expect(currency().formatPrice(382.5, "EUR")).toBe("€382.50");
+  expect(currency().formatPrice(52.425, "KWD").replace(/\s/g, " ")).toBe("KWD 52.425");
   expect(currency().approximate(610.25, "EUR")).toBeNull();
   act(() => currency().setSelectedCurrency("USD"));
   expect(currency().formatPrice(610.25, "EUR")).toBe("€610.25 (≈ US$671)");

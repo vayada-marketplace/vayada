@@ -132,6 +132,8 @@
   "invite.accept": "Annehmen und mit der Einrichtung fortfahren",
   "invite.accepting": "Ihre Einrichtung wird vorbereitet…",
   "layout.header.noProperties": "Keine Unterkünfte",
+  "layout.header.propertiesUnavailable": "Unterkünfte konnten nicht geladen werden",
+  "layout.header.retryProperties": "Erneut versuchen",
   "layout.header.switchProperty": "Unterkunft wechseln",
   "layout.header.viewAllHotels": "Alle Hotels anzeigen...",
   "layout.header.addProperty": "Unterkunft hinzufügen",

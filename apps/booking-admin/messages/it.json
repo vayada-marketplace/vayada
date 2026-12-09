@@ -132,6 +132,8 @@
   "invite.accept": "Accetta e continua con la configurazione",
   "invite.accepting": "Preparazione della configurazione…",
   "layout.header.noProperties": "Nessuna struttura",
+  "layout.header.propertiesUnavailable": "Impossibile caricare le strutture",
+  "layout.header.retryProperties": "Riprova",
   "layout.header.switchProperty": "Cambia struttura",
   "layout.header.viewAllHotels": "Visualizza tutti gli hotel...",
   "layout.header.addProperty": "Aggiungi struttura",

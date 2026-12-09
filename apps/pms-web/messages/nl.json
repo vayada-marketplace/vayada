@@ -203,6 +203,7 @@
   "bookings.statusPending": "In behandeling",
   "bookings.statusConfirmed": "Bevestigd",
   "bookings.statusCheckedIn": "Ingecheckt",
+  "bookings.statusCheckedOut": "Uitgecheckt",
   "bookings.statusInHouse": "In huis",
   "bookings.statusCancelled": "Geannuleerd",
   "bookings.statusDeclined": "Afgewezen",

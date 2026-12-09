@@ -196,20 +196,6 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
     [convertPrice, selectedCurrency, baseCurrency, rates],
   );
 
-  // A booking amount always shows what is charged, in its own currency, then any approximation.
-  const formatPrice = useCallback(
-    (amount: number, fromCurrency: string): string => {
-      const exact = new Intl.NumberFormat("en-GB", {
-        style: "currency",
-        currency: fromCurrency,
-        minimumFractionDigits: 0,
-      }).format(amount);
-      const approx = approximate(amount, fromCurrency);
-      return approx ? `${exact} (${approx})` : exact;
-    },
-    [approximate],
-  );
-
   const converts = useCallback(
     (fromCurrency: string): boolean =>
       fromCurrency !== selectedCurrency &&
@@ -227,6 +213,16 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
       maximumFractionDigits: digits,
     }).format(amount);
   }, []);
+  // A booking amount always shows what is charged, in its own currency, then any approximation.
+  // Cents as charged: "€382.50", never "€382.5" (VAY-2164).
+  const formatPrice = useCallback(
+    (amount: number, fromCurrency: string): string => {
+      const exact = chargedPrice(amount, fromCurrency);
+      const approx = approximate(amount, fromCurrency);
+      return approx ? `${exact} (${approx})` : exact;
+    },
+    [approximate, chargedPrice],
+  );
   const displayPrice = useCallback(
     (amount: number, fromCurrency: string): string =>
       converts(fromCurrency)

@@ -130,6 +130,8 @@
   "invite.accept": "Accept and continue to setup",
   "invite.accepting": "Preparing your setup…",
   "layout.header.noProperties": "No properties",
+  "layout.header.propertiesUnavailable": "Couldn't load properties",
+  "layout.header.retryProperties": "Try again",
   "layout.header.switchProperty": "Switch Property",
   "layout.header.viewAllHotels": "View all hotels...",
   "layout.header.addProperty": "Add Property",

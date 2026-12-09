@@ -207,6 +207,7 @@
   "bookings.statusPending": "Menunggu",
   "bookings.statusConfirmed": "Dikonfirmasi",
   "bookings.statusCheckedIn": "Sudah Check-in",
+  "bookings.statusCheckedOut": "Sudah Check-out",
   "bookings.statusInHouse": "Di Properti",
   "bookings.statusCancelled": "Dibatalkan",
   "bookings.statusDeclined": "Ditolak",
