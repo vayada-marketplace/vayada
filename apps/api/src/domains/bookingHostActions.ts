@@ -96,9 +96,10 @@ export type HostActionPermissions = {
 };
 /** VAY-2532 D2: the AI change an Apply runs for (the executor's), checked in its transaction. */
 export type HostActionAiChange = { operationId: string; organizationId: string };
-/** The AI change that may apply a preview of each action (VAY-2560 adds cancel and edit_dates). */
+/** The AI change that may apply a preview of each action (VAY-2560 adds edit_dates next). */
 const AI_HOST_ACTIONS: Partial<Record<HostBookingAction, string>> = {
   reject: "booking_request_reject",
+  cancel: "booking_cancel",
 };
 /** An AI change's Apply that vayada refuses (VAY-2532 D2). */
 export class HostActionAiRefusal extends Error {

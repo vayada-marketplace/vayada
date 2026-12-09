@@ -645,6 +645,70 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
     expect(previews).toHaveLength(before);
   });
 
+  it("previews a booking's cancel as the person, with who asked, only for someone who may cancel (VAY-2560)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      cancellationKind: "guest_request",
+      reason: "Flight cancelled",
+      guestMessage: "We are sorry to see you go.",
+    };
+    const permissions: PermissionKey[] = [
+      ...READS,
+      "pms.reservation.update",
+      "pms.reservation.cancel",
+    ];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    expect(await read("booking_cancel@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "cancel",
+        cancellationKind: "guest_request",
+        reason: "Flight cancelled",
+        guestMessage: "We are sorry to see you go.",
+      },
+      permissions: { requestsOnly: false, waitingRequestsOnly: true },
+    });
+    // A booking that can't be cancelled this way: vayada's words, and no card.
+    for (const [code, message] of [
+      [
+        "invalid_lifecycle",
+        "vayada didn't ask: only a confirmed booking can be cancelled this way.",
+      ],
+      [
+        "channel_action_unavailable",
+        "vayada didn't ask: a booking from a booking channel is cancelled through that channel.",
+      ],
+      [
+        "unsupported_edit",
+        "vayada didn't ask: the booked cancellation terms can't be applied to this booking, so a " +
+          "person cancels it in vayada.",
+      ],
+    ] as const) {
+      previewAnswer = new HostActionError(code, "x");
+      expect(await read("booking_cancel@1", input, { permissions }), code).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Someone who may change reservations but not cancel them: refused before any preview.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(
+      await read("booking_cancel@1", input, {
+        permissions: [...READS, "pms.reservation.update"],
+      }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(previews).toHaveLength(before);
+  });
+
   it("answers unavailable when the read fails or answers another shape", async () => {
     broken = "throws";
     expect(

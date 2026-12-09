@@ -263,10 +263,37 @@ const changeRequests: Record<string, unknown> = {
 /** VAY-2532 D2: the person's stored booking action previews, and who asked for one. */
 const PREVIEW_BOOKING = "adadadad-0000-4000-8000-0000000000d2";
 const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+const CANCEL_PREVIEW = "a0a0a0a0-0000-4000-8000-0000000000c1";
 const previewScopes: unknown[] = [];
 const hostActions = {
   async findPreview(scope: { propertyId: string }, previewId: string) {
     previewScopes.push(scope);
+    if (previewId === CANCEL_PREVIEW && scope.propertyId === P1) {
+      return {
+        previewId,
+        expiresAt: "2026-12-09T10:10:00.000Z",
+        request: {
+          action: "cancel",
+          reason: "Flight cancelled",
+          cancellationKind: "guest_request",
+        },
+        impact: {
+          action: "cancel",
+          payment: "card_refund",
+          inventory: "release",
+          totalAmount: "1030000",
+          currency: "IDR",
+          cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
+          cancellationOutcome: {
+            daysBeforeCheckIn: 3,
+            totalMinor: "103000000",
+            refundMinor: "51500000",
+            retainedMinor: "51500000",
+            rooms: [],
+          },
+        },
+      };
+    }
     return previewId === PREVIEW && scope.propertyId === P1
       ? {
           previewId,
@@ -615,9 +642,29 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       action: "reject",
       reason: "Room closed",
       guestMessage: "We are sorry.",
+      cancellationKind: null,
       payment: "authorization_void",
       inventory: "release",
+      currency: "IDR",
       cardRefund: null,
+      cancellationOutcome: null,
+      expiresAt: "2026-12-09T10:10:00.000Z",
+    });
+    // VAY-2560: a cancel at the guest's request, with what goes back and what the terms keep.
+    expect(await reader.hostActionPreview!(P1, PREVIEW_BOOKING, CANCEL_PREVIEW)).toEqual({
+      action: "cancel",
+      reason: "Flight cancelled",
+      guestMessage: null,
+      cancellationKind: "guest_request",
+      payment: "card_refund",
+      inventory: "release",
+      currency: "IDR",
+      cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
+      cancellationOutcome: {
+        daysBeforeCheckIn: 3,
+        totalMinor: "103000000",
+        retainedMinor: "51500000",
+      },
       expiresAt: "2026-12-09T10:10:00.000Z",
     });
     // Only the person's own preview of this booking.

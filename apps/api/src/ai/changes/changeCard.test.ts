@@ -760,9 +760,12 @@ describe("the Yes/No card (VAY-2524)", () => {
       action: "reject",
       reason: "Room closed for repairs",
       guestMessage: "Dear Anna Keller,\nwe are very sorry: the room is closed on these dates.",
+      cancellationKind: null,
       payment: "authorization_void",
       inventory: "release",
+      currency: "IDR",
       cardRefund: null,
+      cancellationOutcome: null,
       expiresAt: "2026-12-09T09:50:00.000Z",
     };
     const asked: unknown[][] = [];
@@ -837,7 +840,7 @@ describe("the Yes/No card (VAY-2524)", () => {
           args,
           previewing({
             payment: "card_refund",
-            cardRefund: { refundMinor: "154500000", currency: "IDR" },
+            cardRefund: { paidMinor: "154500000", refundMinor: "154500000", currency: "IDR" },
           }),
         )
       ).effects[0],
@@ -883,6 +886,231 @@ describe("the Yes/No card (VAY-2524)", () => {
       question: "Reject Anna Keller's booking request?",
       doneTitle: "Rejected Anna Keller's booking request",
       yesLabel: "Yes, reject it",
+      details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
+      effects: [],
+    });
+  });
+
+  it("cancels a booking: the card shows vayada's preview, and who asked decides the money (VAY-2560)", async () => {
+    const PREVIEW = "a0a0a0a0-0000-4000-8000-0000000000c1";
+    const MESSAGE = "Dear Anna Keller,\nwe are very sorry: a water leak means we can't host you.";
+    const held: CardHostActionPreview = {
+      action: "cancel",
+      reason: "Water damage in the room",
+      guestMessage: MESSAGE,
+      cancellationKind: "property",
+      payment: "card_refund",
+      inventory: "release",
+      currency: "IDR",
+      cardRefund: { paidMinor: "154500000", refundMinor: "154500000", currency: "IDR" },
+      cancellationOutcome: null,
+      expiresAt: "2026-12-09T09:50:00.000Z",
+    };
+    const asked: unknown[][] = [];
+    const previewing = (
+      preview: Partial<CardHostActionPreview> | null = {},
+      booking: { status?: string; guestHasEmail?: boolean; guestName?: string } = {},
+    ) =>
+      reader({
+        booking: async () => ({ ...(await reader().booking(P, BOOKING))!, ...booking }),
+        hostActionPreview: async (...read) => {
+          asked.push(read);
+          return preview && { ...held, ...preview };
+        },
+      });
+    const args = (cancellationKind = "property") => ({
+      propertyId: P,
+      guestBookingId: BOOKING,
+      previewId: PREVIEW,
+      cancellationKind,
+      reason: "Water damage in the room",
+      guestMessage: MESSAGE,
+    });
+    // C1: the hotel cancels a card stay; everything paid goes back.
+    expect(await write("booking_cancel@1", args(), previewing())).toEqual({
+      question: "Cancel Anna Keller's booking?",
+      doneTitle: "Cancelled Anna Keller's booking",
+      yesLabel: "Yes, cancel and refund IDR 1,545,000.00",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "Deluxe Double" },
+        { label: "Asked by", value: "The hotel: no cancellation fee" },
+        { label: "Paid", value: "IDR 1,545,000.00 by card online" },
+        { label: "Refund", value: "IDR 1,545,000.00 back to the card" },
+        { label: "Reason", value: "Water damage in the room" },
+        { label: "Message", value: MESSAGE },
+      ],
+      effects: [
+        "vayada asks Stripe to refund IDR 1,545,000.00 to Anna Keller's card right after your " +
+          "Yes. Stripe keeps its processing fee.",
+        "Anna Keller gets an email that the booking was cancelled, with the message above.",
+        "The nights are free again.",
+        "Only your team sees the reason; the guest never does.",
+        "vayada can't undo a cancellation.",
+      ],
+    });
+    expect(asked.at(-1)).toEqual([P, BOOKING, PREVIEW]);
+    // C2: at the guest's request, the booked terms keep a fee.
+    const atRequest = await write(
+      "booking_cancel@1",
+      args("guest_request"),
+      previewing({
+        cancellationKind: "guest_request",
+        cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
+        cancellationOutcome: {
+          daysBeforeCheckIn: 3,
+          totalMinor: "103000000",
+          retainedMinor: "51500000",
+        },
+      }),
+    );
+    expect(atRequest).toMatchObject({
+      question: "Cancel Anna Keller's booking at their request?",
+      yesLabel: "Yes, cancel and refund IDR 515,000.00",
+    });
+    expect(atRequest.details.slice(2, 6)).toEqual([
+      { label: "Asked by", value: "Anna Keller: the booked cancellation terms apply" },
+      { label: "Fee", value: "IDR 515,000.00 of IDR 1,030,000.00 (3 days before check-in)" },
+      { label: "Paid", value: "IDR 1,030,000.00 by card online" },
+      { label: "Refund", value: "IDR 515,000.00 back to the card" },
+    ]);
+    // The terms keep it all: nothing goes back.
+    const keptAll = await write(
+      "booking_cancel@1",
+      args("guest_request"),
+      previewing({
+        cancellationKind: "guest_request",
+        cardRefund: { paidMinor: "103000000", refundMinor: "0", currency: "IDR" },
+        cancellationOutcome: {
+          daysBeforeCheckIn: 1,
+          totalMinor: "103000000",
+          retainedMinor: "103000000",
+        },
+      }),
+    );
+    expect(keptAll.yesLabel).toBe("Yes, cancel it");
+    expect(keptAll.details[5]).toEqual({ label: "Refund", value: "Nothing" });
+    expect(keptAll.effects[0]).toBe(
+      "Nothing goes back to the card: the booked terms keep what was paid.",
+    );
+    // A card deposit below what the terms keep: the rest is recorded, never charged.
+    const deposit = await write(
+      "booking_cancel@1",
+      args("guest_request"),
+      previewing({
+        cancellationKind: "guest_request",
+        cardRefund: { paidMinor: "30000000", refundMinor: "0", currency: "IDR" },
+        cancellationOutcome: {
+          daysBeforeCheckIn: 1,
+          totalMinor: "103000000",
+          retainedMinor: "103000000",
+        },
+      }),
+    );
+    expect(deposit.effects.slice(0, 2)).toEqual([
+      "Nothing goes back to the card: the booked terms keep what was paid.",
+      "The rest of the fee, IDR 730,000.00, is recorded on the booking, not charged automatically.",
+    ]);
+    // Nothing more than what was paid: no such line.
+    expect(atRequest.effects).toHaveLength(5);
+    // C3: pay at the hotel, nothing paid; no message, no email address.
+    const unpaid = await write(
+      "booking_cancel@1",
+      args(),
+      previewing(
+        { payment: "no_payment_received", cardRefund: null, guestMessage: null },
+        { guestHasEmail: false },
+      ),
+    );
+    expect(unpaid.yesLabel).toBe("Yes, cancel it");
+    expect(unpaid.details.slice(3)).toEqual([
+      { label: "Payment", value: "Nothing paid yet" },
+      { label: "Reason", value: "Water damage in the room" },
+      { label: "Message", value: "No message" },
+    ]);
+    expect(unpaid.effects.slice(0, 2)).toEqual([
+      "Nothing is charged or refunded: no payment was received.",
+      "No email goes to the guest: the booking has no email address.",
+    ]);
+    // At the guest's request, unpaid: the fee is recorded, never charged.
+    expect(
+      (
+        await write(
+          "booking_cancel@1",
+          args("guest_request"),
+          previewing({
+            cancellationKind: "guest_request",
+            payment: "no_payment_received",
+            cardRefund: null,
+            cancellationOutcome: {
+              daysBeforeCheckIn: 3,
+              totalMinor: "103000000",
+              retainedMinor: "51500000",
+            },
+          }),
+        )
+      ).effects[0],
+    ).toBe("Nothing is charged: the fee is recorded on the booking, not charged automatically.");
+    // A guest without a name.
+    expect(
+      await write(
+        "booking_cancel@1",
+        args("guest_request"),
+        previewing(
+          {
+            cancellationKind: "guest_request",
+            cancellationOutcome: {
+              daysBeforeCheckIn: 9,
+              totalMinor: "154500000",
+              retainedMinor: "0",
+            },
+          },
+          { guestName: " " },
+        ),
+      ),
+    ).toMatchObject({
+      question: "Cancel booking VAY-1042 at the guest's request?",
+      details: expect.arrayContaining([
+        { label: "Asked by", value: "The guest: the booked cancellation terms apply" },
+      ]),
+    });
+    // While it waits, the card closes once the booking moved on, or the preview is gone or isn't
+    // what the AI asked for.
+    for (const [read, kind, why] of [
+      [previewing({}, { status: "canceled" }), "property", "cancelled meanwhile"],
+      [previewing({}, { status: "checked_in" }), "property", "checked in meanwhile"],
+      [previewing(null), "property", "expired or someone else's"],
+      [previewing({ action: "reject" }), "property", "another action"],
+      [previewing({}), "guest_request", "the hotel's cancel for a guest's request"],
+      [
+        previewing({
+          cancellationKind: "guest_request",
+          cancellationOutcome: { daysBeforeCheckIn: 3, totalMinor: "1", retainedMinor: "0" },
+        }),
+        "property",
+        "a guest's request for the hotel's cancel",
+      ],
+      [previewing({ cancellationKind: "guest_request" }), "guest_request", "terms not read"],
+      [previewing({ cardRefund: null }), "property", "a refund without its amount"],
+      [previewing({ payment: "authorization_void" }), "property", "a payment the card can't name"],
+      [
+        reader({ booking: async () => null, hostActionPreview: async () => held }),
+        "property",
+        "no booking",
+      ],
+    ] as const) {
+      await expect(write("booking_cancel@1", args(kind), read), why).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    await expect(write("booking_cancel@1", args(), reader())).rejects.toThrow(CardReadError);
+    // Once answered, only the booking is read: the preview may be gone by then.
+    expect(
+      await write("booking_cancel@1", args(), previewing(null, { status: "canceled" }), false),
+    ).toEqual({
+      question: "Cancel Anna Keller's booking?",
+      doneTitle: "Cancelled Anna Keller's booking",
+      yesLabel: "Yes, cancel it",
       details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
       effects: [],
     });

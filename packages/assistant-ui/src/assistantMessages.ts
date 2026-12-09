@@ -195,6 +195,12 @@ export const assistantEnglish: AssistantMessages = {
       done: "Asked to make the promo code",
       failed: "Couldn't make the promo code",
     },
+    // VAY-2560: a cancel always asks first; a refused ask makes no card.
+    booking_cancel: {
+      running: "Asking to cancel the booking...",
+      done: "Asked to cancel the booking",
+      failed: "Couldn't ask to cancel the booking",
+    },
   },
   stopped: "You stopped this answer.",
   allowanceEnded: "Not answered: the AI allowance was used up.",
@@ -367,6 +373,11 @@ export const assistantGerman: AssistantMessages = {
       running: "Fragt, ob es den Promo-Code anlegen darf...",
       done: "Gefragt, ob es den Promo-Code anlegen darf",
       failed: "Konnte den Promo-Code nicht anlegen",
+    },
+    booking_cancel: {
+      running: "Fragt, ob es die Buchung stornieren darf...",
+      done: "Gefragt, ob es die Buchung stornieren darf",
+      failed: "Konnte nicht fragen, ob es die Buchung stornieren darf",
     },
   },
   stopped: "Sie haben diese Antwort gestoppt.",

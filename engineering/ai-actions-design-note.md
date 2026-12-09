@@ -606,7 +606,10 @@ these actions, plus daily caps.
 
 Starting values: Just-do-it changes 100 a day per user in-app, 50 a day per MCP connection;
 Ask-first actions 20 a day per user in-app, 10 a day per MCP connection; cancellations and refunds
-5 a day per MCP connection. Counted from the tool-call log ([§7.1](#71-tool-call-log)).
+5 a day per MCP connection. Counted from the tool-call log ([§7.1](#71-tool-call-log)). Built
+(`changeCaps.ts`): per MCP connection, 50 a day of changes that run at once, 10 a day that ask
+first, 10 waiting at once, and 5 a day of cancellations and date changes together (VAY-2560; no
+AI tool refunds on its own).
 
 ## 5. Delegation: acting as the user
 
@@ -759,7 +762,10 @@ sends it with the user's change delegation. On the server, the delegation gate l
 reach only a change's route, and the app then holds every delegated write to that change before the
 route runs (`delegatedWriteProblem`, a `preValidation` hook): no query, no field the change does not
 let the AI send, the retry key bound to the change and, for body keys, the request's own. One route
-has at most one change.
+has at most one change, except changes that each apply a stored preview (VAY-2560: Booking actions'
+Apply serves `booking_request_reject` and `booking_cancel`). The retry key's `:<change name>` then
+picks the change, and the route checks in its transaction that the preview's action is the one that
+change applies (`AI_HOST_ACTIONS`), so a Yes to one card never applies another kind of preview.
 
 The first batch (plan row 50): `booking_note_add`, `room_block_create`, `room_block_release`,
 `room_status_set`, `thread_mark_done`, `thread_follow_up`, `thread_reopen`. No surface offers them

@@ -160,11 +160,22 @@ const hostActionPreview = z.object({
     action: z.string(),
     reason: z.string(),
     guestMessage: z.string().nullish(),
+    cancellationKind: z.string().nullish(),
   }),
   impact: z.object({
     payment: z.string(),
     inventory: z.string(),
-    cardRefund: z.object({ refundMinor: z.string(), currency: z.string() }).nullish(),
+    currency: z.string(),
+    cardRefund: z
+      .object({ paidMinor: z.string(), refundMinor: z.string(), currency: z.string() })
+      .nullish(),
+    cancellationOutcome: z
+      .object({
+        daysBeforeCheckIn: z.number(),
+        totalMinor: z.string(),
+        retainedMinor: z.string(),
+      })
+      .nullish(),
   }),
 });
 
@@ -373,9 +384,12 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           action: value.request.action,
           reason: value.request.reason,
           guestMessage: value.request.guestMessage ?? null,
+          cancellationKind: value.request.cancellationKind ?? null,
           payment: value.impact.payment,
           inventory: value.impact.inventory,
+          currency: value.impact.currency,
           cardRefund: value.impact.cardRefund ?? null,
+          cancellationOutcome: value.impact.cancellationOutcome ?? null,
           expiresAt: value.expiresAt,
         }
       );

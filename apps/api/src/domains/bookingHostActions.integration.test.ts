@@ -446,6 +446,8 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       randomUUID(),
       await running(randomUUID()),
       await running(contact.previewId, { action: "booking_change_decline" }),
+      // VAY-2560: a cancel's Yes on this reject preview's id is not a Yes to rejecting.
+      await running(contact.previewId, { action: "booking_cancel" }),
       await running(contact.previewId, { userId: other }),
       await running(contact.previewId, { organizationId: otherOrg }),
       await running(contact.previewId, { waiting: true }),
@@ -542,6 +544,70 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     // The person may still reject it themselves.
     await actions.apply(scope, p.previewId, "person-bank");
     expect(await status()).toBe("declined");
+  });
+  it("applies a cancel only for its own change: a reject's card can't cancel (VAY-2560)", async () => {
+    const org = randomUUID();
+    await pool.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI cancel', $2, 'active')`,
+      [org, `ai-cancel-${org}`],
+    );
+    const running = async (previewId: string, action: string) =>
+      (
+        await pool.query<{ id: string }>(
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, client, action,
+              action_version, action_group, business_key, arguments, status, lease_owner,
+              lease_expires_at, started_at)
+           VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, 'ask', $6, $7::jsonb, 'running',
+                   'test', now() + interval '1 minute', now())
+           RETURNING id`,
+          [
+            org,
+            scope.propertyId,
+            scope.actorUserId,
+            randomUUID(),
+            action,
+            randomBytes(32).toString("hex"),
+            JSON.stringify({ previewId }),
+          ],
+        )
+      ).rows[0]!.id;
+    const ai = (operationId: string) => ({ operationId, organizationId: org });
+    const p = await actions.preview(
+      scope,
+      {
+        action: "cancel",
+        reason: "Water damage",
+        cancellationKind: "property",
+        guestMessage: "We are very sorry: a water leak means we can't host you.",
+      },
+      { requestsOnly: false, waitingRequestsOnly: true },
+    );
+    // A running reject on this preview's id is not a Yes to cancelling.
+    await expect(
+      actions.apply(
+        scope,
+        p.previewId,
+        "ai-wrong",
+        undefined,
+        ai(await running(p.previewId, "booking_request_reject")),
+      ),
+    ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
+    expect(await status()).toBe("confirmed");
+    expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+    // The cancel's own change: cancelled, and the guest's email queued.
+    const op = await running(p.previewId, "booking_cancel");
+    await actions.apply(scope, p.previewId, "ai-cancel", undefined, ai(op));
+    expect(await status()).toBe("canceled");
+    expect(
+      (
+        await pool.query(
+          `SELECT job_type FROM platform.jobs WHERE resource_id=$1 AND queue_name='platform.email'`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([{ job_type: "email.booking-canceled" }]);
   });
   it("shows a stored preview only to its person, for its booking, until it expires", async () => {
     await pool.query(

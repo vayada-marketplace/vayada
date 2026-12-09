@@ -221,12 +221,22 @@ export type CardHostActionPreview = {
   reason: string;
   /** What the guest's email says, as it is sent; null for none. */
   guestMessage: string | null;
+  /** A cancel's "property" (the hotel cancels, no fee) or "guest_request" (VAY-2560); else null. */
+  cancellationKind: string | null;
   /** "no_payment_received", "authorization_void" (a card hold released) or "card_refund". */
   payment: string;
   /** "release": the nights are free again. */
   inventory: string;
-  /** What goes back to the guest's card, in minor units. */
-  cardRefund: { refundMinor: string; currency: string } | null;
+  /** The booking's currency. */
+  currency: string;
+  /** What was paid by card online and what goes back to the card, in minor units. */
+  cardRefund: { paidMinor: string; refundMinor: string; currency: string } | null;
+  /** A guest's cancel under the booked terms: the fee they keep of the total, in minor units. */
+  cancellationOutcome: {
+    daysBeforeCheckIn: number;
+    totalMinor: string;
+    retainedMinor: string;
+  } | null;
   expiresAt: string;
 };
 /** One add-on line of a booking. */
@@ -1270,6 +1280,127 @@ const bookingRequestReject: CardWriter = async (input) => {
   };
 };
 
+/**
+ * Cancel booking in Booking actions (VAY-2560), as booking_request_reject: the card shows the
+ * preview vayada made when the AI asked, and the Yes applies exactly it. Who asked decides the
+ * money: the hotel cancels with no fee, a guest's request follows the booked terms.
+ */
+const bookingCancel: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const { whose } = bookingText(booking, input.now);
+  const name = booking.guestName.trim();
+  const atRequest = input.arguments.cancellationKind === "guest_request";
+  const base = {
+    question: `Cancel ${whose}${atRequest ? (name ? " at their request" : " at the guest's request") : ""}?`,
+    doneTitle: `Cancelled ${whose}`,
+    yesLabel: "Yes, cancel it",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Cancelled, checked in or otherwise moved on meanwhile: the Yes would find the preview stale.
+  if (booking.status !== "confirmed") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (
+    !preview ||
+    preview.action !== "cancel" ||
+    (preview.cancellationKind ?? "property") !== (atRequest ? "guest_request" : "property") ||
+    // A guest's request always has what the booked terms keep; the hotel's cancel never does.
+    atRequest !== (preview.cancellationOutcome !== null)
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const card = name ? `${name}'s card` : "the guest's card";
+  const Guest = name || "The guest";
+  const money = (minor: string) => minorMoneyText(BigInt(minor), preview.currency);
+  const outcome = preview.cancellationOutcome;
+  const fee = outcome
+    ? {
+        label: "Fee",
+        value:
+          `${money(outcome.retainedMinor)} of ${money(outcome.totalMinor)} ` +
+          `(${plural(outcome.daysBeforeCheckIn, "day")} before check-in)`,
+      }
+    : null;
+  const refund = preview.cardRefund;
+  let payment: { label: string; value: string }[];
+  let moves: string;
+  let unpaidFee: string[] = [];
+  if (preview.payment === "card_refund" && refund) {
+    const back = BigInt(refund.refundMinor);
+    // A card deposit below what the terms keep: the rest of the fee is recorded, never charged.
+    const rest = outcome ? BigInt(outcome.retainedMinor) - BigInt(refund.paidMinor) : 0n;
+    if (rest > 0n) {
+      unpaidFee = [
+        `The rest of the fee, ${money(rest.toString())}, is recorded on the booking, not ` +
+          "charged automatically.",
+      ];
+    }
+    payment = [
+      { label: "Paid", value: `${money(refund.paidMinor)} by card online` },
+      {
+        label: "Refund",
+        value: back > 0n ? `${money(refund.refundMinor)} back to the card` : "Nothing",
+      },
+    ];
+    moves =
+      back > 0n
+        ? `vayada asks Stripe to refund ${money(refund.refundMinor)} to ${card} right after ` +
+          "your Yes. Stripe keeps its processing fee."
+        : "Nothing goes back to the card: the booked terms keep what was paid.";
+    if (back > 0n) {
+      base.yesLabel = `Yes, cancel and refund ${money(refund.refundMinor)}`;
+    }
+  } else if (preview.payment === "no_payment_received") {
+    payment = [{ label: "Payment", value: "Nothing paid yet" }];
+    moves = outcome
+      ? `Nothing is charged: the fee is recorded on the booking, not charged automatically.`
+      : "Nothing is charged or refunded: no payment was received.";
+  } else {
+    // A payment the card can't name: what the Yes does is not what it would show.
+    throw new CardTargetMissingError();
+  }
+  const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
+  const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      ...(roomNames.length > 0 ? [{ label: "Room", value: roomNames.join(", ") }] : []),
+      {
+        label: "Asked by",
+        value: atRequest
+          ? `${name || "The guest"}: the booked cancellation terms apply`
+          : "The hotel: no cancellation fee",
+      },
+      ...(fee ? [fee] : []),
+      ...payment,
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      moves,
+      ...unpaidFee,
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email that the booking was cancelled` +
+          `${preview.guestMessage ? ", with the message above" : ""}.`,
+      ...(preview.inventory === "release" ? ["The nights are free again."] : []),
+      "Only your team sees the reason; the guest never does.",
+      "vayada can't undo a cancellation.",
+    ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1831,6 +1962,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_extras_accept@1": bookingExtrasAccept,
   "booking_extras_decline@1": bookingExtrasDecline,
   "booking_request_reject@1": bookingRequestReject,
+  "booking_cancel@1": bookingCancel,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,

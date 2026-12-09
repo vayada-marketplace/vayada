@@ -31,7 +31,7 @@ import {
   bookingExtrasAccept,
   bookingExtrasDecline,
 } from "./bookingChangeDecisions.js";
-import { bookingRequestReject } from "./bookingRequests.js";
+import { bookingCancel, bookingRequestReject } from "./bookingRequests.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
@@ -117,6 +117,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingExtrasDecline,
     // VAY-2532 D2: rejecting a booking request always asks first (no Undo).
     bookingRequestReject,
+    // VAY-2560: cancel a confirmed booking; shares Booking actions' Apply with the reject.
+    bookingCancel,
   ],
   AI_ACTIONS,
 );
@@ -128,9 +130,11 @@ const ACTION_ROUTES = new Set<string>([
 ]);
 const BY_KEY = new Map(AI_ACTIONS.map((action) => [action.key, action]));
 const CHANGE_BY_KEY = new Map(CHANGE_ACTIONS.map((action) => [action.key, action]));
-const CHANGE_BY_ROUTE = new Map<string, ChangeAction>(
-  CHANGE_ACTIONS.map((action) => [action.route, action]),
-);
+/** The changes of each route: one, or several that each apply a stored preview (VAY-2560). */
+const CHANGE_BY_ROUTE = new Map<string, ChangeAction[]>();
+for (const action of CHANGE_ACTIONS) {
+  CHANGE_BY_ROUTE.set(action.route, [...(CHANGE_BY_ROUTE.get(action.route) ?? []), action]);
+}
 /** The preview routes vayada runs as a change's read (VAY-2532 D2), with the changes they serve. */
 const PREVIEWS_BY_ROUTE = new Map<string, ChangeAction[]>();
 for (const action of CHANGE_ACTIONS) {
@@ -178,15 +182,17 @@ export type DelegatedWrite = {
 export function delegatedWriteProblem(write: DelegatedWrite): string | null {
   const previews = PREVIEWS_BY_ROUTE.get(`${write.method} ${write.routeUrl}`);
   if (previews) return previewProblem(previews, write);
-  const action = CHANGE_BY_ROUTE.get(`${write.method} ${write.routeUrl}`);
-  if (!action) return "not the route of an AI change";
+  const changes = CHANGE_BY_ROUTE.get(`${write.method} ${write.routeUrl}`);
+  if (!changes) return "not the route of an AI change";
   if (!isPlainObject(write.query) || Object.keys(write.query).length > 0) {
     return "an AI change sends no query";
   }
   if (!isPlainObject(write.params) || !isPlainObject(write.body)) return "the request is malformed";
   const key = write.idempotencyKey;
-  // changeRequest binds the executor's key to the action (routeIdempotencyKey).
-  if (!key?.endsWith(`:${action.name}`)) return "the retry key is not this change's";
+  // changeRequest binds the executor's key to the action (routeIdempotencyKey), which picks the
+  // change where a route has several (each applies a stored preview that names its own action).
+  const action = changes.find((change) => key?.endsWith(`:${change.name}`));
+  if (!action) return "the retry key is not this change's";
   const keyFields: readonly string[] =
     action.idempotency.in === "body" ? action.idempotency.fields : [];
   const input: Record<string, unknown> = { ...write.params };
@@ -319,11 +325,19 @@ export function assertChangeRegistry(
   readActions: readonly AiAction[],
 ): readonly ChangeAction[] {
   assertActionList([...readActions, ...actions]);
-  const routes = new Set<string>();
+  const routes = new Map<string, ChangeAction[]>();
   for (const action of actions) {
-    // The app holds a delegated write to the one change of its route (delegatedWriteProblem).
-    if (routes.has(action.route)) throw new Error(`AI change ${action.key}: a second on its route`);
-    routes.add(action.route);
+    // The app holds a delegated write to the change its retry key names (delegatedWriteProblem).
+    // Only changes that each apply a stored preview share a route: the preview names its action,
+    // and the route binds it to the operation's (VAY-2560); any other route has one change.
+    const sharing = routes.get(action.route);
+    if (
+      sharing &&
+      !(action.currentState?.preview && sharing.every((other) => other.currentState?.preview))
+    ) {
+      throw new Error(`AI change ${action.key}: a second on its route`);
+    }
+    routes.set(action.route, [...(sharing ?? []), action]);
     if (!isDefinedChangeAction(action)) {
       throw new Error(`AI change ${action.key} was not made by defineChangeAction`);
     }

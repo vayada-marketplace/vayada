@@ -4,7 +4,11 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { threadMarkDone } from "../actions/threadTriage.js";
-import { createPgChangeCaps, MCP_CHANGES_WAITING_AT_ONCE } from "../changes/changeCaps.js";
+import {
+  BOOKING_CHANGE_ACTIONS,
+  createPgChangeCaps,
+  MCP_CHANGES_WAITING_AT_ONCE,
+} from "../changes/changeCaps.js";
 import { createPgAiOperationStore, type ProposedChange } from "../executor/operationStore.js";
 import { createPgAiConnectionStore, type ConnectionToken } from "./connections.js";
 
@@ -826,6 +830,86 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         );
       }
       expect(await caps(change(claude.id), askFirst, [threadMarkDone.name])).toBeNull();
+    } finally {
+      await operations.end();
+      await pool.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
+  });
+
+  it("caps one AI app's cancellations and date changes at 5 bookings a day; asking again for one is not another (VAY-2560)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const pool = new pg.Pool({ connectionString: url!, max: 1 });
+    const caps = createPgChangeCaps(pool);
+    const change = (
+      connectionId: string,
+      guestBookingId: string = randomUUID(),
+    ): ProposedChange => ({
+      organizationId: hotelA,
+      propertyId: property,
+      userId: person,
+      surface: "mcp",
+      connectionId,
+      client: CLAUDE,
+      action: threadMarkDone,
+      arguments: { propertyId: property, guestBookingId, previewId: randomUUID() },
+    });
+    const askFirst = [...BOOKING_CHANGE_ACTIONS, threadMarkDone.name];
+    const cancel = { name: "booking_cancel", groupAfterUndo: "ask" } as const;
+    const dates = { name: "booking_dates_change", groupAfterUndo: "ask" } as const;
+    const other = { name: threadMarkDone.name, groupAfterUndo: "ask" } as const;
+    const LIMIT =
+      "This AI app asked for 5 cancellations or date changes in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.";
+    // What the store keeps as the change's action (the stand-in change above is another).
+    const recordAs = (name: string, where: string) =>
+      admin.query(
+        `UPDATE platform.ai_operations
+            SET action = $2, status = 'closed', close_reason = 'changed',
+                finished_at = now() - interval '10 minutes'
+          WHERE property_id = $1 AND ${where}`,
+        [property, name],
+      );
+    try {
+      const claude = await connect(hotelA);
+      const chatgpt = await connect(hotelA, { clientId: CHATGPT });
+      // One booking asked for four times (each ask a new preview and card): one booking.
+      const again = randomUUID().toUpperCase();
+      for (let index = 0; index < 4; index += 1) {
+        const each = change(claude.id, index % 2 ? again : again.toLowerCase());
+        expect(await caps(each, cancel, askFirst)).toBeNull();
+        await operations.propose(each, new Date());
+      }
+      await recordAs("booking_cancel", "true");
+      // Four more bookings: two cancellations, two date changes.
+      for (const action of [cancel, dates, cancel, dates]) {
+        const each = change(claude.id);
+        expect(await caps(each, action, askFirst)).toBeNull();
+        await operations.propose(each, new Date());
+        await recordAs(action.name, `status = 'pending'`);
+      }
+      // Five bookings: a sixth of either is refused.
+      for (const action of [cancel, dates]) {
+        expect((await caps(change(claude.id), action, askFirst))?.message).toBe(LIMIT);
+      }
+      // Asking again to cancel one already counted is not another; a date change of it is.
+      expect(await caps(change(claude.id, again), cancel, askFirst)).toBeNull();
+      expect((await caps(change(claude.id, again), dates, askFirst))?.message).toBe(LIMIT);
+      // The day's other asks still have room (8 of 10), and another AI app counts on its own.
+      expect(await caps(change(claude.id), other, askFirst)).toBeNull();
+      expect(await caps(change(chatgpt.id), cancel, askFirst)).toBeNull();
+      // Over 24 hours old, they count no more.
+      await admin.query(
+        `UPDATE platform.ai_operations SET created_at = now() - interval '25 hours'
+          WHERE property_id = $1`,
+        [property],
+      );
+      expect(await caps(change(claude.id), cancel, askFirst)).toBeNull();
     } finally {
       await operations.end();
       await pool.end();
