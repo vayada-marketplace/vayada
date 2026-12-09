@@ -237,6 +237,11 @@ export const assistantEnglish: AssistantMessages = {
       done: "Asked to change the dates",
       failed: "Couldn't ask to change the dates",
     },
+    booking_page_publish: {
+      running: "Asking to publish the booking page...",
+      done: "Asked to publish the booking page",
+      failed: "Couldn't ask to publish the booking page",
+    },
   },
   stopped: "You stopped this answer.",
   allowanceEnded: "Not answered: the AI allowance was used up.",
@@ -451,6 +456,11 @@ export const assistantGerman: AssistantMessages = {
       running: "Fragt, ob es die Daten ändern darf...",
       done: "Gefragt, ob es die Daten ändern darf",
       failed: "Konnte nicht fragen, ob es die Daten ändern darf",
+    },
+    booking_page_publish: {
+      running: "Fragt, ob es die Buchungsseite veröffentlichen darf...",
+      done: "Gefragt, ob es die Buchungsseite veröffentlichen darf",
+      failed: "Konnte nicht fragen, ob es die Buchungsseite veröffentlichen darf",
     },
   },
   stopped: "Sie haben diese Antwort gestoppt.",

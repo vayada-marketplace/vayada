@@ -150,6 +150,29 @@ export async function registerBookingPublicationRoutes(
     },
   );
 
+  // VAY-2532 F: one publication's status, for the card and change_status of an AI app's publish:
+  // pending, succeeded (live) or failed, whatever was published since.
+  app.get<{ Params: PropertyParams & { operationId: string } }>(
+    "/properties/:propertyId/publications/booking/operations/:operationId",
+    { onRequest: authorize },
+    async (request, reply) => {
+      const scope = authorizedScopes.get(request);
+      if (!scope) return forbidden(reply);
+      const operationId = request.params.operationId;
+      if (typeof operationId !== "string" || !UUID_PATTERN.test(operationId))
+        return invalidRequest(reply, "The publication ID is invalid.");
+      const operation = await repository.getPublicationStatus({
+        organizationId: scope.context.selectedOrganization.organizationId,
+        propertyId: scope.propertyId,
+        operationId: operationId.toLowerCase(),
+        actorUserId: scope.context.actor.internalUserId,
+      });
+      if (!operation || operation.propertyId !== scope.propertyId)
+        return reply.status(404).send({ code: "publication_not_found" });
+      return reply.header("Cache-Control", "no-store").send(operation);
+    },
+  );
+
   app.post<{ Params: PropertyParams; Body: unknown }>(
     "/properties/:propertyId/publications/booking",
     { onRequest: authorize },

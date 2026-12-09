@@ -15,6 +15,7 @@ import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookin
 import { bookingConfirmationEmailSend } from "./bookingConfirmationEmailSend.js";
 import { bookingCreate } from "./bookingCreate.js";
 import { bookingMarkPaid } from "./bookingMarkPaid.js";
+import { bookingPagePublish } from "./bookingPagePublish.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
 import { bookingsGet, bookingsSearch } from "./bookings.js";
@@ -128,6 +129,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingCancel,
     // VAY-2560: a confirmed booking's new stay dates, on the same Apply.
     bookingDatesChange,
+    // VAY-2532 F: publishing the booking page always asks first (no Undo).
+    bookingPagePublish,
   ],
   AI_ACTIONS,
 );

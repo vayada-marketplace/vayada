@@ -15,6 +15,7 @@ import {
 } from "../../domains/bookingHostActions.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
+import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublication.js";
 import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
@@ -240,6 +241,69 @@ const hostActions = {
   async close() {},
 } as unknown as BookingHostActions;
 
+/** VAY-2532 F: the booking page's publication review and its setup checks, as the test sets them. */
+const MANIFEST = `sha256:${"a".repeat(64)}`;
+const CHECKS = `sha256:${"b".repeat(64)}`;
+let publicationState: {
+  readiness: "ready" | "blocked" | "pending" | "fails";
+  activeContentRevisionId: string | null;
+  publishing: boolean;
+} = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+const publications: string[] = [];
+const bookingPublication = (): BookingPublicationRoutesOptions => ({
+  propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+  publicSiteServesPublications: true,
+  readinessProvider: {
+    async getBookingReadiness({ propertyId }) {
+      if (publicationState.readiness === "fails") throw new Error("readiness down");
+      return {
+        outcome: "evaluated",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId,
+        product: "booking",
+        status: publicationState.readiness,
+        sourceManifest: {},
+        groups: [],
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: MANIFEST,
+        readinessHash: CHECKS,
+      } as unknown as Awaited<
+        ReturnType<BookingPublicationRoutesOptions["readinessProvider"]["getBookingReadiness"]>
+      >;
+    },
+  },
+  repository: {
+    async requestPublication() {
+      throw new Error("asking never publishes");
+    },
+    async getPublicationStatus() {
+      return null;
+    },
+    async getPublicationReview(input) {
+      publications.push(input.propertyId);
+      return {
+        propertyId: input.propertyId,
+        activeContentRevisionId: publicationState.activeContentRevisionId,
+        publishedUrl: null,
+        recoveredOperation: null,
+        latestOperation: publicationState.publishing
+          ? {
+              operationId: "f1f1f1f1-0000-4000-8000-000000000001",
+              propertyId: input.propertyId,
+              status: "pending",
+              expectedActiveContentRevisionId: null,
+              resultContentRevisionId: null,
+              failureCode: null,
+              requestedAt: "2026-12-09T14:01:00.000Z",
+              updatedAt: "2026-12-09T14:01:00.000Z",
+              completedAt: null,
+            }
+          : null,
+      };
+    },
+  },
+});
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -264,6 +328,7 @@ async function read(
     pmsReviewRepository: reviews,
     bookingChangeRequestRepository: changeRequests,
     bookingHostActions: hostActions,
+    bookingPublication: bookingPublication(),
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -283,6 +348,65 @@ let unpublished = false;
 const status = { propertyId: P1, roomTypeId: DELUXE, roomUnitId: R12 };
 
 describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
+  it("binds a booking page publish to the setup and live version vayada checked (VAY-2532 F)", async () => {
+    const permissions: PermissionKey[] = [...READS, "booking.settings.manage"];
+    const ask = () => read("booking_page_publish@1", { propertyId: P1 }, { permissions });
+    publicationState = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+    expect(await ask()).toEqual({
+      ok: true,
+      values: {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: MANIFEST,
+        expectedReadinessHash: CHECKS,
+      },
+    });
+    const LIVE = "F0F0F0F0-0000-4000-8000-000000000001";
+    publicationState = { ...publicationState, activeContentRevisionId: LIVE };
+    expect(await ask()).toMatchObject({
+      ok: true,
+      values: { expectedActiveContentRevisionId: LIVE.toLowerCase() },
+    });
+    // Not ready, still checking, can't check, or already publishing: vayada's words, no card.
+    for (const [state, message] of [
+      [
+        { readiness: "blocked" },
+        "vayada didn't ask: the booking page isn't ready to publish. Some setup steps are missing; a person can see which in vayada's setup.",
+      ],
+      [
+        { readiness: "pending" },
+        "vayada didn't ask: a setup check is still running. Try again in a minute.",
+      ],
+      [
+        { readiness: "fails" },
+        "vayada didn't ask: vayada can't check the setup right now. Try again later, or publish in vayada.",
+      ],
+      [
+        { publishing: true },
+        "vayada didn't ask: the booking page is being published right now. Try again in a minute.",
+      ],
+    ] as const) {
+      const fresh = {
+        readiness: "ready",
+        activeContentRevisionId: null,
+        publishing: false,
+      } as const;
+      publicationState = { ...fresh, ...state };
+      expect(await ask(), JSON.stringify(state)).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Without the right to publish: refused before any read.
+    publicationState = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+    const before = publications.length;
+    expect(await read("booking_page_publish@1", { propertyId: P1 })).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(publications).toHaveLength(before);
+  });
+
   it("reads every change to a record that exists from its own read route", async () => {
     expect(
       await read("room_status_set@1", { ...status, changes: { status: "maintenance" } }),

@@ -101,6 +101,39 @@ describe("Booking publication routes", () => {
     ]);
     expect(repository.requestCalls).toHaveLength(0);
   });
+  it("reads one publication's status, for an AI publish's card and change_status (VAY-2532 F)", async () => {
+    const repository = fakeRepository({
+      ...operation("succeeded"),
+      completedAt: "2026-08-02T13:00:40.000Z",
+    });
+    app = testApp(repository, readinessProvider(await readyEvidence()));
+    const read = (id: string, token = "valid-token") =>
+      injectJson<Record<string, unknown>>(app!, {
+        method: "GET",
+        url: `/api/hotel-setup/properties/${propertyId}/publications/booking/operations/${id}`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    const found = await read(operationId.toUpperCase());
+    expect(found.statusCode).toBe(200);
+    expect(found.body).toMatchObject({
+      operationId,
+      status: "succeeded",
+      completedAt: "2026-08-02T13:00:40.000Z",
+    });
+    expect(repository.statusCalls.at(-1)).toEqual({
+      organizationId,
+      propertyId,
+      operationId,
+      actorUserId,
+    });
+    // Another property's, or none: not found. Not a publication id, or no session: refused.
+    repository.statusResult = null;
+    expect((await read(operationId)).statusCode).toBe(404);
+    expect((await read("not-a-uuid")).statusCode).toBe(400);
+    expect((await read(operationId, "other-token")).statusCode).toBe(401);
+    expect(repository.requestCalls).toHaveLength(0);
+  });
+
   it("says a published page waits for the booking site switch, without a link (VAY-2134)", async () => {
     const repository = fakeRepository();
     const review = repository.getPublicationReview.bind(repository);

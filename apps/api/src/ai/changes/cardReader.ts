@@ -125,6 +125,34 @@ const booking = z.object({
   }),
 });
 
+// The booking page's publication review (VAY-2532 F): what is live, the latest publication and the
+// setup's readiness.
+const publicationOperation = z.object({
+  operationId: z.string(),
+  status: z.enum(["pending", "succeeded", "failed", "unknown"]),
+  resultContentRevisionId: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+const publicationReview = z.object({
+  activeContentRevisionId: z.string().nullable(),
+  latestOperation: publicationOperation.nullable(),
+  readiness: z.object({
+    outcome: z.string(),
+    status: z.string(),
+    evaluatedAt: z.string(),
+    sourceManifestHash: z.string().optional(),
+    readinessHash: z.string().optional(),
+  }),
+});
+const setupStatus = z.object({
+  propertySelection: z.object({
+    availableProperties: z.array(
+      z.object({ propertyId: z.string(), displayName: z.string().nullable() }),
+    ),
+  }),
+});
+
 // A stay's booked cancellation terms (VAY-2560), as the reservation read gives them.
 const days = z.number().int().min(0);
 const bookedCancellation = z.union([
@@ -495,6 +523,54 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           cardRefund: value.impact.cardRefund ?? null,
           cancellationOutcome: value.impact.cancellationOutcome ?? null,
           expiresAt: value.expiresAt,
+        }
+      );
+    },
+    async bookingPublication(propertyId) {
+      const value = await list(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking`,
+        publicationReview,
+      );
+      // The setup can't be checked now: the card can't be shown, it isn't "changed" (a 404 here
+      // is no hotel name: the card says "this hotel", the same on every read).
+      if (value.readiness.outcome !== "evaluated") throw new CardReadError("unavailable");
+      const setup = await get("/api/hotel-setup/status", setupStatus);
+      const latest = value.latestOperation;
+      const name = setup?.propertySelection.availableProperties.find(
+        (item) => item.propertyId.toLowerCase() === propertyId.toLowerCase(),
+      )?.displayName;
+      const ready = value.readiness.outcome === "evaluated" && value.readiness.status === "ready";
+      return {
+        propertyName: name ?? null,
+        activeContentRevisionId: value.activeContentRevisionId,
+        // The live version's time only when its latest publication is what made it live.
+        liveSince:
+          latest?.status === "succeeded" &&
+          value.activeContentRevisionId !== null &&
+          latest.resultContentRevisionId === value.activeContentRevisionId
+            ? latest.completedAt
+            : null,
+        // "unknown" is a publication the publisher can't confirm: still open, as the repository
+        // treats it.
+        inProgress: latest?.status === "pending" || latest?.status === "unknown",
+        readiness: {
+          ready,
+          evaluatedAt: value.readiness.evaluatedAt,
+          sourceManifestHash: value.readiness.sourceManifestHash ?? null,
+          readinessHash: value.readiness.readinessHash ?? null,
+        },
+      };
+    },
+    async publicationOperation(propertyId, operationId) {
+      const value = await get(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking/operations/${encodeURIComponent(operationId)}`,
+        publicationOperation,
+      );
+      return (
+        value && {
+          status: value.status,
+          completedAt: value.completedAt,
+          failureCode: value.failureCode,
         }
       );
     },

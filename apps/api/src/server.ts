@@ -2218,6 +2218,22 @@ const app = buildApp({
                   pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"],
                   // VAY-2559: an AI app's Undo of its own change (undo_change).
                   undo: aiChanges.undo,
+                  // VAY-2532 F: whether a booking page publish an AI app asked for is live yet,
+                  // read as the person it ran for.
+                  ...(bookingPublicationRuntime
+                    ? {
+                        publication: (
+                          operation: { organizationId: string; propertyId: string; userId: string },
+                          publicationId: string,
+                        ) =>
+                          bookingPublicationRuntime.routes.repository.getPublicationStatus({
+                            organizationId: operation.organizationId,
+                            propertyId: operation.propertyId,
+                            operationId: publicationId,
+                            actorUserId: operation.userId,
+                          }),
+                      }
+                    : {}),
                 },
               }
             : {}),
