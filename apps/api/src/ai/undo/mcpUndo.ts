@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import type { AiActionLog, AiActionOutcome } from "../actionLog/actionLog.js";
 import { admissionError, type ActionResult } from "../actions/runRouteAction.js";
+import { undoKeptText } from "../changes/changeCard.js";
 import { mayMakeChange } from "../changes/pendingActions.js";
 import type { AiOperation, AiOperationStore, ProposedUndo } from "../executor/operationStore.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
@@ -96,7 +97,7 @@ function pricesUndoneMessage(change: AiOperation, prices: { restored: number; ke
   return prices.kept === 0
     ? `Undone: all ${prices.restored} ${noun} this change set are back to how they were.`
     : `Undone: ${prices.restored} of the ${prices.restored + prices.kept} ${noun} this change set ` +
-        `are back to how they were. ${prices.kept} that a person changed since stay as they set them.`;
+        `are back to how they were. ${undoKeptText(prices.kept)}.`;
 }
 
 /** How each answer is logged: an undo that ran or is running is "ok", whatever it found. */

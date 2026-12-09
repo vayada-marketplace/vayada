@@ -1,6 +1,6 @@
 import type pg from "pg";
 
-import { listText } from "../changes/changeCard.js";
+import { listText, undoKeptText } from "../changes/changeCard.js";
 import type { AiConnectionOwnerEmailDelivery } from "../mcp/connectionUpkeep.js";
 import { KNOWN_AI_APPS } from "../mcp/knownAiApps.js";
 import { hotelClock, validTimeZone } from "./hotelDate.js";
@@ -272,7 +272,7 @@ function sinceText(change: DailyChange, day: string, timeZone: string): string {
   // A price Undo leaves prices a person changed since as they are (VAY-2641): say how many.
   const kept = change.undoneKept ?? 0;
   return kept > 0
-    ? ` Undone ${at(change.undoneAt)}. ${kept} that a person changed since stay as they set them.`
+    ? ` Undone ${at(change.undoneAt)}. ${undoKeptText(kept)}.`
     : ` Undone ${at(change.undoneAt)}.`;
 }
 

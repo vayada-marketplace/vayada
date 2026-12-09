@@ -150,6 +150,8 @@ export type ChangeMessages = {
   undoChargesStatement: string;
   undonePricesAll: string;
   undonePricesSome: string;
+  /** The same when exactly one stayed as someone set it. */
+  undonePricesKeptOne: string;
   undonePriceOne: string;
   undoneMinStayOne: string;
   pricesNoun: string;
@@ -348,6 +350,8 @@ export const assistantEnglish: AssistantMessages = {
     undonePricesAll: "Undone at {time}. All {count} {what} are back to how they were before.",
     undonePricesSome:
       "Undone at {time}. {restored} of {total} {what} are back. {kept} that someone changed since stay as they set them.",
+    undonePricesKeptOne:
+      "Undone at {time}. {restored} of {total} {what} are back. 1 that someone changed since stays as they set it.",
     undonePriceOne: "Undone at {time}. The price is back to how it was before.",
     undoneMinStayOne: "Undone at {time}. The minimum stay is back to how it was before.",
     pricesNoun: "prices",
@@ -560,6 +564,8 @@ export const assistantGerman: AssistantMessages = {
     undonePricesAll: "Um {time} rückgängig gemacht. Alle {count} {what} sind wieder so wie vorher.",
     undonePricesSome:
       "Um {time} rückgängig gemacht. {restored} von {total} {what} sind wieder so wie vorher. {kept}, die jemand seitdem geändert hat, bleiben so, wie sie gesetzt wurden.",
+    undonePricesKeptOne:
+      "Um {time} rückgängig gemacht. {restored} von {total} {what} sind wieder so wie vorher. Einer, den jemand seitdem geändert hat, bleibt so, wie er gesetzt wurde.",
     undonePriceOne: "Um {time} rückgängig gemacht. Der Preis ist wieder so wie vorher.",
     undoneMinStayOne:
       "Um {time} rückgängig gemacht. Der Mindestaufenthalt ist wieder so wie vorher.",

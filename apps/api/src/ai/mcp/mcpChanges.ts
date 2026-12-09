@@ -22,6 +22,7 @@ import {
   type ActionErrorCode,
   type ActionResult,
 } from "../actions/runRouteAction.js";
+import { undoKeptText } from "../changes/changeCard.js";
 import { stateOf, type PendingActionState } from "../changes/pendingActions.js";
 import type {
   ProposeChangeError,
@@ -231,8 +232,8 @@ export function changeAnswer(
       : prices && prices.kept > 0
         ? `Done, then undone: vayada made the change, and later a person undid it in vayada. ` +
           `${prices.restored} of the ${prices.restored + prices.kept} ${pricesNoun(operation)} it ` +
-          `set are back to how they were; ${prices.kept} that a person changed since stay as they ` +
-          `set them. Ask again only if the person still wants it.`
+          `set are back to how they were; ${undoKeptText(prices.kept)}. Ask again only if the person ` +
+          `still wants it.`
         : undone
           ? UNDO_MESSAGE[undone]
           : ((operation.group === "do" && !operation.undoesOperationId

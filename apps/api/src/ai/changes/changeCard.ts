@@ -256,6 +256,12 @@ export function listText(items: readonly string[], max = 5): string {
   return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
 
+/** After a price Undo (VAY-2641): "2 that a person changed since stay as they set them", or "1 … stays as they set it". */
+export const undoKeptText = (kept: number): string =>
+  kept === 1
+    ? "1 that a person changed since stays as they set it"
+    : `${kept} that a person changed since stay as they set them`;
+
 /** The first and last night and how many, however long the range. */
 function nightSpan(startsOn: string, endsOn: string): { first: Date; last: Date; count: number } {
   const first = dayOf(startsOn);
