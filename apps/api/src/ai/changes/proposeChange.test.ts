@@ -929,6 +929,7 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
   function textSetUp(
     guestTextCheck?: GuestTextCheck,
     current: CurrentState = { ok: true, values: {} },
+    ran: AiOperation | null = null,
   ) {
     const proposed: ProposedChange[] = [];
     const capped: string[] = [];
@@ -937,7 +938,7 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
     const propose = createAiChangeProposer({
       store: {
         async findRun() {
-          return null;
+          return ran;
         },
         async propose(change) {
           proposed.push(change);
@@ -1036,6 +1037,27 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
       expect(reads).toEqual(["review_reply_publish@1"]);
       expect(proposed).toEqual([]);
     }
+  });
+
+  it("answers a retry of an ask whose response was published with that run", async () => {
+    const { propose, proposed } = textSetUp(
+      async () => null,
+      {
+        ok: false,
+        reason: "refused",
+        refusal: {
+          code: "invalid_input",
+          message: "vayada didn't ask: this review already has a response, or one is on its way.",
+        },
+      },
+      { id: OP, status: "done", expiresAt: null } as AiOperation,
+    );
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      ask("Thank you, we hope to see you again."),
+    );
+    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "done", created: false });
+    expect(proposed).toEqual([]);
   });
 
   it("asks nothing when no check is wired, and logs a check that broke, then throws", async () => {

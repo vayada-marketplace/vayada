@@ -161,6 +161,7 @@ const inbox = {
 const OPEN_REVIEW = "aeaeaeae-0000-4000-8000-000000000001";
 const REPLIED_REVIEW = "aeaeaeae-0000-4000-8000-000000000002";
 const SENDING_REVIEW = "aeaeaeae-0000-4000-8000-000000000003";
+const ACCEPTED_REVIEW = "aeaeaeae-0000-4000-8000-000000000005";
 const FAILED_REVIEW = "aeaeaeae-0000-4000-8000-000000000004";
 const reviewRow = (id: string, extra: Partial<PmsReview> = {}): PmsReview => ({
   reviewId: id,
@@ -179,6 +180,8 @@ const REVIEWS: Record<string, PmsReview> = {
   [OPEN_REVIEW]: reviewRow(OPEN_REVIEW),
   [REPLIED_REVIEW]: reviewRow(REPLIED_REVIEW, { replyBody: "Thank you.", hasReply: true }),
   [SENDING_REVIEW]: reviewRow(SENDING_REVIEW, { replySubmission: { state: "uncertain" } }),
+  // The channel took vayada's response; the review doesn't show it yet.
+  [ACCEPTED_REVIEW]: reviewRow(ACCEPTED_REVIEW, { replySubmission: { state: "accepted" } }),
   [FAILED_REVIEW]: reviewRow(FAILED_REVIEW, { replySubmission: { state: "failed" } }),
 };
 const reviews = {
@@ -375,7 +378,7 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
     expect(await ask(OPEN_REVIEW)).toEqual({ ok: true, values: {} });
     // A response the channel refused leaves the review open.
     expect(await ask(FAILED_REVIEW)).toEqual({ ok: true, values: {} });
-    for (const answered of [REPLIED_REVIEW, SENDING_REVIEW]) {
+    for (const answered of [REPLIED_REVIEW, SENDING_REVIEW, ACCEPTED_REVIEW]) {
       expect(await ask(answered), answered).toEqual({
         ok: false,
         reason: "refused",

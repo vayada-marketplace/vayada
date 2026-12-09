@@ -211,6 +211,8 @@ describe("defineChangeAction (VAY-2522)", () => {
         body: z.strictObject({ roomTypeId: z.uuid() }),
         preconditions: [],
         addsNew: true,
+        // A check gives no values (proposeChange refuses a read that gives any).
+        currentState: { ...base.currentState, pick: () => ({}) },
       }),
     ).not.toThrow();
     expect(reviewReplyPublish.currentState?.route).toBe(
