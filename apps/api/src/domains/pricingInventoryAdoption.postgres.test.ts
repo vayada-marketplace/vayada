@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { RequestContext } from "@vayada/backend-auth";
 import Fastify from "fastify";
 import pg from "pg";
@@ -1358,18 +1358,59 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           fingerprint: hash(key),
           occurredAt: new Date(),
         });
+        // VAY-2560: the answer is an AI's that a person said Yes to: the booking says who.
+        const approver = randomUUID();
+        await db.query("INSERT INTO identity.users(id,email,status) VALUES($1,$2,'active')", [
+          approver,
+          `${approver}@example.test`,
+        ]);
+        const operationId = (
+          await db.query<{ id: string }>(
+            `INSERT INTO platform.ai_operations
+               (organization_id, property_id, user_id, surface, connection_id, client, action,
+                action_version, action_group, business_key, arguments, status, lease_owner,
+                lease_expires_at, started_at)
+             VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', 'booking_extras_accept', 1, 'ask', $5,
+                     $6::jsonb, 'running', 'test', now() + interval '1 minute', now())
+             RETURNING id::text`,
+            [
+              organizationId,
+              propertyId,
+              approver,
+              randomUUID(),
+              randomBytes(32).toString("hex"),
+              JSON.stringify({ requestId: asked.request.id }),
+            ],
+          )
+        ).rows[0]!.id;
         const accept = () =>
-          adapter.decideExtrasRequest!(
-            propertyId,
-            bookingId,
-            asked.request.id,
-            "accept",
-            null,
-            decision("d1"),
-          );
+          adapter.decideExtrasRequest!(propertyId, bookingId, asked.request.id, "accept", null, {
+            ...decision("d1"),
+            actorUserId: approver,
+            aiChange: { operationId, organizationId },
+          });
         expect(await accept()).toMatchObject({ status: "accepted", totalMinor: "13300" });
         // The same answer again changes nothing; another answer is refused.
         expect(await accept()).toMatchObject({ status: "accepted" });
+        // One guest-hidden mark, with no status, however often the answer is sent.
+        expect(
+          (
+            await db.query(
+              `SELECT to_status, public_visible, event_payload FROM booking.booking_status_events
+                WHERE guest_booking_id=$1 AND event_type='guest_booking.ai_change'`,
+              [bookingId],
+            )
+          ).rows,
+        ).toEqual([
+          {
+            to_status: null,
+            public_visible: false,
+            event_payload: {
+              action: "booking_extras_accept",
+              madeByAi: { operationId, approvedByUserId: approver },
+            },
+          },
+        ]);
         await expect(
           adapter.decideExtrasRequest!(
             propertyId,
@@ -2280,8 +2321,33 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
         expect(await effects()).toEqual([]);
         expect(await unmoved()).toEqual({ checkIn: "2026-10-01", revision: 0, amendments: 0 });
         failAfterMove = false;
+        // VAY-2560: the two-rate variant is an AI's date change that the person said Yes to.
+        const aiChange = scenario.endsWith("-two-rates")
+          ? {
+              organizationId,
+              operationId: (
+                await db.query<{ id: string }>(
+                  `INSERT INTO platform.ai_operations
+                     (organization_id, property_id, user_id, surface, connection_id, client, action,
+                      action_version, action_group, business_key, arguments, status, lease_owner,
+                      lease_expires_at, started_at)
+                   VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', 'booking_dates_change', 1, 'ask', $5,
+                           $6::jsonb, 'running', 'test', now() + interval '1 minute', now())
+                   RETURNING id::text`,
+                  [
+                    organizationId,
+                    propertyId,
+                    actorUserId,
+                    randomUUID(),
+                    randomBytes(32).toString("hex"),
+                    JSON.stringify({ previewId: hostPreview.previewId }),
+                  ],
+                )
+              ).rows[0]!.id,
+            }
+          : undefined;
         await expect(
-          actions.apply(hostScope, hostPreview.previewId, "host-date-change"),
+          actions.apply(hostScope, hostPreview.previewId, "host-date-change", undefined, aiChange),
         ).resolves.toEqual({ bookingId, lifecycleStatus: "confirmed" });
         await db.query("SET CONSTRAINTS ALL IMMEDIATE");
         // Only the new night is occupied: the accepted nights are free again, and the new holds
@@ -2338,10 +2404,17 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           { date: amendedStay.checkIn, occupied: 3 },
         ]);
         const events = await db.query(
-          "SELECT count(*)::int AS n FROM booking.booking_status_events WHERE guest_booking_id=$1 AND event_type='guest_booking.host_dates_updated'",
+          "SELECT event_payload->'madeByAi' AS mark FROM booking.booking_status_events WHERE guest_booking_id=$1 AND event_type='guest_booking.host_dates_updated'",
           [bookingId],
         );
-        expect(events.rows).toEqual([{ n: 1 }]);
+        // An AI's change records who said Yes to it (VAY-2560); a person's own records nothing.
+        expect(events.rows).toEqual([
+          {
+            mark: aiChange
+              ? { operationId: aiChange.operationId, approvedByUserId: actorUserId }
+              : null,
+          },
+        ]);
         // The channel manager, public bookability and calendar hear about the freed and the new
         // nights of each room type.
         const changed = await effects();

@@ -330,10 +330,12 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
   });
 
-  it("offers in the app only the changes made for it: a promo code (VAY-2527)", async () => {
+  it("offers in the app only the changes made for it: a promo code (VAY-2527), a cancel (VAY-2560)", async () => {
     const inTheApp = CHANGE_ACTIONS.filter((action) => action.surfaces.includes("in_app"));
     expect(inTheApp.map((action) => action.key)).toEqual([
       "promo_code_create@1",
+      "booking_cancel@1",
+      "booking_dates_change@1",
       "booking_page_publish@1",
     ]);
     const notInTheApp = CHANGE_ACTIONS.filter((action) => !action.surfaces.includes("in_app"));
@@ -512,6 +514,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "booking_extras_accept",
           "booking_extras_decline",
           "booking_request_reject",
+          "booking_cancel",
+          "booking_dates_change",
           "booking_page_publish",
         ],
       ],

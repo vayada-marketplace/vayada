@@ -1,6 +1,7 @@
 import { createPublicPricingOfferCatalog } from "../domains/publicPricingOfferCatalog.js";
 import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "../domains/guestSendText.js";
 import { isAskedFirstAiChange } from "./aiChangeRequest.js";
+import { recordAiBookingChange } from "../domains/aiBookingChangeMark.js";
 import {
   activeBookingPublicationGateConfig,
   hotelAddressSql,
@@ -1925,6 +1926,15 @@ export function createTargetBookingWebCheckoutAdapter(
         );
         const accepted = await loadChangeRequestById(client, changeRequest.id);
         if (!accepted) throw createHttpError(409, "Booking change request status changed.");
+        // VAY-2560: the booking says who said Yes to the AI's answer ("Made by AI").
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: booking.guestBookingId,
+            action: "booking_change_accept",
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         const body = serializeTargetChangeRequest(accepted);
         await completeTargetBookingChangeDecision(client, {
           propertyId,
@@ -2014,6 +2024,14 @@ export function createTargetBookingWebCheckoutAdapter(
         );
         const declined = result.rows[0];
         if (!declined) throw createHttpError(409, "Booking change request status changed.");
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: declined.guestBookingId,
+            action: "booking_change_decline",
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         const body = serializeTargetChangeRequest(declined);
         await completeTargetBookingChangeDecision(client, {
           propertyId,
@@ -2870,6 +2888,15 @@ export function createTargetBookingWebCheckoutAdapter(
           });
           if (refusal) throw createHttpError(422, GUEST_SEND_TEXT_REFUSALS[refusal], refusal);
         }
+        // VAY-2560: the booking says who said Yes to the AI's answer ("Made by AI").
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: bookingId,
+            action: `booking_extras_${decision}`,
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         await enqueueExtrasEmail(
           client,
           ids,

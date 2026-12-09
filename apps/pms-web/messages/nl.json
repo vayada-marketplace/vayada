@@ -1331,6 +1331,7 @@
   "notifications.concierge.why.searchFailed": "beschikbaarheidscontrole mislukt",
   "notifications.concierge.why.nothingPriced": "geen prijzen voor deze data",
   "notifications.concierge.why.fullNoQuestionsLeft": "data vol, geen vragen meer over",
+  "notifications.concierge.why.askedForPerson": "gast wil een medewerker spreken",
   "notifications.concierge.since": "sinds {date}",
   "notifications.concierge.every90Days": "Meta vraagt elke 90 dagen om opnieuw in te loggen met Facebook",
   "notifications.guest": "Gast",

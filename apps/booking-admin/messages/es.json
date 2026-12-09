@@ -214,6 +214,7 @@
   "notifications.concierge.why.searchFailed": "falló la consulta de disponibilidad",
   "notifications.concierge.why.nothingPriced": "sin precios para estas fechas",
   "notifications.concierge.why.fullNoQuestionsLeft": "fechas completas, sin preguntas restantes",
+  "notifications.concierge.why.askedForPerson": "el huésped pidió hablar con una persona",
   "notifications.concierge.since": "desde el {date}",
   "notifications.concierge.every90Days": "Meta pide un nuevo inicio de sesión con Facebook cada 90 días",
   "notifications.guest": "Huésped",

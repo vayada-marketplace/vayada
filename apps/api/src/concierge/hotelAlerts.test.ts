@@ -74,8 +74,12 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       "search_failed",
       "nothing_priced",
       "full_no_questions_left",
+      "asked_for_person",
     ])
       expect(handoverEmail({ ...handover, reason }).text, reason).toMatch(/\nWhy: \S/);
+    expect(handoverEmail({ ...handover, reason: "asked_for_person" }).text).toContain(
+      "Why: The guest asked for a person.",
+    );
     // A limit's handover doesn't show the request before the guest's last message.
     expect(
       handoverEmail({

@@ -213,6 +213,75 @@ describe("what else a message says (VAY-2544)", () => {
     expect(parse("Yes, but for 2 adults").yes).toBe(false);
   });
 
+  it("reads a guest asking for a person, and nothing else as one", () => {
+    for (const text of [
+      "Can I talk to a real person?",
+      "I'd like to speak with someone please",
+      "Could I speak to the manager?",
+      "Talking to a human would be easier",
+      "chat with your team",
+      "Can you connect me with reception?",
+      "Please put me through to the front desk",
+      "How can I contact someone from the hotel?",
+      "Is this a real person?",
+      "a human please",
+      "Human!",
+      "agent",
+      "Can someone call me?",
+      "Could you please call us?",
+      "Please call me back",
+      "call me back asap",
+      "No bot please",
+      "I don’t want to talk to a bot",
+      "Can I speak to someone about 12-15 December for 2 adults?",
+      "Can someone contact me?",
+      "Could someone from the hotel contact me?",
+      "Is there anyone I can talk to?",
+      "Can I speak directly with the owner?",
+      "Could you put me in touch with the manager?",
+      "Can I talk to customer service?",
+      "Not a bot please",
+      "I don't want to talk to bots",
+      "I don´t want a bot",
+      "A person please",
+    ])
+      expect(parse(text).wantsPerson, text).toBe(true);
+    for (const text of [
+      "Do you have a room for someone else? 12 to 15 December",
+      "The room is for someone special, 2 adults",
+      "Price per person for 2 people?",
+      "2 persons, 12-15 Dec",
+      "Just one person",
+      "You can call me Anna",
+      "My friend will call you tomorrow",
+      "We'll talk to our kids and get back to you",
+      "Let me talk to my wife first",
+      "I'm a travel agent booking for a client",
+      "Is the hotel staff friendly?",
+      "Can I speak English with the staff",
+      "Is there someone at reception at night?",
+      "How far is it to reach the hotel?",
+      "Is there a phone in the room?",
+      "Yes please",
+      // Not an ask: the guest prefers the automatic reply, or talks about their own plans.
+      "Can I book without having to speak to anyone? 12-15 Dec, 2 adults",
+      "No need to call me back, just send the offer for 12-15 Dec 2 adults",
+      "I don't need to talk to a person, just send the price for 12-15 Dec, 2 adults",
+      "I'll talk to the team and come back to you",
+      "Let me talk to the manager first",
+      // The guest is writing to the hotel already; "transfer" is the airport transfer.
+      "I want to talk to the hotel about booking 12-15 Dec 2 adults",
+      "Hello I want contact hotel for booking 12-15 Dec 2 adult",
+      "Can you transfer us to the hotel from the airport? 12-15 Dec, 2 adults",
+      // About the guest themselves, or not about a person at all.
+      "The actual people staying are 2 adults",
+      "I'm a real person, 12-15 Dec for 2 adults",
+      "I am not a bot",
+      "Is there a human-sized bathtub?",
+    ])
+      expect(parse(text).wantsPerson, text).toBe(false);
+  });
+
   it("treats guest text as data only", () => {
     // An instruction in the text changes nothing: only the stay and the guests are read.
     expect(

@@ -693,8 +693,10 @@ LEFT JOIN hotel_catalog.property_locations location ON location.property_id = pr
 WHERE property.id = $1::uuid`;
 
 // Booking-page bookings only (VAY-2349 D2): PMS-made and channel manager bookings come later (VAY-2351).
-// The person's own changes are left out (D7). Every status event writer also bumps the booking's
-// updated_at, so bookings untouched for 30 days are skipped through the (property_id, updated_at) index.
+// The person's own changes are left out (D7). Every status event writer of the types listed here also
+// bumps the booking's updated_at, so bookings untouched for 30 days are skipped through the
+// (property_id, updated_at) index. (VAY-2560's guest_booking.ai_change mark doesn't always: it is
+// not a booking event for the bell, so keep it out of this list.)
 // No row cap: the unread counts, the badge and "Mark all read" need every event in the window.
 const BOOKING_EVENTS_SQL = `
 SELECT event.id::text AS "eventId", event.event_type AS "eventType",

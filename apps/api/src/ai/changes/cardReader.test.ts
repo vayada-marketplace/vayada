@@ -139,8 +139,22 @@ const repository = {
           assignedAt: "2026-12-01T09:00:00.000Z",
           version: "2026-12-02T10:00:00.123Z",
           stay: { checkIn: "2026-12-12", checkOut: "2026-12-14", adults: 2, children: 0 },
+          bookedCancellation: {
+            kind: "flexible",
+            terms: {
+              type: "free_until_days_before_arrival",
+              freeCancellationDeadlineDays: 7,
+              afterDeadlinePenalty: "full_booking_amount",
+              noShowPenalty: "full_booking_amount",
+              flexibleCancellationType: "partial_refund",
+              partialRefundTiers: [
+                { minDaysBeforeCheckIn: 7, refundPercent: 100 },
+                { minDaysBeforeCheckIn: 3, refundPercent: 50 },
+              ],
+            },
+          },
         },
-        // A line read before the version was in the answer.
+        // A line read before the version was in the answer (and its terms were).
         {
           assignmentId: "afafafaf-0000-4000-8000-000000000002",
           roomTypeId: DELUXE,
@@ -333,10 +347,41 @@ const changeRequests: Record<string, unknown> = {
 /** VAY-2532 D2: the person's stored booking action previews, and who asked for one. */
 const PREVIEW_BOOKING = "adadadad-0000-4000-8000-0000000000d2";
 const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+const CANCEL_PREVIEW = "a0a0a0a0-0000-4000-8000-0000000000c1";
 const previewScopes: unknown[] = [];
 const hostActions = {
   async findPreview(scope: { propertyId: string }, previewId: string) {
     previewScopes.push(scope);
+    if (previewId === CANCEL_PREVIEW && scope.propertyId === P1) {
+      return {
+        previewId,
+        expiresAt: "2026-12-09T10:10:00.000Z",
+        request: {
+          action: "cancel",
+          reason: "Flight cancelled",
+          cancellationKind: "guest_request",
+        },
+        impact: {
+          action: "cancel",
+          payment: "card_refund",
+          inventory: "release",
+          checkIn: "2026-12-11",
+          checkOut: "2026-12-13",
+          totalAmount: "1030000.00",
+          newTotalAmount: "1030000.00",
+          currency: "IDR",
+          cancellationPolicy: null,
+          cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
+          cancellationOutcome: {
+            daysBeforeCheckIn: 3,
+            totalMinor: "103000000",
+            refundMinor: "51500000",
+            retainedMinor: "51500000",
+            rooms: [],
+          },
+        },
+      };
+    }
     return previewId === PREVIEW && scope.propertyId === P1
       ? {
           previewId,
@@ -346,8 +391,17 @@ const hostActions = {
             action: "reject",
             payment: "authorization_void",
             inventory: "release",
-            totalAmount: "1545000",
+            checkIn: "2026-12-12",
+            checkOut: "2026-12-15",
+            totalAmount: "1545000.00",
+            newTotalAmount: "1545000.00",
             currency: "IDR",
+            cancellationPolicy: {
+              type: "flexible",
+              previousDeadline: "2026-12-05",
+              newDeadline: "2026-12-05",
+              timezone: "Asia/Makassar",
+            },
           },
         }
       : null;
@@ -553,6 +607,13 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           status: "assigned",
           version: "2026-12-02T10:00:00.123Z",
           stay: { checkIn: "2026-12-12", checkOut: "2026-12-14" },
+          terms: {
+            kind: "partial",
+            tiers: [
+              { days: 7, percent: 100 },
+              { days: 3, percent: 50 },
+            ],
+          },
         },
         {
           assignmentId: "afafafaf-0000-4000-8000-000000000002",
@@ -562,6 +623,7 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           status: "pending",
           version: null,
           stay: null,
+          terms: null,
         },
       ],
       addOns: [
@@ -770,9 +832,45 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       action: "reject",
       reason: "Room closed",
       guestMessage: "We are sorry.",
+      cancellationKind: null,
       payment: "authorization_void",
       inventory: "release",
+      currency: "IDR",
+      stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" },
+      total: { before: "1545000.00", after: "1545000.00" },
+      terms: [
+        {
+          roomName: null,
+          roomCount: null,
+          type: "flexible",
+          before: "2026-12-05",
+          after: "2026-12-05",
+        },
+      ],
+      timezone: "Asia/Makassar",
       cardRefund: null,
+      cancellationOutcome: null,
+      expiresAt: "2026-12-09T10:10:00.000Z",
+    });
+    // VAY-2560: a cancel at the guest's request, with what goes back and what the terms keep.
+    expect(await reader.hostActionPreview!(P1, PREVIEW_BOOKING, CANCEL_PREVIEW)).toEqual({
+      action: "cancel",
+      reason: "Flight cancelled",
+      guestMessage: null,
+      cancellationKind: "guest_request",
+      payment: "card_refund",
+      inventory: "release",
+      currency: "IDR",
+      stay: { checkIn: "2026-12-11", checkOut: "2026-12-13" },
+      total: { before: "1030000.00", after: "1030000.00" },
+      terms: null,
+      timezone: null,
+      cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
+      cancellationOutcome: {
+        daysBeforeCheckIn: 3,
+        totalMinor: "103000000",
+        retainedMinor: "51500000",
+      },
       expiresAt: "2026-12-09T10:10:00.000Z",
     });
     // Only the person's own preview of this booking.

@@ -119,6 +119,41 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     expect(turn?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
   });
 
+  it("hands the chat to the team at once when the guest asks for a person", async () => {
+    const { responder, deps } = setup();
+    // First message: the greeting, then the team.
+    const first = await responder.respond({
+      conversation: conversation(),
+      event: message("Hi, can I talk to someone about 12-15 December for 2 adults?"),
+    });
+    expect(textOf(first)).toBe(`${GREETING}\n${RULES_TEXTS.handover}`);
+    expect(first?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      questionsAsked: 0,
+      request: { stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" }, adults: 2 },
+    });
+    // In the middle of the questions: no further question, and what's known stays.
+    const middle = await responder.respond({
+      conversation: conversation({
+        status: "asking",
+        questionsAsked: 1,
+        request: { adults: 2, asked: "dates" },
+      }),
+      event: message("Please call me back"),
+    });
+    expect(textOf(middle)).toBe(RULES_TEXTS.handover);
+    expect(middle?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      questionsAsked: 1,
+      request: { adults: 2 },
+    });
+    expect(middle?.update.request).not.toHaveProperty("asked");
+    expect(deps.search).not.toHaveBeenCalled();
+    expect(deps.offers.create).not.toHaveBeenCalled();
+  });
+
   it("asks for what's missing, one question per turn, and remembers the answers", async () => {
     const { responder, deps } = setup();
     const both = await responder.respond({
@@ -359,6 +394,16 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       });
       expect(textOf(next), text).toBe(RULES_TEXTS.handover);
     }
+    // Asking for a person after the offer: the team has it, with what was offered.
+    const person = await responder.respond({
+      conversation: sent,
+      event: message("Can I speak with a real person?"),
+    });
+    expect(person?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      request: { stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" }, adults: 2 },
+    });
     // The same stay and party again: no second offer that would replace the first.
     expect(
       (await responder.respond({ conversation: sent, event: message("12-15 Dec, 2 adults") }))
@@ -435,6 +480,18 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       status: "handed_over",
       statusReason: "declined_nearest",
       // The guest's own dates stay with the handover, for the team's "Asked about".
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    expect(
+      (
+        await responder.respond({
+          conversation: asking,
+          event: message("Can I talk to someone? We could do 4 nights"),
+        })
+      )?.update,
+    ).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
       request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
     });
     // "Yes" or new dates end the kept dates: they last one turn.
