@@ -62,11 +62,18 @@ describe("public text: links and bank details (VAY-2532)", () => {
 });
 
 /** A database that answers the hotel's own contacts, and the booking check with `found`. */
-const client = (found: boolean, hotel: { email: string | null; phone_digits: string }[] = []) => ({
+const client = (
+  found: boolean,
+  hotel: { email: string | null; phone_digits: string }[] = [],
+  /** The conversation's booking's OTA reservation numbers (VAY-2644). */
+  codes: (string | null)[] = [],
+) => ({
   query: vi.fn(async (sql: string) =>
     sql.includes("guest_bookings")
       ? { rows: [{ found }], rowCount: 1 }
-      : { rows: hotel, rowCount: hotel.length },
+      : sql.includes("channel_booking_mappings")
+        ? { rows: codes.map((code) => ({ code })), rowCount: codes.length }
+        : { rows: hotel, rowCount: hotel.length },
   ),
 });
 
@@ -194,6 +201,96 @@ describe("guestSendTextRefusal", () => {
       }),
     ).resolves.toBeNull();
     expect(db.query).not.toHaveBeenCalled();
+  });
+});
+
+describe("a message may name its own booking's OTA reservation number (VAY-2644)", () => {
+  const hotel = [{ email: null, phone_digits: "6281234567890" }];
+  const message = (text: string, codes: (string | null)[], db = client(false, hotel, codes)) =>
+    guestSendTextRefusal(db as never, {
+      propertyId: "p",
+      threadId: "t",
+      texts: [text],
+      public: false,
+    });
+
+  it("lets the conversation's own booking's number through, exactly or written in groups", async () => {
+    await expect(
+      message("Your Booking.com reservation 5012345678 is confirmed.", ["5012345678"]),
+    ).resolves.toBeNull();
+    await expect(
+      message("Reservation 5012 345 678 is confirmed.", ["5012345678"]),
+    ).resolves.toBeNull();
+    // Digits next to it are read on their own: the number isn't joined to them.
+    for (const text of [
+      "Reservation 5012345678 (2 adults, 3 nights) is confirmed.",
+      "Reservation 5012345678 / 2 rooms.",
+      "Reservation 5012345678 – 20–23 December.",
+      "Reservations 5012345678 and 5012345678 are the same.",
+    ])
+      await expect(message(text, ["5012345678"])).resolves.toBeNull();
+    // The hotel's own number still passes beside it.
+    await expect(
+      message("Reservation 5012345678; call us on +62 812-3456-7890.", ["5012345678"]),
+    ).resolves.toBeNull();
+    const db = client(false, hotel, ["5012345678"]);
+    await message("Reservation 5012345678.", ["5012345678"], db);
+    const read = (db.query.mock.calls as unknown as [string, readonly unknown[]][]).find(([sql]) =>
+      sql.includes("channel_booking_mappings"),
+    );
+    expect(read?.[1]).toEqual(["p", "t"]);
+  });
+
+  it("refuses every other digit run as a phone number", async () => {
+    await expect(
+      message("Reservation 5012345678; call our driver on 0171 2345678.", ["5012345678"]),
+    ).resolves.toBe("message_contact");
+    // A phone number written right after it is still one.
+    await expect(message("Reservation 5012345678 0171 2345678.", ["5012345678"])).resolves.toBe(
+      "message_contact",
+    );
+    // Not exactly the number: one digit more on either side, or another booking's.
+    await expect(message("Reservation 15012345678.", ["5012345678"])).resolves.toBe(
+      "message_contact",
+    );
+    await expect(message("Reservation 50123456789.", ["5012345678"])).resolves.toBe(
+      "message_contact",
+    );
+    await expect(message("Reservation 5099999999.", ["5012345678"])).resolves.toBe(
+      "message_contact",
+    );
+  });
+
+  it("refuses the number when the booking has none stored", async () => {
+    await expect(message("Your reservation 5012345678.", [])).resolves.toBe("message_contact");
+    await expect(message("Your reservation 5012345678.", [null])).resolves.toBe("message_contact");
+  });
+
+  it("a public text never reads a booking's number, and refuses it", async () => {
+    const db = client(false, hotel, ["5012345678"]);
+    await expect(
+      guestSendTextRefusal(db as never, {
+        propertyId: "p",
+        threadId: null,
+        texts: ["Thanks! Reservation 5012345678."],
+        public: true,
+      }),
+    ).resolves.toBe("public_contact");
+    expect(
+      (db.query.mock.calls as unknown as [string][]).some(([sql]) =>
+        sql.includes("channel_booking_mappings"),
+      ),
+    ).toBe(false);
+  });
+
+  it("reads no number when the message holds no digit run", async () => {
+    const db = client(false, hotel, ["5012345678"]);
+    await expect(message("See you on Friday!", ["5012345678"], db)).resolves.toBeNull();
+    expect(
+      (db.query.mock.calls as unknown as [string][]).some(([sql]) =>
+        sql.includes("channel_booking_mappings"),
+      ),
+    ).toBe(false);
   });
 });
 
