@@ -204,7 +204,7 @@ describe("Concierge offer reminders (VAY-2550)", () => {
     expect(claims[0]!.linkHash).toBe(offerTokenHash(token));
   });
 
-  it("names the guest as the offer did, and shows a room's total now when it changed", async () => {
+  it("names the guest as the offer did, and shows today's total and the old one when it changed", async () => {
     const { reminders, sent } = setup({
       due: [{ offerId: OFFER, stage: 2 }],
       offer: storedOffer({ guestName: "anna berger" }),
@@ -216,9 +216,32 @@ describe("Concierge offer reminders (VAY-2550)", () => {
       text: expect.stringMatching(/^Hi anna, your offer for Villa Five/),
     });
     expect(cards?.kind === "offer_cards" && cards.cards.map((card) => card.subtitle)).toEqual([
-      "3 nights · 2 adults · US$1,200 total",
-      "3 nights · 2 adults · US$1,200 total",
+      "3 nights · 2 adults · US$1,200 total (was US$1,140)",
+      "3 nights · 2 adults · US$1,200 total (was US$1,260)",
     ]);
+  });
+
+  it("keeps the old total on a card too long for Instagram's 80 characters by leaving out the party", () => {
+    const stay = {
+      checkIn: "2027-03-01",
+      checkOut: "2027-03-13",
+      adults: 10,
+      children: 10,
+      currency: "IDR",
+    };
+    // Intl writes "IDR" with a no-break space; the length counts it as one character.
+    const subtitle = (wasMinor: string) =>
+      offerCards(
+        stay,
+        [{ name: "Villa Five", totalMinor: "150000000000", wasMinor }],
+        PAGE,
+      )[0]!.subtitle.replace(/\u00a0/g, " ");
+    expect(subtitle("145000000000")).toBe(
+      "12 nights · IDR 1,500,000,000 total (was IDR 1,450,000,000)",
+    );
+    expect(subtitle("150000000000")).toBe(
+      "12 nights · 10 adults, 10 children · IDR 1,500,000,000 total",
+    );
   });
 
   it("sends nothing over a daily limit, without a handover", async () => {

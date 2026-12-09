@@ -64,7 +64,9 @@ export type ReminderStage = 1 | 2;
 /**
  * What a reminder says, about the offer's rooms that are free now (the first one by name; pick 4A:
  * no "Only 1 left"). `name` as the offer's own message named the guest. Reminder 2 sends the offer's
- * card again for those rooms, with their total now (the offer page's), not an older one.
+ * card again for those rooms. The offer stores no quote (VAY-2538): its page shows today's total and
+ * the checkout books at it, so the card shows that total too, with "(was …)" when it changed, as the
+ * page says it.
  */
 export function reminderMessages(
   stage: ReminderStage,
@@ -85,6 +87,7 @@ export function reminderMessages(
         free.map((room) => ({
           name: room.name,
           totalMinor: room.totalMinor ?? room.shownTotalMinor,
+          wasMinor: room.totalMinor === null ? null : room.shownTotalMinor,
         })),
         url!,
       ),

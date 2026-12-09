@@ -267,21 +267,34 @@ const partyText = (adults: number, children: number) =>
   ].join(", ");
 /**
  * The offer's cards, one per room in order: "Villa Five · 12–15 Dec", "3 nights · 2 adults ·
- * US$1,140 total" (board chat 2). VAY-2550: reminder 2 sends them again with its own link.
+ * US$1,140 total" (board chat 2). VAY-2550: reminder 2 sends them again with its own link, at the
+ * total the offer page shows now; when that differs from the one first shown, the card says so as
+ * the page does: "US$1,200 total (was US$1,140)". Instagram cuts a subtitle at 80 characters, so a
+ * line too long for that leaves out the party rather than the old total.
  */
 export function offerCards(
   stay: { checkIn: string; checkOut: string; adults: number; children: number; currency: string },
-  rooms: readonly { name: string; totalMinor: string }[],
+  rooms: readonly { name: string; totalMinor: string; wasMinor?: string | null }[],
   url: string,
 ): OfferCard[] {
   const nights = Math.round((Date.parse(stay.checkOut) - Date.parse(stay.checkIn)) / 86_400_000);
-  return rooms.map((room) => ({
-    title: `${room.name} · ${shortRange(stay.checkIn, stay.checkOut)}`.slice(0, 80),
-    subtitle: `${plural(nights, "night", "nights")} · ${partyText(stay.adults, stay.children)} · ${money(room.totalMinor, stay.currency)} total`,
-    imageUrl: null,
-    url,
-    buttonLabel: RULES_TEXTS.cardButton,
-  }));
+  const night = plural(nights, "night", "nights");
+  const party = partyText(stay.adults, stay.children);
+  return rooms.map((room) => {
+    const total = `${money(room.totalMinor, stay.currency)} total`;
+    const was =
+      room.wasMinor && room.wasMinor !== room.totalMinor
+        ? ` (was ${money(room.wasMinor, stay.currency)})`
+        : "";
+    const subtitle = `${night} · ${party} · ${total}${was}`;
+    return {
+      title: `${room.name} · ${shortRange(stay.checkIn, stay.checkOut)}`.slice(0, 80),
+      subtitle: subtitle.length <= 80 ? subtitle : `${night} · ${total}${was}`,
+      imageUrl: null,
+      url,
+      buttonLabel: RULES_TEXTS.cardButton,
+    };
+  });
 }
 /** "Anna" from "Anna Berger": a plain first word only, else no name. */
 export const firstName = (name: string | null) => {
