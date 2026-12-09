@@ -359,7 +359,7 @@ function Concierge() {
                 {/* Concierge's reply is English for every guest in v1. */}
                 <p
                   lang="en"
-                  className="my-1.5 w-fit max-w-[85%] rounded-2xl bg-gray-100 px-3 py-2 text-[12px] leading-snug text-gray-900"
+                  className="my-1.5 w-fit max-w-[85%] whitespace-pre-line rounded-2xl bg-gray-100 px-3 py-2 text-[12px] leading-snug text-gray-900"
                 >
                   {state.firstReply}
                 </p>

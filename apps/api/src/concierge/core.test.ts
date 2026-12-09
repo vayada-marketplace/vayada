@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import type { OutboundMessage } from "./channel.js";
 import type { ChannelEvent } from "./channel.js";
 import { createConciergeCore, type ConciergeCoreDeps, type ConciergeResponder } from "./core.js";
 import { createFakeChannel } from "./fakeChannel.fixture.js";
@@ -182,6 +183,56 @@ describe("Concierge core (VAY-2537)", () => {
       questionsAsked: 1,
       lastGuestMessageAt: NOW,
     });
+  });
+
+  it("prepares a turn's messages only once it is claimed, and sends nothing when that fails (VAY-2544)", async () => {
+    const order: string[] = [];
+    const offerTurn = (prepared: () => Promise<OutboundMessage[] | null>): ConciergeResponder => ({
+      respond: async ({ conversation }) => ({
+        messages: [
+          { kind: "text", text: "placeholder" },
+          { kind: "offer_cards", cards: [] },
+        ],
+        update: {
+          status: "offer_sent",
+          statusReason: null,
+          questionsAsked: conversation.questionsAsked,
+          request: null,
+        },
+        async prepare() {
+          order.push(`prepared at version ${conversation.version}`);
+          return prepared();
+        },
+      }),
+    });
+    const sent = setup({
+      responder: offerTurn(async () => [{ kind: "text", text: "Good news: here's your offer." }]),
+    });
+    expect(await sent.core.handle(guestMessage("12 to 15 December, 2 adults"))).toMatchObject({
+      outcome: "replied",
+    });
+    // Claimed first (the version moved on), then prepared; what it prepared is what went out.
+    expect(order).toEqual(["prepared at version 1"]);
+    expect(sent.channel.sent.map((entry) => entry.message)).toEqual([
+      { kind: "text", text: "Good news: here's your offer." },
+    ]);
+    // The claim counted the offer.
+    expect(sent.store.conversations.get(base.guestExternalId)).toMatchObject({
+      status: "offer_sent",
+      offersSent: 1,
+    });
+
+    for (const prepared of [async () => null, async () => Promise.reject(new Error("db down"))]) {
+      const failed = setup({ responder: offerTurn(prepared) });
+      expect(await failed.core.handle(guestMessage("12 to 15 December, 2 adults"))).toMatchObject({
+        outcome: "send_failed",
+        reason: "failed",
+      });
+      expect(failed.channel.sent).toEqual([]);
+      expect(failed.store.conversations.get(base.guestExternalId)?.statusReason).toBe(
+        "send_failed",
+      );
+    }
   });
 
   it("stays silent for an account no hotel connected, and while Concierge is switched off", async () => {

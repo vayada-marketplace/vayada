@@ -19,8 +19,17 @@ import type {
 
 type GuestTurnEvent = Extract<ChannelEvent, { kind: "guest_message" | "button_tap" }>;
 
-/** What Concierge says now and the conversation state that goes with it. */
-export type ConciergeTurn = { messages: readonly OutboundMessage[]; update: ConversationUpdate };
+/**
+ * What Concierge says now and the conversation state that goes with it. `prepare` runs once the
+ * turn is claimed and gives the messages to send instead (VAY-2544: the offer is created only for
+ * a turn that will be sent, so its link exists before the message names it); null sends nothing.
+ * `messages` still decides what the turn counts against the limits.
+ */
+export type ConciergeTurn = {
+  messages: readonly OutboundMessage[];
+  update: ConversationUpdate;
+  prepare?(): Promise<readonly OutboundMessage[] | null>;
+};
 
 export type ConciergeResponder = {
   /** Null: Concierge stays silent (not a booking request, or nothing it may say). */
@@ -204,13 +213,25 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
     )
       return silent("superseded");
 
+    let messages: readonly OutboundMessage[] | null = turn.messages;
+    if (turn.prepare) {
+      try {
+        messages = await turn.prepare();
+      } catch {
+        messages = null;
+      }
+    }
+    if (!messages) {
+      await deps.store.noteSendFailed(conversation.id);
+      return { outcome: "send_failed", conversationId: conversation.id, reason: "failed" };
+    }
     const failed = await deliver(
       adapter,
       connection,
       accessToken,
       event.guestExternalId,
       conversation.id,
-      turn.messages,
+      messages,
     );
     return failed
       ? { outcome: "send_failed", conversationId: conversation.id, reason: failed }

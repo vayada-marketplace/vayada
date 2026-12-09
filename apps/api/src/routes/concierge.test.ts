@@ -39,8 +39,9 @@ const SECRET = "0123456789abcdef0123456789abcdef";
 const url = `/api/booking/hotels/${hotelId}/concierge/instagram`;
 const headers = { authorization: "Bearer valid-token", origin: ORIGIN };
 const PAGE_TOKEN = "EAAG-page-token-for-tests-only";
+// The preview's reply to its sample message (board chat 1, VAY-2544).
 const REPLY =
-  "Hi! I'm the automated booking assistant of Test Villas. Thanks for your message! Our team will reply here in this chat as soon as they can.";
+  "Hi! I'm the automated booking assistant of Test Villas.\nHow many guests will be staying?";
 
 const page = (overrides: Partial<MetaPage> = {}): MetaPage => ({
   id: "100000000000001",
