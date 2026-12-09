@@ -50,8 +50,10 @@ interface MobileCalendarProps {
   onSelectBooking: (booking: CalendarBooking) => void;
   // Both dates are yyyy-MM-dd. endDate is the exclusive checkout (last selected
   // day + 1), matching desktop drag-select semantics.
-  onNewBooking: (startDate?: string, endDate?: string) => void;
-  onBlockRoom: (startDate: string, endDate: string) => void;
+  // None for a user whose role may not make bookings (Reservations edit) or block rooms (Calendar
+  // edit): the button is not shown (VAY-2618).
+  onNewBooking?: (startDate?: string, endDate?: string) => void;
+  onBlockRoom?: (startDate: string, endDate: string) => void;
   onSelectBlock: (block: CalendarBlock) => void;
   /** A free room tapped, for its nights from startDate up to the check-out endDate (both yyyy-MM-dd). */
   onSelectRoom: (room: CalendarRoom, startDate: string, endDate: string) => void;
@@ -573,7 +575,7 @@ export default function MobileCalendar({
               )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {rangeStartStr && rangeEndStr && (
+              {onBlockRoom && rangeStartStr && rangeEndStr && (
                 <button
                   type="button"
                   onClick={() => onBlockRoom(rangeStartStr, rangeEndStr)}
@@ -590,15 +592,19 @@ export default function MobileCalendar({
                   {t("calendar.mobile.block")}
                 </button>
               )}
-              <button
-                type="button"
-                disabled={!manualBookingAvailable}
-                title={!manualBookingAvailable ? t("calendar.manualBookingUnavailable") : undefined}
-                onClick={() => onNewBooking(rangeStartStr ?? undefined, rangeEndStr ?? undefined)}
-                className="px-2.5 py-1 text-[11px] font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 transition-colors disabled:cursor-not-allowed disabled:bg-gray-300"
-              >
-                {t("calendar.newShort")}
-              </button>
+              {onNewBooking && (
+                <button
+                  type="button"
+                  disabled={!manualBookingAvailable}
+                  title={
+                    !manualBookingAvailable ? t("calendar.manualBookingUnavailable") : undefined
+                  }
+                  onClick={() => onNewBooking(rangeStartStr ?? undefined, rangeEndStr ?? undefined)}
+                  className="px-2.5 py-1 text-[11px] font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 transition-colors disabled:cursor-not-allowed disabled:bg-gray-300"
+                >
+                  {t("calendar.newShort")}
+                </button>
+              )}
             </div>
           </div>
 

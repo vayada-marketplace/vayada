@@ -56,8 +56,10 @@ export default function NightPopover({
   blocks: readonly CalendarBlock[];
   /** The last night the calendar has loaded bookings for. */
   lastDay: string;
+  /** Each is left out for a user whose role may not do it (VAY-2618): New Booking needs Reservations edit,
+   * Block Room needs Calendar edit. Without either, the popover has no actions. */
   onNewBooking?: () => void;
-  onBlockRoom: () => void;
+  onBlockRoom?: () => void;
   onClose: () => void;
 }) {
   const { locale, t } = useTranslation();
@@ -229,26 +231,30 @@ export default function NightPopover({
           </div>
         )}
       </div>
-      <div className="p-1 border-t border-gray-100">
-        {onNewBooking && (
-          <PopoverAction
-            tone="primary"
-            icon={PLUS_ICON}
-            label={
-              single
-                ? t("calendar.newBooking").replace(/^\+\s*/, "")
-                : t("calendar.popover.newBookingNights", { nights: nightsLabel(nights) })
-            }
-            onClick={onNewBooking}
-          />
-        )}
-        <PopoverAction
-          tone="red"
-          icon={BLOCK_ICON}
-          label={t("calendar.blockRoom")}
-          onClick={onBlockRoom}
-        />
-      </div>
+      {(onNewBooking || onBlockRoom) && (
+        <div className="p-1 border-t border-gray-100">
+          {onNewBooking && (
+            <PopoverAction
+              tone="primary"
+              icon={PLUS_ICON}
+              label={
+                single
+                  ? t("calendar.newBooking").replace(/^\+\s*/, "")
+                  : t("calendar.popover.newBookingNights", { nights: nightsLabel(nights) })
+              }
+              onClick={onNewBooking}
+            />
+          )}
+          {onBlockRoom && (
+            <PopoverAction
+              tone="red"
+              icon={BLOCK_ICON}
+              label={t("calendar.blockRoom")}
+              onClick={onBlockRoom}
+            />
+          )}
+        </div>
+      )}
       {single && prices && (
         <div className="px-4 py-2.5 border-t border-gray-100 text-right">
           <Link
