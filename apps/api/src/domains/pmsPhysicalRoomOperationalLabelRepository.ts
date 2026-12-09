@@ -70,6 +70,8 @@ async function execute(
         client,
         { ...command, narrowing: null },
         occurredAt,
+        // A room type's room count and room names are Rooms & Rates work too (VAY-2617).
+        "pms.rooms_rates.manage",
       ))
     ) {
       await client.query("ROLLBACK");

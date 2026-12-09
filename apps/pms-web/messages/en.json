@@ -940,6 +940,8 @@
   "rooms.new.everySeasonRateRequired": "Every season must have a rate greater than 0",
   "rooms.new.failedToCreate": "Failed to create room type",
   "rooms.edit.title": "Edit: {name}",
+  "rooms.edit.readOnly": "You can view this room type. Changing it needs Rooms & Rates: edit.",
+  "rooms.new.notAllowed": "Adding a room type needs Rooms & Rates: edit.",
   "rooms.edit.submitLabel": "Save Changes",
   "rooms.edit.success": "Room type updated successfully",
   "rooms.edit.failedToUpdate": "Failed to update",

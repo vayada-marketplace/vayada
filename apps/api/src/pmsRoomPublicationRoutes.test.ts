@@ -191,6 +191,23 @@ describe("PMS room publication routes", () => {
     expect(ports.snapshotCalls).toHaveLength(0);
   });
 
+  it("lets Rooms & Rates edit change a room type's photos and amenities, not read (VAY-2617)", async () => {
+    const editor = fakePorts();
+    app = await testApp(editor, {
+      permissions: ["pms.rooms_rates.read", "pms.rooms_rates.manage"],
+    });
+    expect((await mediaRequest(app)).statusCode).toBe(200);
+    expect((await amenitiesRequest(app)).statusCode).toBe(200);
+    expect(editor.mediaCalls).toHaveLength(1);
+    await app.close();
+
+    const reader = fakePorts();
+    app = await testApp(reader, { permissions: ["pms.rooms_rates.read"] });
+    expect((await mediaRequest(app)).statusCode).toBe(403);
+    expect((await amenitiesRequest(app)).statusCode).toBe(403);
+    expect(reader.mediaCalls).toHaveLength(0);
+  });
+
   it("requires manage permission for mutations while preserving linked front-desk access", async () => {
     const deniedPorts = fakePorts();
     app = await testApp(deniedPorts, { permissions: ["pms.operations.read"] });

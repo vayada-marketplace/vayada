@@ -528,6 +528,9 @@ const designPhotoPurposes = new Set<PlatformMediaPurpose>([
   "property.hero_image",
   "property.gallery_image",
 ]);
+// A room type's photos are Rooms & Rates work too (VAY-2617): staff with Rooms & Rates edit upload
+// them for their account's property, as they edit the room type.
+const roomTypePhotoPurposes = new Set<PlatformMediaPurpose>(["pms.room_type.media"]);
 
 export function isAutoApprovedPublicMediaPurpose(purpose: PlatformMediaPurpose): boolean {
   return (
@@ -2113,7 +2116,9 @@ function authorizeMediaResource(
   }
   const permission = designPhotoPurposes.has(policy.purpose)
     ? firstHeldPermission(request, [permissionForResource(policy), "booking.design.manage"])
-    : permissionForResource(policy);
+    : roomTypePhotoPurposes.has(policy.purpose)
+      ? firstHeldPermission(request, [permissionForResource(policy), "pms.rooms_rates.manage"])
+      : permissionForResource(policy);
   const context = enforceRoutePolicy(request, {
     permission,
     resource: {

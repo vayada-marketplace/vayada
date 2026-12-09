@@ -21,7 +21,7 @@ import {
 } from "@vayada/domain-pms";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { enforceRoutePolicy } from "./policy.js";
+import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 
 type PropertyParams = { propertyId: string };
 type RoomTypeParams = PropertyParams & { roomTypeId: string };
@@ -164,7 +164,11 @@ export async function registerPmsRoomPublicationRoutes(
 }
 
 function authorizeRequest(request: FastifyRequest, reply: FastifyReply): AuthorizedScope | null {
-  const permission = request.method === "GET" ? "pms.operations.read" : "pms.operations.manage";
+  // A room type's photos and amenities are Rooms & Rates work (VAY-2617), or the owner keys.
+  const permission =
+    request.method === "GET"
+      ? firstHeldPermission(request, ["pms.rooms_rates.read", "pms.operations.read"])
+      : firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]);
   try {
     const baseContext = enforceRoutePolicy(request, { permission });
     if (baseContext.selectedOrganization.kind !== "hotel_group") {
