@@ -3,7 +3,10 @@
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import SharedHotelLoginForm from "@vayada/product-onboarding/SharedHotelLoginForm";
-import { safeRelativeReturnTo } from "@vayada/product-onboarding/returnTo";
+import {
+  handoffReturnToForOrganization,
+  safeRelativeReturnTo,
+} from "@vayada/product-onboarding/returnTo";
 import { AuthStateError, authService, isSignInTemporarilyUnavailable } from "@/services/auth";
 import {
   isAuthOrganizationSelectionResponse,
@@ -40,30 +43,33 @@ function LoginContent() {
   >([]);
   const returnTo = safeRelativeReturnTo(searchParams.get("returnTo"), "/dashboard");
 
-  const redirectAfterLogin = useCallback(async () => {
-    // /handoff and /setup carry their own context (entry product, step, PMS return); the
-    // setup page checks access itself, so the booking guard must not rewrite them. Neither may it
-    // rewrite a partner app's approval page, which carries the app's request (VAY-2436).
-    if (
-      ["/handoff", "/setup", "/partner/oauth/authorize"].includes(
-        new URL(returnTo, "https://vayada.local").pathname,
-      )
-    ) {
-      router.replace(returnTo);
-      return;
-    }
-    // An owner who came from /invite (incl. Google sign-up) finishes the invitation first.
-    if (hasPendingHotelAccountInvite()) {
-      router.replace("/invite");
-      return;
-    }
-    const decision = await resolveBookingSetupGuard(returnTo);
-    if (decision.action === "redirect_to_setup") {
-      window.location.replace(decision.redirectPath);
-      return;
-    }
-    router.push(returnTo);
-  }, [returnTo, router]);
+  const redirectAfterLogin = useCallback(
+    async (target: string = returnTo) => {
+      // /handoff and /setup carry their own context (entry product, step, PMS return); the
+      // setup page checks access itself, so the booking guard must not rewrite them. Neither may it
+      // rewrite a partner app's approval page, which carries the app's request (VAY-2436).
+      if (
+        ["/handoff", "/setup", "/partner/oauth/authorize"].includes(
+          new URL(target, "https://vayada.local").pathname,
+        )
+      ) {
+        router.replace(target);
+        return;
+      }
+      // An owner who came from /invite (incl. Google sign-up) finishes the invitation first.
+      if (hasPendingHotelAccountInvite()) {
+        router.replace("/invite");
+        return;
+      }
+      const decision = await resolveBookingSetupGuard(target);
+      if (decision.action === "redirect_to_setup") {
+        window.location.replace(decision.redirectPath);
+        return;
+      }
+      router.push(target);
+    },
+    [returnTo, router],
+  );
 
   const handleOrganizationSelect = useCallback(
     async (workosOrganizationId: string) => {
@@ -79,14 +85,21 @@ function LoginContent() {
           setOrganizationSelection(response);
           return;
         }
-        await redirectAfterLogin();
+        // VAY-2181: a hotel group chosen here replaces the hand-off's hint, which named another
+        // (or none the login can open); /handoff would otherwise refuse the chosen group.
+        await redirectAfterLogin(
+          handoffReturnToForOrganization(returnTo, {
+            organizationId: response.organizationId,
+            workosOrganizationId: response.workosOrganizationId ?? workosOrganizationId,
+          }),
+        );
       } catch (error) {
         setSubmitError(loginErrorMessage(error, t));
       } finally {
         setIsSubmitting(false);
       }
     },
-    [email, password, passwordOrganizations.length, redirectAfterLogin, t],
+    [email, password, passwordOrganizations.length, redirectAfterLogin, returnTo, t],
   );
 
   const handleLogin = useCallback(

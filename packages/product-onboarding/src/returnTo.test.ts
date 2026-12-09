@@ -38,6 +38,14 @@ describe("handoffReturnToForOrganization", () => {
     );
   });
 
+  it("drops a stale hotel-group hint when only the chosen group's WorkOS id is known (VAY-2181)", () => {
+    expect(
+      handoffReturnToForOrganization("/handoff#organization_id=stale&property_id=property_1", {
+        workosOrganizationId: "org_workos_2",
+      }),
+    ).toBe("/handoff#property_id=property_1&workos_organization_id=org_workos_2");
+  });
+
   it("leaves non-handoff and unsafe return targets unchanged", () => {
     const organization = {
       organizationId: "organization_2",
