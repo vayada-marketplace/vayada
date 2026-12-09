@@ -504,6 +504,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "inbox_message_send",
           "booking_change_accept",
           "booking_change_decline",
+          "booking_extras_accept",
+          "booking_extras_decline",
         ],
       ],
     ]);

@@ -61,6 +61,23 @@ class LifecyclePool {
   changeRequest: Record<string, unknown> | null = null;
   /** VAY-2532 E: whether the AI change is the running card a person said Yes to. */
   askedFirst = true;
+  /** VAY-2532 E3/E4: a guest's extras request, and who answered it with which reason. */
+  extras: { id: string; status: string; actor: string | null; note: string | null } | null = null;
+  extrasRow() {
+    return {
+      id: this.extras!.id,
+      status: this.extras!.status,
+      changes: {
+        version: "booking-extras-request.v1",
+        items: [],
+        totalMinor: "3000",
+        currency: "EUR",
+      },
+      note: this.extras!.note,
+      decidedAt: this.extras!.status === "pending" ? null : "2026-07-22T11:00:00.000Z",
+      createdAt: "2026-07-22T10:00:00.000Z",
+    };
+  }
   decisionIdempotency: {
     requestFingerprintHash: string;
     status: "in_progress" | "completed";
@@ -75,6 +92,23 @@ class LifecyclePool {
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text)) return { rows: [] };
     if (text.includes("FROM platform.ai_operations")) {
       return { rows: [{ found: this.askedFirst } as unknown as T] };
+    }
+    if (this.extras && text.includes("UPDATE booking.booking_change_requests r")) {
+      if (this.extras.status !== "pending" || values?.[2] !== this.extras.id) return { rows: [] };
+      this.extras = {
+        ...this.extras,
+        status: String(values[3]),
+        actor: String(values[4]),
+        note: (values[5] as string | null) ?? null,
+      };
+      return { rows: [this.extrasRow() as unknown as T] };
+    }
+    if (this.extras && text.includes("r.request_type='addon_change'")) {
+      return { rows: [this.extrasRow() as unknown as T] };
+    }
+    if (this.extras && text.includes("decision_actor_user_id = $2::uuid")) {
+      const same = this.extras.actor === values?.[1] && this.extras.note === values?.[2];
+      return { rows: [{ same } as unknown as T] };
     }
     // The Airbnb alteration path's own read of the request (VAY-2532 E).
     if (text.includes("FROM booking.booking_change_requests change JOIN")) {
@@ -434,6 +468,103 @@ describe("target booking date-change lifecycle", () => {
     // A person's own reason is theirs, as before.
     const person = decline("Book other dates at https://example.test/offer", null);
     await expect(person.result).resolves.toMatchObject({ status: "declined" });
+  });
+
+  it("checks an AI change's answer to a guest's extras: the asked card, the reason, its own answer (VAY-2532 E3/E4)", async () => {
+    const extrasId = "51c26768-bf64-4202-a41d-613621f6a8b7";
+    const actorUserId = "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e";
+    const ai = {
+      operationId: "aeaeaeae-0000-4000-8000-0000000000aa",
+      organizationId: "aeaeaeae-0000-4000-8000-0000000000bb",
+    };
+    const LINK = "Book a taxi at https://example.test/taxi";
+    const decide = (
+      decision: "accept" | "decline",
+      note: string | null,
+      options: { askedFirst?: boolean; answered?: { actor: string; note: string | null } } = {},
+    ) => {
+      const pool = new LifecyclePool();
+      pool.askedFirst = options.askedFirst ?? true;
+      pool.extras = options.answered
+        ? { id: extrasId, status: "declined", ...options.answered }
+        : { id: extrasId, status: "pending", actor: null, note: null };
+      const adapter = createTargetBookingWebCheckoutAdapter({
+        externalChanges: externalBookingChanges,
+        connectionString: "postgres://unused",
+        pool: pool as never,
+        inventoryReservationPort: inventoryPort().port,
+      });
+      const context = {
+        ...decisionCommand({
+          bookingId,
+          changeRequestId: extrasId,
+          decision,
+          note,
+          idempotencyKey: "ai-extras",
+          requestId: "ai-extras",
+        }),
+        actorUserId,
+        aiChange: ai,
+      };
+      return {
+        pool,
+        result: adapter.decideExtrasRequest!(
+          propertyId,
+          bookingId,
+          extrasId,
+          decision,
+          note,
+          context,
+        ),
+      };
+    };
+    const ran = (pool: LifecyclePool, statement: string) =>
+      pool.calls.some((call) => call.text === statement);
+    // Not the card a person said Yes to: nothing is decided.
+    const unasked = decide("accept", null, { askedFirst: false });
+    await expect(unasked.result).rejects.toMatchObject({
+      statusCode: 403,
+      code: "delegation_refused",
+    });
+    expect(ran(unasked.pool, "BEGIN")).toBe(false);
+    // A reason with a link: refused, and the answer rolled back before any email.
+    const linked = decide("decline", LINK);
+    await expect(linked.result).rejects.toMatchObject({
+      statusCode: 422,
+      code: "message_link_or_bank",
+    });
+    expect([ran(linked.pool, "ROLLBACK"), ran(linked.pool, "COMMIT")]).toEqual([true, false]);
+    // A plain reason is the answer, after the check named this card's change and request.
+    const plain = decide("decline", "No driver is free that day.");
+    await expect(plain.result).resolves.toMatchObject({
+      id: extrasId,
+      status: "declined",
+      note: "No driver is free that day.",
+    });
+    expect(ran(plain.pool, "COMMIT")).toBe(true);
+    expect(
+      plain.pool.calls.find((call) => call.text.includes("platform.ai_operations"))?.values,
+    ).toEqual([
+      ai.operationId,
+      "booking_extras_decline",
+      ai.organizationId,
+      propertyId,
+      actorUserId,
+      "requestId",
+      extrasId,
+    ]);
+    // A retry gets its own answer back, without checking the reason again.
+    const replay = decide("decline", LINK, { answered: { actor: actorUserId, note: LINK } });
+    await expect(replay.result).resolves.toMatchObject({ status: "declined", note: LINK });
+    // An answer given meanwhile with another reason, or by someone else, isn't this change's.
+    for (const answered of [
+      { actor: actorUserId, note: "We are fully booked." },
+      { actor: "7fdb0d6a-aafb-44ee-83b0-2b070c33d46e", note: "No driver is free that day." },
+    ]) {
+      await expect(
+        decide("decline", "No driver is free that day.", { answered }).result,
+      ).rejects.toMatchObject({ statusCode: 409 });
+    }
   });
 
   it.each(["accept", "decline"] as const)(

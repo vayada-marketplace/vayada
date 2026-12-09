@@ -144,6 +144,16 @@ describe("the daily email's lines (no guest data)", () => {
         reason: "Maria Keller can't move",
       }),
     ).toBe("Declined the change the guest asked for on booking TEST-1038");
+    expect(title("booking_extras_accept@1", { bookingId: BOOKING_38, requestId: "x" })).toBe(
+      "Accepted the extras the guest asked for on booking TEST-1038",
+    );
+    expect(
+      title("booking_extras_decline@1", {
+        bookingId: BOOKING_38,
+        requestId: "x",
+        reason: "Maria Keller's driver is off",
+      }),
+    ).toBe("Declined the extras the guest asked for on booking TEST-1038");
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

@@ -509,8 +509,9 @@ describe("the change registry (VAY-2522)", () => {
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
     // a review response and sending a message to a guest (each only after a person's Yes), then
-    // approving and declining a guest's change request and the request's read.
-    expect(reachable).toHaveLength(43);
+    // approving and declining a guest's change request and the request's read, then accepting
+    // and declining the extras a guest asked for and their read.
+    expect(reachable).toHaveLength(46);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -522,6 +523,9 @@ describe("the change registry (VAY-2522)", () => {
         "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
+        "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline",
       ]),
     );
   });
@@ -582,6 +586,8 @@ describe("the change registry (VAY-2522)", () => {
       ["inbox_message_send", ["mcp"], "ask"],
       ["booking_change_accept", ["mcp"], "ask"],
       ["booking_change_decline", ["mcp"], "ask"],
+      ["booking_extras_accept", ["mcp"], "ask"],
+      ["booking_extras_decline", ["mcp"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(

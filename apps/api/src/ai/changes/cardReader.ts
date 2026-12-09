@@ -4,6 +4,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
+import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
+import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
@@ -87,7 +89,7 @@ const booking = z.object({
     bookingReference: z.string(),
     status: z.string(),
     stay: z.object({ checkIn: z.string(), checkOut: z.string() }),
-    primaryGuest: z.object({ displayName: z.string() }),
+    primaryGuest: z.object({ displayName: z.string(), email: z.string().nullable().optional() }),
     assignments: z.array(
       z.object({
         assignmentId: z.string(),
@@ -118,6 +120,28 @@ const changeRequest = z
     currency: z.string(),
   })
   .nullable();
+
+// A booking's extras requests (VAY-2532 E3/E4), answered or not.
+const extrasRequests = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      status: z.string(),
+      items: z.array(
+        z.object({
+          name: z.string(),
+          pricingModel: z.string(),
+          unitMinor: z.string(),
+          currency: z.string(),
+          guests: z.number(),
+          nights: z.number(),
+        }),
+      ),
+      totalMinor: z.string(),
+      currency: z.string(),
+    }),
+  ),
+});
 
 // The published prices a bulk price change is planned from (VAY-2526), as prices_change@1 reads them.
 const pricesChangeBasis = z.unknown().transform((value, context) => {
@@ -301,6 +325,28 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
         }
       );
     },
+    async extrasRequests(propertyId, bookingId) {
+      const value = await get(
+        `${property(propertyId)}/reservations/${encodeURIComponent(bookingId)}/extras-request`,
+        extrasRequests,
+      );
+      return (value?.items ?? []).map((request) => ({
+        id: request.id,
+        status: request.status,
+        extras: request.items.map(
+          ({ name, pricingModel, unitMinor, currency, guests, nights }) => ({
+            name,
+            pricingModel,
+            unitMinor,
+            currency,
+            guests,
+            nights,
+          }),
+        ),
+        totalMinor: request.totalMinor,
+        currency: request.currency,
+      }));
+    },
     async booking(propertyId, guestBookingId) {
       const value = await get(
         `${property(propertyId)}/reservations/${encodeURIComponent(guestBookingId)}`,
@@ -327,6 +373,11 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             addonId,
             name,
           })),
+          // An address vayada's emails go to (VAY-2532 E3/E4); hidden from a person who can't read
+          // guest contacts, it is still there.
+          guestHasEmail:
+            value.item.primaryGuest.email === HIDDEN_GUEST_CONTACT ||
+            normalizeEmail(value.item.primaryGuest.email) !== null,
         }
       );
     },

@@ -16,6 +16,7 @@ import {
   writeChangeCard,
   type CardBookingRoom,
   type CardChangeRequest,
+  type CardExtrasRequest,
   type CardReader,
   type CardReview,
   type CardRoomBlock,
@@ -592,6 +593,164 @@ describe("the Yes/No card (VAY-2524)", () => {
     const declined = await write("booking_change_decline@1", decline, again, false);
     expect(declined.doneTitle).toBe("Declined Anna Keller's change request");
     expect(declined.details.map((detail) => detail.label)).toEqual(["Booking", "Reason"]);
+  });
+
+  it("answers the extras a guest asked for after booking (VAY-2532 E3/E4)", async () => {
+    const REQUEST = "aeaeaeae-0000-4000-8000-0000000000e1";
+    const waiting: CardExtrasRequest = {
+      id: REQUEST,
+      status: "pending",
+      extras: [
+        {
+          name: "Airport transfer",
+          pricingModel: "per_stay",
+          unitMinor: "35000000",
+          currency: "IDR",
+          guests: 2,
+          nights: 3,
+        },
+        {
+          name: "Breakfast",
+          pricingModel: "per_guest",
+          unitMinor: "12000000",
+          currency: "IDR",
+          guests: 2,
+          nights: 3,
+        },
+      ],
+      totalMinor: "59000000",
+      currency: "IDR",
+    };
+    const answered: CardExtrasRequest = {
+      ...waiting,
+      id: "aeaeaeae-0000-4000-8000-0000000000e0",
+      status: "declined",
+    };
+    const asking = (change: Partial<CardExtrasRequest> = {}, hasEmail = true) =>
+      reader({
+        booking: async () => ({
+          ...(await reader().booking(P, BOOKING))!,
+          guestHasEmail: hasEmail,
+        }),
+        extrasRequests: async () => [answered, { ...waiting, ...change }],
+      });
+    const accept = { propertyId: P, bookingId: BOOKING, requestId: REQUEST.toUpperCase() };
+    const extras = {
+      label: "Extras",
+      value:
+        "Airport transfer · IDR 350,000.00 per stay\nBreakfast · IDR 120,000.00 per guest · 2 guests",
+    };
+    expect(await write("booking_extras_accept@1", accept, asking())).toEqual({
+      question: "Accept the extras Anna Keller asked for?",
+      doneTitle: "Accepted the extras Anna Keller asked for",
+      yesLabel: "Yes, accept the extras",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        extras,
+        { label: "To charge", value: "IDR 590,000.00 at check-in" },
+      ],
+      effects: [
+        "Anna Keller gets an email.",
+        "The booking total doesn't change: charge the extras at check-in.",
+      ],
+    });
+    const decline = { ...accept, reason: "  No driver is free on Sat 12 Dec.  " };
+    expect(await write("booking_extras_decline@1", decline, asking())).toEqual({
+      question: "Decline the extras Anna Keller asked for?",
+      doneTitle: "Declined the extras Anna Keller asked for",
+      yesLabel: "Yes, decline them",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        extras,
+        { label: "Reason", value: "No driver is free on Sat 12 Dec." },
+      ],
+      effects: ["Anna Keller gets an email with the reason."],
+    });
+    expect((await write("booking_extras_decline@1", accept, asking())).effects).toEqual([
+      "Anna Keller gets an email.",
+    ]);
+    // No email address on the booking: the card says so.
+    for (const key of ["booking_extras_accept@1", "booking_extras_decline@1"]) {
+      expect((await write(key, decline, asking({}, false))).effects[0], key).toBe(
+        "No email goes to the guest: the booking has no email address.",
+      );
+    }
+    // Per night, per guest per night (with the counts the total is for), and EUR's cents.
+    const counts = { guests: 2, nights: 3 };
+    const euro = asking({
+      extras: [
+        {
+          name: "Parking",
+          pricingModel: "per_night",
+          unitMinor: "1500",
+          currency: "EUR",
+          ...counts,
+        },
+        {
+          name: "Dinner\n  for two",
+          pricingModel: "per_guest_night",
+          unitMinor: "2950",
+          currency: "EUR",
+          ...counts,
+        },
+      ],
+      totalMinor: "22200",
+      currency: "EUR",
+    });
+    expect((await write("booking_extras_accept@1", accept, euro)).details.slice(1)).toEqual([
+      {
+        label: "Extras",
+        value:
+          "Parking · EUR 15.00 per night · 3 nights\n" +
+          "Dinner for two · EUR 29.50 per guest per night · 2 guests · 3 nights",
+      },
+      { label: "To charge", value: "EUR 222.00 at check-in" },
+    ]);
+    // A guest without a name.
+    const unnamed = reader({
+      booking: async () => ({ ...(await reader().booking(P, BOOKING))!, guestName: " " }),
+      extrasRequests: async () => [waiting],
+    });
+    expect(await write("booking_extras_accept@1", accept, unnamed)).toMatchObject({
+      question: "Accept the extras the guest asked for?",
+      effects: ["The guest gets an email.", expect.any(String)],
+    });
+    // While it waits, the card closes once the extras were answered, withdrawn or are gone.
+    for (const [read, why] of [
+      [asking({ status: "accepted" }), "answered"],
+      [asking({ status: "canceled" }), "withdrawn"],
+      [asking({ id: "aeaeaeae-0000-4000-8000-0000000000e2" }), "another request"],
+      [reader({ extrasRequests: async () => [] }), "none"],
+      [reader({ booking: async () => null, extrasRequests: async () => [waiting] }), "no booking"],
+      [
+        reader({
+          booking: async () => ({ ...(await reader().booking(P, BOOKING))!, status: "cancelled" }),
+          extrasRequests: async () => [waiting],
+        }),
+        "a cancelled stay",
+      ],
+      [reader(), "no reader"],
+    ] as const) {
+      for (const key of ["booking_extras_accept@1", "booking_extras_decline@1"]) {
+        await expect(write(key, decline, read), `${key} ${why}`).rejects.toThrow(
+          CardTargetMissingError,
+        );
+      }
+    }
+    // Once answered, the card still reads, also after the guest asked again.
+    expect(
+      (await write("booking_extras_accept@1", accept, asking({ status: "accepted" }), false))
+        .doneTitle,
+    ).toBe("Accepted the extras Anna Keller asked for");
+    const again = reader({
+      extrasRequests: async () => [
+        { ...waiting, status: "declined" },
+        { ...waiting, id: "aeaeaeae-0000-4000-8000-0000000000e2" },
+      ],
+    });
+    expect((await write("booking_extras_decline@1", decline, again, false)).doneTitle).toBe(
+      "Declined the extras Anna Keller asked for",
+    );
   });
 
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {

@@ -118,14 +118,18 @@ it.each(
 
 // VAY-2532 E: vayada's executor runs an AI change a person said Yes to. Its card shows the booking
 // and the request, so the person also needs reservation read; the repository learns which change.
+// E3/E4: the same for the extras a guest asked for.
 it.each(
-  ["accept", "decline"].flatMap((action) =>
-    ["ai-change", "ai-change-no-read", "ai-read", "ai-not-operation"].map((mode) => ({
-      action,
-      mode,
-    })),
+  ["change-request", "extras-request"].flatMap((kind) =>
+    ["accept", "decline"].flatMap((action) =>
+      ["ai-change", "ai-change-no-read", "ai-read", "ai-not-operation"].map((mode) => ({
+        kind,
+        action,
+        mode,
+      })),
+    ),
   ),
-)("PMS change-request $action as $mode", async ({ action, mode }) => {
+)("PMS $kind $action as $mode", async ({ kind, action, mode }) => {
   const app = Fastify();
   const operationId = "aeaeaeae-0000-4000-8000-0000000000aa";
   const context = structuredClone(requestContextFixtureCases[0]!.context);
@@ -161,6 +165,8 @@ it.each(
       findLatestChangeRequest: handler,
       acceptChangeRequest: handler,
       declineChangeRequest: handler,
+      findExtrasRequests: vi.fn(async () => []),
+      decideExtrasRequest: handler,
     },
     propertyAccessRepository: {
       findMembershipPropertyScope: async () => ({
@@ -174,8 +180,8 @@ it.each(
   });
   const response = await app.inject({
     method: "POST",
-    url: `/api/pms/properties/${propertyId}/reservations/booking/change-request/request/${action}`,
-    headers: { "idempotency-key": `op_${operationId}:1:booking_change_${action}` },
+    url: `/api/pms/properties/${propertyId}/reservations/booking/${kind}/request/${action}`,
+    headers: { "idempotency-key": `op_${operationId}:1:booking_${kind}_${action}` },
     ...(action === "decline" ? { payload: { reason: "We are full that night." } } : {}),
   });
   if (mode === "ai-change") {
