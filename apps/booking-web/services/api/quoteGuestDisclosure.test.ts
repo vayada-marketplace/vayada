@@ -31,6 +31,10 @@ const raw = {
   },
 };
 beforeEach(() => {
+  // The clock's estimate is also kept in the tab (sessionStorage). This file runs in vitest's node
+  // environment, which has tab storage from Node 25 on: clear it too, or one case's offset leaks into
+  // the next, as resetServerClock() keeps it on purpose (a reload restores it).
+  globalThis.sessionStorage?.clear();
   resetServerClock();
   vi.useFakeTimers();
   vi.setSystemTime(new Date(raw.checkedAt));
