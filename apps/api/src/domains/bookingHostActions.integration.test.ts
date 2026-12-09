@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBookingHostActions, type HostActionScope } from "./bookingHostActions.js";
@@ -367,6 +367,210 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
         )
       ).rows,
     ).toEqual([{ job_type: "email.booking-rejected" }]);
+  });
+  it("applies an AI change only for its card's running change, and checks its message again (VAY-2532 D2)", async () => {
+    await pool.query(
+      `UPDATE booking.guest_bookings SET lifecycle_status='pending_payment' WHERE id=$1`,
+      [scope.bookingId],
+    );
+    const org = randomUUID();
+    const otherOrg = randomUUID();
+    for (const id of [org, otherOrg])
+      await pool.query(
+        `INSERT INTO identity.organizations (id, kind, name, slug, status)
+         VALUES ($1::uuid, 'hotel_group', 'AI reject', $2, 'active')
+         ON CONFLICT (id) DO NOTHING`,
+        [id, `ai-reject-${id}`],
+      );
+    /** A change someone said Yes to, running now (or, as asked, one that isn't). */
+    const running = async (
+      previewId: string,
+      {
+        action = "booking_request_reject",
+        userId = scope.actorUserId,
+        organizationId = org,
+        group = "ask",
+        waiting = false,
+      } = {},
+    ) =>
+      (
+        await pool.query<{ id: string }>(
+          waiting
+            ? `INSERT INTO platform.ai_operations
+                 (organization_id, property_id, user_id, surface, connection_id, client, action,
+                  action_version, action_group, business_key, arguments, status, expires_at)
+               VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, $6, $7, $8::jsonb, 'pending',
+                       now() + interval '1 minute')
+               RETURNING id`
+            : `INSERT INTO platform.ai_operations
+                 (organization_id, property_id, user_id, surface, connection_id, client, action,
+                  action_version, action_group, business_key, arguments, status, lease_owner,
+                  lease_expires_at, started_at)
+               VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, $6, $7, $8::jsonb, 'running',
+                       'test', now() + interval '1 minute', now())
+               RETURNING id`,
+          [
+            organizationId,
+            scope.propertyId,
+            userId,
+            randomUUID(),
+            action,
+            group,
+            randomBytes(32).toString("hex"),
+            JSON.stringify({ previewId }),
+          ],
+        )
+      ).rows[0]!.id;
+    const ai = (operationId: string) => ({ operationId, organizationId: org });
+    const unchanged = async () => {
+      expect(await status()).toBe("pending_payment");
+      expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+      expect(
+        await count("booking.booking_status_events", "guest_booking_id", scope.bookingId),
+      ).toBe(0);
+    };
+    const contact = await actions.preview(scope, {
+      action: "reject",
+      reason: "internal",
+      guestMessage: "Please write to someone@elsewhere.example instead.",
+    });
+    const other = randomUUID();
+    await pool.query(`INSERT INTO identity.users (id,email,status) VALUES ($1,$2,'active')`, [
+      other,
+      `${other}@example.test`,
+    ]);
+    // No running change of this card: none at all, another preview's, another action's, another
+    // person's, another hotel account's, one nobody said Yes to yet, or one that doesn't ask
+    // first. Refused, and nothing is written.
+    for (const operationId of [
+      randomUUID(),
+      await running(randomUUID()),
+      await running(contact.previewId, { action: "booking_change_decline" }),
+      await running(contact.previewId, { userId: other }),
+      await running(contact.previewId, { organizationId: otherOrg }),
+      await running(contact.previewId, { waiting: true }),
+      await running(contact.previewId, { group: "do" }),
+    ]) {
+      await expect(
+        actions.apply(scope, contact.previewId, `ai-${operationId}`, undefined, ai(operationId)),
+      ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
+    }
+    await unchanged();
+    // The card's change, but the message names another contact: refused, nothing written.
+    await expect(
+      actions.apply(
+        scope,
+        contact.previewId,
+        "ai-contact",
+        undefined,
+        ai(await running(contact.previewId)),
+      ),
+    ).rejects.toMatchObject({ statusCode: 422, code: "message_contact" });
+    await unchanged();
+    // A message the guest may get: the request is declined and the guest's email queued.
+    const p = await actions.preview(scope, {
+      action: "reject",
+      reason: "internal",
+      guestMessage: "We are very sorry: the room is closed on these dates.",
+    });
+    const op = await running(p.previewId.toUpperCase());
+    await actions.apply(scope, p.previewId, "ai-reject", undefined, ai(op));
+    expect(await status()).toBe("declined");
+    expect(
+      (
+        await pool.query(
+          `SELECT job_type FROM platform.jobs WHERE resource_id=$1 AND queue_name='platform.email'`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([{ job_type: "email.booking-rejected" }]);
+    // A retry of the executor's request gets the same answer.
+    await expect(
+      actions.apply(scope, p.previewId, "ai-reject", undefined, ai(op)),
+    ).resolves.toEqual({ bookingId: scope.bookingId, lifecycleStatus: "declined" });
+  });
+  it("lets an AI change reject only a request waiting for the hotel's answer (VAY-2532 D2)", async () => {
+    // A bank transfer booking may be one the hotel accepted, waiting for the guest's payment.
+    await pool.query(
+      `UPDATE booking.guest_bookings SET lifecycle_status='pending_payment',
+         booking_metadata=jsonb_set(booking_metadata,'{paymentMethod}','"bank_transfer"')
+       WHERE id=$1`,
+      [scope.bookingId],
+    );
+    await expect(
+      actions.preview(
+        scope,
+        { action: "reject", reason: "internal" },
+        { waitingRequestsOnly: true },
+      ),
+    ).rejects.toMatchObject({ code: "invalid_lifecycle" });
+    // A person's preview of it can't be applied for an AI change either.
+    const p = await actions.preview(scope, { action: "reject", reason: "internal" });
+    const org = randomUUID();
+    await pool.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI reject', $2, 'active')`,
+      [org, `ai-reject-${org}`],
+    );
+    const op = (
+      await pool.query<{ id: string }>(
+        `INSERT INTO platform.ai_operations
+           (organization_id, property_id, user_id, surface, connection_id, client, action,
+            action_version, action_group, business_key, arguments, status, lease_owner,
+            lease_expires_at, started_at)
+         VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', 'booking_request_reject', 1, 'ask', $5,
+                 $6::jsonb, 'running', 'test', now() + interval '1 minute', now())
+         RETURNING id`,
+        [
+          org,
+          scope.propertyId,
+          scope.actorUserId,
+          randomUUID(),
+          randomBytes(32).toString("hex"),
+          JSON.stringify({ previewId: p.previewId }),
+        ],
+      )
+    ).rows[0]!.id;
+    await expect(
+      actions.apply(scope, p.previewId, "ai-bank", undefined, {
+        operationId: op,
+        organizationId: org,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_lifecycle" });
+    expect(await status()).toBe("pending_payment");
+    expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+    // The person may still reject it themselves.
+    await actions.apply(scope, p.previewId, "person-bank");
+    expect(await status()).toBe("declined");
+  });
+  it("shows a stored preview only to its person, for its booking, until it expires", async () => {
+    await pool.query(
+      `UPDATE booking.guest_bookings SET lifecycle_status='pending_payment' WHERE id=$1`,
+      [scope.bookingId],
+    );
+    const p = await actions.preview(scope, {
+      action: "reject",
+      reason: "internal",
+      guestMessage: "Sorry!",
+    });
+    expect(await actions.findPreview(scope, p.previewId.toUpperCase())).toEqual({
+      previewId: p.previewId,
+      expiresAt: p.expiresAt,
+      impact: p.impact,
+      request: { action: "reject", reason: "internal", guestMessage: "Sorry!" },
+    });
+    expect(
+      await actions.findPreview({ ...scope, actorUserId: randomUUID() }, p.previewId),
+    ).toBeNull();
+    expect(
+      await actions.findPreview({ ...scope, bookingId: randomUUID() }, p.previewId),
+    ).toBeNull();
+    expect(
+      await actions.findPreview({ ...scope, propertyId: randomUUID() }, p.previewId),
+    ).toBeNull();
+    expect(await actions.findPreview(scope, randomUUID())).toBeNull();
+    clock = new Date("2026-09-06T10:10:00Z");
+    expect(await actions.findPreview(scope, p.previewId)).toBeNull();
   });
   it("applies a guest-requested cancel with the booked terms and records what they keep", async () => {
     const outcome = (retainedMinor: string) => ({

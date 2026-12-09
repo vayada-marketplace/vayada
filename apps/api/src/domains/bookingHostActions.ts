@@ -44,6 +44,8 @@ import {
 } from "./pricingCardRefund.js";
 import type { StripeBookingPaymentProvider } from "./stripeBookingPayments.js";
 import { recordPricingRetainedRevenue } from "./pricingRetainedRevenue.js";
+import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "./guestSendText.js";
+import { isAskedFirstAiChange } from "../routes/aiChangeRequest.js";
 
 export type HostActionRequest = {
   action: HostBookingAction;
@@ -81,9 +83,33 @@ export type HostActionPreview = {
   impact: HostActionImpact;
 };
 export type HostActionResult = { bookingId: string; lifecycleStatus: string };
+/** A stored preview with what was asked (VAY-2532 D2, VAY-2560): an AI change's card shows it. */
+export type StoredHostActionPreview = HostActionPreview & { request: HostActionRequest };
 /** VAY-2099: staff without `pms.reservation.cancel` (who can still accept a request) may reject only
  * a "hotel confirms" request, never a bank transfer or PayPal booking waiting for its payment. */
-export type HostActionPermissions = { requestsOnly?: boolean };
+export type HostActionPermissions = {
+  requestsOnly?: boolean;
+  /** VAY-2532 D2: an AI app may reject only what is surely a request waiting for the hotel's answer
+   * (as above): a bank transfer or PayPal booking may be one the hotel accepted, waiting for its
+   * payment. Others are not eligible, whatever the person may do. */
+  waitingRequestsOnly?: boolean;
+};
+/** VAY-2532 D2: the AI change an Apply runs for (the executor's), checked in its transaction. */
+export type HostActionAiChange = { operationId: string; organizationId: string };
+/** The AI change that may apply a preview of each action (VAY-2560 adds cancel and edit_dates). */
+const AI_HOST_ACTIONS: Partial<Record<HostBookingAction, string>> = {
+  reject: "booking_request_reject",
+};
+/** An AI change's Apply that vayada refuses (VAY-2532 D2). */
+export class HostActionAiRefusal extends Error {
+  constructor(
+    readonly statusCode: 403 | 422,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export type BookingHostActions = {
   preview(
     scope: HostActionScope,
@@ -91,11 +117,14 @@ export type BookingHostActions = {
     permissions?: HostActionPermissions,
   ): Promise<HostActionPreview>;
   findAction(scope: HostActionScope, previewId: string): Promise<HostBookingAction | null>;
+  /** The person's own preview of this booking until it expires; null after, or for anyone else. */
+  findPreview(scope: HostActionScope, previewId: string): Promise<StoredHostActionPreview | null>;
   apply(
     scope: HostActionScope,
     previewId: string,
     idempotencyKey: string,
     permissions?: HostActionPermissions,
+    aiChange?: HostActionAiChange,
   ): Promise<HostActionResult>;
   /** Asks Stripe again for a cancelled stay's failed card refund, same amount (VAY-2205). */
   retryCardRefund(
@@ -195,13 +224,16 @@ export function createBookingHostActions(config: {
         Array.isArray(offer["addonPurchases"]) && offer["addonPurchases"].length > 0,
     });
     if (conflict) throw new HostActionError(conflict.code, conflict.message);
-    if (
-      request.action === "reject" &&
-      permissions.requestsOnly &&
-      (metadata["acceptanceMode"] !== "request" ||
-        metadata["paymentMethod"] === "bank_transfer" ||
-        metadata["paymentMethod"] === "paypal")
-    )
+    const waitingRequest =
+      metadata["acceptanceMode"] === "request" &&
+      metadata["paymentMethod"] !== "bank_transfer" &&
+      metadata["paymentMethod"] !== "paypal";
+    if (request.action === "reject" && permissions.waitingRequestsOnly && !waitingRequest)
+      throw new HostActionError(
+        "invalid_lifecycle",
+        "The booking is not a request waiting for the hotel's answer.",
+      );
+    if (request.action === "reject" && permissions.requestsOnly && !waitingRequest)
       throw new AuthorizationError("Missing required permission: pms.reservation.cancel");
     const payment = await config.guards.payment(client, {
       ...scope,
@@ -376,6 +408,27 @@ export function createBookingHostActions(config: {
       );
       return row.rows[0]?.action ?? null;
     },
+    async findPreview(scope, previewId) {
+      const row = await config.pool.query<{
+        request: HostActionRequest;
+        impact: HostActionImpact;
+        expiresAt: Date;
+      }>(
+        `SELECT request,impact,expires_at AS "expiresAt" FROM booking.host_action_previews
+         WHERE id=$1::uuid AND property_id=$2::uuid AND guest_booking_id=$3::uuid
+           AND actor_user_id=$4::uuid AND expires_at > $5::timestamptz`,
+        [previewId, scope.propertyId, scope.bookingId, scope.actorUserId, now().toISOString()],
+      );
+      const preview = row.rows[0];
+      return preview
+        ? {
+            previewId: previewId.toLowerCase(),
+            expiresAt: new Date(preview.expiresAt).toISOString(),
+            impact: preview.impact,
+            request: preview.request,
+          }
+        : null;
+    },
     async close() {
       await config.pool.end();
     },
@@ -431,7 +484,7 @@ export function createBookingHostActions(config: {
         return { previewId, expiresAt, impact: state.impact };
       });
     },
-    async apply(scope, previewId, idempotencyKey, permissions) {
+    async apply(scope, previewId, idempotencyKey, permissions, aiChange) {
       const at = now();
       const context = {
         operation: "booking.host-action",
@@ -464,7 +517,17 @@ export function createBookingHostActions(config: {
             "stale_preview",
             "Preview expired or unavailable. Preview this action again.",
           );
-        const state = await inspect(client, scope, preview.request, at, true, permissions);
+        // VAY-2532 D2: an AI change applies only the preview a person said Yes to on its card,
+        // and its message to the guest is checked again; a refusal rolls everything back.
+        if (aiChange) await checkAiApply(client, scope, previewId, preview.request, aiChange);
+        const state = await inspect(
+          client,
+          scope,
+          preview.request,
+          at,
+          true,
+          aiChange ? { ...permissions, waitingRequestsOnly: true } : permissions,
+        );
         if (state.revision !== preview.revision || hash(state.impact) !== hash(preview.impact))
           throw new HostActionError(
             "stale_preview",
@@ -680,4 +743,42 @@ export function createBookingHostActions(config: {
       return result;
     },
   };
+}
+
+/**
+ * VAY-2532 D2: the Apply of an AI change runs only the change a person said Yes to: the
+ * executor's request for that card's change of this action, on this preview, for this person,
+ * running. A message to the guest gets the guest text check again (VAY-2532).
+ */
+async function checkAiApply(
+  client: pg.PoolClient,
+  scope: HostActionScope,
+  previewId: string,
+  request: HostActionRequest,
+  aiChange: HostActionAiChange,
+): Promise<void> {
+  const action = AI_HOST_ACTIONS[request.action];
+  const asked =
+    action !== undefined &&
+    (await isAskedFirstAiChange(client, aiChange.operationId, {
+      action,
+      organizationId: aiChange.organizationId,
+      propertyId: scope.propertyId,
+      userId: scope.actorUserId,
+      argument: { name: "previewId", value: previewId },
+    }));
+  if (!asked)
+    throw new HostActionAiRefusal(
+      403,
+      "delegation_refused",
+      "Only a person's Yes on vayada's card applies this.",
+    );
+  if (!request.guestMessage) return;
+  const refusal = await guestSendTextRefusal(client, {
+    propertyId: scope.propertyId,
+    threadId: null,
+    texts: [request.guestMessage],
+    public: false,
+  });
+  if (refusal) throw new HostActionAiRefusal(422, refusal, GUEST_SEND_TEXT_REFUSALS[refusal]);
 }

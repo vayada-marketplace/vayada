@@ -19,6 +19,7 @@ import {
   type CardBookingRoom,
   type CardChangeRequest,
   type CardExtrasRequest,
+  type CardHostActionPreview,
   type CardReader,
   type CardReview,
   type CardRoomBlock,
@@ -756,6 +757,140 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect((await write("booking_extras_decline@1", decline, again, false)).doneTitle).toBe(
       "Declined the extras Anna Keller asked for",
     );
+  });
+
+  it("rejects a booking request: the card shows vayada's preview of it (VAY-2532 D2)", async () => {
+    const PREVIEW = "a0a0a0a0-0000-4000-8000-0000000000f1";
+    const held: CardHostActionPreview = {
+      action: "reject",
+      reason: "Room closed for repairs",
+      guestMessage: "Dear Anna Keller,\nwe are very sorry: the room is closed on these dates.",
+      payment: "authorization_void",
+      inventory: "release",
+      cardRefund: null,
+      expiresAt: "2026-12-09T09:50:00.000Z",
+    };
+    const asked: unknown[][] = [];
+    const waiting = async () => ({
+      ...(await reader().booking(P, BOOKING))!,
+      status: "pending_payment",
+    });
+    const previewing = (
+      preview: Partial<CardHostActionPreview> | null = {},
+      hasEmail = true,
+      status = "pending_payment",
+    ) =>
+      reader({
+        booking: async () => ({ ...(await waiting()), status, guestHasEmail: hasEmail }),
+        hostActionPreview: async (...read) => {
+          asked.push(read);
+          return preview && { ...held, ...preview };
+        },
+      });
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      previewId: PREVIEW,
+      reason: "Room closed for repairs",
+      guestMessage: "Dear Anna Keller,\nwe are very sorry: the room is closed on these dates.",
+    };
+    expect(await write("booking_request_reject@1", args, previewing())).toEqual({
+      question: "Reject Anna Keller's booking request?",
+      doneTitle: "Rejected Anna Keller's booking request",
+      yesLabel: "Yes, reject it",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Reason", value: "Room closed for repairs" },
+        {
+          label: "Message",
+          value: "Dear Anna Keller,\nwe are very sorry: the room is closed on these dates.",
+        },
+      ],
+      effects: [
+        "The hold on Anna Keller's card is released. Nothing is charged.",
+        "The nights are free again.",
+        "Anna Keller gets an email that the request was declined, with the message above.",
+        "Only your team sees the reason; the guest never does.",
+      ],
+    });
+    // The preview the AI asked with, of this booking.
+    expect(asked.at(-1)).toEqual([P, BOOKING, PREVIEW]);
+    // Nothing paid, no message, no email address.
+    expect(
+      (
+        await write(
+          "booking_request_reject@1",
+          args,
+          previewing({ payment: "no_payment_received", guestMessage: null }, false),
+        )
+      ).effects,
+    ).toEqual([
+      "Nothing was paid, so no money moves.",
+      "The nights are free again.",
+      "No email goes to the guest: the booking has no email address.",
+      "Only your team sees the reason; the guest never does.",
+    ]);
+    expect(
+      (await write("booking_request_reject@1", args, previewing({ guestMessage: null })))
+        .details[2],
+    ).toEqual({ label: "Message", value: "No message" });
+    // A card refund, in its currency.
+    expect(
+      (
+        await write(
+          "booking_request_reject@1",
+          args,
+          previewing({
+            payment: "card_refund",
+            cardRefund: { refundMinor: "154500000", currency: "IDR" },
+          }),
+        )
+      ).effects[0],
+    ).toBe("IDR 1,545,000.00 goes back to Anna Keller's card. Stripe keeps its fee.");
+    // A guest without a name.
+    const unnamed = reader({
+      booking: async () => ({ ...(await waiting()), guestName: " " }),
+      hostActionPreview: async () => held,
+    });
+    expect(await write("booking_request_reject@1", args, unnamed)).toMatchObject({
+      question: "Reject booking request VAY-1042?",
+      effects: [
+        "The hold on the guest's card is released. Nothing is charged.",
+        "The nights are free again.",
+        "The guest gets an email that the request was declined, with the message above.",
+        expect.any(String),
+      ],
+    });
+    // While it waits, the card closes once the booking was answered, cancelled or expired, or the
+    // preview is gone or is not this reject.
+    for (const [read, why] of [
+      [previewing({}, true, "confirmed"), "accepted meanwhile"],
+      [previewing({}, true, "declined"), "rejected meanwhile"],
+      [previewing({}, true, "expired"), "expired meanwhile"],
+      [previewing(null), "expired or someone else's"],
+      [previewing({ action: "cancel" }), "another action"],
+      [previewing({ payment: "card_refund" }), "a refund without its amount"],
+      [previewing({ payment: "something_new" }), "a payment the card can't name"],
+      [reader({ booking: async () => null, hostActionPreview: async () => held }), "no booking"],
+    ] as const) {
+      await expect(write("booking_request_reject@1", args, read), why).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    // A reader without the preview read can't write it.
+    await expect(
+      write("booking_request_reject@1", args, reader({ booking: waiting })),
+    ).rejects.toThrow(CardReadError);
+    // Once answered, only the booking is read: the preview may be gone by then.
+    expect(
+      await write("booking_request_reject@1", args, previewing(null, true, "declined"), false),
+    ).toEqual({
+      question: "Reject Anna Keller's booking request?",
+      doneTitle: "Rejected Anna Keller's booking request",
+      yesLabel: "Yes, reject it",
+      details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
+      effects: [],
+    });
   });
 
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {

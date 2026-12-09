@@ -4,7 +4,8 @@
 // AI never sends it: it can't read versions, and a version from the model would decide nothing.
 //
 // The read is the change's own read route (its `currentState`), run as the person through the
-// tool call's delegation: read only, on the delegation's properties (the read's property is checked
+// tool call's delegation: read only (or a route that only stores a preview, VAY-2532 D2), on the
+// delegation's properties (the read's property is checked
 // against them), with the route's own rights checks. Only the version is kept; nothing of the
 // answer reaches the model or the log.
 import { DelegationRefusedError, type RequestContext } from "@vayada/backend-auth";
@@ -12,7 +13,7 @@ import type { FastifyInstance } from "fastify";
 
 import type { ChangeAction, ChangeRefusal } from "../actions/defineChangeAction.js";
 import { splitRouteKey } from "../actions/defineRouteAction.js";
-import { runDelegatedRead } from "../delegatedRead.js";
+import { runDelegatedPreview, runDelegatedRead } from "../delegatedRead.js";
 import { undoSpecOf } from "../undo/inverses.js";
 
 export type CurrentState =
@@ -21,6 +22,8 @@ export type CurrentState =
       values: Readonly<Record<string, unknown>>;
       /** What the record is now, kept for the change's Undo (VAY-2559; ai/undo/inverses.ts). */
       undoState?: Readonly<Record<string, unknown>>;
+      /** Until when the values hold (a preview's expiry, VAY-2532 D2): the card closes before. */
+      answerBy?: string;
     }
   /** missing: the record is not there (any more); not_allowed: the person can't read it. */
   | { ok: false; reason: "missing" | "not_allowed" | "unavailable" }
@@ -53,12 +56,27 @@ export async function readCurrentState(
   }
   let answer: Awaited<ReturnType<typeof runDelegatedRead>>;
   try {
-    answer = await runDelegatedRead(app, {
-      context,
-      routeUrl,
-      params,
-      ...(read.query ? { query: read.query } : {}),
-    });
+    const preview = read.preview;
+    if (preview) {
+      // The AI's fields the preview takes, then what vayada always sends (VAY-2532 D2).
+      const body: Record<string, unknown> = {};
+      for (const field of Object.keys(preview.fields.shape)) {
+        if (input[field] !== undefined) body[field] = input[field];
+      }
+      answer = await runDelegatedPreview(app, {
+        context,
+        routeUrl,
+        params,
+        body: { ...body, ...preview.fixed },
+      });
+    } else {
+      answer = await runDelegatedRead(app, {
+        context,
+        routeUrl,
+        params,
+        ...(read.query ? { query: read.query } : {}),
+      });
+    }
   } catch (error) {
     // A property outside the delegation, or the gate: the person can't read it this way.
     if (error instanceof DelegationRefusedError) return { ok: false, reason: "not_allowed" };
@@ -72,12 +90,29 @@ export async function readCurrentState(
   if (answer.statusCode === 401 || answer.statusCode === 403) {
     return { ok: false, reason: "not_allowed" };
   }
-  if (answer.statusCode !== 200) return { ok: false, reason: "unavailable" };
+  if (answer.statusCode !== 200) {
+    // The read's own no in vayada's words (a preview of a booking that can't be changed so).
+    let refusal: ChangeRefusal | null = null;
+    try {
+      refusal = read.refused?.(answer.statusCode, answer.body) ?? null;
+    } catch {
+      refusal = null;
+    }
+    return refusal
+      ? { ok: false, reason: "refused", refusal }
+      : { ok: false, reason: "unavailable" };
+  }
   let values: Readonly<Record<string, unknown>> | null;
+  let answerBy: string | null = null;
   try {
     const refusal = read.refusal?.(answer.body, input) ?? null;
     if (refusal) return { ok: false, reason: "refused", refusal };
     values = read.pick(answer.body, input);
+    answerBy = read.answerBy?.(answer.body) ?? null;
+    // A read that says how long it holds must say a time: else the card could outlive it.
+    if (read.answerBy && (answerBy === null || Number.isNaN(Date.parse(answerBy)))) {
+      return { ok: false, reason: "unavailable" };
+    }
   } catch {
     // An answer of another shape: nothing to compare with, so nothing to ask.
     return { ok: false, reason: "unavailable" };
@@ -90,5 +125,10 @@ export async function readCurrentState(
   } catch {
     undoState = null;
   }
-  return { ok: true, values, ...(undoState ? { undoState } : {}) };
+  return {
+    ok: true,
+    values,
+    ...(undoState ? { undoState } : {}),
+    ...(answerBy !== null ? { answerBy } : {}),
+  };
 }

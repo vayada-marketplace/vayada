@@ -33,6 +33,7 @@ import {
   bookingExtrasAccept,
   bookingExtrasDecline,
 } from "./bookingChangeDecisions.js";
+import { bookingRequestReject } from "./bookingRequests.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
@@ -121,6 +122,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingChangeDecline,
     bookingExtrasAccept,
     bookingExtrasDecline,
+    // VAY-2532 D2: rejecting a booking request always asks first (no Undo).
+    bookingRequestReject,
   ],
   AI_ACTIONS,
 );
@@ -135,14 +138,23 @@ const CHANGE_BY_KEY = new Map(CHANGE_ACTIONS.map((action) => [action.key, action
 const CHANGE_BY_ROUTE = new Map<string, ChangeAction>(
   CHANGE_ACTIONS.map((action) => [action.route, action]),
 );
+/** The preview routes vayada runs as a change's read (VAY-2532 D2), with the changes they serve. */
+const PREVIEWS_BY_ROUTE = new Map<string, ChangeAction[]>();
+for (const action of CHANGE_ACTIONS) {
+  if (!action.currentState?.preview) continue;
+  const route = action.currentState.route;
+  PREVIEWS_BY_ROUTE.set(route, [...(PREVIEWS_BY_ROUTE.get(route) ?? []), action]);
+}
 
 /**
  * The auth plugin's delegation gate: an AI may run exactly the routes of registered actions, and
  * vayada the reads of their expected versions. A change route also needs a delegation that may
- * write, which only the executor mints (VAY-2522).
+ * write, which only the executor mints (VAY-2522); a preview read (VAY-2532 D2) only a route a
+ * change reads its preview from.
  */
 export const aiActionRouteGate: DelegatedRouteGate = {
   allowsRoute: (method, routeUrl) => ACTION_ROUTES.has(`${method} ${routeUrl}`),
+  allowsPreview: (method, routeUrl) => PREVIEWS_BY_ROUTE.has(`${method} ${routeUrl}`),
 };
 
 export function findAction(key: string): AiAction | undefined {
@@ -171,6 +183,8 @@ export type DelegatedWrite = {
  * room's number on the room update) and every retry key belongs to the action it serves.
  */
 export function delegatedWriteProblem(write: DelegatedWrite): string | null {
+  const previews = PREVIEWS_BY_ROUTE.get(`${write.method} ${write.routeUrl}`);
+  if (previews) return previewProblem(previews, write);
   const action = CHANGE_BY_ROUTE.get(`${write.method} ${write.routeUrl}`);
   if (!action) return "not the route of an AI change";
   if (!isPlainObject(write.query) || Object.keys(write.query).length > 0) {
@@ -197,11 +211,35 @@ export function delegatedWriteProblem(write: DelegatedWrite): string | null {
   for (const field of keyFields) {
     if (write.body[field] !== key) return "the retry key in the body is not the request's";
   }
-  // The AI's input with the versions vayada filled in, and nothing else.
-  if (!action.requestInput.safeParse(input).success) {
+  // The AI's input with the versions vayada filled in, and nothing else (a preview's fields went
+  // to the preview).
+  if (!action.routeInput.safeParse(input).success) {
     return "the request is not what this change lets the AI send";
   }
   return null;
+}
+
+/**
+ * A preview vayada sends when the AI asks (VAY-2532 D2): exactly one change's preview, its fixed
+ * values and the AI's fields, with no retry key; the path is the route's own to check.
+ */
+function previewProblem(actions: readonly ChangeAction[], write: DelegatedWrite): string | null {
+  if (write.idempotencyKey !== undefined) return "a preview takes no retry key";
+  if (!isPlainObject(write.query) || Object.keys(write.query).length > 0) {
+    return "a preview sends no query";
+  }
+  if (!isPlainObject(write.params) || !isPlainObject(write.body)) return "the request is malformed";
+  const body = write.body;
+  const fits = actions.some((action) => {
+    const preview = action.currentState!.preview!;
+    const fields: Record<string, unknown> = { ...body };
+    for (const [field, value] of Object.entries(preview.fixed)) {
+      if (fields[field] !== value) return false;
+      delete fields[field];
+    }
+    return z.strictObject(preview.fields.shape).safeParse(fields).success;
+  });
+  return fits ? null : "the preview is not what a change lets vayada send";
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
