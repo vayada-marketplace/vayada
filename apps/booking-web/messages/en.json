@@ -478,6 +478,8 @@
     "checkedInSubtitle": "Your stay is now in progress.",
     "checkedOutTitle": "You've checked out",
     "checkedOutSubtitle": "Thank you for staying with us.",
+    "pastStayTitle": "This stay has ended",
+    "pastStaySubtitle": "The dates of your booking at {hotel} have passed.",
     "pendingSubtitle": "Your booking request has been sent to us. We'll respond within 24 hours.",
     "cancelledSubtitle": "Your booking has been cancelled.",
     "declinedTitle": "Booking Request Declined",

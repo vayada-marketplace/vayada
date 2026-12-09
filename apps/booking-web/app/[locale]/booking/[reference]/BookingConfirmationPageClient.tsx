@@ -499,7 +499,12 @@ export default function BookingConfirmationPageClient({
   };
 
   const isPending = status === "pending";
-  const isConfirmed = status === "confirmed";
+  // VAY-2183: a no-show, or a confirmed stay whose check-out day is over though nobody checked the
+  // guest out, is a past stay: neutral words, and nothing to manage, cancel, add or win any more. So
+  // "confirmed" below means a stay still ahead or under way.
+  const isPastStay =
+    status === "no_show" || (status === "confirmed" && booking?.stayEnded === true);
+  const isConfirmed = status === "confirmed" && !isPastStay;
   const isCheckedIn = status === "checked_in";
   const isCheckedOut = status === "checked_out";
   const isCancelled = status === "cancelled";
@@ -580,7 +585,8 @@ export default function BookingConfirmationPageClient({
   const payment = paymentLine({
     ended: isEnded,
     pending: isPending,
-    arrived: isCheckedIn || isCheckedOut,
+    // VAY-2183: past a stay's dates nothing is "due at check-in" any more either.
+    arrived: isCheckedIn || isCheckedOut || isPastStay,
     way,
     status: paymentStatusKey,
   });
@@ -615,7 +621,7 @@ export default function BookingConfirmationPageClient({
         ? t("totalPaid")
         : t("totalDue");
 
-  const statusPill = isPending
+  const activeStatusPill = isPending
     ? {
         tone: "bg-warning-100 text-warning-800",
         dot: "bg-warning-600",
@@ -644,7 +650,7 @@ export default function BookingConfirmationPageClient({
             ),
           }
         : null;
-  const heading = isPending
+  const activeHeading = isPending
     ? guestName
       ? t("requestSent", { name: guestName })
       : t("requestSentNoName")
@@ -664,7 +670,7 @@ export default function BookingConfirmationPageClient({
                 ? t("expiredTitle")
                 : null;
   // Whole sentences, so no JSX whitespace can go missing between them.
-  const subtitle = isPending
+  const activeSubtitle = isPending
     ? booking?.hostResponseDeadline
       ? t("replyBy", {
           deadline: formatPropertyDateTime(booking.hostResponseDeadline, locale, hotel.timezone),
@@ -707,6 +713,13 @@ export default function BookingConfirmationPageClient({
   const details = stay && booking && stay.id === booking.id ? stay.details : null;
   // The stay details have answered (or can't be asked for): until then no terms show anywhere.
   const stayKnown = !!booking && (!STAY_ID.test(booking.id) || stay?.id === booking.id);
+  // VAY-2183: a past stay's own chip, heading and line.
+  const statusPill = isPastStay
+    ? { tone: "bg-gray-100 text-gray-700", dot: "bg-gray-500", text: tm("pastStay") }
+    : activeStatusPill;
+  const heading = isPastStay ? t("pastStayTitle") : activeHeading;
+  const subtitle = isPastStay ? t("pastStaySubtitle", { hotel: hotel.name }) : activeSubtitle;
+
   // The booked terms, judged against the hotel's date today, as the cancel route does (VAY-2360).
   // An unpaid PayPal stay is released without its money and can be withdrawn for free: no line.
   const policyBlocks =
@@ -838,12 +851,14 @@ export default function BookingConfirmationPageClient({
         )}
         {contact}
         {/* No "Request changes": guest date changes can't be repriced online yet (VAY-2110). */}
-        <StepRow
-          icon="ticket"
-          title={isConfirmed ? t("manageOrCancel") : t("manageBooking")}
-          hint={isConfirmed ? t("manageHint") : undefined}
-          href={manageBookingHref}
-        />
+        {!isPastStay && (
+          <StepRow
+            icon="ticket"
+            title={isConfirmed ? t("manageOrCancel") : t("manageBooking")}
+            hint={isConfirmed ? t("manageHint") : undefined}
+            href={manageBookingHref}
+          />
+        )}
       </>
     );
   }

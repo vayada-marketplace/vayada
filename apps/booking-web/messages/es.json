@@ -477,6 +477,8 @@
     "checkedInSubtitle": "Tu estancia está en curso.",
     "checkedOutTitle": "Has hecho el check-out",
     "checkedOutSubtitle": "Gracias por alojarte con nosotros.",
+    "pastStayTitle": "Esta estancia ha terminado",
+    "pastStaySubtitle": "Las fechas de su reserva en {hotel} ya han pasado.",
     "pendingSubtitle": "Tu solicitud de reserva nos ha sido enviada. Responderemos en un plazo de 24 horas.",
     "cancelledSubtitle": "Tu reserva ha sido cancelada.",
     "declinedTitle": "Solicitud de reserva rechazada",

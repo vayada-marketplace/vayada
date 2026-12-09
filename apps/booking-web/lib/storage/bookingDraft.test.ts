@@ -269,7 +269,18 @@ describe("toConfirmationBooking", () => {
     const status = (value: string) =>
       toConfirmationBooking({ status: value } as unknown as BookingConfirmationSource).status;
     expect(status("completed")).toBe("checked_out");
-    expect(status("no_show")).toBe("confirmed");
+    // VAY-2183: a no-show stays one; the pages show it as a past stay.
+    expect(status("no_show")).toBe("no_show");
+  });
+
+  it("takes a stay's end only from the server (VAY-2183)", () => {
+    expect(toConfirmationBooking({ stayEnded: true } as BookingConfirmationSource).stayEnded).toBe(
+      true,
+    );
+    for (const value of [false, "true", undefined])
+      expect(
+        toConfirmationBooking({ stayEnded: value } as unknown as BookingConfirmationSource),
+      ).not.toHaveProperty("stayEnded");
   });
 
   it("preserves guest-safe manual payment methods", () => {

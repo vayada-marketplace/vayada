@@ -477,6 +477,8 @@
     "checkedInSubtitle": "Votre séjour est en cours.",
     "checkedOutTitle": "Vous avez effectué votre départ",
     "checkedOutSubtitle": "Merci d'avoir séjourné chez nous.",
+    "pastStayTitle": "Ce séjour est terminé",
+    "pastStaySubtitle": "Les dates de votre réservation à {hotel} sont passées.",
     "pendingSubtitle": "Votre demande de réservation nous a été envoyée. Nous répondrons dans les 24 heures.",
     "cancelledSubtitle": "Votre réservation a été annulée.",
     "declinedTitle": "Demande de réservation refusée",

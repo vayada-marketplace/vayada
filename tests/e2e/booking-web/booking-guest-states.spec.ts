@@ -259,6 +259,26 @@ for (const [label, change] of [
   });
 }
 
+// VAY-2183: the API says when a stay was a no-show or has ended; My Booking names both "Past stay"
+// and offers no cancel, whatever the dates read on this device.
+for (const [name, change] of [
+  ["a no-show", { status: "no_show", checkIn: day(-30), checkOut: day(-27) }],
+  ["a stay the API says has ended", { stayEnded: true }],
+] as const) {
+  test(`calls ${name} "Past stay" on My Booking, with no cancel`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockBookingApis(page);
+    await page.route(`${hotelApi}/bookings/lookup`, (route) =>
+      route.fulfill({ json: { ...booking, ...change } }),
+    );
+    await page.goto(`/my-booking?reference=VAY-1268&email=${encodeURIComponent(email)}`);
+    await expect(page.getByText("Booking Found", { exact: true })).toBeVisible();
+    const status = page.getByText("Booking Found", { exact: true }).locator("xpath=..");
+    await expect(status.locator("p").nth(1)).toHaveText("Past stay");
+    await expect(page.getByRole("button", { name: /Cancel Booking|Withdraw/ })).toHaveCount(0);
+  });
+}
+
 async function mockConfirmation(page: Page, json: Record<string, unknown>) {
   await mockBookingApis(page);
   await page.route(`${hotelApi}/bookings/confirmation`, (route) => route.fulfill({ json }));
