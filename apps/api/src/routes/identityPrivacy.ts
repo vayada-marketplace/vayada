@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { requireAuthContext, type RequestContext } from "@vayada/backend-auth";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import pg, { type QueryResult, type QueryResultRow } from "pg";
 
 export const COOKIE_CONSENT_UPSERT_CONTRACT = {
@@ -516,6 +516,20 @@ export function createPgIdentityPrivacyRepository(config: {
   };
 }
 
+/**
+ * VAY-2430: the routes that keep where a request came from (as clientAddressHash). Their access log
+ * lines are off (app.ts), so they log their own 5xx without the request.
+ */
+export const IDENTITY_PRIVACY_RECORD_PATH =
+  /^\/api\/identity\/(?:consent\/me|gdpr\/(?:export-request|delete-request|delete-cancel))$/;
+
+const RECORD_ROUTE = {
+  async onError(request: FastifyRequest, _reply: FastifyReply, error: FastifyError) {
+    if ((error.statusCode ?? 500) >= 500)
+      request.log.error({ err: error }, "identity privacy request failed");
+  },
+};
+
 export type IdentityPrivacyRoutesOptions = {
   repository: IdentityPrivacyRepository;
   allowedOrigins?: string[];
@@ -598,22 +612,26 @@ export async function registerIdentityPrivacyRoutes(
     return status ?? defaultConsentStatus();
   });
 
-  app.put<{ Body: UpdateMarketingConsentRequest }>("/consent/me", async (request, reply) => {
-    const context = requireAuthContext(request);
-    if (typeof request.body?.marketing_consent !== "boolean") {
-      return sendPrivacyError(reply, 422, "invalid_payload", "marketing_consent is required.");
-    }
-    const response = await options.repository.updateMarketingConsent({
-      userId: context.actor.internalUserId,
-      marketingConsent: request.body.marketing_consent,
-      clientAddressHash: clientAddressHash(request.ip, options.clientAddressKey),
-      userAgent: request.headers["user-agent"] ?? "unknown",
-    });
-    if (!response) {
-      return sendPrivacyError(reply, 404, "not_found", "User was not found.");
-    }
-    return response;
-  });
+  app.put<{ Body: UpdateMarketingConsentRequest }>(
+    "/consent/me",
+    RECORD_ROUTE,
+    async (request, reply) => {
+      const context = requireAuthContext(request);
+      if (typeof request.body?.marketing_consent !== "boolean") {
+        return sendPrivacyError(reply, 422, "invalid_payload", "marketing_consent is required.");
+      }
+      const response = await options.repository.updateMarketingConsent({
+        userId: context.actor.internalUserId,
+        marketingConsent: request.body.marketing_consent,
+        clientAddressHash: clientAddressHash(request.ip, options.clientAddressKey),
+        userAgent: request.headers["user-agent"] ?? "unknown",
+      });
+      if (!response) {
+        return sendPrivacyError(reply, 404, "not_found", "User was not found.");
+      }
+      return response;
+    },
+  );
 
   app.get<{ Querystring: HistoryQuery }>("/consent/history", async (request) => {
     const context = requireAuthContext(request);
@@ -624,7 +642,7 @@ export async function registerIdentityPrivacyRoutes(
     });
   });
 
-  app.post("/gdpr/export-request", async (request, reply) => {
+  app.post("/gdpr/export-request", RECORD_ROUTE, async (request, reply) => {
     const context = requireAuthContext(request);
     const expiresAt = addDays(now(), 7).toISOString();
     const response = await options.repository.createGdprExportRequest({
@@ -664,7 +682,7 @@ export async function registerIdentityPrivacyRoutes(
     return data;
   });
 
-  app.post("/gdpr/delete-request", async (request, reply) => {
+  app.post("/gdpr/delete-request", RECORD_ROUTE, async (request, reply) => {
     const context = requireAuthContext(request);
     const scheduledDeletionAt = addDays(now(), 30).toISOString();
     const response = await options.repository.createGdprDeletionRequest({
@@ -675,7 +693,7 @@ export async function registerIdentityPrivacyRoutes(
     return reply.status(201).send(response);
   });
 
-  app.post("/gdpr/delete-cancel", async (request, reply) => {
+  app.post("/gdpr/delete-cancel", RECORD_ROUTE, async (request, reply) => {
     const context = requireAuthContext(request);
     const cancelled = await options.repository.cancelGdprDeletionRequest({
       userId: context.actor.internalUserId,
@@ -879,7 +897,9 @@ function parsePage(query: HistoryQuery): { limit: number; offset: number } {
  * the load balancer appended, never an X-Forwarded-For entry the client wrote. Booking Admin calls
  * these routes from the browser straight to the API, so it is the person's own address. Kept as a
  * keyed hash (HMAC-SHA-256 with a key derived for this purpose), which can't be reversed by trying
- * every address the way a plain SHA-256 can. With no key or no address, nothing is stored.
+ * every address the way a plain SHA-256 can. With no key or no address, nothing is stored. The key
+ * comes from AUTH_COOKIE_SECRET ("v1"): a new secret or purpose starts a new version, whose hashes
+ * don't match the old ones.
  */
 export function clientAddressHash(
   address: string | undefined,
@@ -887,7 +907,7 @@ export function clientAddressHash(
 ): string | null {
   const value = address?.trim().toLowerCase();
   if (!key || !value) return null;
-  return `hmac-sha256:${createHmac("sha256", key).update(value).digest("hex")}`;
+  return `hmac-sha256:v1:${createHmac("sha256", key).update(value).digest("hex")}`;
 }
 
 function addDays(date: Date, days: number): Date {
