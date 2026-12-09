@@ -296,6 +296,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         .sort(),
     ).toEqual([
       "pms_calendar_room_follow_up",
+      "pms_inbox_reply_scope",
       "pms_inbox_triage_scope",
       "pms_physical_room_scope",
       "replacement_pricing",
@@ -444,8 +445,8 @@ describe("the change registry (VAY-2522)", () => {
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
-    // a review response (only after a person's Yes).
-    expect(reachable).toHaveLength(39);
+    // a review response and sending a message to a guest (each only after a person's Yes).
+    expect(reachable).toHaveLength(40);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -453,6 +454,7 @@ describe("the change registry (VAY-2522)", () => {
         "GET /api/pms/properties/:propertyId/reviews/:reviewId",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply",
+        "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
       ]),
     );
   });
@@ -507,8 +509,9 @@ describe("the change registry (VAY-2522)", () => {
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],
-      // VAY-2532: publishing a review response always asks first.
+      // VAY-2532: publishing a review response and a message to a guest always ask first.
       ["review_reply_publish", ["mcp"], "ask"],
+      ["inbox_message_send", ["mcp"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(

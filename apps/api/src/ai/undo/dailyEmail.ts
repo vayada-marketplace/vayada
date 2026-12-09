@@ -195,6 +195,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       return "Discarded a response draft for a guest review";
     case "review_reply_publish@1":
       return "Published a response to a guest review";
+    case "inbox_message_send@1":
+      return "Sent a message to a guest";
     case "booking_note_add@1":
       return `Added a private note to ${booking}`;
     case "booking_note_delete@1":

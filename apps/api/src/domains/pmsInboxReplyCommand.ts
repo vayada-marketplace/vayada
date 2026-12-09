@@ -1,4 +1,5 @@
 import { lockPmsInboxRolePermissions, type PmsInboxRoleActor } from "./pmsInboxRolePermissions.js";
+import { narrowingAllowsChange } from "@vayada/backend-auth";
 import { createHash } from "node:crypto";
 
 import pg, { type QueryResult, type QueryResultRow } from "pg";
@@ -12,6 +13,12 @@ import {
   type PmsInboxReplyRoute,
 } from "./pmsInbox.js";
 import { resolvePmsInboxEmailReplyRoutes } from "./pmsInboxEmailReplyRoutes.js";
+import { isAskedFirstAiChange } from "../routes/aiChangeRequest.js";
+import {
+  GUEST_SEND_TEXT_REFUSALS,
+  guestSendTextRefusal,
+  isGuestSendTextRefusal,
+} from "./guestSendText.js";
 import {
   holdsOtherBookingDetails,
   lockWaitingReplyDraft,
@@ -80,6 +87,8 @@ type ActorScopeRow = PmsInboxRoleActor & { displayName: string };
 type InsertedIdRow = { id: string };
 
 const OPERATION = "pms.inbox.thread.reply";
+/** VAY-2532: the one AI change that sends a reply, after a person's Yes on its card. */
+const INBOX_MESSAGE_SEND = "inbox_message_send";
 const DELIVERY_EVENT_TYPE = "pms.guest-message.deliver";
 const MAX_TEXT_LENGTH = 20_000;
 const MAX_ATTACHMENTS = 10;
@@ -126,6 +135,25 @@ export function createPgPmsInboxReplyPort(config: {
 
       try {
         await client.query("BEGIN");
+        // VAY-2532: an AI request sends only within its limits, and only as the change a person
+        // said Yes to (an ask-first operation of this conversation, running), with no attachment.
+        if (input.aiOperationId !== null && input.aiOperationId !== undefined) {
+          const asked =
+            input.narrowing != null &&
+            narrowingAllowsChange(input.narrowing, input.propertyId) &&
+            input.attachmentMediaIds.length === 0 &&
+            (await isAskedFirstAiChange(client, input.aiOperationId, {
+              action: INBOX_MESSAGE_SEND,
+              organizationId: input.organizationId,
+              propertyId: input.propertyId,
+              userId: input.actorUserId,
+              argument: { name: "threadId", value: input.threadId },
+            }));
+          if (!asked) {
+            await client.query("ROLLBACK");
+            return failure("delegation_refused", "Only a person sends a reply to a guest.");
+          }
+        }
         const actorDisplayName = await lockActorScope(client, input, acceptedAt);
         if (!actorDisplayName) throw new Error("PMS Inbox reply actor scope is unavailable");
 
@@ -178,6 +206,35 @@ export function createPgPmsInboxReplyPort(config: {
           input.propertyId,
           input.threadId,
         );
+        if (input.aiOperationId) {
+          // VAY-2532: an AI change never sends past a draft that waits for a person.
+          if (waitingDraftId)
+            return await commitResult(
+              client,
+              idempotencyId,
+              failure(
+                "ai_draft_waiting",
+                "A draft waits in this conversation for a person to send or discard. Nothing was sent.",
+              ),
+              acceptedAt,
+            );
+          // Checked again as when the AI asked: the text a person said Yes to.
+          const refusal = input.text
+            ? await guestSendTextRefusal(client, {
+                propertyId: input.propertyId,
+                threadId: input.threadId,
+                texts: [input.text],
+                public: false,
+              })
+            : null;
+          if (refusal)
+            return await commitResult(
+              client,
+              idempotencyId,
+              failure(refusal, GUEST_SEND_TEXT_REFUSALS[refusal]),
+              acceptedAt,
+            );
+        }
         if (
           waitingDraftId &&
           input.text &&
@@ -204,6 +261,19 @@ export function createPgPmsInboxReplyPort(config: {
           thread,
           config.otaReplyPropertyIds,
         );
+        // VAY-2532: an AI change's message goes out at once or not at all. One the Inbox would
+        // hold (a channel connection gone, a sender not approved) never reaches the guest, so the
+        // person's Yes would end as "Sent" for nothing.
+        if (input.aiOperationId && route.state !== "ready")
+          return await commitResult(
+            client,
+            idempotencyId,
+            failure(
+              "reply_not_possible",
+              "This conversation can't be answered from vayada's Inbox right now. Nothing was sent.",
+            ),
+            acceptedAt,
+          );
         const attachments = await lockAttachments(client, input);
         const attachmentError = validateAttachments(attachments, input, route, acceptedAt);
         if (attachmentError)
@@ -328,6 +398,8 @@ async function lockActorScope(
   input: ReplyInput,
   acceptedAt: Date,
 ): Promise<string | null> {
+  // The database knows only the user's own rights; an AI request is held to its limits here too.
+  if (!narrowingAllowsChange(input.narrowing ?? null, input.propertyId)) return null;
   const scope = await client.query<ActorScopeRow>(
     `SELECT COALESCE(NULLIF(BTRIM(actor.name), ''), 'Property staff') AS "displayName", membership.role_key AS "roleKey",
             membership.role_definition_id AS "roleDefinitionId", membership.permission_overrides AS "permissionOverrides"
@@ -950,6 +1022,11 @@ function parseStoredResult(value: unknown): ReplyResult | null {
         "attachment_too_large",
         "unsupported_attachment_type",
         "other_booking_details",
+        // VAY-2532: an AI change's send, refused and kept for its retries.
+        "ai_draft_waiting",
+        "reply_not_possible",
+        "message_contact",
+        "message_link_or_bank",
       ].includes(code) ||
       typeof error?.["message"] !== "string" ||
       (error["currentVersion"] !== undefined && !Number.isSafeInteger(error["currentVersion"]))
@@ -1010,12 +1087,15 @@ function responseStatus(result: ReplyResult): number {
   if (result.error.code === "thread_not_found") return 404;
   if (
     result.error.code === "thread_version_conflict" ||
-    result.error.code === "idempotency_conflict"
+    result.error.code === "idempotency_conflict" ||
+    result.error.code === "ai_draft_waiting" ||
+    result.error.code === "reply_not_possible"
   )
     return 409;
   if (result.error.code === "attachment_too_large") return 413;
   if (result.error.code === "unsupported_attachment_type") return 415;
-  if (result.error.code === "other_booking_details") return 422;
+  if (result.error.code === "delegation_refused") return 403;
+  if (isGuestSendTextRefusal(result.error.code)) return 422;
   return 400;
 }
 

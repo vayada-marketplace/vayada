@@ -116,6 +116,10 @@ export type CardThread = {
   channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   lastMessageAt: string | null;
+  /** A reply draft waits for a person (VAY-2532: an AI app's message never goes past it). */
+  draftWaiting?: boolean;
+  /** Whether the Inbox can answer the conversation now (VAY-2532: else a message isn't sent). */
+  replyReady?: boolean;
 };
 export type CardReview = {
   guestName: string | null;
@@ -490,14 +494,17 @@ const roomStatusSet: CardWriter = async (input) => {
   };
 };
 
-/** The three ways of sorting a guest conversation. */
+/** The changes in a guest conversation: sorting it, a draft, a message (VAY-2532). */
 function threadWriter(
   write: (
     who: string,
     input: CardInput,
+    thread: CardThread,
   ) => Omit<ChangeCard, "details" | "effects"> & {
     details?: ChangeCard["details"];
     effect: string;
+    /** Instead of "The guest is not told."; null for none (a message tells the guest). */
+    lastEffect?: string | null;
   },
   /** A change that names the conversation's version (a draft's discard names the draft). */
   versioned = true,
@@ -510,7 +517,12 @@ function threadWriter(
     const who = thread.guestName
       ? `the conversation with ${thread.guestName}`
       : "a guest conversation";
-    const { effect, details = [], ...text } = write(who, input);
+    const {
+      effect,
+      lastEffect = GUEST_NOT_TOLD,
+      details = [],
+      ...text
+    } = write(who, input, thread);
     // Which conversation: a guest can write on two channels, and names can be missing.
     const channel =
       thread.channel === "email"
@@ -528,7 +540,7 @@ function threadWriter(
           : []),
         ...details,
       ],
-      effects: [effect, GUEST_NOT_TOLD],
+      effects: lastEffect === null ? [effect] : [effect, lastEffect],
     };
   };
 }
@@ -566,6 +578,31 @@ const inboxReplyDraftSave = threadWriter((who, input) => ({
   details: [{ label: "Draft", value: str(input.arguments.text).trim() }],
   effect: "Nobody has sent it: a person reads it in the Inbox and presses Send.",
 }));
+
+/**
+ * VAY-2532 card C: a message to the conversation's own guest, sent only after the Yes. While the
+ * card waits, a draft saved in the conversation closes it (an AI app's message never goes past a
+ * draft that waits for a person), and so does a conversation the Inbox can no longer answer; the
+ * conversation's version closes it when the guest writes.
+ */
+const inboxMessageSend = threadWriter((_who, input, thread) => {
+  if (input.waiting && (thread.draftWaiting || thread.replyReady === false))
+    throw new CardTargetMissingError();
+  const guest = thread.guestName ?? "the guest";
+  const provider =
+    PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "The booking channel";
+  return {
+    question: `Send this message to ${guest}?`,
+    doneTitle: `Sent a message to ${guest}`,
+    yesLabel: "Yes, send it",
+    details: [{ label: "Message", value: str(input.arguments.text).trim() }],
+    effect:
+      thread.channel === "email"
+        ? `It reaches ${guest} by email at once. It can't be taken back.`
+        : `${provider} passes it on to ${guest} at once. It can't be taken back.`,
+    lastEffect: null,
+  };
+});
 
 /** Undo of a saved draft: no AI asks for it. */
 const inboxReplyDraftDiscard = threadWriter(
@@ -1451,6 +1488,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "thread_reopen@1": threadReopen,
   "inbox_reply_draft_save@1": inboxReplyDraftSave,
   "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
+  "inbox_message_send@1": inboxMessageSend,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,

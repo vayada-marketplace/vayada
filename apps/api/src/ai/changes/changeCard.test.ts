@@ -420,6 +420,65 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("shows a message to a guest, sent only after the Yes (VAY-2532 card C)", async () => {
+    const args = {
+      propertyId: P,
+      threadId: THREAD,
+      text: "  Hi Anna,\nEarly check-in at 11:00 is fine.  ",
+      expectedThreadVersion: 4,
+    };
+    expect(await write("inbox_message_send@1", args)).toEqual({
+      question: "Send this message to Anna Keller?",
+      doneTitle: "Sent a message to Anna Keller",
+      yesLabel: "Yes, send it",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Airbnb" },
+        { label: "Last message", value: "Wed 9 Dec, 08:00 UTC" },
+        { label: "Message", value: "Hi Anna,\nEarly check-in at 11:00 is fine." },
+      ],
+      // The guest is told: no "The guest is not told." line.
+      effects: ["Airbnb passes it on to Anna Keller at once. It can't be taken back."],
+    });
+    const thread = async () => (await reader().thread(P, THREAD))!;
+    const byEmail = reader({
+      thread: async () => ({ ...(await thread()), channel: "email", providerChannel: null }),
+    });
+    expect((await write("inbox_message_send@1", args, byEmail)).effects).toEqual([
+      "It reaches Anna Keller by email at once. It can't be taken back.",
+    ]);
+    const unnamed = reader({
+      thread: async () => ({ ...(await thread()), guestName: null, providerChannel: "somewhere" }),
+    });
+    expect(await write("inbox_message_send@1", args, unnamed)).toMatchObject({
+      question: "Send this message to the guest?",
+      doneTitle: "Sent a message to the guest",
+      effects: ["The booking channel passes it on to the guest at once. It can't be taken back."],
+    });
+    // While it waits, a draft saved in the conversation (or a new message there) closes the card:
+    // an AI app's message never goes past a draft that waits for a person.
+    const drafted = reader({ thread: async () => ({ ...(await thread()), draftWaiting: true }) });
+    await expect(write("inbox_message_send@1", args, drafted)).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    // So does a conversation the Inbox can no longer answer (it would hold the message).
+    const held = reader({ thread: async () => ({ ...(await thread()), replyReady: false }) });
+    await expect(write("inbox_message_send@1", args, held)).rejects.toThrow(CardTargetMissingError);
+    const ready = reader({ thread: async () => ({ ...(await thread()), replyReady: true }) });
+    expect((await write("inbox_message_send@1", args, ready)).yesLabel).toBe("Yes, send it");
+    const moved = reader({ thread: async () => ({ ...(await thread()), version: 5 }) });
+    await expect(write("inbox_message_send@1", args, moved)).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    // Once answered, the card still reads (the send itself moves the conversation on).
+    expect((await write("inbox_message_send@1", args, moved, false)).doneTitle).toBe(
+      "Sent a message to Anna Keller",
+    );
+    expect((await write("inbox_message_send@1", args, drafted, false)).doneTitle).toBe(
+      "Sent a message to Anna Keller",
+    );
+  });
+
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {
     const args = {
       propertyId: P,

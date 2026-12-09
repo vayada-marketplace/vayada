@@ -174,7 +174,8 @@ const inbox = {
           unreadCount: 1,
           activityAt: "2026-12-09T08:00:00.000Z",
           lastMessage: { preview: null, at: "2026-12-09T08:00:00.000Z", hasAttachments: false },
-          replyRoute: { kind: "none" },
+          // VAY-2532: whether the Inbox can answer it now (absent: not read).
+          replyRoute: replyRouteState ? { state: replyRouteState } : { kind: "none" },
         },
         availableProviderActions: [],
         timeline: [],
@@ -222,12 +223,17 @@ const session = (user: string) => ({
 
 /** What the bulk price change read answers for P1 (VAY-2526); P2 has nothing published. */
 let basisAnswer: unknown = null;
+/** VAY-2532: whether a reply draft waits in the conversation, and the reply route's state. */
+let draftWaits = false;
+let replyRouteState: string | null = null;
 
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
   app = undefined;
   basisAnswer = null;
+  draftWaits = false;
+  replyRouteState = null;
 });
 
 async function readerAs(user: string, permissions: PermissionKey[] = READS) {
@@ -236,6 +242,13 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    pmsInboxReplyDraftPort: {
+      async find(_propertyId: string, threadId: string) {
+        return draftWaits
+          ? { id: "cdcdcdcd-0000-4000-8000-0000000000d1", threadId, text: "Draft" }
+          : null;
+      },
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsInboxReplyDraftPort"],
     pmsReviewRepository: reviews,
     pmsRoomAssignmentSettings: {
       async find() {
@@ -284,6 +297,16 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       channel: "ota",
       providerChannel: "airbnb",
       lastMessageAt: "2026-12-09T08:00:00.000Z",
+      draftWaiting: false,
+    });
+    // VAY-2532: a message from an AI app never goes past a draft that waits, and goes out only
+    // while the Inbox can answer. (A reader keeps what it read, so a new one reads again.)
+    draftWaits = true;
+    replyRouteState = "held";
+    const again = createCardReader(app!, `Bearer ${OWNER}`);
+    expect(await again.thread(P1, THREAD)).toMatchObject({
+      draftWaiting: true,
+      replyReady: false,
     });
     expect(await reader.booking(P1, BOOKING)).toEqual({
       guestName: "Anna Keller",
