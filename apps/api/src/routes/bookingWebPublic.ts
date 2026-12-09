@@ -2783,11 +2783,18 @@ export function createTargetBookingWebCheckoutAdapter(
           context,
         );
         if (reservation.status === "replay") return reservation.body;
+        const guestEmail = requireGuestEmail(request.guestEmail ?? request.guest_email);
+        const found = await loadTargetBooking(client, property.propertyId, bookingId, guestEmail);
+        // One request at a time: a second press waits for this lock and then finds the first.
+        await lockTargetBookingChangeRequests(client, found);
+        // VAY-2434: read the booking again now that its row is held. A date change (or cancel) that
+        // held the row while this waited has moved the stay, and the extras are offered and priced
+        // for the stay as it is now, never for the nights it had before.
         const booking = await loadTargetBooking(
           client,
           property.propertyId,
-          bookingId,
-          requireGuestEmail(request.guestEmail ?? request.guest_email),
+          found.guestBookingId,
+          guestEmail,
         );
         const ids = { propertyId: property.propertyId, guestBookingId: booking.guestBookingId };
         if (
@@ -2800,8 +2807,6 @@ export function createTargetBookingWebCheckoutAdapter(
             "Extras can be asked for on a confirmed booking only.",
             "EXTRAS_UNAVAILABLE",
           );
-        // One request at a time: a second press waits for this lock and then finds the first.
-        await lockTargetBookingChangeRequests(client, booking);
         if ((await loadExtrasRequests(client, ids)).some((item) => item.status === "pending"))
           throw createHttpError(
             409,
