@@ -4,6 +4,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
+import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
@@ -82,12 +83,19 @@ const review = z.object({
     replySubmission: z.object({ state: z.string().nullable() }).nullable().optional(),
   }),
 });
+/** An email address as the booking's emails use it, or null for none or a hidden one. */
+const emailAddress = (value: string | null | undefined): string | null => {
+  const address = value?.trim();
+  return address && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? address : null;
+};
+
 const booking = z.object({
   item: z.object({
     bookingReference: z.string(),
     status: z.string(),
     stay: z.object({ checkIn: z.string(), checkOut: z.string() }),
-    primaryGuest: z.object({ displayName: z.string() }),
+    // The email only when the person may read guest contacts (VAY-2532 B1's card shows it).
+    primaryGuest: z.object({ displayName: z.string(), email: z.string().nullable().optional() }),
     assignments: z.array(
       z.object({
         assignmentId: z.string(),
@@ -273,6 +281,9 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
       return (
         value && {
           guestName: value.item.primaryGuest.displayName,
+          // Only an address: a person who may not read contacts gets "Hidden until you accept".
+          guestEmail: emailAddress(value.item.primaryGuest.email),
+          guestEmailHidden: value.item.primaryGuest.email === HIDDEN_GUEST_CONTACT,
           reference: value.item.bookingReference,
           status: value.item.status,
           checkIn: value.item.stay.checkIn,

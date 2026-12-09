@@ -225,6 +225,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       const where = stay ? ` into ${room(str(stay["roomId"]))}` : "";
       return `Booked a guest${where}${nights ? `, ${plural(nights, "night")} from ${dayText(checkIn)}` : ""}`;
     }
+    case "booking_confirmation_email_send@1":
+      return `Sent the booking confirmation again for ${booking}`;
     case "promo_code_create@1": {
       const code = clean(str(args["code"]));
       return code ? `Created the promo code ${code}` : "Created a promo code";

@@ -169,6 +169,10 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("promo_code_create@1", { code: "WINTER15" })).toBe(
       "Created the promo code WINTER15",
     );
+    // VAY-2532 B1: never the guest's address.
+    expect(title("booking_confirmation_email_send@1", { guestBookingId: BOOKING_38 })).toBe(
+      "Sent the booking confirmation again for booking TEST-1038",
+    );
   });
 
   it("never names the guest of a new booking, whatever the arguments hold", () => {

@@ -310,6 +310,8 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     });
     expect(await reader.booking(P1, BOOKING)).toEqual({
       guestName: "Anna Keller",
+      guestEmail: null,
+      guestEmailHidden: true,
       reference: "VAY-1042",
       status: "confirmed",
       checkIn: "2026-12-12",
@@ -454,6 +456,15 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     }
     answer = { status: 200, body: { grandTotal: null } };
     await expect(reader.bookingTotal!(P1, stay)).rejects.toMatchObject({ reason: "unavailable" });
+  });
+
+  // The route hides it as "Hidden until you accept" from a person who may not read contacts.
+  it("reads the booking's email only for a person who may read guest contacts (VAY-2532)", async () => {
+    const reader = await readerAs(OWNER, [...READS, "pms.guest_contact.read"]);
+    expect(await reader.booking(P1, BOOKING)).toMatchObject({
+      guestEmail: "anna@example.test",
+      guestEmailHidden: false,
+    });
   });
 
   it("reads a review's text, and whether a response is there or on its way (VAY-2532)", async () => {

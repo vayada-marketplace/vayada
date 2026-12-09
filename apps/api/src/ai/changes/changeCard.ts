@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
 import { aiPriceRefusal, aiPriceRequestBreaches } from "../../domains/aiPriceLimits.js";
+import { CONFIRMATION_RESEND_STATUSES } from "../../domains/pmsConfirmationEmails.js";
 import {
   aiPromoLimitBreaches,
   aiPromoRefusal,
@@ -151,6 +152,13 @@ export type CardRoomBlock = {
 };
 export type CardBooking = {
   guestName: string;
+  /**
+   * The address vayada's booking emails go to (the booker's, else the primary guest's), when the
+   * person may read guest contacts; null when there is none or they may not.
+   */
+  guestEmail?: string | null;
+  /** Whether the read hid the guest's contact from the person ("Hidden until you accept"). */
+  guestEmailHidden?: boolean;
   reference: string;
   /** The booking's own status, e.g. "confirmed" or "expired". */
   status: string;
@@ -798,6 +806,40 @@ const bookingRoomMove: CardWriter = async (input) => {
       "The price and the rate plan stay the same.",
       GUEST_NOT_TOLD,
       ...(linked.length ? [...linked, CHANNELS] : []),
+    ],
+  };
+};
+
+/**
+ * VAY-2532 B1: the booking confirmation again, to the address on the booking, with vayada's own
+ * text. The card names the address when the person may read guest contacts.
+ */
+const bookingConfirmationEmailSend: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  if (!booking) throw new CardTargetMissingError();
+  const address = booking.guestEmail?.trim() || null;
+  // While it waits, a card asks only what the route can do: a booking it sends for (a no-show is
+  // the route's to decide), with an address when the person may see that there is none.
+  if (
+    input.waiting &&
+    ((!CONFIRMATION_RESEND_STATUSES.includes(booking.status) && booking.status !== "no_show") ||
+      (!address && booking.guestEmailHidden !== true))
+  )
+    throw new CardTargetMissingError();
+  const { value } = bookingText(booking, input.now);
+  const guest = booking.guestName.trim() || `the guest of booking ${booking.reference}`;
+  return {
+    question: `Send ${guest} the booking confirmation again?`,
+    doneTitle: `Sent ${guest} the booking confirmation again`,
+    yesLabel: "Yes, send it",
+    details: [
+      { label: "Booking", value },
+      { label: "To", value: address ?? "The email address on the booking" },
+      { label: "Email", value: "The booking confirmation vayada sends. Nothing is added to it." },
+    ],
+    effects: [
+      "It goes only to the email address on the booking.",
+      "Nothing on the booking changes.",
     ],
   };
 };
@@ -1527,6 +1569,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_check_out@1": bookingCheckOut,
   "booking_create@1": bookingCreate,
   "promo_code_create@1": promoCodeCreate,
+  "booking_confirmation_email_send@1": bookingConfirmationEmailSend,
   "prices_change@1": pricesChange,
 };
 

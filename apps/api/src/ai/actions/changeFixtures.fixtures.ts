@@ -9,6 +9,7 @@ import type {
 } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
+import type { PmsConfirmationEmails } from "../../domains/pmsConfirmationEmails.js";
 import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
@@ -41,6 +42,19 @@ const ASSIGNMENT = "eeeeeeee-0000-4000-8000-000000000009";
 const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
+
+/** VAY-2532 B1: the resend of a booking confirmation; its job id never reaches the AI. */
+const confirmationCommands: unknown[] = [];
+const confirmationEmails = {
+  async request(propertyId: string, guestBookingId: string, key: string, actorUserId: string) {
+    confirmationCommands.push({ propertyId, guestBookingId, key, actorUserId });
+    return { jobId: FORBIDDEN };
+  },
+  async status() {
+    return null;
+  },
+  async close() {},
+} as unknown as PmsConfirmationEmails;
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
 const pmsRoutes = () => ACTION_FIXTURES.find((f) => f.action === "rooms_list@1")!.appOptions();
@@ -604,6 +618,12 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => priceCommands,
     narrowing: () => priceCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "booking_confirmation_email_send@1",
+    appOptions: () => ({ pmsConfirmationEmails: confirmationEmails }),
+    input: (propertyId) => ({ propertyId, guestBookingId: BOOKING }),
+    commands: () => confirmationCommands,
   },
   {
     action: "prices_change_undo@1",
