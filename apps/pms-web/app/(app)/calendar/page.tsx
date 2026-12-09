@@ -142,10 +142,20 @@ export default function CalendarPage() {
   // Calendar edit, a booking is Reservations edit (the keys their routes check).
   const canBlockRooms = useHasPmsPermission("pms.calendar.manage");
   const canMakeBookings = useHasPmsPermission("pms.reservation.update");
-  const hotelTimeZone = useHotelTimeZone();
+  // VAY-2618: the page asks only for what this user may read. Prices are Rooms & Rates (or the owner's
+  // operations key), the channel legend is the Channel manager's, and the hotel's time zone comes from its
+  // profile; without the key the page does what it does after a failed read, without asking.
+  const canReadRoomsRates = useHasPmsPermission("pms.rooms_rates.read");
+  const canReadOperations = useHasPmsPermission("pms.operations.read");
+  const canReadChannelManager = useHasPmsPermission("pms.channel_manager.read");
+  const canReadSetup = useHasPmsPermission("hotel_catalog.setup.read");
+  const canReadSettings = useHasPmsPermission("pms.settings.read");
+  const canReadPrices = canReadRoomsRates || canReadOperations;
+  const canReadChannels = canReadOperations || canReadChannelManager;
+  const hotelTimeZone = useHotelTimeZone({ enabled: canReadSetup || canReadSettings });
   // VAY-2411: free nights show their cheapest rate from the published prices, unless this user turned it off.
   const [showPrices, setShowPrices] = useShowPrices();
-  const { prices, error: pricesError } = usePropertyPrices();
+  const { prices, error: pricesError } = usePropertyPrices({ enabled: canReadPrices });
   // VAY-2411: a timeline bar (with its anchor) opens the booking's popover; the month view opens its window as
   // before. The phone opens the popovers without an anchor, as bottom sheets (VAY-2470).
   const [bookingPopover, setBookingPopover] = useState<{
@@ -317,13 +327,17 @@ export default function CalendarPage() {
   }, [fetchData]);
 
   useEffect(() => {
+    if (!canReadChannels) {
+      setConnectedChannelKeys(new Set());
+      return;
+    }
     channexService
       .listChannels()
       .then(({ channels }) => {
         setConnectedChannelKeys(new Set(channels.map((c) => c.key)));
       })
       .catch(() => setConnectedChannelKeys(new Set()));
-  }, []);
+  }, [canReadChannels]);
 
   const visibleLegendKeys = useMemo(() => {
     const fromBookings = new Set<string>();
@@ -1061,24 +1075,28 @@ export default function CalendarPage() {
                             </button>
                           </>
                         )}
-                        <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 bg-gray-50 border-y border-gray-200">
-                          {t("calendar.display")}
-                        </div>
-                        <div className="px-3 py-2 text-sm text-gray-700 flex items-center justify-between gap-3">
-                          <span id="calendar-show-prices">{t("calendar.showPrices")}</span>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={showPrices}
-                            aria-labelledby="calendar-show-prices"
-                            onClick={() => setShowPrices(!showPrices)}
-                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 ${showPrices ? "bg-primary-600" : "bg-gray-300"}`}
-                          >
-                            <span
-                              className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${showPrices ? "translate-x-4" : "translate-x-0.5"}`}
-                            />
-                          </button>
-                        </div>
+                        {canReadPrices && (
+                          <>
+                            <div className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 bg-gray-50 border-y border-gray-200">
+                              {t("calendar.display")}
+                            </div>
+                            <div className="px-3 py-2 text-sm text-gray-700 flex items-center justify-between gap-3">
+                              <span id="calendar-show-prices">{t("calendar.showPrices")}</span>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={showPrices}
+                                aria-labelledby="calendar-show-prices"
+                                onClick={() => setShowPrices(!showPrices)}
+                                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 ${showPrices ? "bg-primary-600" : "bg-gray-300"}`}
+                              >
+                                <span
+                                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${showPrices ? "translate-x-4" : "translate-x-0.5"}`}
+                                />
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1535,6 +1553,7 @@ export default function CalendarPage() {
               anchor={prefill.anchor}
               currency={publication?.currency ?? null}
               pricesFailed={pricesError !== null}
+              prices={canReadPrices}
               nightRates={nightRates[room.roomTypeId]}
               names={rateNames[room.roomTypeId] ?? {}}
               bookings={bookingsByRoom[room.id] || []}

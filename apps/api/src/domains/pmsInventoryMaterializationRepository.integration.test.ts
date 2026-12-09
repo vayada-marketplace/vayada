@@ -1739,10 +1739,13 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     ).toBe(0);
   });
 
+  /** `startingLimits`: the room's starting sellable limit in each calendar revision, from 1 (a test
+   * that saves the calendar again needs revision 2, VAY-2384). */
   async function channelInventoryFixture(
     horizonDays = 1,
     startAtLocalToday = false,
     includeUnrelatedMappedRoom = false,
+    startingLimits: readonly number[] = [2],
   ) {
     const unrelatedRoomTypeId = includeUnrelatedMappedRoom
       ? `00000000-0000-4000-8000-${randomUUID().slice(-12)}`
@@ -1750,7 +1753,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     const f = await createFixture(
       admin,
       repositories,
-      [2],
+      startingLimits,
       unrelatedRoomTypeId ? [unrelatedRoomTypeId] : [],
     );
     const date = startAtLocalToday
@@ -2049,7 +2052,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     },
   );
   it("keeps provision availability current when an unrelated room awaits materialization", async () => {
-    const f = await channelInventoryFixture(1, true);
+    // Saves the calendar again with the unrelated room in it, so the fixture needs revision 2.
+    const f = await channelInventoryFixture(1, true, false, [2, 2]);
     const unrelatedRoomTypeId = randomUUID();
     await admin.query(
       `UPDATE platform.jobs SET job_type='channex.provision',payload=$2 WHERE id=$1`,

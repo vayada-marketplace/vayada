@@ -29,6 +29,41 @@ test("passes clean Booking route and domain files", () => {
   }
 });
 
+test("fails when a domain package the apps import in the browser uses a Node built-in (VAY-2595)", () => {
+  for (const [file, specifier] of [
+    ["packages/domain-pms/src/calendarAutoOpen.ts", "node:crypto"],
+    ["packages/domain-booking/src/pricing.ts", "crypto"],
+    ["packages/domain-finance/src/expenses.ts", "node:util"],
+    ["packages/domain-hotels/src/media.ts", "path"],
+  ]) {
+    const root = createFixtureRoot({
+      [file]: `
+        import { createHash } from "${specifier}";
+        export const hash = createHash;
+      `,
+    });
+    try {
+      const result = runCheck(root);
+      assert.equal(result.status, 1, `${file} ${specifier}`);
+      assert.match(result.stderr, new RegExp(`Node built-in`));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // Their tests may use node: freely.
+  const root = createFixtureRoot({
+    "packages/domain-pms/src/calendarAutoOpen.test.ts": `
+      import { createHash } from "node:crypto";
+      export const hash = createHash;
+    `,
+  });
+  try {
+    assert.equal(runCheck(root).status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("fails when Booking route code uses a PMS database URL", () => {
   const root = createFixtureRoot({
     "apps/api/src/routes/bookingReservations.ts": `
@@ -394,11 +429,19 @@ function runCheck(root) {
   });
 }
 
-
 test("allows the browser pricing contract but rejects deeper PMS implementation paths", () => {
-  for (const [specifier, expected] of [["@vayada/domain-pms/replacement-pricing", 0], ["@vayada/domain-pms/replacement-pricing/internal", 1]]) {
-    const root = createFixtureRoot({ "packages/domain-booking/src/terms.ts": `import { pricingObject } from "${specifier}"; export const parse = pricingObject;` });
-    try { const result = runCheck(root); assert.equal(result.status, expected, result.stderr); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+  for (const [specifier, expected] of [
+    ["@vayada/domain-pms/replacement-pricing", 0],
+    ["@vayada/domain-pms/replacement-pricing/internal", 1],
+  ]) {
+    const root = createFixtureRoot({
+      "packages/domain-booking/src/terms.ts": `import { pricingObject } from "${specifier}"; export const parse = pricingObject;`,
+    });
+    try {
+      const result = runCheck(root);
+      assert.equal(result.status, expected, result.stderr);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });

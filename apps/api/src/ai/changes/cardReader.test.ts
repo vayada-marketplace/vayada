@@ -9,6 +9,7 @@ import { buildApp } from "../../app.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { parseManualBookingPreviewCommand } from "../../routes/pmsManualBookingPreview.js";
+import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublication.js";
 import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
 import { pricesBasis } from "../actions/pricesChange.fixtures.js";
@@ -243,6 +244,69 @@ const session = (user: string) => ({
 
 /** What the bulk price change read answers for P1 (VAY-2526); P2 has nothing published. */
 let basisAnswer: unknown = null;
+/** VAY-2532 F: the booking page's publication, as the test sets it. */
+const LIVE_REVISION = "f0f0f0f0-0000-4000-8000-000000000001";
+const PUBLICATION = "f1f1f1f1-0000-4000-8000-000000000001";
+type PublicationOperation = Awaited<
+  ReturnType<BookingPublicationRoutesOptions["repository"]["getPublicationStatus"]>
+>;
+let latestPublication: PublicationOperation = null;
+/** The setup's checks can't run (the review answers a provider failure). */
+let checksDown = false;
+const publicationOf = (
+  status: "pending" | "succeeded" | "failed",
+  result: string | null = null,
+): PublicationOperation => ({
+  operationId: PUBLICATION,
+  propertyId: WORLD.P1,
+  status,
+  expectedActiveContentRevisionId: null,
+  resultContentRevisionId: result,
+  failureCode: status === "failed" ? "source_content_changed" : null,
+  requestedAt: "2026-12-09T14:02:10.000Z",
+  updatedAt: "2026-12-09T14:02:40.000Z",
+  completedAt: status === "pending" ? null : "2026-12-09T14:02:40.000Z",
+});
+const bookingPublication = (): BookingPublicationRoutesOptions => ({
+  propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+  publicSiteServesPublications: true,
+  readinessProvider: {
+    async getBookingReadiness({ propertyId }) {
+      if (checksDown) throw new Error("readiness down");
+      return {
+        outcome: "evaluated",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId,
+        product: "booking",
+        status: "ready",
+        sourceManifest: {},
+        groups: [],
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: `sha256:${"a".repeat(64)}`,
+        readinessHash: `sha256:${"b".repeat(64)}`,
+      } as unknown as Awaited<
+        ReturnType<BookingPublicationRoutesOptions["readinessProvider"]["getBookingReadiness"]>
+      >;
+    },
+  },
+  repository: {
+    async requestPublication() {
+      throw new Error("a card never publishes");
+    },
+    async getPublicationStatus(input) {
+      return input.operationId === PUBLICATION ? latestPublication : null;
+    },
+    async getPublicationReview(input) {
+      return {
+        propertyId: input.propertyId,
+        activeContentRevisionId: latestPublication?.status === "succeeded" ? LIVE_REVISION : null,
+        publishedUrl: null,
+        latestOperation: latestPublication,
+        recoveredOperation: null,
+      };
+    },
+  },
+});
 /** VAY-2532: whether a reply draft waits in the conversation, and the reply route's state. */
 let draftWaits = false;
 let replyRouteState: string | null = null;
@@ -369,6 +433,7 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsInboxReplyDraftPort"],
     pmsReviewRepository: reviews,
     bookingHostActions: hostActions,
+    bookingPublication: bookingPublication(),
     bookingChangeRequestRepository: {
       findLatestChangeRequest: async (_propertyId: string, bookingId: string) =>
         changeRequests[bookingId] ?? null,
@@ -423,6 +488,70 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
 }
 
 describe("the card's reads, as the person (VAY-2524)", () => {
+  it("reads the booking page's publication and one publication's status (VAY-2532 F)", async () => {
+    const permissions: PermissionKey[] = [...READS, "booking.settings.manage"];
+    latestPublication = null;
+    let reader = await readerAs(OWNER, permissions);
+    // Never published: the setup's checks are what a Publish binds to.
+    // The name comes from the setup status, when this app mounts it; the card falls back without it.
+    const { propertyName, ...first } = await reader.bookingPublication!(P1);
+    expect(propertyName === null || typeof propertyName === "string").toBe(true);
+    expect(first).toEqual({
+      activeContentRevisionId: null,
+      liveSince: null,
+      inProgress: false,
+      readiness: {
+        ready: true,
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: `sha256:${"a".repeat(64)}`,
+        readinessHash: `sha256:${"b".repeat(64)}`,
+      },
+    });
+    // Live since its latest publication, the one that made the live version.
+    latestPublication = publicationOf("succeeded", LIVE_REVISION);
+    reader = await readerAs(OWNER, permissions);
+    expect(await reader.bookingPublication!(P1)).toMatchObject({
+      activeContentRevisionId: LIVE_REVISION,
+      liveSince: "2026-12-09T14:02:40.000Z",
+      inProgress: false,
+    });
+    expect(await reader.publicationOperation!(P1, PUBLICATION)).toEqual({
+      status: "succeeded",
+      completedAt: "2026-12-09T14:02:40.000Z",
+      failureCode: null,
+    });
+    // A newer publication that didn't make the live version: no time for it.
+    latestPublication = publicationOf("succeeded", "ffffffff-0000-4000-8000-000000000009");
+    reader = await readerAs(OWNER, permissions);
+    expect((await reader.bookingPublication!(P1)).liveSince).toBeNull();
+    // One running now.
+    latestPublication = publicationOf("pending");
+    reader = await readerAs(OWNER, permissions);
+    expect(await reader.bookingPublication!(P1)).toMatchObject({ inProgress: true });
+    expect(await reader.publicationOperation!(P1, PUBLICATION)).toEqual({
+      status: "pending",
+      completedAt: null,
+      failureCode: null,
+    });
+    // Another publication id: not this property's.
+    expect(
+      await reader.publicationOperation!(P1, "ffffffff-0000-4000-8000-000000000001"),
+    ).toBeNull();
+    // An unknown publication is still open, as the repository treats it.
+    latestPublication = { ...publicationOf("pending"), status: "unknown" } as PublicationOperation;
+    reader = await readerAs(OWNER, permissions);
+    expect(await reader.bookingPublication!(P1)).toMatchObject({ inProgress: true });
+    // The setup can't be checked now: the card can't be shown, it isn't "changed".
+    latestPublication = null;
+    checksDown = true;
+    reader = await readerAs(OWNER, permissions);
+    await expect(reader.bookingPublication!(P1)).rejects.toMatchObject({ reason: "unavailable" });
+    checksDown = false;
+    // Without the right to publish: not allowed.
+    reader = await readerAs(OWNER);
+    await expect(reader.bookingPublication!(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+  });
+
   it("reads rooms, room types, linked room types, blocks, a conversation and a booking", async () => {
     const reader = await readerAs(OWNER);
     expect(await reader.rooms(P1)).toEqual([
@@ -526,11 +655,19 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     await expect(member.rooms(P2)).rejects.toMatchObject({ reason: "not_allowed" });
     await app!.close();
     app = undefined;
+    // The rooms open with Room status read or, since VAY-2618, Calendar read (the Calendar's rows).
     const withoutRooms = await readerAs(
+      OWNER,
+      READS.filter((key) => key !== "pms.room_status.read" && key !== "pms.calendar.read"),
+    );
+    await expect(withoutRooms.rooms(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+    await app!.close();
+    app = undefined;
+    const calendarOnly = await readerAs(
       OWNER,
       READS.filter((key) => key !== "pms.room_status.read"),
     );
-    await expect(withoutRooms.rooms(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+    expect((await calendarOnly.rooms(P1)).length).toBeGreaterThan(0);
   });
 
   it("reads a booking's rate plan name and the Auto-rearrange setting (VAY-2525)", async () => {

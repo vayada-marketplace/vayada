@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@vayada/domain-hotels";
 
 import {
   PMS_PRICING_SOURCE_ENTITY_TYPES,
@@ -537,7 +537,7 @@ function canonicalBlockers(
 }
 
 function digest(value: unknown): BookingGuestPolicyHash {
-  return `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+  return `sha256:${sha256Hex(JSON.stringify(value))}`;
 }
 
 function validTimeZone(value: string): boolean {

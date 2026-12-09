@@ -15,9 +15,10 @@ import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInb
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingHotelChangeRequestRepository } from "../../routes/bookingChangeRequests.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
+import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublication.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
-import { FORBIDDEN } from "./actionTestWorld.fixtures.js";
+import { FORBIDDEN, worldAuthorization } from "./actionTestWorld.fixtures.js";
 
 type AppOptions = NonNullable<Parameters<typeof buildApp>[0]>;
 
@@ -282,6 +283,64 @@ const changedReservation = (guestBookingId: string) => ({
 });
 
 // VAY-2527: promo codes made through the real Booking Admin route, on fake storage.
+// VAY-2532 F: the booking page's publication, ready to publish, never published before.
+const MANIFEST_HASH = `sha256:${"a".repeat(64)}`;
+const READINESS_HASH = `sha256:${"b".repeat(64)}`;
+const publicationCommands: unknown[] = [];
+const publicationRoutes = (): BookingPublicationRoutesOptions => ({
+  propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+  publicSiteServesPublications: true,
+  readinessProvider: {
+    async getBookingReadiness({ propertyId }) {
+      return {
+        outcome: "evaluated",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId,
+        product: "booking",
+        status: "ready",
+        sourceManifest: {},
+        groups: [],
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: MANIFEST_HASH,
+        readinessHash: READINESS_HASH,
+      } as unknown as Awaited<
+        ReturnType<BookingPublicationRoutesOptions["readinessProvider"]["getBookingReadiness"]>
+      >;
+    },
+  },
+  repository: {
+    async requestPublication(command) {
+      publicationCommands.push(command);
+      return {
+        ok: true,
+        operation: {
+          operationId: "eeeeeeee-0000-4000-8000-0000000000f1",
+          propertyId: command.propertyId,
+          status: "pending",
+          expectedActiveContentRevisionId: command.expectedActiveContentRevisionId,
+          resultContentRevisionId: null,
+          failureCode: null,
+          requestedAt: FORBIDDEN,
+          updatedAt: FORBIDDEN,
+          completedAt: null,
+        },
+      };
+    },
+    async getPublicationStatus() {
+      return null;
+    },
+    async getPublicationReview(input) {
+      return {
+        propertyId: input.propertyId,
+        activeContentRevisionId: null,
+        publishedUrl: null,
+        latestOperation: null,
+        recoveredOperation: null,
+      };
+    },
+  },
+});
+
 const promoCommands: unknown[] = [];
 const promoRepository: BookingPromoCodesRepository = {
   async listPromoCodesByHotelId() {
@@ -688,6 +747,17 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       payment: { expectedMethod: "pay_at_property" },
     }),
     commands: () => bookingCommands,
+  },
+  {
+    action: "booking_page_publish@1",
+    appOptions: () => ({ bookingPublication: publicationRoutes() }),
+    input: (propertyId) => ({
+      propertyId,
+      expectedActiveContentRevisionId: null,
+      expectedSourceManifestHash: MANIFEST_HASH,
+      expectedReadinessHash: READINESS_HASH,
+    }),
+    commands: () => publicationCommands,
   },
   {
     action: "promo_code_create@1",

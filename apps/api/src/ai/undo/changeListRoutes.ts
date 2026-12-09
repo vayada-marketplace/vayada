@@ -140,6 +140,7 @@ export async function registerChangeListRoutes(
         reader,
         now: at,
         waiting: false,
+        result: change.result,
       });
       return change.status === "done" ? card.doneTitle : card.question.replace(/\?$/, "");
     } catch {

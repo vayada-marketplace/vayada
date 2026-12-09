@@ -142,6 +142,7 @@ export const ROUTE_MANIFEST = [
   "GET /api/hotel-setup/properties/:propertyId/profile",
   "GET /api/hotel-setup/properties/:propertyId/public-profile",
   "GET /api/hotel-setup/properties/:propertyId/publications/booking",
+  "GET /api/hotel-setup/properties/:propertyId/publications/booking/operations/:operationId",
   "GET /api/hotel-setup/properties/:propertyId/route",
   "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel",
   "GET /api/hotel-setup/property-types",

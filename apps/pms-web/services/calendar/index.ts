@@ -155,10 +155,11 @@ type PmsOperationsRoomType = {
   category: string | null;
   occupancyLimits: Record<string, number>;
   attributes: Record<string, unknown>;
-  /** Room types from the room-facts flow carry neither amount nor currency. */
-  baseRate: { amountDecimal: string | null; currency: string | null };
+  /** Room types from the room-facts flow carry neither amount nor currency. A user who may read the
+   * Calendar but not Rooms & Rates gets room types without their rate and rate plans (VAY-2618). */
+  baseRate?: { amountDecimal: string | null; currency: string | null };
   roomCount: number;
-  ratePlans: Array<{
+  ratePlans?: Array<{
     ratePlanId: string;
     pricingContractVersion?: string | null;
     name: string;
@@ -447,7 +448,7 @@ function toCalendarData(
         maxOccupancy: maxOccupancy(roomType),
         // Room types from the room-facts flow carry no currency; the publication does. With
         // neither, custom rates are sent without one and the server prices them (VAY-2065).
-        currency: published[0]?.baseRate.currency ?? roomType.baseRate.currency ?? null,
+        currency: published[0]?.baseRate.currency ?? roomType.baseRate?.currency ?? null,
         ratePlans: published.map((plan) => ({
           id: plan.ratePlanId,
           name: plan.name,
@@ -477,7 +478,7 @@ function toCalendarData(
         // No hotel-currency fallback is needed: the database stores amount and currency as a
         // pair (chk_pms_room_types_price_currency_pair), and once the hotel has a pricing
         // currency every room-type currency must equal it (migration 0050).
-        currency: roomTypesById.get(room.roomTypeId)?.baseRate.currency ?? null,
+        currency: roomTypesById.get(room.roomTypeId)?.baseRate?.currency ?? null,
         maxOccupancy: maxOccupancy(roomTypesById.get(room.roomTypeId)),
         size: numericAttribute(roomTypesById.get(room.roomTypeId)?.attributes?.size),
         flexibleRatePlanId:

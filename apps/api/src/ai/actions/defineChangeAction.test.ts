@@ -632,8 +632,9 @@ describe("the change registry (VAY-2522)", () => {
     // booking paid (its version read is the reservation, read already). VAY-2532 E adds approving
     // and declining a guest's change request and the request's read. VAY-2532 E3/E4 adds
     // accepting and declining the extras a guest asked for and their read. VAY-2532 D2 adds
-    // rejecting a booking request and the preview vayada makes for it.
-    expect(reachable).toHaveLength(51);
+    // rejecting a booking request and the preview vayada makes for it. VAY-2532 F adds publishing
+    // the booking page and the publication review it is read from.
+    expect(reachable).toHaveLength(53);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -753,6 +754,8 @@ describe("the change registry (VAY-2522)", () => {
       // VAY-2560: cancelling a booking always asks first, in the app too.
       ["booking_cancel", ["mcp", "in_app"], "ask"],
       ["booking_dates_change", ["mcp", "in_app"], "ask"],
+      // VAY-2532 F: publishing the booking page, from an AI app or Ask AI, always asks first.
+      ["booking_page_publish", ["mcp", "in_app"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
