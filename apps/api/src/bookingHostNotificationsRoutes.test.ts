@@ -62,6 +62,8 @@ describe("Booking Admin notification routes", () => {
       retrySyncDomains: ["ari"],
       canOpenChannelManager: true,
       canOpenPmsBookings: true,
+      conciergeHandovers: false,
+      conciergeConnection: false,
     });
     await app.close();
 
@@ -84,6 +86,8 @@ describe("Booking Admin notification routes", () => {
       retrySyncDomains: [],
       canOpenChannelManager: false,
       canOpenPmsBookings: false,
+      conciergeHandovers: false,
+      conciergeConnection: false,
     });
     await app.close();
 
@@ -157,6 +161,8 @@ describe("Booking Admin notification routes", () => {
       retrySyncDomains: [],
       canOpenChannelManager: false,
       canOpenPmsBookings: true,
+      conciergeHandovers: false,
+      conciergeConnection: false,
     });
     expect(
       (
@@ -188,6 +194,54 @@ describe("Booking Admin notification routes", () => {
     app = await routeApp(repository, { permissions: hotelAdmin });
     expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(403);
     expect(repository.read).not.toHaveBeenCalled();
+  });
+
+  it("lists Concierge's alerts on its hotels only, for whom may act on them (VAY-2552)", async () => {
+    const repository = repositoryFake();
+    const flags = () => {
+      const viewer = repository.read.mock.lastCall![1];
+      return [viewer.conciergeHandovers, viewer.conciergeConnection];
+    };
+    const owner = [
+      "booking.reservation.read",
+      "booking.settings.manage",
+      "pms.inbox.read",
+      "pms.inbox.reply",
+    ];
+    const concierge = new Set([propertyId.toUpperCase()]);
+    app = await routeApp(repository, { permissions: owner, pms: true, concierge });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(flags()).toEqual([true, true]);
+    await app.close();
+
+    // Staff who read the Inbox see the handovers; reconnecting needs the Concierge page's permissions.
+    app = await routeApp(repository, {
+      permissions: ["pms.reservation.read", "pms.inbox.read", "pms.inbox.reply"],
+      pms: true,
+      concierge,
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(flags()).toEqual([true, false]);
+    await app.close();
+
+    // Without the PMS for this hotel there's no Inbox.
+    app = await routeApp(repository, { permissions: owner, concierge });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(flags()).toEqual([false, false]);
+    await app.close();
+
+    // Another hotel, or Concierge off.
+    app = await routeApp(repository, {
+      permissions: owner,
+      pms: true,
+      concierge: new Set([otherPropertyId]),
+    });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(flags()).toEqual([false, false]);
+    await app.close();
+    app = await routeApp(repository, { permissions: owner, pms: true });
+    expect((await app.inject({ method: "GET", url, headers })).statusCode).toBe(200);
+    expect(flags()).toEqual([false, false]);
   });
 
   it("marks notifications read, one by one or all at once", async () => {
@@ -429,6 +483,7 @@ async function routeApp(
     pms?: boolean;
     syncRetryDomains?: ("ari" | "booking")[];
     assignedPropertyIds?: string[];
+    concierge?: ReadonlySet<string>;
   } = {},
 ) {
   const permissions = (options.permissions ?? ["booking.reservation.read"]) as PermissionKey[];
@@ -466,6 +521,7 @@ async function routeApp(
   await app.register(registerBookingHostNotificationRoutes, {
     repository,
     syncRetryDomains: options.syncRetryDomains ?? [],
+    ...(options.concierge ? { conciergePropertyIds: options.concierge } : {}),
     propertyAccessRepository: {
       findMembershipPropertyScope: vi.fn(async () =>
         options.assignedPropertyIds

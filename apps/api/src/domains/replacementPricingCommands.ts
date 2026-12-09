@@ -40,6 +40,10 @@ import {
   type PricingBulkChangeBasis,
   type PricingBulkChangeCommand,
 } from "./replacementPricingBulkChange.js";
+import {
+  applyPricingBulkChangeUndo,
+  type PricingBulkChangeUndoCommand,
+} from "./replacementPricingBulkChangeUndo.js";
 
 type Store = ReturnType<typeof createReplacementPricingStore>;
 type Publication = Parameters<Store["save"]>[1] & { draft: { id: string; revision: number } };
@@ -74,6 +78,16 @@ export function createReplacementPricingCommands(pool: Pool, context: RequestCon
     /** One bulk price change, published as "Save prices" would (VAY-2526). */
     async bulkChange(propertyId: string, command: PricingBulkChangeCommand) {
       return applyPricingBulkChange(
+        commands,
+        pool,
+        trustedContext,
+        pricingScope(trustedContext, propertyId),
+        command,
+      );
+    },
+    /** The Undo of an AI bulk price change: only the prices still as it left them (VAY-2641). */
+    async bulkChangeUndo(propertyId: string, command: PricingBulkChangeUndoCommand) {
+      return applyPricingBulkChangeUndo(
         commands,
         pool,
         trustedContext,

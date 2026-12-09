@@ -26,6 +26,12 @@ it.skipIf(!url)(
       bicSwift: "COBADEFFXXX",
       instructions: "Private instructions",
     }));
+    // The email queue holds every suite's jobs in this database; the worker claims by priority
+    // first, so this test's own email is the one it sends (pmsConfirmationEmails leaves one pending).
+    const claimFirst = (jobId: string) =>
+      pool.query("UPDATE platform.jobs SET priority = priority + 1000 WHERE id = $1::uuid", [
+        jobId,
+      ]);
     const operations = createBankTransferBookingOperations(url!, {
       async encrypt() {
         throw new Error();
@@ -108,6 +114,7 @@ it.skipIf(!url)(
       expect(
         await operations.email({ jobId: job.jobId, workerId: "unclaimed", attempt: 0 }),
       ).toBeNull();
+      await claimFirst(job.jobId);
       const send = vi.fn(async (_input: { text: string }) => undefined);
       expect(
         await runBookingEmailDeliveryJobs(
@@ -122,7 +129,7 @@ it.skipIf(!url)(
         "UPDATE booking.guest_bookings SET payment_status='unpaid',balance_amount=100 WHERE id=$1",
         [bookingId],
       );
-      await enqueueBookingLifecycleEmailJob(pool, {
+      const reminder = await enqueueBookingLifecycleEmailJob(pool, {
         kind: "payment_reminder",
         occurredAt: new Date().toISOString(),
         booking: {
@@ -135,6 +142,7 @@ it.skipIf(!url)(
           checkOut: "2026-10-02",
         },
       });
+      await claimFirst(reminder.jobId);
       expect(
         await runBookingEmailDeliveryJobs(
           url!,

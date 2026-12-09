@@ -246,6 +246,10 @@ Threaded with the delegation's narrowing (VAY-2522 PR2; design note §5.2):
   request reads only the properties its narrowing lists and changes one only with change access
   there. Its other callers (last-minute setting, offer terms, charge declarations, offer owners)
   get the same check.
+- the inbox reply scope lock (`lockActorScope` in `pmsInboxReplyCommand.ts`, before
+  `lockPmsInboxRolePermissions`, VAY-2532): an AI request sends a reply only where its narrowing
+  allows a change, only with a person's Yes for that conversation (the asked-first check in the
+  same transaction), never with attachments, and only when no draft waits there.
 
 The operational-label and reconcile routes share the room lock but refuse AI requests until their
 commands carry the narrowing.

@@ -126,6 +126,13 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("review_reply_draft_discard@1", { reviewId: "x" })).toBe(
       "Discarded a response draft for a guest review",
     );
+    // VAY-2532: never the response's text.
+    expect(title("review_reply_publish@1", { reviewId: "x", text: "Thank you, Anna" })).toBe(
+      "Published a response to a guest review",
+    );
+    expect(title("inbox_message_send@1", { threadId: "x", text: "Hi Anna, see you at 11" })).toBe(
+      "Sent a message to a guest",
+    );
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,
@@ -389,6 +396,34 @@ describe("the daily email (design page, option A)", () => {
         "- 09:05 Opened a guest conversation again. Marco Test with Claude.",
       ].join("\n"),
     );
+  });
+
+  it("says how many prices stayed after a price change's Undo, when any did (VAY-2641)", () => {
+    const priced = (undoneKept: number | null) =>
+      dailyEmailText({
+        day: "2026-12-05",
+        timeZone: TZ,
+        accountName: "A",
+        changes: [
+          change(
+            "09:12",
+            "prices_change@1",
+            { from: "2026-12-12", through: "2026-12-21" },
+            {
+              result: { revision: 4, replayed: false, prices: 10, minStay: 0 },
+              undoneAt: at("2026-12-05T09:30:00+01:00"),
+              undoneKept,
+            },
+          ),
+        ],
+        total: 1,
+        facts,
+      }).text;
+    expect(priced(2)).toContain(
+      "- 09:12 Changed 10 prices from Sat 12 Dec to Mon 21 Dec. Marco Test with Claude. Undone at 09:30. 2 that a person changed since stay as they set them.",
+    );
+    for (const none of [0, null])
+      expect(priced(none)).toContain("Marco Test with Claude. Undone at 09:30.\n");
   });
 
   it("says on which day an undo came when it was not the same day", () => {

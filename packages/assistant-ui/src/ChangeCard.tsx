@@ -24,6 +24,7 @@ import {
 } from "./assistantApi";
 import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
 import { PriceTable } from "./PriceTable";
+import { UndonePrices } from "./UndonePrices";
 import { UndoRow, useUndo } from "./UndoRow";
 import { affectsBookings } from "./undoText";
 
@@ -331,7 +332,19 @@ export function ChangeCard({
             {view.state === "done" ? toPlainText(card.doneTitle) : changeTitle(view)}
           </h4>
         )}
-        <p className="mt-1 text-sm text-gray-600">{fill(m[outcome.body], { time: at })}</p>
+        {undone && !redone && undo.undo?.prices ? (
+          // An undone bulk price change (VAY-2641): how many came back, which stayed, no Redo.
+          <UndonePrices
+            api={api}
+            propertyId={view.propertyId}
+            undo={{ ...undo.undo, prices: undo.undo.prices }}
+            time={at}
+            m={m}
+            locale={locale}
+          />
+        ) : (
+          <p className="mt-1 text-sm text-gray-600">{fill(m[outcome.body], { time: at })}</p>
+        )}
         {view.state === "done" && !undone && (
           <UndoRow
             control={undo}

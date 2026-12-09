@@ -143,6 +143,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Concierge's on/off switch",
   ),
+  // VAY-2552: "Email me when a chat is handed over".
+  "PUT /api/booking/hotels/:hotelId/concierge/settings": later(),
   "DELETE /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "PUT /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
@@ -463,7 +465,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/assist":
     notForAi("ai_calling_ai"),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/concierge/take-over": later(),
-  "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/notes": later(),
   "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/provider-actions/close":
     later(),
@@ -601,7 +602,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "side_effect_read",
     "checks with Channex; VAY-2567 rank 2",
   ),
-  "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply": later(),
   "GET /api/pms/properties/:propertyId/room-blocks": later(),
   "PATCH /api/pms/properties/:propertyId/room-blocks/:blockId": later(),
   "GET /api/pms/properties/:propertyId/room-publication-snapshot": later(),

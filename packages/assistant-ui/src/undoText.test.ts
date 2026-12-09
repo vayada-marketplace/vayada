@@ -6,7 +6,9 @@ import {
   affectsBookings,
   canPressUndo,
   dateTimeOf,
+  undonePricesText,
   undoNote,
+  undoPricesNote,
   undoProblemText,
   undoUntilText,
 } from "./undoText";
@@ -85,6 +87,42 @@ describe("Undo's words (VAY-2559)", () => {
     expect(undoProblemText("not_allowed", en, "redo")).toBe(en.redoNotAllowed);
     expect(undoProblemText("impersonated", en, "redo")).toBe(en.redoImpersonated);
     expect(undoProblemText("failed", en, "redo")).toBe(en.redoFailed);
+  });
+
+  it("says what a price change's Undo puts back, and how many came back after it (VAY-2641)", () => {
+    const prices = { ...view("available"), what: "prices" as const };
+    expect(undoPricesNote(prices, en)).toBe(
+      "Undo puts back the prices this change set. A price someone changed since stays as they set it. Guests who booked in the meantime keep the price they booked. Prices have no Redo.",
+    );
+    expect(undoPricesNote({ ...prices, what: "min_stays" }, en)).toBe(en.undoMinStaysNote);
+    expect(undoPricesNote(view("available"), en)).toBeNull();
+    expect(en.undoChargesStatement).toBe(
+      "By undoing, you confirm these prices include all mandatory taxes and fees.",
+    );
+    // Its prices changed since, or not sure: about the prices.
+    expect(undoNote({ ...prices, state: "changed" }, en)?.text).toBe(
+      "Not undone. Someone changed every one of these prices since, so vayada left them as they set them.",
+    );
+    expect(undoNote({ ...prices, state: "unsure" }, en)?.text).toBe(en.undoPricesUnsure);
+    const back = (restored: number, kept: number) => ({ restored, kept, keptCells: [] });
+    expect(undonePricesText(back(692, 0), "prices", "10:40", en)).toBe(
+      "Undone at 10:40. All 692 prices are back to how they were before.",
+    );
+    expect(undonePricesText(back(680, 12), "prices", "10:40", en)).toBe(
+      "Undone at 10:40. 680 of 692 prices are back. 12 that someone changed since stay as they set them.",
+    );
+    expect(undonePricesText(back(20, 0), "prices_and_min_stays", "10:40", en)).toBe(
+      "Undone at 10:40. All 20 prices and minimum stays are back to how they were before.",
+    );
+    expect(undonePricesText(back(1, 0), "prices", "10:40", en)).toBe(
+      "Undone at 10:40. The price is back to how it was before.",
+    );
+    expect(undonePricesText(back(1, 0), "min_stays", "10:40", en)).toBe(
+      "Undone at 10:40. The minimum stay is back to how it was before.",
+    );
+    expect(undonePricesText(back(680, 12), "prices", "10:40", de)).toBe(
+      "Um 10:40 rückgängig gemacht. 680 von 692 Preise sind wieder so wie vorher. 12, die jemand seitdem geändert hat, bleiben so, wie sie gesetzt wurden.",
+    );
   });
 
   it("has every Undo and Redo word in English and German", () => {

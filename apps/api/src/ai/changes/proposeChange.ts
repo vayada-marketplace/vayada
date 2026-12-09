@@ -60,7 +60,10 @@ export type ProposeChangeError =
   | "limited"
   /** Past a limit AI changes keep (e.g. a promo code's, VAY-2527): no card; vayada's words say
    * which limit, and that a person can make it by hand. */
-  | "outside_limits";
+  | "outside_limits"
+  /** VAY-2532: a text to a guest holds another booking's details, or a public one a link or bank
+   * details: no card; vayada's words say what to leave out. */
+  | "guest_text";
 
 export type ProposeChangeResult =
   | {
@@ -90,7 +93,19 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   unavailable: "failed",
   limited: "refused",
   outside_limits: "refused",
+  guest_text: "refused",
 };
+
+/**
+ * VAY-2532: why vayada won't ask about a change's text to a guest (domains/guestSendText.ts), in
+ * its words; null when it may be asked. Read as the API, never shown to the model as data.
+ */
+export type GuestTextCheck = (input: {
+  propertyId: string;
+  threadId: string | null;
+  texts: readonly string[];
+  public: boolean;
+}) => Promise<string | null>;
 
 /**
  * VAY-2635: once an AI app's connection (or chat) has read guest data, a change that would run
@@ -130,6 +145,8 @@ export function createAiChangeProposer(deps: {
    * read, a change that would run without a Yes (other than a draft) asks first.
    */
   guestDataReadSince?: GuestDataReadSince;
+  /** VAY-2532: the check of a text to a guest. Without it, no such change is asked. */
+  guestTextCheck?: GuestTextCheck;
   findAction?: (key: string) => ChangeAction | undefined;
   now?: () => Date;
 }) {
@@ -275,6 +292,28 @@ export function createAiChangeProposer(deps: {
         created,
       };
     };
+
+    // VAY-2532: a text to a guest is checked before any card is made (and again by the route when
+    // the Yes runs it). Before the caps, so a refused text counts against none.
+    if (action.guestText) {
+      const check = deps.guestTextCheck;
+      if (!check)
+        return refuse("unavailable", "vayada can't check this text right now. Try again.");
+      const threadParam = action.guestText.threadParam;
+      let refusal: string | null;
+      try {
+        refusal = await check({
+          propertyId,
+          threadId: threadParam ? String(data![threadParam]) : null,
+          texts: action.guestText.fields.map((field) => String(data![field] ?? "")),
+          public: action.guestText.public === true,
+        });
+      } catch (error) {
+        await log("failed", "read_failed", null);
+        throw error;
+      }
+      if (refusal) return refuse("guest_text", refusal);
+    }
 
     // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the
     // person with questions, and a retry still finds its change (changeCaps.ts).

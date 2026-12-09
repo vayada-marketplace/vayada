@@ -20,6 +20,7 @@ import {
   planPricingBulkChange,
   PRICING_BULK_CHANGE_MAX_NIGHTS,
   pricingBulkChangeNights,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangeKept,
   type PricingBulkChangeKeptReason,
   type PricingBulkChangePlan,
@@ -117,12 +118,20 @@ export type CardThread = {
   channel: "ota" | "email" | "instagram";
   providerChannel: string | null;
   lastMessageAt: string | null;
+  /** A reply draft waits for a person (VAY-2532: an AI app's message never goes past it). */
+  draftWaiting?: boolean;
+  /** Whether the Inbox can answer the conversation now (VAY-2532: else a message isn't sent). */
+  replyReady?: boolean;
 };
 export type CardReview = {
   guestName: string | null;
   channel: string | null;
   rating: string | null;
   reviewedAt: string | null;
+  /** The review's text (VAY-2532: the publish card shows it, shortened). */
+  body?: string | null;
+  /** It has a response, or one from vayada is being sent or was sent. */
+  answered?: boolean;
 };
 export type CardRoom = {
   roomId: string;
@@ -422,6 +431,18 @@ const roomBlockRelease: CardWriter = async (input) => {
 };
 
 /** Undo of a block made on several rooms (VAY-2559): their blocks, released together. */
+/**
+ * The Undo of a bulk price change (VAY-2641): only Undo runs it, so its card is never asked; its
+ * words say what it does wherever an undo is named.
+ */
+const pricesChangeUndo: CardWriter = async () => ({
+  question: "Put back the prices an AI price change set?",
+  doneTitle: "Put back the prices an AI price change set",
+  yesLabel: "Yes, put them back",
+  details: [],
+  effects: ["A price someone changed since stays as they set it."],
+});
+
 const roomBlockReleaseMany: CardWriter = async (input) => {
   const ids = Array.isArray(input.arguments.blockIds) ? input.arguments.blockIds.map(str) : [];
   const versions = Array.isArray(input.arguments.expectedVersions)
@@ -494,14 +515,17 @@ const roomStatusSet: CardWriter = async (input) => {
   };
 };
 
-/** The three ways of sorting a guest conversation. */
+/** The changes in a guest conversation: sorting it, a draft, a message (VAY-2532). */
 function threadWriter(
   write: (
     who: string,
     input: CardInput,
+    thread: CardThread,
   ) => Omit<ChangeCard, "details" | "effects"> & {
     details?: ChangeCard["details"];
     effect: string;
+    /** Instead of "The guest is not told."; null for none (a message tells the guest). */
+    lastEffect?: string | null;
   },
   /** A change that names the conversation's version (a draft's discard names the draft). */
   versioned = true,
@@ -514,7 +538,12 @@ function threadWriter(
     const who = thread.guestName
       ? `the conversation with ${thread.guestName}`
       : "a guest conversation";
-    const { effect, details = [], ...text } = write(who, input);
+    const {
+      effect,
+      lastEffect = GUEST_NOT_TOLD,
+      details = [],
+      ...text
+    } = write(who, input, thread);
     // Which conversation: a guest can write on two channels, and names can be missing.
     const channel =
       thread.channel === "email"
@@ -532,7 +561,7 @@ function threadWriter(
           : []),
         ...details,
       ],
-      effects: [effect, GUEST_NOT_TOLD],
+      effects: lastEffect === null ? [effect] : [effect, lastEffect],
     };
   };
 }
@@ -570,6 +599,31 @@ const inboxReplyDraftSave = threadWriter((who, input) => ({
   details: [{ label: "Draft", value: str(input.arguments.text).trim() }],
   effect: "Nobody has sent it: a person reads it in the Inbox and presses Send.",
 }));
+
+/**
+ * VAY-2532 card C: a message to the conversation's own guest, sent only after the Yes. While the
+ * card waits, a draft saved in the conversation closes it (an AI app's message never goes past a
+ * draft that waits for a person), and so does a conversation the Inbox can no longer answer; the
+ * conversation's version closes it when the guest writes.
+ */
+const inboxMessageSend = threadWriter((_who, input, thread) => {
+  if (input.waiting && (thread.draftWaiting || thread.replyReady === false))
+    throw new CardTargetMissingError();
+  const guest = thread.guestName ?? "the guest";
+  const provider =
+    PROVIDERS[thread.providerChannel?.trim().toLowerCase() ?? ""] ?? "The booking channel";
+  return {
+    question: `Send this message to ${guest}?`,
+    doneTitle: `Sent a message to ${guest}`,
+    yesLabel: "Yes, send it",
+    details: [{ label: "Message", value: str(input.arguments.text).trim() }],
+    effect:
+      thread.channel === "email"
+        ? `It reaches ${guest} by email at once. It can't be taken back.`
+        : `${provider} passes it on to ${guest} at once. It can't be taken back.`,
+    lastEffect: null,
+  };
+});
 
 /** Undo of a saved draft: no AI asks for it. */
 const inboxReplyDraftDiscard = threadWriter(
@@ -1163,8 +1217,12 @@ const pricesChange: CardWriter = async (input) => {
   const args = input.arguments;
   const request = parsePricingBulkChangeRequest(pricesChangeRequest(args));
   if (!request) throw new CardTargetMissingError();
-  const prices = priceCells(args.prices);
-  const minStayCount = Array.isArray(args.minStay) ? args.minStay.length : 0;
+  // VAY-2641: the plan's fingerprint and counts; a change asked before it keeps every price.
+  const kept = Array.isArray(args.prices) ? priceCells(args.prices) : null;
+  const priceCount = kept ? kept.length : Number(args.priceCount ?? 0);
+  const minStayCount = Array.isArray(args.minStay)
+    ? args.minStay.length
+    : Number(args.minStayCount ?? 0);
   const read = input.reader.pricesChangeBasis;
   if (!read) throw new CardReadError("unavailable");
   const basis = await read.call(input.reader, input.propertyId);
@@ -1203,7 +1261,7 @@ const pricesChange: CardWriter = async (input) => {
 
   // Only a minimum stay changes (no price moves, or none of them changes).
   const base =
-    prices.length === 0
+    priceCount === 0
       ? {
           question: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}?`,
           doneTitle: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}`,
@@ -1211,11 +1269,11 @@ const pricesChange: CardWriter = async (input) => {
         }
       : {
           question: `${delta > 0n ? "Raise" : "Lower"} ${oneRoom ?? "prices"} ${change.kind === "amount" ? "by " : ""}${magnitude} for ${range}?`,
-          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${prices.length} ${oneRoom ? `${oneRoom} ` : ""}${prices.length === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
-          yesLabel: `Yes, change ${plural(prices.length, "price")}`,
+          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${priceCount} ${oneRoom ? `${oneRoom} ` : ""}${priceCount === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
+          yesLabel: `Yes, change ${plural(priceCount, "price")}`,
         };
   const changeRow =
-    prices.length === 0
+    priceCount === 0
       ? []
       : [{ label: "Change", value: `${delta > 0n ? "+" : MINUS}${magnitude}${rounding}` }];
   const nightsRow = {
@@ -1229,13 +1287,19 @@ const pricesChange: CardWriter = async (input) => {
   const planned = planPricingBulkChange(basis.rooms, request, basis.today);
   if (
     !planned.ok ||
-    canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
-    canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay) ||
+    planned.plan.prices.length !== priceCount ||
+    planned.plan.minStay.length !== minStayCount ||
+    (kept
+      ? canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
+        canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay)
+      : pricingBulkChangePlanSha256(planned.plan) !== args.planSha256) ||
     (basis.charges === "statement") !== args.chargesStatement
   ) {
     throw new CardTargetMissingError();
   }
   const plan = planned.plan;
+  // Every price, as planned again: the same as the person's Yes publishes.
+  const prices: readonly PriceCell[] = plan.prices;
 
   const names = new Map<string, string>();
   for (const room of basis.rooms) {
@@ -1325,7 +1389,10 @@ const pricesChange: CardWriter = async (input) => {
             "Bookings already made stay as they are.",
           ]),
       ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
-      "vayada can't undo a price change yet.",
+      // VAY-2641: Undo only, for 7 days; prices have no Redo.
+      prices.length > 0
+        ? "Undo puts back the prices this change set, for 7 days. Prices have no Redo."
+        : "Undo puts back the minimum stays this change set, for 7 days. They have no Redo.",
     ],
     ...(prices.length > 0
       ? {
@@ -1394,16 +1461,24 @@ function reviewWriter(
   write: (
     who: string,
     input: CardInput,
+    review: CardReview,
   ) => Omit<ChangeCard, "details" | "effects"> & {
     details?: ChangeCard["details"];
     effect: string;
+    /** Instead of "The guest is not told." (VAY-2532: a published response is public). */
+    lastEffect?: string;
   },
 ): CardWriter {
   return async (input) => {
     const review = await input.reader.review?.(input.propertyId, str(input.arguments.reviewId));
     if (!review) throw new CardTargetMissingError();
     const who = review.guestName ? `the review by ${review.guestName}` : "a guest review";
-    const { effect, details = [], ...text } = write(who, input);
+    const {
+      effect,
+      lastEffect = GUEST_NOT_TOLD,
+      details = [],
+      ...text
+    } = write(who, input, review);
     return {
       ...text,
       details: [
@@ -1415,10 +1490,43 @@ function reviewWriter(
         ...(review.rating ? [{ label: "Rating", value: review.rating }] : []),
         ...details,
       ],
-      effects: [effect, GUEST_NOT_TOLD],
+      effects: [effect, lastEffect],
     };
   };
 }
+
+/** VAY-2532: the review as the AI app reads it in a list, so the person can check the response fits. */
+const REVIEW_PREVIEW_LENGTH = 300;
+const reviewPreview = (body: string | null | undefined): string | null => {
+  const text = body?.trim();
+  if (!text) return null;
+  return text.length > REVIEW_PREVIEW_LENGTH
+    ? `${text.slice(0, REVIEW_PREVIEW_LENGTH).trimEnd()} …`
+    : text;
+};
+
+/**
+ * VAY-2532 card A: publish a response, only after the Yes. A review that has a response by now,
+ * or one being sent, takes no other: the card is no longer what was asked.
+ */
+const reviewReplyPublish = reviewWriter((who, input, review) => {
+  if (input.waiting && review.answered) throw new CardTargetMissingError();
+  const channel = PROVIDERS[review.channel?.trim().toLowerCase() ?? ""];
+  const preview = reviewPreview(review.body);
+  return {
+    question: `Publish this response to ${who}?`,
+    doneTitle: `Published a response to ${who}`,
+    yesLabel: "Yes, publish it",
+    details: [
+      ...(preview ? [{ label: "Review", value: preview }] : []),
+      { label: "Response", value: str(input.arguments.text).trim() },
+    ],
+    effect: channel
+      ? `Anyone can read it on ${channel}, under the review.`
+      : "Anyone can read it on the channel, under the review.",
+    lastEffect: "vayada can't change or take it back once it is published.",
+  };
+});
 
 /** VAY-2527 (decision 250): saved without a Yes; the card shows in the list of AI changes. */
 const reviewReplyDraftSave = reviewWriter((who, input) => ({
@@ -1442,14 +1550,17 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
   "room_block_release@1": roomBlockRelease,
   "room_block_release_many@1": roomBlockReleaseMany,
+  "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
   "thread_reopen@1": threadReopen,
   "inbox_reply_draft_save@1": inboxReplyDraftSave,
   "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
+  "inbox_message_send@1": inboxMessageSend,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
+  "review_reply_publish@1": reviewReplyPublish,
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,

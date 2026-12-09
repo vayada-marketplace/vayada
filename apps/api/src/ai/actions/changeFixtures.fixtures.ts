@@ -10,7 +10,7 @@ import type {
 
 import type { buildApp } from "../../app.js";
 import type { PmsConfirmationEmails } from "../../domains/pmsConfirmationEmails.js";
-import type { PmsInboxTriagePort } from "../../domains/pmsInbox.js";
+import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
@@ -217,6 +217,20 @@ const pricingRoutes = (): Partial<AppOptions> => ({
           priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
           return { revision: 8, replayed: false, prices: 2, minStay: 0, requestHash: FORBIDDEN };
         },
+        // VAY-2641: the Undo of a bulk price change.
+        async bulkChangeUndo(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return {
+            revision: 9,
+            replayed: false,
+            restored: 2,
+            kept: 0,
+            keptCells: [],
+            currency: "EUR",
+            scale: 2,
+            requestHash: FORBIDDEN,
+          };
+        },
       }) as unknown as PricingCommands,
   },
 });
@@ -335,10 +349,49 @@ const draftPort: PmsInboxReplyDraftPort = {
   },
 };
 
+/**
+ * VAY-2532: the Inbox's Send. The real command checks that an AI request runs an operation someone
+ * said Yes to (its PostgreSQL test proves the refusals); here it records what reached it.
+ */
+const messageCommands: Parameters<PmsInboxReplyPort["reply"]>[0][] = [];
+const replyPort: PmsInboxReplyPort = {
+  async reply(input) {
+    messageCommands.push(input);
+    return {
+      ok: true,
+      value: {
+        propertyId: input.propertyId,
+        threadId: input.threadId,
+        messageId: "eeeeeeee-0000-4000-8000-00000000000d",
+        threadVersion: input.expectedThreadVersion + 1,
+        delivery: {
+          state: "queued",
+          channel: "email",
+          reasonCode: null,
+          providerAcknowledgedAt: null,
+        },
+        acceptedAt: NOW,
+      },
+    };
+  },
+};
+
 /** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
+const reviewPublishCommands: unknown[] = [];
 const reviewRepository = {
+  // VAY-2532: here every executor request runs an operation someone said Yes to (the route's own
+  // test proves the refusals).
+  async askedFirstAiChange(_operationId: string, expected: { action: string }) {
+    return expected.action === "review_reply_publish";
+  },
+  replies: {
+    async submit(_context: unknown, propertyId: string, reviewId: string, text: string) {
+      reviewPublishCommands.push({ propertyId, reviewId, text });
+      return { state: "accepted", draft: text };
+    },
+  },
   async list() {
     return { items: [], total: 0 };
   },
@@ -558,14 +611,9 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       change: { kind: "percent", basisPoints: 1500 },
       rounding: "whole",
       expectedRevision: 7,
-      prices: ["2026-12-20", "2026-12-21"].map((date) => ({
-        roomTypeId: ROOM_TYPE,
-        offerId: "flex",
-        date,
-        fromMinor: "14000",
-        toMinor: "16100",
-      })),
-      minStay: [],
+      planSha256: "a".repeat(64),
+      priceCount: 2,
+      minStayCount: 0,
       chargesStatement: true,
     }),
     commands: () => priceCommands,
@@ -576,6 +624,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     appOptions: () => ({ pmsConfirmationEmails: confirmationEmails }),
     input: (propertyId) => ({ propertyId, guestBookingId: BOOKING }),
     commands: () => confirmationCommands,
+  },
+  {
+    action: "prices_change_undo@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      baseRevision: 7,
+      changeRevision: 8,
+      chargesStatement: false,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
   },
   threadFixture("thread_mark_done@1"),
   threadFixture("thread_follow_up@1", { followUpAt: "2026-12-02T09:00:00.000Z" }),
@@ -590,6 +650,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       expectedThreadVersion: 4,
     }),
     commands: () => draftCommands,
+  },
+  {
+    action: "inbox_message_send@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsInboxReplyPort: replyPort }),
+    input: (propertyId) => ({
+      propertyId,
+      threadId: THREAD,
+      text: "Early check-in at 11:00 is fine; your room will be ready then.",
+      expectedThreadVersion: 4,
+    }),
+    commands: () => messageCommands,
+    narrowing: () => messageCommands.at(-1)?.narrowing,
   },
   {
     action: "inbox_reply_draft_discard@1",
@@ -612,5 +684,15 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
     input: (propertyId) => ({ propertyId, reviewId: REVIEW, draftId: DRAFT }),
     commands: () => reviewDraftCommands,
+  },
+  {
+    action: "review_reply_publish@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      reviewId: REVIEW,
+      text: "Thank you for staying with us; breakfast now runs until 11.",
+    }),
+    commands: () => reviewPublishCommands,
   },
 ];

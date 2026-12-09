@@ -1707,6 +1707,7 @@ jobs:
             src/domains/pmsInboxStaffCommand.integration.test.ts \
             src/domains/pmsInboxStartDirectEmailCommand.integration.test.ts \
             src/domains/pmsInboxTriageCommand.integration.test.ts \
+            src/domains/pmsReviewReplyPublish.integration.test.ts \
             src/jobs/pmsInboxAssignmentReconciliation.integration.test.ts \
             src/jobs/pmsInboxFollowUpRelease.integration.test.ts
 

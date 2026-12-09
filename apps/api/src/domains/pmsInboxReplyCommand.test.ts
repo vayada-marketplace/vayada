@@ -31,6 +31,8 @@ type FakeOptions = {
   /** VAY-2527: an AI draft waits in the conversation, and whether the reply names another booking. */
   draft?: boolean;
   otherBookingDetails?: boolean;
+  /** VAY-2532: whether an AI request's operation is one a person said Yes to (running). */
+  askedFirst?: boolean;
   commitGate?: Promise<void>;
   onCommitStarted?: () => void;
 };
@@ -97,6 +99,8 @@ class FakeDatabase {
 
   private result(text: string, values?: readonly unknown[]) {
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text)) return ok([]);
+    if (text.includes("FROM platform.ai_operations"))
+      return ok([{ found: this.options.askedFirst !== false }]);
     if (text.includes("FROM hotel_catalog.properties property"))
       return this.options.actorScope === false
         ? ok([])
@@ -123,6 +127,9 @@ class FakeDatabase {
       return ok(this.options.draft ? [{ id: DRAFT }] : []);
     if (text.includes("WITH conversation AS"))
       return ok([{ found: this.options.otherBookingDetails === true }]);
+    // The hotel's own contact details (guestSendText.ts): an email address.
+    if (text.includes("FROM hotel_catalog.property_contact_channels"))
+      return ok([{ email: "info@ourhotel.com", phone_digits: "" }]);
     if (text.includes("FROM pms.message_threads")) {
       if (this.options.thread === null) return ok([]);
       return ok([
@@ -430,6 +437,147 @@ describe("PostgreSQL PMS Inbox manual replies", () => {
     expect(
       plain.calls.some((call) => call.text.includes("DELETE FROM pms.inbox_reply_drafts")),
     ).toBe(false);
+  });
+
+  describe("an AI change's send (VAY-2532 card C)", () => {
+    const OPERATION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const narrowing = { access: "change", propertyIds: [PROPERTY] } as const;
+    const ai = (overrides: Record<string, unknown> = {}) =>
+      command({ attachmentMediaIds: [], aiOperationId: OPERATION, narrowing, ...overrides });
+    const sent = (database: FakeDatabase) =>
+      database.calls.some((call) => call.text.includes("INSERT INTO pms.messages"));
+    const refusedBeforeAnything = (database: FakeDatabase) => {
+      expect(sent(database)).toBe(false);
+      expect(database.calls.some((call) => call.text.includes("idempotency_keys"))).toBe(false);
+      expect(database.calls.at(-1)?.text).toBe("ROLLBACK");
+      expect(database.releases).toBe(1);
+    };
+
+    it("sends only as the operation a person said Yes to, for this conversation", async () => {
+      const database = new FakeDatabase();
+      await expect(port(database).reply.reply(ai())).resolves.toMatchObject({ ok: true });
+      expect(sent(database)).toBe(true);
+      const check = database.call("FROM platform.ai_operations");
+      expect(check.text).toMatch(/action_group = 'ask'/);
+      expect(check.text).toMatch(/status = 'running'/);
+      expect(check.values).toEqual([
+        OPERATION,
+        "inbox_message_send",
+        ORGANIZATION,
+        PROPERTY,
+        ACTOR,
+        "threadId",
+        THREAD,
+      ]);
+      // Checked before anything else in the transaction.
+      expect(database.calls.findIndex((call) => call.text.includes("ai_operations"))).toBe(1);
+    });
+
+    it("refuses an operation no one said Yes to, before anything is stored", async () => {
+      const database = new FakeDatabase({ askedFirst: false });
+      await expect(port(database).reply.reply(ai())).resolves.toEqual({
+        ok: false,
+        error: { code: "delegation_refused", message: "Only a person sends a reply to a guest." },
+      });
+      refusedBeforeAnything(database);
+    });
+
+    it.each([
+      ["outside the AI's limits", { narrowing: { access: "change", propertyIds: [THREAD] } }],
+      ["read-only limits", { narrowing: { access: "read", propertyIds: [PROPERTY] } }],
+      ["no limits at all", { narrowing: null }],
+      ["an attachment", { attachmentMediaIds: [MEDIA] }],
+    ])("refuses an AI request with %s without asking who said Yes", async (_label, overrides) => {
+      const database = new FakeDatabase();
+      await expect(port(database).reply.reply(ai(overrides))).resolves.toMatchObject({
+        ok: false,
+        error: { code: "delegation_refused" },
+      });
+      expect(database.calls.some((call) => call.text.includes("ai_operations"))).toBe(false);
+      refusedBeforeAnything(database);
+    });
+
+    it("never sends past a draft that waits, and replays that", async () => {
+      const database = new FakeDatabase({ draft: true });
+      const { reply } = port(database);
+      const refused = {
+        ok: false,
+        error: {
+          code: "ai_draft_waiting",
+          message:
+            "A draft waits in this conversation for a person to send or discard. Nothing was sent.",
+        },
+      };
+      await expect(reply.reply(ai())).resolves.toEqual(refused);
+      expect(sent(database)).toBe(false);
+      expect(
+        database.calls.some((call) => call.text.includes("DELETE FROM pms.inbox_reply_drafts")),
+      ).toBe(false);
+      expect(database.call("UPDATE platform.idempotency_keys").values![1]).toBe(409);
+      expect(database.calls.at(-1)?.text).toBe("COMMIT");
+      await expect(reply.reply(ai())).resolves.toEqual(refused);
+    });
+
+    it.each([
+      ["a link", "Book again at www.example.com", "message_link_or_bank"],
+      ["another's email", "Write to anna@example.test", "message_contact"],
+    ])("checks the text again: %s is never sent, and replays that", async (_label, text, code) => {
+      const database = new FakeDatabase();
+      const { reply } = port(database);
+      const refused = await reply.reply(ai({ text }));
+      expect(refused).toMatchObject({ ok: false, error: { code } });
+      expect(sent(database)).toBe(false);
+      expect(database.call("UPDATE platform.idempotency_keys").values![1]).toBe(422);
+      // A retry with the same key gets the same refusal, and still sends nothing.
+      await expect(reply.reply(ai({ text }))).resolves.toEqual(refused);
+      expect(sent(database)).toBe(false);
+    });
+
+    it("sends nothing the Inbox would hold, so a Yes never ends as Sent for nothing", async () => {
+      // The channel connection went away between the AI's ask and the Yes.
+      const database = new FakeDatabase({ connectionReady: false });
+      const { reply } = port(database);
+      const refused = {
+        ok: false,
+        error: {
+          code: "reply_not_possible",
+          message:
+            "This conversation can't be answered from vayada's Inbox right now. Nothing was sent.",
+        },
+      };
+      await expect(reply.reply(ai())).resolves.toEqual(refused);
+      expect(sent(database)).toBe(false);
+      expect(database.call("UPDATE platform.idempotency_keys").values![1]).toBe(409);
+      await expect(reply.reply(ai())).resolves.toEqual(refused);
+      // A person's reply there is held, as before.
+      const person = new FakeDatabase({ connectionReady: false });
+      await expect(
+        port(person).reply.reply(command({ attachmentMediaIds: [] })),
+      ).resolves.toMatchObject({ ok: true, value: { delivery: { state: "held" } } });
+    });
+
+    it("lets the hotel's own email through, and checks the conversation's bookings", async () => {
+      const database = new FakeDatabase();
+      await expect(
+        port(database).reply.reply(ai({ text: "Write to info@ourhotel.com any time." })),
+      ).resolves.toMatchObject({ ok: true });
+      expect(database.call("WITH conversation AS").values).toContain(THREAD);
+      const other = new FakeDatabase({ otherBookingDetails: true });
+      await expect(
+        port(other).reply.reply(ai({ text: "Your booking PMS-25320000AA01 is noted." })),
+      ).resolves.toMatchObject({ ok: false, error: { code: "other_booking_details" } });
+      expect(sent(other)).toBe(false);
+    });
+
+    it("leaves a person's reply as it was", async () => {
+      const database = new FakeDatabase();
+      await expect(
+        port(database).reply.reply(
+          command({ attachmentMediaIds: [], text: "Book again at www.example.com" }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      expect(database.calls.some((call) => call.text.includes("ai_operations"))).toBe(false);
+    });
   });
 
   it("persists a held OTA reply without an outbox row or delivery attempt", async () => {

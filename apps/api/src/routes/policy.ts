@@ -96,7 +96,9 @@ export function canUsePms(
     | "pms.operations.manage"
     | "pms.reservation.read"
     | "pms.rooms_rates.manage"
-    | "pms.channel_manager.read",
+    | "pms.channel_manager.read"
+    | "pms.inbox.read"
+    | "pms.inbox.reply",
 ): boolean {
   const resource = {
     product: "pms",
