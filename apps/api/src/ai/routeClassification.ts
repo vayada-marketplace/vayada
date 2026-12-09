@@ -369,7 +369,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     notForAi("file_link"),
   "POST /api/media/upload-sessions": notForAi("file_link", "upload sessions"),
   "POST /api/media/upload-sessions/:sessionId/finalize": notForAi("file_link", "upload sessions"),
-  "GET /api/pms/properties": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request": later(),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request": later(),
   "GET /api/pms/properties/:propertyId/booking-acceptance": notForAi(
@@ -539,8 +538,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     notForAi("side_effect_read", PRICING_LOCK),
   "PUT /api/pms/properties/:propertyId/pricing-v2/rooms/:roomTypeId/offers/:offerId/terms":
     notForAi("broken", "always answers 403; the draft terms route owns it"),
-  "GET /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
-  "PATCH /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "POST /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/accept": later(),
