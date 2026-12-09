@@ -335,6 +335,7 @@ describe("an AI asking for a change (VAY-2524)", () => {
     expect(inTheApp.map((action) => action.key)).toEqual([
       "promo_code_create@1",
       "booking_cancel@1",
+      "booking_dates_change@1",
     ]);
     const notInTheApp = CHANGE_ACTIONS.filter((action) => !action.surfaces.includes("in_app"));
     const { propose, proposed, log } = setUp(CHANGE_ACTIONS);
@@ -511,6 +512,7 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "booking_extras_decline",
           "booking_request_reject",
           "booking_cancel",
+          "booking_dates_change",
         ],
       ],
     ]);

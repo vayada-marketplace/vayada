@@ -731,6 +731,7 @@ describe("the change registry (VAY-2522)", () => {
       ["booking_request_reject", ["mcp"], "ask"],
       // VAY-2560: cancelling a booking always asks first, in the app too.
       ["booking_cancel", ["mcp", "in_app"], "ask"],
+      ["booking_dates_change", ["mcp", "in_app"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
@@ -954,6 +955,17 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
         ),
       ).toBeNull();
     }
+    // A date change's preview takes the new dates (PR 2).
+    expect(
+      delegatedWriteProblem(
+        preview({
+          action: "edit_dates",
+          checkIn: "2027-02-19",
+          checkOut: "2027-02-22",
+          reason: "Later",
+        }),
+      ),
+    ).toBeNull();
     const notSent = /not what a change lets vayada send/;
     for (const body of [
       // The AI always says who asked.
@@ -961,8 +973,16 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
       { action: "cancel", cancellationKind: "guest", reason: "Flooded" },
       // Dates are no cancel's.
       { action: "cancel", cancellationKind: "property", reason: "Flooded", checkIn: "2027-02-12" },
-      // No date change is offered yet.
-      { action: "edit_dates", reason: "Later", checkIn: "2027-02-19", checkOut: "2027-02-22" },
+      // A date change needs both dates, as dates, and no cancellation kind.
+      { action: "edit_dates", reason: "Later", checkIn: "2027-02-19" },
+      { action: "edit_dates", reason: "Later", checkIn: "19 Feb", checkOut: "2027-02-22" },
+      {
+        action: "edit_dates",
+        reason: "Later",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        cancellationKind: "property",
+      },
     ])
       expect(delegatedWriteProblem(preview(body)), JSON.stringify(body)).toMatch(notSent);
 
@@ -977,7 +997,8 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
     });
     expect(delegatedWriteProblem(apply(`${KEY}:booking_cancel`))).toBeNull();
     expect(delegatedWriteProblem(apply(`${KEY}:booking_request_reject`))).toBeNull();
-    for (const key of [`${KEY}:booking_dates_change`, `${KEY}:room_block_release`, KEY, undefined])
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_dates_change`))).toBeNull();
+    for (const key of [`${KEY}:room_block_release`, KEY, undefined])
       expect(delegatedWriteProblem(apply(key)), String(key)).toMatch(/retry key/);
     // The cancel's request is built as the reject's, with its own name in the key.
     const built = changeRequest(

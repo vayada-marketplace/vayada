@@ -609,6 +609,77 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       ).rows,
     ).toEqual([{ job_type: "email.booking-canceled" }]);
   });
+  it("applies a date change's preview only for the date change's own Yes (VAY-2560)", async () => {
+    const org = randomUUID();
+    await pool.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI dates', $2, 'active')`,
+      [org, `ai-dates-${org}`],
+    );
+    // A person's stored preview of new dates (an old-format booking's dates can't really change:
+    // what follows the Yes check is the domain's own date change, covered with pricing v2).
+    const previewId = randomUUID();
+    await pool.query(
+      `INSERT INTO booking.host_action_previews
+         (id,property_id,guest_booking_id,actor_user_id,booking_revision,action,request,impact,
+          created_at,expires_at)
+       VALUES ($1,$2,$3,$4,'r','edit_dates',$5::jsonb,'{}'::jsonb,$6,$7)`,
+      [
+        previewId,
+        scope.propertyId,
+        scope.bookingId,
+        scope.actorUserId,
+        JSON.stringify({
+          action: "edit_dates",
+          checkIn: "2026-09-14",
+          checkOut: "2026-09-15",
+          reason: "Guest called",
+        }),
+        "2026-09-06T10:00:00Z",
+        "2026-09-06T10:10:00Z",
+      ],
+    );
+    const running = async (action: string) =>
+      (
+        await pool.query<{ id: string }>(
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, client, action,
+              action_version, action_group, business_key, arguments, status, lease_owner,
+              lease_expires_at, started_at)
+           VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, 'ask', $6, $7::jsonb, 'running',
+                   'test', now() + interval '1 minute', now())
+           RETURNING id`,
+          [
+            org,
+            scope.propertyId,
+            scope.actorUserId,
+            randomUUID(),
+            action,
+            randomBytes(32).toString("hex"),
+            JSON.stringify({ previewId }),
+          ],
+        )
+      ).rows[0]!.id;
+    // A cancel's or a reject's Yes on this preview's id is not a Yes to new dates.
+    for (const action of ["booking_cancel", "booking_request_reject"]) {
+      await expect(
+        actions.apply(scope, previewId, `ai-${action}`, undefined, {
+          operationId: await running(action),
+          organizationId: org,
+        }),
+        action,
+      ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
+    }
+    // The date change's own Yes passes the check; the date change then runs (and refuses here).
+    await expect(
+      actions.apply(scope, previewId, "ai-dates", undefined, {
+        operationId: await running("booking_dates_change"),
+        organizationId: org,
+      }),
+    ).rejects.toMatchObject({ code: "inventory_unavailable" });
+    expect(await status()).toBe("confirmed");
+    expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+  });
   it("shows a stored preview only to its person, for its booking, until it expires", async () => {
     await pool.query(
       `UPDATE booking.guest_bookings SET lifecycle_status='pending_payment' WHERE id=$1`,

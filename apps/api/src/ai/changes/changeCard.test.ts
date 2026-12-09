@@ -764,6 +764,9 @@ describe("the Yes/No card (VAY-2524)", () => {
       payment: "authorization_void",
       inventory: "release",
       currency: "IDR",
+      stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" },
+      total: { before: "1545000.00", after: "1545000.00" },
+      terms: null,
       cardRefund: null,
       cancellationOutcome: null,
       expiresAt: "2026-12-09T09:50:00.000Z",
@@ -902,6 +905,9 @@ describe("the Yes/No card (VAY-2524)", () => {
       payment: "card_refund",
       inventory: "release",
       currency: "IDR",
+      stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" },
+      total: { before: "1545000.00", after: "1545000.00" },
+      terms: null,
       cardRefund: { paidMinor: "154500000", refundMinor: "154500000", currency: "IDR" },
       cancellationOutcome: null,
       expiresAt: "2026-12-09T09:50:00.000Z",
@@ -1111,6 +1117,145 @@ describe("the Yes/No card (VAY-2524)", () => {
       question: "Cancel Anna Keller's booking?",
       doneTitle: "Cancelled Anna Keller's booking",
       yesLabel: "Yes, cancel it",
+      details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
+      effects: [],
+    });
+  });
+
+  it("moves a booking's stay: the card shows vayada's preview of the new dates (VAY-2560)", async () => {
+    const PREVIEW = "a0a0a0a0-0000-4000-8000-0000000000d1";
+    const MESSAGE = "Hi Anna Keller,\nas you asked, your stay is now Fri 19 to Mon 22 Feb.";
+    const held: CardHostActionPreview = {
+      action: "edit_dates",
+      reason: "Guest asked by phone to come a week later.",
+      guestMessage: MESSAGE,
+      cancellationKind: null,
+      payment: "no_payment_received",
+      inventory: "replace",
+      currency: "IDR",
+      stay: { checkIn: "2027-02-19", checkOut: "2027-02-22" },
+      total: { before: "1545000.00", after: "1620000.00" },
+      terms: [{ roomName: null, type: "flexible", before: "2026-12-05", after: "2027-02-12" }],
+      cardRefund: null,
+      cancellationOutcome: null,
+      expiresAt: "2026-12-09T09:50:00.000Z",
+    };
+    const asked: unknown[][] = [];
+    const previewing = (
+      preview: Partial<CardHostActionPreview> | null = {},
+      booking: { status?: string; guestHasEmail?: boolean; guestName?: string } = {},
+    ) =>
+      reader({
+        booking: async () => ({ ...(await reader().booking(P, BOOKING))!, ...booking }),
+        hostActionPreview: async (...read) => {
+          asked.push(read);
+          return preview && { ...held, ...preview };
+        },
+      });
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      previewId: PREVIEW,
+      checkIn: "2027-02-19",
+      checkOut: "2027-02-22",
+      reason: "Guest asked by phone to come a week later.",
+      guestMessage: MESSAGE,
+    };
+    expect(await write("booking_dates_change@1", args, previewing())).toEqual({
+      question: "Move Anna Keller's stay to Fri 19 – Mon 22 Feb 2027?",
+      doneTitle: "Moved Anna Keller's stay to Fri 19 – Mon 22 Feb 2027",
+      yesLabel: "Yes, change the dates",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Now", value: "3 nights, Sat 12 to Tue 15 Dec" },
+        { label: "New", value: "3 nights, Fri 19 to Mon 22 Feb 2027" },
+        { label: "Room", value: "Deluxe Double, booked again for the new dates" },
+        { label: "Total", value: "IDR 1,545,000.00 → IDR 1,620,000.00" },
+        { label: "Payment", value: "Pay at the hotel, nothing paid yet" },
+        { label: "Terms", value: "Free cancellation until Sat 5 Dec → Fri 12 Feb 2027" },
+        { label: "Reason", value: "Guest asked by phone to come a week later." },
+        { label: "Message", value: MESSAGE },
+      ],
+      effects: [
+        "Anna Keller gets an email with the new dates and the message above.",
+        "The rooms are freed for the old nights and booked for the new ones. Room numbers are " +
+          "cleared: assign them again.",
+        "No payment is taken: Anna Keller pays IDR 1,620,000.00 at the hotel.",
+        "Only your team sees the reason; the guest never does.",
+        "vayada can't undo a date change. To go back, ask for another one.",
+      ],
+    });
+    expect(asked.at(-1)).toEqual([P, BOOKING, PREVIEW]);
+    // Terms per room type, a non-refundable rate, no message, no email address, no name.
+    const other = await write(
+      "booking_dates_change@1",
+      args,
+      previewing(
+        {
+          guestMessage: null,
+          terms: [
+            { roomName: "Deluxe Double", type: "non_refundable", before: null, after: null },
+            {
+              roomName: "Garden Suite",
+              type: "flexible",
+              before: "2026-12-05",
+              after: "2027-02-12",
+            },
+          ],
+        },
+        { guestHasEmail: false, guestName: " " },
+      ),
+    );
+    expect(other.question).toBe("Move the stay of booking VAY-1042 to Fri 19 – Mon 22 Feb 2027?");
+    expect(other.details).toContainEqual({
+      label: "Terms",
+      value:
+        "Deluxe Double: Non-refundable\nGarden Suite: Free cancellation until Sat 5 Dec → Fri 12 Feb 2027",
+    });
+    expect(other.details).toContainEqual({ label: "Message", value: "No message" });
+    expect(other.effects.slice(0, 3)).toEqual([
+      "No email goes to the guest: the booking has no email address.",
+      expect.any(String),
+      "No payment is taken: the guest pays IDR 1,620,000.00 at the hotel.",
+    ]);
+    // No terms in the preview: no Terms row.
+    expect(
+      (await write("booking_dates_change@1", args, previewing({ terms: null }))).details.map(
+        (row) => row.label,
+      ),
+    ).not.toContain("Terms");
+    // While it waits, the card closes once the booking moved on, or the preview is gone or is
+    // not these dates.
+    for (const [read, why] of [
+      [previewing({}, { status: "canceled" }), "cancelled meanwhile"],
+      [previewing(null), "expired or someone else's"],
+      [previewing({ action: "cancel" }), "another action"],
+      [previewing({ stay: { checkIn: "2027-02-20", checkOut: "2027-02-22" } }), "other dates"],
+      [previewing({ inventory: "release" }), "rooms not booked again"],
+      [previewing({ payment: "card_refund" }), "a payment"],
+      [reader({ booking: async () => null, hostActionPreview: async () => held }), "no booking"],
+    ] as const) {
+      await expect(write("booking_dates_change@1", args, read), why).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    await expect(
+      write("booking_dates_change@1", { ...args, checkOut: "2027-02-19" }, previewing()),
+    ).rejects.toThrow(CardTargetMissingError);
+    // Such dates are refused when the AI asks, never shown.
+    for (const checkOut of ["2027-02-19", "2027-02-18"])
+      expect(changeArgumentProblem("booking_dates_change@1", { ...args, checkOut })).toBe(
+        "checkOut: must be after checkIn",
+      );
+    expect(changeArgumentProblem("booking_dates_change@1", args)).toBeNull();
+    await expect(write("booking_dates_change@1", args, reader())).rejects.toThrow(CardReadError);
+    // Once answered, only the booking is read.
+    expect(
+      await write("booking_dates_change@1", args, previewing(null, { status: "canceled" }), false),
+    ).toEqual({
+      question: "Move Anna Keller's stay to Fri 19 – Mon 22 Feb 2027?",
+      doneTitle: "Moved Anna Keller's stay to Fri 19 – Mon 22 Feb 2027",
+      yesLabel: "Yes, change the dates",
       details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
       effects: [],
     });

@@ -645,6 +645,62 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
     expect(previews).toHaveLength(before);
   });
 
+  it("previews a booking's new dates as the person who may edit reservations (VAY-2560)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      checkIn: "2027-02-19",
+      checkOut: "2027-02-22",
+      reason: "Guest asked by phone",
+    };
+    const permissions: PermissionKey[] = [...READS, "pms.reservation.update"];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    // No right to cancel bookings needed, as Edit stay dates.
+    expect(await read("booking_dates_change@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "edit_dates",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        reason: "Guest asked by phone",
+      },
+      permissions: { requestsOnly: false, waitingRequestsOnly: true },
+    });
+    // Dates that are full, or a booking that can't move: vayada's words, and no card.
+    for (const [code, message] of [
+      [
+        "inventory_unavailable",
+        "vayada didn't ask: these dates are unavailable, or this booking's dates can't be " +
+          "changed online. A person can change it in vayada.",
+      ],
+      [
+        "payment_adjustment_required",
+        "vayada didn't ask: only an unpaid pay-at-hotel booking can have its dates changed this way.",
+      ],
+    ] as const) {
+      previewAnswer = new HostActionError(code, "x");
+      expect(await read("booking_dates_change@1", input, { permissions }), code).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Without the right to edit reservations: refused before any preview.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(await read("booking_dates_change@1", input)).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(previews).toHaveLength(before);
+  });
+
   it("previews a booking's cancel as the person, with who asked, only for someone who may cancel (VAY-2560)", async () => {
     const input = {
       propertyId: P1,

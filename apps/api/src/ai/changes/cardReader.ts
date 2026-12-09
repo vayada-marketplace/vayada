@@ -7,7 +7,7 @@ import { z } from "zod";
 import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
-import { CardReadError, type CardReader } from "./changeCard.js";
+import { CardReadError, type CardHostActionPreview, type CardReader } from "./changeCard.js";
 
 const rooms = z.object({
   items: z.array(
@@ -166,6 +166,28 @@ const hostActionPreview = z.object({
     payment: z.string(),
     inventory: z.string(),
     currency: z.string(),
+    // The stay after the action, and its total before and after (VAY-2560 date changes).
+    checkIn: z.string(),
+    checkOut: z.string(),
+    totalAmount: z.string(),
+    newTotalAmount: z.string(),
+    cancellationPolicy: z
+      .object({
+        type: z.string(),
+        previousDeadline: z.string().nullish(),
+        newDeadline: z.string().nullish(),
+        lines: z
+          .array(
+            z.object({
+              roomName: z.string(),
+              type: z.string(),
+              previousDeadline: z.string().nullish(),
+              newDeadline: z.string().nullish(),
+            }),
+          )
+          .nullish(),
+      })
+      .nullish(),
     cardRefund: z
       .object({ paidMinor: z.string(), refundMinor: z.string(), currency: z.string() })
       .nullish(),
@@ -178,6 +200,25 @@ const hostActionPreview = z.object({
       .nullish(),
   }),
 });
+
+/** A booking's cancellation deadlines before and after a date change, per room when they differ. */
+function termsOf(
+  policy: z.infer<typeof hostActionPreview>["impact"]["cancellationPolicy"],
+): CardHostActionPreview["terms"] {
+  if (!policy) return null;
+  const line = (each: {
+    type: string;
+    previousDeadline?: string | null;
+    newDeadline?: string | null;
+  }) => ({
+    type: each.type,
+    before: each.previousDeadline ?? null,
+    after: each.newDeadline ?? null,
+  });
+  return policy.lines
+    ? policy.lines.map((each) => ({ roomName: each.roomName, ...line(each) }))
+    : [{ roomName: null, ...line(policy) }];
+}
 
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
 
@@ -388,6 +429,9 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           payment: value.impact.payment,
           inventory: value.impact.inventory,
           currency: value.impact.currency,
+          stay: { checkIn: value.impact.checkIn, checkOut: value.impact.checkOut },
+          total: { before: value.impact.totalAmount, after: value.impact.newTotalAmount },
+          terms: termsOf(value.impact.cancellationPolicy),
           cardRefund: value.impact.cardRefund ?? null,
           cancellationOutcome: value.impact.cancellationOutcome ?? null,
           expiresAt: value.expiresAt,

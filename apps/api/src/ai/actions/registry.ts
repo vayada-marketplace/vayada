@@ -31,7 +31,7 @@ import {
   bookingExtrasAccept,
   bookingExtrasDecline,
 } from "./bookingChangeDecisions.js";
-import { bookingCancel, bookingRequestReject } from "./bookingRequests.js";
+import { bookingCancel, bookingDatesChange, bookingRequestReject } from "./bookingRequests.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
@@ -119,6 +119,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingRequestReject,
     // VAY-2560: cancel a confirmed booking; shares Booking actions' Apply with the reject.
     bookingCancel,
+    // VAY-2560: a confirmed booking's new stay dates, on the same Apply.
+    bookingDatesChange,
   ],
   AI_ACTIONS,
 );

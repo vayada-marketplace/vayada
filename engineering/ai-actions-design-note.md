@@ -763,7 +763,7 @@ reach only a change's route, and the app then holds every delegated write to tha
 route runs (`delegatedWriteProblem`, a `preValidation` hook): no query, no field the change does not
 let the AI send, the retry key bound to the change and, for body keys, the request's own. One route
 has at most one change, except changes that each apply a stored preview (VAY-2560: Booking actions'
-Apply serves `booking_request_reject` and `booking_cancel`). The retry key's `:<change name>` then
+Apply serves `booking_request_reject`, `booking_cancel` and `booking_dates_change`). The retry key's `:<change name>` then
 picks the change, and the route checks in its transaction that the preview's action is the one that
 change applies (`AI_HOST_ACTIONS`), so a Yes to one card never applies another kind of preview.
 

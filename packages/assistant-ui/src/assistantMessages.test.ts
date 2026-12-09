@@ -33,9 +33,10 @@ describe("assistant messages", () => {
       );
   });
 
-  it("names the tools it has its own words for (properties, rooms, calendar, promo codes, cancel)", () => {
+  it("names the tools it has its own words for (properties, rooms, calendar, promo codes, cancel, dates)", () => {
     expect(Object.keys(assistantEnglish.tools).sort()).toEqual([
       "booking_cancel",
+      "booking_dates_change",
       "calendar_days",
       "promo_code_create",
       "properties_list",

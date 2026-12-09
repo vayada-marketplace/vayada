@@ -229,6 +229,22 @@ export type CardHostActionPreview = {
   inventory: string;
   /** The booking's currency. */
   currency: string;
+  /** The stay after the action (a date change's new dates; else the booking's own). */
+  stay: { checkIn: string; checkOut: string };
+  /** The booking's total before and after the action, in currency units ("1545000.00"). */
+  total: { before: string; after: string };
+  /**
+   * The cancellation deadlines (property-local dates) before and after a date change, one line
+   * per room type when they differ; "non_refundable" has none. Null when the preview has none.
+   */
+  terms:
+    | readonly {
+        roomName: string | null;
+        type: string;
+        before: string | null;
+        after: string | null;
+      }[]
+    | null;
   /** What was paid by card online and what goes back to the card, in minor units. */
   cardRefund: { paidMinor: string; refundMinor: string; currency: string } | null;
   /** A guest's cancel under the booked terms: the fee they keep of the total, in minor units. */
@@ -1401,6 +1417,102 @@ const bookingCancel: CardWriter = async (input) => {
   };
 };
 
+/** "Fri 19 – Mon 22 Feb": a stay's dates, the month once when it is the same. */
+function dashRange(checkIn: string, checkOut: string, now: Date): string {
+  const from = dayOf(checkIn);
+  const to = dayOf(checkOut);
+  if (!(to.getTime() > from.getTime())) throw new CardTargetMissingError();
+  const sameMonth =
+    from.getUTCMonth() === to.getUTCMonth() && from.getUTCFullYear() === to.getUTCFullYear();
+  return `${dayText(from, now, !sameMonth)} – ${dayText(to, now, true)}`;
+}
+
+/**
+ * Edit stay dates in Booking actions (VAY-2560), as booking_cancel: the card shows the preview
+ * vayada made when the AI asked (the new dates, total and terms), and the Yes applies exactly it.
+ */
+const bookingDatesChange: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const name = booking.guestName.trim();
+  const stay = name ? `${name}'s stay` : `the stay of booking ${booking.reference}`;
+  const checkIn = str(input.arguments.checkIn);
+  const checkOut = str(input.arguments.checkOut);
+  const range = dashRange(checkIn, checkOut, input.now);
+  const base = {
+    question: `Move ${stay} to ${range}?`,
+    doneTitle: `Moved ${stay} to ${range}`,
+    yesLabel: "Yes, change the dates",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Cancelled, checked in or otherwise moved on meanwhile: the Yes would find the preview stale.
+  if (booking.status !== "confirmed") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (
+    !preview ||
+    preview.action !== "edit_dates" ||
+    preview.stay.checkIn !== checkIn ||
+    preview.stay.checkOut !== checkOut ||
+    preview.inventory !== "replace" ||
+    // Only an unpaid pay-at-hotel booking moves: a payment is not what the card would say.
+    preview.payment !== "no_payment_received"
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const Guest = name || "The guest";
+  const money = (amountDecimal: string) => moneyText({ amountDecimal, currency: preview.currency });
+  const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
+  const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  const deadline = (date: string | null) => (date ? dayText(dayOf(date), input.now, true) : "?");
+  const terms = (preview.terms ?? []).map((line) => {
+    const words =
+      line.type === "non_refundable"
+        ? "Non-refundable"
+        : `Free cancellation until ${deadline(line.before)} → ${deadline(line.after)}`;
+    return line.roomName ? `${line.roomName}: ${words}` : words;
+  });
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      { label: "Now", value: stayText(booking.checkIn, booking.checkOut, input.now) },
+      { label: "New", value: stayText(checkIn, checkOut, input.now) },
+      ...(roomNames.length > 0
+        ? [{ label: "Room", value: `${roomNames.join(", ")}, booked again for the new dates` }]
+        : []),
+      {
+        label: "Total",
+        value: `${money(preview.total.before)} → ${money(preview.total.after)}`,
+      },
+      { label: "Payment", value: "Pay at the hotel, nothing paid yet" },
+      ...(terms.length > 0 ? [{ label: "Terms", value: terms.join("\n") }] : []),
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email with the new dates` +
+          `${preview.guestMessage ? " and the message above" : ""}.`,
+      "The rooms are freed for the old nights and booked for the new ones. Room numbers are " +
+        "cleared: assign them again.",
+      `No payment is taken: ${name || "the guest"} pays ${money(preview.total.after)} at the hotel.`,
+      "Only your team sees the reason; the guest never does.",
+      "vayada can't undo a date change. To go back, ask for another one.",
+    ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1963,6 +2075,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_extras_decline@1": bookingExtrasDecline,
   "booking_request_reject@1": bookingRequestReject,
   "booking_cancel@1": bookingCancel,
+  "booking_dates_change@1": bookingDatesChange,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,
@@ -1997,6 +2110,9 @@ export function changeArgumentProblem(
     if (nights > BOOKING_CREATE_MAX_NIGHTS) {
       return `stays[0].checkOut: at most ${BOOKING_CREATE_MAX_NIGHTS} nights`;
     }
+  }
+  if (actionKey === "booking_dates_change@1" && !(str(args.checkOut) > str(args.checkIn))) {
+    return "checkOut: must be after checkIn";
   }
   if (actionKey === "promo_code_create@1") {
     if (args.validFrom && args.validUntil && str(args.validUntil) < str(args.validFrom)) {

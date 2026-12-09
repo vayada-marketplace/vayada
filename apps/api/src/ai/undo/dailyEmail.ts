@@ -212,6 +212,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       return `Rejected the request for ${booking}`;
     case "booking_cancel@1":
       return `Cancelled ${booking}`;
+    case "booking_dates_change@1":
+      return `Changed the dates of ${booking}`;
     case "booking_note_add@1":
       return `Added a private note to ${booking}`;
     case "booking_note_delete@1":

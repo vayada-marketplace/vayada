@@ -44,6 +44,25 @@ const NOT_CANCELLED: Readonly<Record<string, string>> = {
     "person cancels it in vayada.",
 };
 
+/** Preview impact's refusals of a date change, in vayada's words (VAY-2560). */
+const NOT_MOVED: Readonly<Record<string, string>> = {
+  invalid_lifecycle: "vayada didn't ask: only a confirmed booking's dates can be changed this way.",
+  operational_stay_started: "vayada didn't ask: this stay has already started.",
+  channel_action_unavailable:
+    "vayada didn't ask: a booking from a booking channel is changed through that channel.",
+  manual_action_required:
+    "vayada didn't ask: this booking was made in the PMS, so a person changes it in vayada.",
+  payment_adjustment_required:
+    "vayada didn't ask: only an unpaid pay-at-hotel booking can have its dates changed this way.",
+  unsupported_edit:
+    "vayada didn't ask: this booking's dates can't be changed this way. Only an unpaid " +
+    "pay-at-hotel booking without add-ons, discounts or partial-refund terms can be moved, to " +
+    "other dates from today. A person can change it in vayada.",
+  inventory_unavailable:
+    "vayada didn't ask: these dates are unavailable, or this booking's dates can't be changed " +
+    "online. A person can change it in vayada.",
+};
+
 /** Text without control characters other than tabs and line breaks. */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
 
@@ -87,6 +106,13 @@ export const rejectPreview = hostActionPreview(
   "reject",
   z.strictObject({ reason, guestMessage }),
   NOT_REJECTED,
+);
+
+/** The preview of changing the booking's stay dates (VAY-2560). */
+export const datesPreview = hostActionPreview(
+  "edit_dates",
+  z.strictObject({ checkIn: z.iso.date(), checkOut: z.iso.date(), reason, guestMessage }),
+  NOT_MOVED,
 );
 
 /** The preview of cancelling the booking (VAY-2560): who asked decides the money. */
@@ -167,6 +193,44 @@ export const bookingCancel = defineChangeAction({
   // booking (the route checks each on the AI change path).
   permission: "pms.reservation.cancel",
   alsoNeeds: ["pms.reservation.update", "pms.reservation.read"],
+  // The message reaches the guest: checked when the AI asks and again by the apply at the Yes.
+  guestText: { fields: ["guestMessage"] },
+  // The AI learns only that it was done.
+  output: z.object({}),
+  surfaces: ["mcp", "in_app"],
+  reviewedBy: "VAY-2560",
+});
+
+export const bookingDatesChange = defineChangeAction({
+  name: "booking_dates_change",
+  version: 1,
+  description:
+    "Asks the person to change the stay dates of a confirmed booking made on the hotel's " +
+    "booking page, as Edit stay dates in Booking actions does: the same rooms are booked again " +
+    "for the new nights at the price vayada works out, and room numbers are cleared. Only an " +
+    "unpaid pay-at-hotel or cash booking without add-ons. guestBookingId is from bookings_search " +
+    "or bookings_get; checkIn and checkOut are the new dates (YYYY-MM-DD). The guest gets an " +
+    "email with the new dates. reason is for the hotel's team only: the guest never sees it. " +
+    "guestMessage is optional and goes to the guest in that email, so write it to the guest, in " +
+    "their language. It may hold no email address or phone number other than the hotel's own, " +
+    "no link, no bank details and no booking reference. vayada previews the change, shows the " +
+    "person a card with the new total and terms, and changes nothing until they say Yes there. " +
+    "A date change can't be undone; to go back, ask for another one.",
+  route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
+  pathParams: { guestBookingId: z.uuid() },
+  body: z.strictObject({ previewId: z.uuid() }),
+  // The route reads its retry key from the body.
+  idempotency: { in: "body", fields: ["idempotencyKey"] },
+  // The preview the card shows; the apply refuses it once it no longer holds.
+  preconditions: ["previewId"],
+  currentState: datesPreview,
+  authoritySites: [],
+  // The guest's email and the moved rooms can't be taken back: always asks first.
+  group: "ask",
+  groupAfterUndo: "ask",
+  // As Edit stay dates; the card shows the booking (the route checks it on the AI change path).
+  permission: "pms.reservation.update",
+  alsoNeeds: ["pms.reservation.read"],
   // The message reaches the guest: checked when the AI asks and again by the apply at the Yes.
   guestText: { fields: ["guestMessage"] },
   // The AI learns only that it was done.
