@@ -2410,6 +2410,8 @@ const app = buildApp({
                 ] === "mutating",
             )
           : [],
+        // VAY-2552: Concierge's alerts in the bell, only for its hotels (none while it is off).
+        conciergePropertyIds: new Set(config.concierge?.propertyIds ?? []),
       }
     : undefined,
   bookingGuestPolicy: bookingGuestPolicyApplication

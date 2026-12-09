@@ -7,7 +7,10 @@ export type HostNotificationKind =
   | "payment_not_received"
   | "promo_ending"
   | "promo_limit_reached"
-  | "team_member_joined";
+  | "team_member_joined"
+  | "concierge_handover"
+  | "concierge_connection_lost"
+  | "concierge_reconnect";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -35,6 +38,18 @@ export type HostNotificationBooking = {
   } | null;
 };
 
+/** Concierge's alerts (VAY-2552): a chat handed to the team, Instagram no longer connected, or Meta's
+ * 90-day data access ending soon. */
+export type HostNotificationConcierge = {
+  /** The guest's Instagram username (handover), or the hotel's account (connection). */
+  username: string | null;
+  guestName: string | null;
+  /** Why Concierge handed the chat over, or why the connection ended. */
+  reason: string | null;
+  /** When Meta's data access ends (reconnect only). */
+  accessEndsAt: string | null;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -48,6 +63,7 @@ export type HostNotification = {
   promo?: { id: string; code: string; validUntil: string | null; uses: number; maxUses: number };
   /** The new member's name, or null when their account has none. */
   member?: { name: string | null; role: string };
+  concierge?: HostNotificationConcierge;
 };
 
 export type HostNotificationSyncAlert = {
@@ -88,6 +104,9 @@ const KINDS = new Set<string>([
   "promo_ending",
   "promo_limit_reached",
   "team_member_joined",
+  "concierge_handover",
+  "concierge_connection_lost",
+  "concierge_reconnect",
 ]);
 const CATEGORIES = new Set<string>(["bookings", "needs_action", "updates"]);
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -97,6 +116,7 @@ const uuid = (v: unknown): v is string =>
   typeof v === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const day = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const text = (v: unknown): v is string | null => v === null || typeof v === "string";
 
 /** Whether the bell can read a property's notifications: Booking Admin's selected id must be the
  * property's UUID. */
@@ -141,7 +161,17 @@ function item(v: unknown): v is HostNotification {
         typeof v.promo.code === "string" &&
         (v.promo.validUntil === null || day(v.promo.validUntil)))) &&
     (v.member === undefined ||
-      (record(v.member) && (v.member.name === null || typeof v.member.name === "string")))
+      (record(v.member) && (v.member.name === null || typeof v.member.name === "string"))) &&
+    (v.concierge === undefined ||
+      (record(v.concierge) &&
+        text(v.concierge.username) &&
+        text(v.concierge.guestName) &&
+        text(v.concierge.reason) &&
+        (v.concierge.accessEndsAt === null ||
+          (typeof v.concierge.accessEndsAt === "string" &&
+            !Number.isNaN(Date.parse(v.concierge.accessEndsAt)))))) &&
+    // Concierge's items come with their details.
+    (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined)
   );
 }
 
