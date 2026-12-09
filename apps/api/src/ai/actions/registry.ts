@@ -12,6 +12,7 @@ import { classifyRoute } from "../routeClassification.js";
 import { ROUTE_MANIFEST } from "../routeManifest.generated.js";
 import { bookingNoteAdd } from "./bookingNoteAdd.js";
 import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookingCheckInOut.js";
+import { bookingConfirmationEmailSend } from "./bookingConfirmationEmailSend.js";
 import { bookingCreate } from "./bookingCreate.js";
 import { bookingMarkPaid } from "./bookingMarkPaid.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
@@ -25,11 +26,13 @@ import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
+import { inboxMessageSend } from "./inboxMessageSend.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
+import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { reviewGet, reviewsList } from "./reviews.js";
-import { pricesChange } from "./pricesChange.js";
+import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
@@ -92,6 +95,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     promoCodeCreate,
     // VAY-2526
     pricesChange,
+    pricesChangeUndo,
+    // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
+    bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.
     bookingMarkPaid,
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
@@ -100,6 +106,10 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2527: a review response draft, saved without a Yes; only Undo discards it.
     reviewReplyDraftSave,
     reviewReplyDraftDiscard,
+    // VAY-2532: publishing a response always asks first (no Undo).
+    reviewReplyPublish,
+    // VAY-2532: a message to a guest always asks first (no Undo).
+    inboxMessageSend,
   ],
   AI_ACTIONS,
 );

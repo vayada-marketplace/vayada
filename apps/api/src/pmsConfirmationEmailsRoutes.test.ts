@@ -59,6 +59,51 @@ it.each(["missing", "invalid", "permission", "entitlement", "inactive", "resourc
     await app.close();
   },
 );
+it.each([
+  ["a person without the booking read key", undefined, ["pms.reservation.update"], 202],
+  [
+    "an AI change with the booking read key",
+    "change",
+    ["pms.reservation.update", "pms.reservation.read"],
+    202,
+  ],
+  ["an AI change without it", "change", ["pms.reservation.update"], 403],
+] as const)(
+  "VAY-2532 B1: the card showed the booking, so %s is answered %s",
+  async (_label, access, permissions, statusCode) => {
+    const app = Fastify();
+    const requestEmail = vi.fn(async () => ({ jobId: propertyId }));
+    app.decorateRequest("authContext", null);
+    app.addHook("onRequest", async (request) => {
+      request.authContext = {
+        ...context({ permissions: [...permissions] }),
+        ...(access
+          ? { delegation: { channel: "mcp", access, toolCallId: `op_${propertyId}` } }
+          : {}),
+      } as RequestContext;
+    });
+    await app.register(registerPmsConfirmationEmailRoutes, {
+      emails: { request: requestEmail, status: async () => null, close: async () => {} },
+      propertyAccessRepository: {
+        findMembershipPropertyScope: async () => ({
+          mode: "all",
+          roleKey: "operator",
+          accessOrigin: "agency",
+          assignedPropertyIds: [],
+        }),
+      },
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/properties/${propertyId}/reservations/${propertyId}/confirmation-email`,
+      payload: { idempotencyKey: "test" },
+    });
+    expect(response.statusCode).toBe(statusCode);
+    expect(requestEmail).toHaveBeenCalledTimes(statusCode === 202 ? 1 : 0);
+    await app.close();
+  },
+);
+
 function context(auth: Auth): RequestContext {
   return {
     actor: {

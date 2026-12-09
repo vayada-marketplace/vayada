@@ -18,6 +18,7 @@ import {
   ROUTE_ACTIONS,
 } from "./registry.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
+import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 
 const PROPERTY = "cccccccc-0000-4000-8000-000000000001";
@@ -236,6 +237,52 @@ describe("defineChangeAction (VAY-2522)", () => {
     ).toThrow(/:hotelId/);
   });
 
+  it("lets text reach a guest only from a change that asks first, naming fields the AI sends (VAY-2532)", () => {
+    const send = {
+      ...base,
+      name: "test_send",
+      route: "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
+      pathParams: { threadId: z.uuid() },
+      body: z.strictObject({ text: z.string() }),
+      preconditions: [],
+      addsNew: true,
+      currentState: undefined,
+      groupAfterUndo: "ask",
+    } as const;
+    expect(
+      defineChangeAction({ ...send, guestText: { fields: ["text"], threadParam: "threadId" } }),
+    ).toMatchObject({ guestText: { fields: ["text"], threadParam: "threadId" } });
+    for (const [overrides, reason] of [
+      [{ groupAfterUndo: "do" }, /asks first/],
+      [{ group: "do", draft: true, groupAfterUndo: "do" }, /asks first/],
+      [{ guestText: { fields: [] } }, /needs its fields/],
+      [{ guestText: { fields: ["subject"] } }, /not a field the AI sends/],
+      [{ guestText: { fields: ["text"], threadParam: "bookingId" } }, /not a path parameter/],
+    ] as const)
+      expect(() =>
+        defineChangeAction({ ...send, guestText: { fields: ["text"] }, ...overrides } as never),
+      ).toThrow(reason);
+    // A precondition is read by vayada, not written by the AI.
+    expect(() =>
+      defineChangeAction({
+        ...base,
+        groupAfterUndo: "ask",
+        guestText: { fields: ["expectedVersion"] },
+      }),
+    ).toThrow(/not a field the AI sends/);
+  });
+
+  it("asks to publish only a response the route can publish (VAY-2532)", () => {
+    const ask = { propertyId: PROPERTY, reviewId: BLOCK, text: "Thank you for staying with us." };
+    expect(reviewReplyPublish.input.safeParse(ask).success).toBe(true);
+    for (const text of ["", "   ", "Thank you\u0007", "x".repeat(10001)])
+      expect(reviewReplyPublish.input.safeParse({ ...ask, text }).success, text).toBe(false);
+    // Line breaks and tabs are text.
+    expect(reviewReplyPublish.input.safeParse({ ...ask, text: "Thanks,\n\tAnna" }).success).toBe(
+      true,
+    );
+  });
+
   it("keeps guest text off MCP until the owner turns it on (VAY-2529)", () => {
     const output = z.object({ note: z.object({ body: z.string() }) });
     expect(() => defineChangeAction({ ...base, surfaces: ["mcp"], output })).toThrow(/MCP/);
@@ -249,6 +296,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         .sort(),
     ).toEqual([
       "pms_calendar_room_follow_up",
+      "pms_inbox_reply_scope",
       "pms_inbox_triage_scope",
       "pms_physical_room_scope",
       "replacement_pricing",
@@ -396,15 +444,21 @@ describe("the change registry (VAY-2522)", () => {
     // reversal (Undo only). VAY-2527 adds a new promo code. VAY-2526 adds the bulk price change
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
-    // review, a review response draft's save and its discard (Undo only). VAY-2532 adds marking a
+    // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
+    // a review response and sending a message to a guest (each only after a person's Yes).
+    // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
+    // bulk change's read). VAY-2532 B1 adds the booking confirmation again, and B2 marking a
     // booking paid (its version read is the reservation, read already).
-    expect(reachable).toHaveLength(39);
+    expect(reachable).toHaveLength(43);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
         "GET /api/pms/properties/:propertyId/messaging/threads/:threadId",
         "GET /api/pms/properties/:propertyId/reviews/:reviewId",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
+        "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply",
+        "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email",
         "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid",
       ]),
     );
@@ -457,11 +511,16 @@ describe("the change registry (VAY-2522)", () => {
       ["promo_code_create", ["mcp", "in_app"], "ask"],
       // VAY-2526: a bulk price change always asks first.
       ["prices_change", ["mcp"], "ask"],
+      // VAY-2532 B1: the booking confirmation again always asks first.
+      ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).
       ["booking_mark_paid", ["mcp"], "ask"],
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],
+      // VAY-2532: publishing a review response and a message to a guest always ask first.
+      ["review_reply_publish", ["mcp"], "ask"],
+      ["inbox_message_send", ["mcp"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
@@ -470,6 +529,7 @@ describe("the change registry (VAY-2522)", () => {
       "booking_note_delete",
       "room_block_release_many",
       "booking_check_in_reverse",
+      "prices_change_undo",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

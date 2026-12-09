@@ -4,6 +4,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
+import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
@@ -67,7 +68,10 @@ const thread = z.object({
     providerChannel: z.string().nullable(),
     guest: z.object({ displayName: z.string().nullable() }),
     lastMessage: z.object({ at: z.string().nullable() }),
+    // Read leniently: a card about anything else in the conversation never needs it.
+    replyRoute: z.object({ state: z.string().optional() }).optional(),
   }),
+  replyDraft: z.object({ id: z.string() }).nullable().optional(),
 });
 const review = z.object({
   item: z.object({
@@ -75,14 +79,24 @@ const review = z.object({
     channel: z.string().nullable(),
     rating: z.string().nullable(),
     reviewedAt: z.string().nullable(),
+    body: z.string().nullable().optional(),
+    hasReply: z.boolean().optional(),
+    replySubmission: z.object({ state: z.string().nullable() }).nullable().optional(),
   }),
 });
+/** An email address as the booking's emails use it, or null for none or a hidden one. */
+const emailAddress = (value: string | null | undefined): string | null => {
+  const address = value?.trim();
+  return address && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? address : null;
+};
+
 const booking = z.object({
   item: z.object({
     bookingReference: z.string(),
     status: z.string(),
     stay: z.object({ checkIn: z.string(), checkOut: z.string() }),
-    primaryGuest: z.object({ displayName: z.string() }),
+    // The email only when the person may read guest contacts (VAY-2532 B1's card shows it).
+    primaryGuest: z.object({ displayName: z.string(), email: z.string().nullable().optional() }),
     assignments: z.array(
       z.object({
         assignmentId: z.string(),
@@ -184,6 +198,12 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           channel: value.thread.channel,
           providerChannel: value.thread.providerChannel,
           lastMessageAt: value.thread.lastMessage.at,
+          // VAY-2532: a message from an AI app never goes past a draft that waits, and goes out
+          // only while the Inbox can answer the conversation.
+          draftWaiting: Boolean(value.replyDraft),
+          ...(value.thread.replyRoute?.state === undefined
+            ? {}
+            : { replyReady: value.thread.replyRoute.state === "ready" }),
         }
       );
     },
@@ -198,6 +218,11 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           channel: value.item.channel,
           rating: value.item.rating,
           reviewedAt: value.item.reviewedAt,
+          body: value.item.body ?? null,
+          // VAY-2532: a response, or one from vayada being sent or sent.
+          answered:
+            value.item.hasReply === true ||
+            ["uncertain", "accepted"].includes(value.item.replySubmission?.state ?? ""),
         }
       );
     },
@@ -262,6 +287,9 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
       return (
         value && {
           guestName: value.item.primaryGuest.displayName,
+          // Only an address: a person who may not read contacts gets "Hidden until you accept".
+          guestEmail: emailAddress(value.item.primaryGuest.email),
+          guestEmailHidden: value.item.primaryGuest.email === HIDDEN_GUEST_CONTACT,
           reference: value.item.bookingReference,
           status: value.item.status,
           checkIn: value.item.stay.checkIn,

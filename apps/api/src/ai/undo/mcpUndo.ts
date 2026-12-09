@@ -5,6 +5,8 @@
 // undo, and the route it calls refuses it if a person changed the record since (undoPlan.ts).
 // Unlike the button, only while staff's AI changes switch is on: an AI app changes nothing while
 // it is off. The AI app gets the undo's state only, never hotel data.
+// Prices that need the person's charges statement (VAY-2641, decision 273) are undone only with
+// the Undo button, where the person gives it: undo_change refuses them and says so.
 import { randomUUID } from "node:crypto";
 
 import type { RequestContext } from "@vayada/backend-auth";
@@ -18,7 +20,7 @@ import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { CheckedConnection } from "../mcp/connections.js";
 import type { McpChanges } from "../mcp/mcpChanges.js";
 import { undoPlan } from "./undoPlan.js";
-import { isUnsureUndo, undoView, type UndoState } from "./undoRoutes.js";
+import { isUnsureUndo, pricesNoun, undoneCounts, undoView, type UndoState } from "./undoRoutes.js";
 
 /** What undo_change needs of AI changes: Undo's own store and executor (runtime.ts `undo`). */
 export type McpUndo = {
@@ -46,7 +48,12 @@ export const UNDO_CHANGE_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-type UndoChangeState = Exclude<UndoState, "available"> | "redone" | "not_undoable" | "not_done";
+type UndoChangeState =
+  | Exclude<UndoState, "available">
+  | "redone"
+  | "not_undoable"
+  | "not_done"
+  | "undo_in_vayada";
 
 /** What undo_change answers, as the AI app reads it. */
 export const UNDO_ANSWER = z.object({
@@ -55,6 +62,11 @@ export const UNDO_ANSWER = z.object({
   /** When it was undone; null until then. */
   undoneAt: z.string().nullable(),
   message: z.string(),
+  /**
+   * An undone price change (VAY-2641): how many of its prices (and minimum stays) are back, and
+   * how many stay as a person set them since. Absent for every other change.
+   */
+  prices: z.object({ restored: z.number().int(), kept: z.number().int() }).optional(),
 });
 export type UndoAnswer = z.infer<typeof UNDO_ANSWER>;
 
@@ -74,7 +86,18 @@ const MESSAGE: Record<UndoChangeState, string> = {
   not_undoable: "vayada can't undo this change. Nothing was changed.",
   not_done:
     "This change was not made, so there is nothing to undo. change_status tells how it stands.",
+  undo_in_vayada:
+    "Not undone: this hotel's prices need the person to confirm they include all mandatory taxes and fees, so only the person can undo this change, with Undo in vayada (Settings, AI changes). Nothing was changed.",
 };
+
+/** An undone price change (VAY-2641): what came back, and what a person changed since and stays. */
+function pricesUndoneMessage(change: AiOperation, prices: { restored: number; kept: number }) {
+  const noun = pricesNoun(change);
+  return prices.kept === 0
+    ? `Undone: all ${prices.restored} ${noun} this change set are back to how they were.`
+    : `Undone: ${prices.restored} of the ${prices.restored + prices.kept} ${noun} this change set ` +
+        `are back to how they were. ${prices.kept} that a person changed since stay as they set them.`;
+}
 
 /** How each answer is logged: an undo that ran or is running is "ok", whatever it found. */
 const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
@@ -87,6 +110,7 @@ const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
   too_late: "refused",
   not_undoable: "refused",
   not_done: "refused",
+  undo_in_vayada: "refused",
 };
 
 export function createMcpUndoCalls(options: {
@@ -171,11 +195,13 @@ export function createMcpUndoCalls(options: {
         undo: AiOperation | null = null,
       ): Promise<ActionResult> => {
         await log(OUTCOME[state], OUTCOME[state] === "ok" ? null : state, undo?.id ?? null);
+        const prices = state === "undone" ? undoneCounts(undo) : null;
         const data: UndoAnswer = {
           pendingActionId: change.id,
           state,
           undoneAt: state === "undone" ? (undo?.finishedAt ?? null) : null,
-          message: MESSAGE[state],
+          message: prices ? pricesUndoneMessage(change, prices) : MESSAGE[state],
+          ...(prices ? { prices } : {}),
         };
         return { ok: true, data };
       };
@@ -211,6 +237,8 @@ export function createMcpUndoCalls(options: {
       const timeZone = (await options.undo.store.propertyTimeZone?.(own.propertyId)) ?? null;
       const plan = undoPlan(own, now(), undefined, null, timeZone);
       if (!plan.ok) return answer(own, plan.reason);
+      // The charges statement is the person's to give, in vayada: never an AI app's.
+      if (plan.arguments.chargesStatement === true) return answer(own, "undo_in_vayada");
       if (!mayMakeChange(context, plan.action, own.propertyId)) {
         await log("denied", "not_allowed");
         return {

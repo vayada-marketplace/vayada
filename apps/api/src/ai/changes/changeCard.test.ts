@@ -17,6 +17,7 @@ import {
   type CardBookingPayment,
   type CardBookingRoom,
   type CardReader,
+  type CardReview,
   type CardRoomBlock,
 } from "./changeCard.js";
 
@@ -420,6 +421,65 @@ describe("the Yes/No card (VAY-2524)", () => {
     });
   });
 
+  it("shows a message to a guest, sent only after the Yes (VAY-2532 card C)", async () => {
+    const args = {
+      propertyId: P,
+      threadId: THREAD,
+      text: "  Hi Anna,\nEarly check-in at 11:00 is fine.  ",
+      expectedThreadVersion: 4,
+    };
+    expect(await write("inbox_message_send@1", args)).toEqual({
+      question: "Send this message to Anna Keller?",
+      doneTitle: "Sent a message to Anna Keller",
+      yesLabel: "Yes, send it",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Airbnb" },
+        { label: "Last message", value: "Wed 9 Dec, 08:00 UTC" },
+        { label: "Message", value: "Hi Anna,\nEarly check-in at 11:00 is fine." },
+      ],
+      // The guest is told: no "The guest is not told." line.
+      effects: ["Airbnb passes it on to Anna Keller at once. It can't be taken back."],
+    });
+    const thread = async () => (await reader().thread(P, THREAD))!;
+    const byEmail = reader({
+      thread: async () => ({ ...(await thread()), channel: "email", providerChannel: null }),
+    });
+    expect((await write("inbox_message_send@1", args, byEmail)).effects).toEqual([
+      "It reaches Anna Keller by email at once. It can't be taken back.",
+    ]);
+    const unnamed = reader({
+      thread: async () => ({ ...(await thread()), guestName: null, providerChannel: "somewhere" }),
+    });
+    expect(await write("inbox_message_send@1", args, unnamed)).toMatchObject({
+      question: "Send this message to the guest?",
+      doneTitle: "Sent a message to the guest",
+      effects: ["The booking channel passes it on to the guest at once. It can't be taken back."],
+    });
+    // While it waits, a draft saved in the conversation (or a new message there) closes the card:
+    // an AI app's message never goes past a draft that waits for a person.
+    const drafted = reader({ thread: async () => ({ ...(await thread()), draftWaiting: true }) });
+    await expect(write("inbox_message_send@1", args, drafted)).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    // So does a conversation the Inbox can no longer answer (it would hold the message).
+    const held = reader({ thread: async () => ({ ...(await thread()), replyReady: false }) });
+    await expect(write("inbox_message_send@1", args, held)).rejects.toThrow(CardTargetMissingError);
+    const ready = reader({ thread: async () => ({ ...(await thread()), replyReady: true }) });
+    expect((await write("inbox_message_send@1", args, ready)).yesLabel).toBe("Yes, send it");
+    const moved = reader({ thread: async () => ({ ...(await thread()), version: 5 }) });
+    await expect(write("inbox_message_send@1", args, moved)).rejects.toThrow(
+      CardTargetMissingError,
+    );
+    // Once answered, the card still reads (the send itself moves the conversation on).
+    expect((await write("inbox_message_send@1", args, moved, false)).doneTitle).toBe(
+      "Sent a message to Anna Keller",
+    );
+    expect((await write("inbox_message_send@1", args, drafted, false)).doneTitle).toBe(
+      "Sent a message to Anna Keller",
+    );
+  });
+
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {
     const args = {
       propertyId: P,
@@ -454,6 +514,72 @@ describe("the Yes/No card (VAY-2524)", () => {
     await expect(
       write("review_reply_draft_save@1", { ...args, reviewId: "gone" }),
     ).rejects.toBeInstanceOf(CardTargetMissingError);
+  });
+
+  it("asks to publish a review response, word for word, saying anyone can read it (VAY-2532)", async () => {
+    const REVIEW_ID = "dddddddd-0000-4000-8000-0000000000e1";
+    const args = {
+      propertyId: P,
+      reviewId: REVIEW_ID,
+      text: "  Thank you for staying with us; breakfast now runs until 11.  ",
+    };
+    const withReview = (review: Partial<CardReview>) => ({
+      ...reader(),
+      async review() {
+        return {
+          guestName: "Anna Keller",
+          channel: "booking.com",
+          rating: "9.0",
+          reviewedAt: "2026-12-05T08:00:00.000Z",
+          body: "Lovely room, but breakfast ended too early.",
+          answered: false,
+          ...review,
+        };
+      },
+    });
+    expect(await write("review_reply_publish@1", args, withReview({}))).toEqual({
+      question: "Publish this response to the review by Anna Keller?",
+      doneTitle: "Published a response to the review by Anna Keller",
+      yesLabel: "Yes, publish it",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Booking.com" },
+        { label: "Rating", value: "9.0" },
+        { label: "Review", value: "Lovely room, but breakfast ended too early." },
+        {
+          label: "Response",
+          value: "Thank you for staying with us; breakfast now runs until 11.",
+        },
+      ],
+      effects: [
+        "Anyone can read it on Booking.com, under the review.",
+        "vayada can't change or take it back once it is published.",
+      ],
+    });
+    // A long review shows its first 300 characters; a review without text shows none.
+    const long = `${"Great stay. ".repeat(40)}`;
+    const shown = (await write("review_reply_publish@1", args, withReview({ body: long }))).details;
+    const review = shown.find((detail) => detail.label === "Review")!.value;
+    expect(review.endsWith(" …")).toBe(true);
+    expect(review.length).toBeLessThanOrEqual(302);
+    expect(long.startsWith(review.slice(0, -2))).toBe(true);
+    expect(
+      (await write("review_reply_publish@1", args, withReview({ body: "  " }))).details.map(
+        (detail) => detail.label,
+      ),
+    ).toEqual(["Guest", "Channel", "Rating", "Response"]);
+    // An unknown channel is named in general words.
+    expect(
+      (await write("review_reply_publish@1", args, withReview({ channel: "somewhere" })))
+        .effects[0],
+    ).toBe("Anyone can read it on the channel, under the review.");
+    // A review answered since the AI asked: the card waits for nothing. Once done, it still shows.
+    await expect(
+      write("review_reply_publish@1", args, withReview({ answered: true })),
+    ).rejects.toBeInstanceOf(CardTargetMissingError);
+    await expect(
+      write("review_reply_publish@1", args, withReview({ answered: true }), false),
+    ).resolves.toMatchObject({ doneTitle: "Published a response to the review by Anna Keller" });
   });
 
   it("sorts a guest conversation, telling that the guest is not told", async () => {
@@ -712,6 +838,94 @@ describe("the Yes/No card (VAY-2524)", () => {
     await expect(
       write("booking_mark_paid@1", { ...args, settlementMethod: "voucher" }, withPayment({})),
     ).rejects.toBeInstanceOf(CardTargetMissingError);
+  });
+
+  it("asks to send the booking confirmation again, to the address on the booking (VAY-2532)", async () => {
+    const args = { propertyId: P, guestBookingId: BOOKING };
+    const withEmail = (
+      guestEmail: string | null,
+      guestName = "Anna Keller",
+      guestEmailHidden = false,
+      status = "confirmed",
+    ) =>
+      reader({
+        booking: async () => ({
+          guestName,
+          guestEmail,
+          guestEmailHidden,
+          reference: "VAY-1042",
+          status,
+          checkIn: "2026-12-12",
+          checkOut: "2026-12-15",
+          rooms: [],
+          addOns: [],
+        }),
+      });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(" anna@example.test ")),
+    ).toEqual({
+      question: "Send Anna Keller the booking confirmation again?",
+      doneTitle: "Sent Anna Keller the booking confirmation again",
+      yesLabel: "Yes, send it",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "To", value: "anna@example.test" },
+        { label: "Email", value: "The booking confirmation vayada sends. Nothing is added to it." },
+      ],
+      effects: [
+        "It goes only to the email address on the booking.",
+        "Nothing on the booking changes.",
+      ],
+    });
+    // A person who may not read guest contacts sees no address; a booking without a name is named
+    // by its booking number.
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null, " ", true)),
+    ).toMatchObject({
+      question: "Send the guest of booking VAY-1042 the booking confirmation again?",
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
+    // A no-show is the route's to decide, so the card still asks.
+    await expect(
+      write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "no_show"),
+      ),
+    ).resolves.toMatchObject({ yesLabel: "Yes, send it" });
+    // While it waits, a booking the route won't send for, or one the person can see has no
+    // address, closes the card as changed; a card already answered still shows.
+    for (const read of [
+      reader({ booking: async () => null }),
+      withEmail("a@b.test", "Anna", false, "cancelled"),
+      withEmail("a@b.test", "Anna", false, "pending"),
+      withEmail(null),
+      withEmail("  "),
+    ])
+      await expect(write("booking_confirmation_email_send@1", args, read)).rejects.toBeInstanceOf(
+        CardTargetMissingError,
+      );
+    expect(
+      await write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "cancelled"),
+        false,
+      ),
+    ).toMatchObject({ doneTitle: "Sent Anna the booking confirmation again" });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null), false),
+    ).toMatchObject({
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
   });
 
   it("adds a private note, showing the note itself", async () => {

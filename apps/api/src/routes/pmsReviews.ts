@@ -14,7 +14,8 @@ import {
   InvalidIdempotencyKeyError,
   writeContextOf,
 } from "../domains/retrySafeWrite.js";
-import { aiChangeOperationId } from "./aiChangeRequest.js";
+import { GUEST_SEND_TEXT_REFUSALS, isGuestSendTextRefusal } from "../domains/guestSendText.js";
+import { aiChangeOperationId, isAskedFirstAiChange } from "./aiChangeRequest.js";
 import type { GuestReviewCommands } from "../domains/pmsGuestReviews.js";
 import { parseGuestReviewDraft } from "../integrations/channexGuestReviews.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
@@ -46,8 +47,27 @@ export type PmsReviewRepository = {
   replies?: ReviewReplyCommands;
   replyDrafts?: PmsReviewReplyDraftPort;
   guestReviews?: GuestReviewCommands;
+  /**
+   * VAY-2532: whether an AI change request runs an operation that asked first (someone said Yes
+   * on its card), of this action, on this property and review, for this person
+   * (aiChangeRequest.ts).
+   * Without it no AI request submits a response.
+   */
+  askedFirstAiChange?(
+    operationId: string,
+    expected: {
+      action: string;
+      organizationId: string;
+      propertyId: string;
+      userId: string;
+      reviewId: string;
+    },
+  ): Promise<boolean>;
   close?(): Promise<void>;
 };
+
+/** The one AI change that submits a response: only after a person's Yes on its card. */
+const REVIEW_REPLY_PUBLISH = "review_reply_publish";
 
 const REVIEW_COLUMNS = `provider_review_id AS "reviewId", channel,
   guest_display_name AS "guestDisplayName", rating::text, body,
@@ -66,6 +86,11 @@ export function createPgPmsReviewRepository(config: {
     replies: config.replies,
     guestReviews: config.guestReviews,
     replyDrafts: createPgPmsReviewReplyDraftPort(pool),
+    askedFirstAiChange: (operationId, { reviewId, ...expected }) =>
+      isAskedFirstAiChange(pool, operationId, {
+        ...expected,
+        argument: { name: "reviewId", value: reviewId },
+      }),
     async get(_context, propertyId, reviewId) {
       const result = await pool.query<PmsReview>(
         `SELECT ${REVIEW_COLUMNS} FROM pms.channel_reviews
@@ -197,11 +222,26 @@ export async function registerPmsReviewRoutes(
       const { propertyId, reviewId } = request.params;
       const context = await replyAccess(request, propertyId);
       // VAY-2527 (decision 250): only a person publishes a response; an AI saves a draft at most.
-      if (context.delegation)
-        return reply.status(403).send({
-          code: "delegation_refused",
-          message: "Only a person submits a response to a review.",
-        });
+      // VAY-2532: or vayada's executor, running the card a person said Yes to.
+      const aiOperationId = aiChangeOperationId(context);
+      if (context.delegation) {
+        const asked =
+          aiOperationId !== null &&
+          (await options.repository.askedFirstAiChange?.(aiOperationId, {
+            action: REVIEW_REPLY_PUBLISH,
+            organizationId: context.selectedOrganization.organizationId,
+            propertyId,
+            userId: context.actor.internalUserId,
+            reviewId,
+          })) === true;
+        if (!asked)
+          return reply.status(403).send({
+            code: "delegation_refused",
+            message: "Only a person submits a response to a review.",
+          });
+        // The card showed the review: as with a draft, the AI change needs the read key too.
+        if (!hasPermission(context, "pms.inbox.read")) return reply.status(403).send(READ_REQUIRED);
+      }
       const text = request.body?.text;
       // Application request bound; Channex does not publish channel-specific text limits.
       if (
@@ -211,12 +251,16 @@ export async function registerPmsReviewRoutes(
         /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)
       )
         return reply.status(400).send({ code: "invalid_reply" });
-      return (
-        options.repository.replies?.submit(context, propertyId, reviewId, text.trim()) ?? {
-          state: "unavailable",
-          reason: "connection_unavailable",
-        }
-      );
+      const replies = options.repository.replies;
+      const result: ReviewReplyStatus = replies
+        ? await replies.submit(context, propertyId, reviewId, text.trim(), {
+            aiChange: aiOperationId !== null,
+          })
+        : { state: "unavailable", reason: "connection_unavailable" };
+      if (aiOperationId === null) return result;
+      // VAY-2532: the executor reads any 2xx as done, so an AI change hears every other outcome
+      // as a refusal (nothing was published); a person keeps the state in a 200.
+      return sendAiPublishOutcome(reply, result);
     },
   );
   app.get<{
@@ -439,4 +483,27 @@ function sendDraftFailure(
     return reply.status(409).send({ code: "idempotency_conflict", message: error.message });
   request.log.error(`PMS review response draft ${what} failed`);
   return reply.status(503).send(DRAFTS_UNAVAILABLE);
+}
+
+/** VAY-2532: how a review_reply_publish change ended, as the executor reads it. */
+function sendAiPublishOutcome(reply: FastifyReply, result: ReviewReplyStatus) {
+  if (result.state === "accepted" || result.state === "uncertain")
+    return reply.status(200).send({ state: result.state });
+  const reason = result.reason;
+  if (isGuestSendTextRefusal(reason))
+    return reply.status(422).send({ code: reason, message: GUEST_SEND_TEXT_REFUSALS[reason] });
+  if (reason === "review_replied")
+    return reply.status(409).send({
+      code: "review_replied",
+      message: "This review has a response already, or one is being sent. Nothing was published.",
+    });
+  if (result.state === "unavailable")
+    return reply.status(409).send({
+      code: "reply_unavailable",
+      message: "vayada can't publish responses to this review right now. Nothing was published.",
+    });
+  return reply.status(409).send({
+    code: "reply_failed",
+    message: "The channel did not take the response. Nothing was published.",
+  });
 }

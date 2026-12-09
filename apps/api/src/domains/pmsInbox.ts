@@ -1,5 +1,7 @@
 import type { AuthorityNarrowing } from "@vayada/backend-auth";
 
+import type { MessageTextRefusal } from "./guestSendText.js";
+
 export const NATIVE_GUEST_INBOX_CONTRACT_VERSION = "native-guest-inbox.v2" as const;
 
 export type PmsInboxReplyRoute =
@@ -672,7 +674,15 @@ export type PmsInboxReplyError = {
     | "attachment_too_large"
     | "unsupported_attachment_type"
     /** VAY-2527: an AI draft waits here, and the reply names another booking's guest. */
-    | "other_booking_details";
+    | "other_booking_details"
+    /** VAY-2532: an AI request that doesn't run a change someone said Yes to (or its limits). */
+    | "delegation_refused"
+    /** VAY-2532: an AI change never sends past a draft that waits for a person. */
+    | "ai_draft_waiting"
+    /** VAY-2532: an AI change's message the Inbox would hold instead of sending. */
+    | "reply_not_possible"
+    /** VAY-2532: an AI change's text breaks a guest-send rule (domains/guestSendText.ts). */
+    | Exclude<MessageTextRefusal, "other_booking_details">;
   message: string;
   currentVersion?: number;
 };
@@ -693,6 +703,13 @@ export type PmsInboxReplyPort = {
       correlationId: string;
       requestedAt: string;
     };
+    /** An AI request's limits (VAY-2532), held inside the transaction; null for a person. */
+    narrowing?: AuthorityNarrowing | null;
+    /**
+     * VAY-2532: the AI change (inbox_message_send) this request runs, which a person said Yes to;
+     * null for a person. Its text is checked again, and it never sends past a waiting draft.
+     */
+    aiOperationId?: string | null;
   }): Promise<
     | {
         ok: true;

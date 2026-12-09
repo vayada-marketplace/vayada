@@ -41,6 +41,7 @@ const OTHER_BOOKING = "13730000-0000-4000-8000-000000000015";
 const OTHER_BOOKING_GUEST = "13730000-0000-4000-8000-000000000016";
 const AI_OPERATION = "13730000-0000-4000-8000-000000000017";
 const WALK_IN_BOOKING = "13730000-0000-4000-8000-000000000018";
+const OTHER_USER = "13730000-0000-4000-8000-000000000019";
 
 describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
   const admin = new pg.Client({ connectionString: URL });
@@ -391,6 +392,161 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       ).resolves.toMatchObject({ ok: true });
     });
   });
+
+  // VAY-2532 card C: an AI change sends a message only as the operation a person said Yes to.
+  describe("an AI change's message (VAY-2532)", () => {
+    const narrowing = { access: "change" as const, propertyIds: [PROPERTY] };
+    const aiCommand = (key: string, operationId: string, overrides: Record<string, unknown> = {}) =>
+      command(key, { aiOperationId: operationId, narrowing, ...overrides });
+    const counts = async () =>
+      (
+        await admin.query<{ messages: number; drafts: number }>(
+          `SELECT (SELECT count(*)::int FROM pms.messages WHERE property_id = $1::uuid) AS messages,
+                  (SELECT count(*)::int FROM pms.inbox_reply_drafts WHERE property_id = $1::uuid)
+                    AS drafts`,
+          [PROPERTY],
+        )
+      ).rows[0];
+
+    it("sends once for the operation a person said Yes to, and replays it", async () => {
+      const asked = await aiOperation({});
+      const sent = await reply.reply(aiCommand("ai-send", asked));
+      expect(sent).toMatchObject({ ok: true, value: { threadId: THREAD } });
+      await expect(reply.reply(aiCommand("ai-send", asked))).resolves.toEqual(sent);
+      expect(await counts()).toEqual({ messages: 1, drafts: 0 });
+    });
+
+    it("refuses any other operation, and a request outside the AI's limits, storing nothing", async () => {
+      await admin.query(
+        `INSERT INTO identity.users (id, email, name, status)
+         VALUES ($1::uuid, 'other-staff@example.test', 'Other Staff', 'active')`,
+        [OTHER_USER],
+      );
+      const others = [
+        // Asked for another conversation of the same property.
+        await aiOperation({ threadId: OTHER_THREAD }),
+        // A Yes someone else gave, or one in another hotel account or property.
+        await aiOperation({ userId: OTHER_USER }),
+        await aiOperation({ organizationId: OTHER_ORGANIZATION }),
+        await aiOperation({ propertyId: OTHER_PROPERTY }),
+        // Ran without a Yes, or still waits for one.
+        await aiOperation({ group: "do" }),
+        await aiOperation({ status: "pending" }),
+        await aiOperation({ action: "inbox_reply_draft_save" }),
+        // No such operation.
+        "13730000-0000-4000-8000-0000000000ff",
+      ];
+      for (const [index, operationId] of others.entries())
+        await expect(reply.reply(aiCommand(`ai-other-${index}`, operationId))).resolves.toEqual({
+          ok: false,
+          error: { code: "delegation_refused", message: "Only a person sends a reply to a guest." },
+        });
+      const asked = await aiOperation({});
+      for (const overrides of [
+        { narrowing: { access: "change", propertyIds: [OTHER_PROPERTY] } },
+        { narrowing: { access: "read", propertyIds: [PROPERTY] } },
+        { narrowing: null },
+      ])
+        await expect(reply.reply(aiCommand("ai-limits", asked, overrides))).resolves.toMatchObject({
+          ok: false,
+          error: { code: "delegation_refused" },
+        });
+      expect(await counts()).toEqual({ messages: 0, drafts: 0 });
+      const keys = await admin.query(
+        "SELECT 1 FROM platform.idempotency_keys WHERE property_id = $1::uuid",
+        [PROPERTY],
+      );
+      expect(keys.rowCount).toBe(0);
+    });
+
+    it("sends nothing the Inbox would hold, and replays that", async () => {
+      // The messaging app was removed from the channel connection after the AI asked.
+      await admin.query(
+        `UPDATE pms.channel_connections SET messaging_app_installed = FALSE
+         WHERE property_id = $1::uuid`,
+        [PROPERTY],
+      );
+      const asked = await aiOperation({});
+      const refused = await reply.reply(aiCommand("ai-held", asked));
+      expect(refused).toMatchObject({ ok: false, error: { code: "reply_not_possible" } });
+      await expect(reply.reply(aiCommand("ai-held", asked))).resolves.toEqual(refused);
+      expect(await counts()).toEqual({ messages: 0, drafts: 0 });
+    });
+
+    it("never sends past a draft that waits, and leaves the draft", async () => {
+      await saveDraft("draft-ai-send");
+      await expect(
+        reply.reply(aiCommand("ai-draft", await aiOperation({}))),
+      ).resolves.toMatchObject({ ok: false, error: { code: "ai_draft_waiting" } });
+      expect(await counts()).toEqual({ messages: 0, drafts: 1 });
+    });
+
+    it("checks the text again: only the hotel's own contact details and the conversation's own booking", async () => {
+      await linkOtherBooking();
+      await admin.query(
+        `INSERT INTO hotel_catalog.property_contact_channels
+           (property_id, channel_type, value, is_public, source_system)
+         VALUES ($1::uuid, 'email', 'Front@Hotel.example', TRUE, 'booking')`,
+        [PROPERTY],
+      );
+      for (const [key, text, code] of [
+        ["ai-link", "Book again at www.hotel.example/offers", "message_link_or_bank"],
+        ["ai-iban", "Pay to DE89 3704 0044 0532 0130 00.", "message_link_or_bank"],
+        // Even the conversation's own guest's address: the AI app never adds one.
+        ["ai-own-guest", "We have own-guest@example.test on file.", "message_contact"],
+        ["ai-other-phone", "Call 0171 123 4567 if you need anything.", "message_contact"],
+        ["ai-other-ref", "Your booking pms-13730000ab015 is confirmed.", "other_booking_details"],
+      ] as const)
+        await expect(
+          reply.reply(aiCommand(key, await aiOperation({}), { text })),
+        ).resolves.toMatchObject({ ok: false, error: { code } });
+      expect(await counts()).toEqual({ messages: 0, drafts: 0 });
+      await expect(
+        reply.reply(
+          aiCommand("ai-fine", await aiOperation({}), {
+            text: "Your booking PMS-13730000AA01 is confirmed; write to front@hotel.example.",
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      expect(await counts()).toEqual({ messages: 1, drafts: 0 });
+    });
+  });
+
+  async function aiOperation(values: {
+    group?: "ask" | "do";
+    status?: "running" | "pending";
+    action?: string;
+    threadId?: string;
+    organizationId?: string;
+    propertyId?: string;
+    userId?: string;
+  }): Promise<string> {
+    const result = await admin.query<{ id: string }>(
+      `INSERT INTO platform.ai_operations
+         (id, organization_id, property_id, user_id, surface, connection_id, client, action,
+          action_version, action_group, business_key, arguments, status, expires_at, lease_owner,
+          lease_expires_at, started_at)
+       SELECT id, $1::uuid, $2::uuid, $3::uuid, 'mcp', gen_random_uuid(), 'test-client', $4, 1,
+              $5, encode(sha256(convert_to(id::text, 'UTF8')), 'hex'),
+              jsonb_build_object('threadId', $7::text), $6,
+              CASE WHEN $6 = 'pending' THEN now() + interval '10 minutes' END,
+              CASE WHEN $6 = 'running' THEN 'test-lease' END,
+              CASE WHEN $6 = 'running' THEN now() + interval '1 minute' END,
+              CASE WHEN $6 = 'running' THEN now() END
+       FROM (SELECT gen_random_uuid() AS id) operation
+       RETURNING id::text`,
+      [
+        values.organizationId ?? ORGANIZATION,
+        values.propertyId ?? PROPERTY,
+        values.userId ?? ACTOR,
+        values.action ?? "inbox_message_send",
+        values.group ?? "ask",
+        values.status ?? "running",
+        values.threadId ?? THREAD,
+      ],
+    );
+    return result.rows[0]!.id;
+  }
 
   async function linkOtherBooking(): Promise<void> {
     await admin.query(
@@ -1446,6 +1602,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
         "DELETE FROM platform.media_objects WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.channel_connections WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.inbox_reply_drafts WHERE property_id = ANY($1::uuid[])",
+        "DELETE FROM platform.ai_operations WHERE property_id = ANY($1::uuid[])",
         "DELETE FROM pms.message_threads WHERE property_id = ANY($1::uuid[])",
       ])
         await admin.query(statement, [properties]);
@@ -1469,7 +1626,9 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       await admin.query("DELETE FROM identity.organizations WHERE id = ANY($1::uuid[])", [
         [ORGANIZATION, OTHER_ORGANIZATION],
       ]);
-      await admin.query("DELETE FROM identity.users WHERE id = $1::uuid", [ACTOR]);
+      await admin.query("DELETE FROM identity.users WHERE id = ANY($1::uuid[])", [
+        [ACTOR, OTHER_USER],
+      ]);
       await admin.query("COMMIT");
     } catch (error) {
       await admin.query("ROLLBACK");

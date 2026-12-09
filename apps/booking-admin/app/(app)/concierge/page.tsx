@@ -16,6 +16,7 @@ import {
   beginConciergeConnect,
   disconnectConcierge,
   readConciergeConnection,
+  setConciergeHandoverEmail,
   setConciergeLive,
   type ConciergeState,
 } from "@/services/api/conciergeConnectClient";
@@ -24,7 +25,9 @@ import {
  * Concierge's page (VAY-2551, first slice): connect Instagram through Facebook (board "Setup 1"),
  * then the switch, the account and disconnecting (board "Concierge · Settings"), and the reply a
  * new chat gets (decision 257: the page is the setup; no wizard yet). Results and the other
- * settings come with the conversation engine.
+ * settings come with the conversation engine. VAY-2552 (design page "Concierge alerts for
+ * hotels"): the banner when Meta ended the connection, the reminder to reconnect before Meta's
+ * 90-day data access ends, and "Email me when a chat is handed over".
  */
 
 // Why a connect failed (from /concierge/connect/callback): board "Setup 1 · Connection errors".
@@ -53,6 +56,11 @@ const CHECKLIST = [
   "concierge.connect.checkMessages",
   "concierge.connect.checkPage",
 ];
+// Meta ended the connection (the token check, error 190 on a send, the app removed in Facebook):
+// the banner and "Paused · not connected". Not when the hotel disconnected it itself.
+const LOST_REASONS = new Set(["token_invalid", "data_access_expired", "app_removed"]);
+// The reminder shows this many days before Meta's data access ends, as its email and bell item do.
+const RECONNECT_REMINDER_MS = 14 * 24 * 60 * 60 * 1000;
 const META_DOWN = {
   title: "concierge.connect.failed.title",
   body: "concierge.connect.failed.body",
@@ -122,16 +130,49 @@ function Concierge() {
   const connect = () => run(() => beginConciergeConnect(hotelId!));
 
   const connection = state?.connection?.status === "active" ? state.connection : null;
-  const account = connection ? (connection.username ?? connection.displayName ?? "") : "";
-  const handle = connection?.username ? `@${connection.username}` : account;
+  // Not connected after Meta ended it, or after a reconnect that didn't finish (the API says so
+  // only for a hotel that went live): Concierge is paused until the hotel reconnects.
+  const lost =
+    (state?.connection?.status === "revoked" &&
+      LOST_REASONS.has(state.connection.statusReason ?? "")) ||
+    state?.connection?.reconnectFailed
+      ? state.connection
+      : null;
+  // The account the header names: the connected one, or the one Meta ended.
+  const shown = connection ?? lost;
+  const account = shown ? (shown.username ?? shown.displayName ?? "") : "";
+  const handle = shown?.username ? `@${shown.username}` : account;
   const live = Boolean(connection && state?.live);
+  // "24 Nov, 18:02" and "12 Feb" as on the design page, in the admin's language and the hotel's time
+  // zone, as in the emails and the bell (the browser's when it has none, or one the browser doesn't know).
+  const dateLocale = locale === "en" ? "en-GB" : locale;
+  const shortDate = (iso: string, withTime = false) => {
+    const options: Intl.DateTimeFormatOptions = {
+      day: "numeric",
+      month: "short",
+      ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+    };
+    try {
+      return new Date(iso).toLocaleString(dateLocale, {
+        ...options,
+        timeZone: shown?.timeZone ?? undefined,
+      });
+    } catch {
+      return new Date(iso).toLocaleString(dateLocale, options);
+    }
+  };
+  const accessEnds = connection?.dataAccessExpiresAt
+    ? Date.parse(connection.dataAccessExpiresAt)
+    : NaN;
+  // Also past the date, until the daily token check ends the connection (as the bell does).
+  const reconnectSoon = accessEnds - Date.now() <= RECONNECT_REMINDER_MS;
 
   const header = (
     <PageHeader
       title={
         <span className="flex items-center gap-3">
           {t("concierge.page.title")}
-          {connection && (
+          {shown && (
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${
                 live ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-600"
@@ -140,13 +181,19 @@ function Concierge() {
               <span
                 className={`h-1.5 w-1.5 rounded-full ${live ? "bg-green-500" : "bg-gray-400"}`}
               />
-              {t(live ? "concierge.page.live" : "concierge.page.paused")}
+              {t(
+                live
+                  ? "concierge.page.live"
+                  : lost
+                    ? "concierge.page.pausedNotConnected"
+                    : "concierge.page.paused",
+              )}
             </span>
           )}
         </span>
       }
       subtitle={
-        connection ? `${t("concierge.page.subtitle")} · ${handle}` : t("concierge.page.subtitle")
+        shown ? `${t("concierge.page.subtitle")} · ${handle}` : t("concierge.page.subtitle")
       }
     />
   );
@@ -176,6 +223,43 @@ function Concierge() {
     return (
       <PageLayout>
         {header}
+        {lost && (
+          <section
+            aria-labelledby="concierge-lost"
+            className="mb-4 flex max-w-2xl flex-col gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 sm:flex-row sm:gap-3.5 sm:px-[18px]"
+          >
+            <span
+              aria-hidden
+              className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-red-100 font-bold text-red-600"
+            >
+              !
+            </span>
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <h2 id="concierge-lost" className="text-[15px] font-semibold text-red-900">
+                  {t("concierge.lost.title")}
+                </h2>
+                <p className="text-[14px] leading-[21px] text-red-800">
+                  {lost.reconnectFailed
+                    ? t("concierge.lost.bodyReconnectFailed")
+                    : t(
+                        lost.statusReason === "data_access_expired"
+                          ? "concierge.lost.body90"
+                          : "concierge.lost.body",
+                        { date: shortDate(lost.endedAt ?? lost.connectedAt, true) },
+                      )}
+                  {/* Only once the email went out (an older API doesn't say: then it isn't claimed). */}
+                  {lost.lostEmailSent &&
+                    // Japanese and Chinese don't put a space between sentences.
+                    `${locale === "ja" || locale === "zh" ? "" : " "}${t("concierge.lost.emailed")}`}
+                </p>
+              </div>
+              <Button onClick={connect} disabled={busy}>
+                {t("concierge.lost.reconnect")}
+              </Button>
+            </div>
+          </section>
+        )}
         <section className="max-w-2xl space-y-5 rounded-xl border border-gray-200 bg-white p-6">
           <div className="space-y-1.5">
             <h2 className="text-[18px] font-semibold text-gray-900">
@@ -237,7 +321,9 @@ function Concierge() {
         {/* The guest preview sits under the switch on a phone and beside the cards on a laptop. */}
         <div
           className={`grid items-start gap-4 ${
-            state.firstReply ? "lg:grid-cols-[minmax(0,1fr)_280px] lg:grid-rows-[auto_1fr]" : ""
+            state.firstReply
+              ? "lg:grid-cols-[minmax(0,1fr)_280px] lg:grid-rows-[auto_auto_1fr]"
+              : ""
           }`}
         >
           <section className="rounded-xl border border-gray-200 bg-white px-5 py-2 lg:col-start-1 lg:row-start-1">
@@ -254,7 +340,7 @@ function Concierge() {
           {state.firstReply && (
             <section
               aria-labelledby="concierge-preview"
-              className="lg:col-start-2 lg:row-span-2 lg:row-start-1"
+              className="lg:col-start-2 lg:row-span-3 lg:row-start-1"
             >
               <h2
                 id="concierge-preview"
@@ -306,7 +392,11 @@ function Concierge() {
               </p>
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" onClick={connect} disabled={busy}>
+              <Button
+                variant={reconnectSoon ? "primary" : "outline"}
+                onClick={connect}
+                disabled={busy}
+              >
                 {t("concierge.settings.reconnect")}
               </Button>
               <Button
@@ -318,7 +408,27 @@ function Concierge() {
                 {t("concierge.settings.disconnect")}
               </Button>
             </div>
+            {reconnectSoon && (
+              <p className="basis-full rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-[13px] leading-5 text-amber-900">
+                {withBold(
+                  t("concierge.settings.reconnectBy", {
+                    date: shortDate(connection.dataAccessExpiresAt!),
+                  }),
+                )}
+              </p>
+            )}
           </section>
+          {typeof state.handoverEmail === "boolean" && (
+            <section className="rounded-xl border border-gray-200 bg-white px-5 py-2 lg:col-start-1 lg:row-start-3">
+              <ToggleSwitch
+                enabled={state.handoverEmail}
+                disabled={busy}
+                label={t("concierge.settings.handoverEmailTitle")}
+                description={t("concierge.settings.handoverEmailText")}
+                onChange={() => run(() => setConciergeHandoverEmail(hotelId, !state.handoverEmail))}
+              />
+            </section>
+          )}
         </div>
       </div>
       <ConfirmDialog

@@ -123,6 +123,8 @@ export type ChangeMessages = {
   roomPricesChange: string;
   roomPriceChangesOne: string;
   night: string;
+  /** The table B column of nights in a row (VAY-2641). */
+  nights: string;
   keptOwnPrice: string;
   keptClosed: string;
   keptGuestPricing: string;
@@ -139,6 +141,33 @@ export type ChangeMessages = {
   undoUnknown: string;
   undoNotAllowed: string;
   undoImpersonated: string;
+  /**
+   * Undo of a bulk price change (VAY-2641 design page §2): what it puts back, the charges
+   * statement the press gives, and after it how many came back and which stayed.
+   */
+  undoPricesNote: string;
+  undoMinStaysNote: string;
+  undoChargesStatement: string;
+  undonePricesAll: string;
+  undonePricesSome: string;
+  undonePriceOne: string;
+  undoneMinStayOne: string;
+  pricesNoun: string;
+  minStaysNoun: string;
+  pricesAndMinStaysNoun: string;
+  pricesNoRedo: string;
+  seeKept: string;
+  hideKept: string;
+  seeKeptOne: string;
+  hideKeptOne: string;
+  keptRoom: string;
+  keptRate: string;
+  keptNow: string;
+  keptMinStay: string;
+  keptMinStayOne: string;
+  keptMore: string;
+  undoPricesChanged: string;
+  undoPricesUnsure: string;
   /** Redo of an undone change (VAY-2559): the Undo of the undo, once, one tap. */
   redo: string;
   redoing: string;
@@ -290,6 +319,7 @@ export const assistantEnglish: AssistantMessages = {
     roomPricesChange: "{changed} of {total} change",
     roomPriceChangesOne: "{changed} of {total} changes",
     night: "Night",
+    nights: "Nights",
     keptOwnPrice: "Own price, kept",
     keptClosed: "Closed · stays closed",
     keptGuestPricing: "Priced per guest, kept",
@@ -309,6 +339,35 @@ export const assistantEnglish: AssistantMessages = {
       "We couldn't tell whether this was undone. Look at this card again in a moment before you try again.",
     undoNotAllowed: "Your access doesn't allow undoing this. Nothing changed.",
     undoImpersonated: "You're signed in as someone else. Only they can undo this.",
+    undoPricesNote:
+      "Undo puts back the prices this change set. A price someone changed since stays as they set it. Guests who booked in the meantime keep the price they booked. Prices have no Redo.",
+    undoMinStaysNote:
+      "Undo puts back the minimum stays this change set. One someone changed since stays as they set it. Bookings already made stay as they are. Minimum stays have no Redo.",
+    undoChargesStatement:
+      "By undoing, you confirm these prices include all mandatory taxes and fees.",
+    undonePricesAll: "Undone at {time}. All {count} {what} are back to how they were before.",
+    undonePricesSome:
+      "Undone at {time}. {restored} of {total} {what} are back. {kept} that someone changed since stay as they set them.",
+    undonePriceOne: "Undone at {time}. The price is back to how it was before.",
+    undoneMinStayOne: "Undone at {time}. The minimum stay is back to how it was before.",
+    pricesNoun: "prices",
+    minStaysNoun: "minimum stays",
+    pricesAndMinStaysNoun: "prices and minimum stays",
+    pricesNoRedo: "Prices have no Redo: ask the AI again if you still want this change.",
+    seeKept: "See the {count} that stay",
+    hideKept: "Hide the {count} that stay",
+    seeKeptOne: "See the one that stays",
+    hideKeptOne: "Hide the one that stays",
+    keptRoom: "Room",
+    keptRate: "Rate",
+    keptNow: "Now",
+    keptMinStay: "{count} nights min.",
+    keptMinStayOne: "1 night min.",
+    keptMore: "… {count} more",
+    undoPricesChanged:
+      "Not undone. Someone changed every one of these prices since, so vayada left them as they set them.",
+    undoPricesUnsure:
+      "vayada can't tell whether this was undone. Check the prices in Rooms & Rates and change them there if needed.",
     redo: "Redo",
     redoing: "Redoing...",
     redone: "Redone",
@@ -469,6 +528,7 @@ export const assistantGerman: AssistantMessages = {
     roomPricesChange: "{changed} von {total} ändern sich",
     roomPriceChangesOne: "{changed} von {total} ändert sich",
     night: "Nacht",
+    nights: "Nächte",
     keptOwnPrice: "Eigener Preis, bleibt",
     keptClosed: "Geschlossen · bleibt geschlossen",
     keptGuestPricing: "Preis pro Gast, bleibt",
@@ -491,6 +551,37 @@ export const assistantGerman: AssistantMessages = {
       "Ihr Zugang erlaubt es nicht, das rückgängig zu machen. Es wurde nichts geändert.",
     undoImpersonated:
       "Sie sind als jemand anderes angemeldet. Nur diese Person kann das rückgängig machen.",
+    undoPricesNote:
+      "Rückgängig setzt die Preise zurück, die diese Änderung gesetzt hat. Ein Preis, den jemand seitdem geändert hat, bleibt so, wie er gesetzt wurde. Gäste, die inzwischen gebucht haben, behalten ihren gebuchten Preis. Preise lassen sich nicht wiederholen.",
+    undoMinStaysNote:
+      "Rückgängig setzt die Mindestaufenthalte zurück, die diese Änderung gesetzt hat. Einer, den jemand seitdem geändert hat, bleibt so, wie er gesetzt wurde. Bestehende Buchungen bleiben, wie sie sind. Mindestaufenthalte lassen sich nicht wiederholen.",
+    undoChargesStatement:
+      "Mit dem Rückgängigmachen bestätigen Sie, dass diese Preise alle verpflichtenden Steuern und Gebühren enthalten.",
+    undonePricesAll: "Um {time} rückgängig gemacht. Alle {count} {what} sind wieder so wie vorher.",
+    undonePricesSome:
+      "Um {time} rückgängig gemacht. {restored} von {total} {what} sind wieder so wie vorher. {kept}, die jemand seitdem geändert hat, bleiben so, wie sie gesetzt wurden.",
+    undonePriceOne: "Um {time} rückgängig gemacht. Der Preis ist wieder so wie vorher.",
+    undoneMinStayOne:
+      "Um {time} rückgängig gemacht. Der Mindestaufenthalt ist wieder so wie vorher.",
+    pricesNoun: "Preise",
+    minStaysNoun: "Mindestaufenthalte",
+    pricesAndMinStaysNoun: "Preise und Mindestaufenthalte",
+    pricesNoRedo:
+      "Preise lassen sich nicht wiederholen: Bitten Sie die KI erneut, wenn Sie diese Änderung weiterhin möchten.",
+    seeKept: "Die {count} ansehen, die bleiben",
+    hideKept: "Die {count} ausblenden, die bleiben",
+    seeKeptOne: "Den einen ansehen, der bleibt",
+    hideKeptOne: "Den einen ausblenden, der bleibt",
+    keptRoom: "Zimmer",
+    keptRate: "Rate",
+    keptNow: "Jetzt",
+    keptMinStay: "mind. {count} Nächte",
+    keptMinStayOne: "mind. 1 Nacht",
+    keptMore: "… {count} weitere",
+    undoPricesChanged:
+      "Nicht rückgängig gemacht. Jemand hat alle diese Preise seitdem geändert, daher hat vayada sie so gelassen.",
+    undoPricesUnsure:
+      "vayada kann nicht sagen, ob das rückgängig gemacht wurde. Prüfen Sie die Preise unter Zimmer & Preise und ändern Sie sie dort, falls nötig.",
     redo: "Wiederholen",
     redoing: "Wird wiederholt...",
     redone: "Wiederholt",

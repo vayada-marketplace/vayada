@@ -9,6 +9,7 @@ import { buildApp } from "../../app.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { parseManualBookingPreviewCommand } from "../../routes/pmsManualBookingPreview.js";
+import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization } from "../actions/actionTestWorld.fixtures.js";
 import { pricesBasis } from "../actions/pricesChange.fixtures.js";
 import { createCardReader } from "./cardReader.js";
@@ -179,7 +180,8 @@ const inbox = {
           unreadCount: 1,
           activityAt: "2026-12-09T08:00:00.000Z",
           lastMessage: { preview: null, at: "2026-12-09T08:00:00.000Z", hasAttachments: false },
-          replyRoute: { kind: "none" },
+          // VAY-2532: whether the Inbox can answer it now (absent: not read).
+          replyRoute: replyRouteState ? { state: replyRouteState } : { kind: "none" },
         },
         availableProviderActions: [],
         timeline: [],
@@ -188,6 +190,35 @@ const inbox = {
     };
   },
 } as unknown as PmsInboxReadPort;
+
+/** VAY-2532: one review with no response, one answered, one being sent, one that failed. */
+const reviewRow = (id: string, extra: Partial<PmsReview> = {}): PmsReview => ({
+  reviewId: id,
+  channel: "booking.com",
+  guestDisplayName: "Anna Keller",
+  rating: "9.0",
+  body: "Lovely room.",
+  replyBody: null,
+  hasReply: false,
+  reviewedAt: "2026-12-05T08:00:00.000Z",
+  updatedAt: "2026-12-05T08:00:00.000Z",
+  replySubmission: null,
+  ...extra,
+});
+const REVIEWS: Record<string, PmsReview> = {
+  "r-open": reviewRow("r-open"),
+  "r-replied": reviewRow("r-replied", { replyBody: "Thank you.", hasReply: true }),
+  "r-sending": reviewRow("r-sending", { replySubmission: { state: "uncertain" } }),
+  "r-failed": reviewRow("r-failed", { replySubmission: { state: "failed" } }),
+};
+const reviews = {
+  async list() {
+    return { items: [], total: 0 };
+  },
+  async get(_context: unknown, _propertyId: string, reviewId: string) {
+    return REVIEWS[reviewId] ?? null;
+  },
+} as unknown as PmsReviewRepository;
 
 const session = (user: string) => ({
   workosUserId: `wos_${user}`,
@@ -198,12 +229,17 @@ const session = (user: string) => ({
 
 /** What the bulk price change read answers for P1 (VAY-2526); P2 has nothing published. */
 let basisAnswer: unknown = null;
+/** VAY-2532: whether a reply draft waits in the conversation, and the reply route's state. */
+let draftWaits = false;
+let replyRouteState: string | null = null;
 
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
   app = undefined;
   basisAnswer = null;
+  draftWaits = false;
+  replyRouteState = null;
 });
 
 async function readerAs(user: string, permissions: PermissionKey[] = READS) {
@@ -212,6 +248,14 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    pmsInboxReplyDraftPort: {
+      async find(_propertyId: string, threadId: string) {
+        return draftWaits
+          ? { id: "cdcdcdcd-0000-4000-8000-0000000000d1", threadId, text: "Draft" }
+          : null;
+      },
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsInboxReplyDraftPort"],
+    pmsReviewRepository: reviews,
     pmsRoomAssignmentSettings: {
       async find() {
         return { autoRearrangeEnabled: true };
@@ -259,9 +303,21 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       channel: "ota",
       providerChannel: "airbnb",
       lastMessageAt: "2026-12-09T08:00:00.000Z",
+      draftWaiting: false,
+    });
+    // VAY-2532: a message from an AI app never goes past a draft that waits, and goes out only
+    // while the Inbox can answer. (A reader keeps what it read, so a new one reads again.)
+    draftWaits = true;
+    replyRouteState = "held";
+    const again = createCardReader(app!, `Bearer ${OWNER}`);
+    expect(await again.thread(P1, THREAD)).toMatchObject({
+      draftWaiting: true,
+      replyReady: false,
     });
     expect(await reader.booking(P1, BOOKING)).toEqual({
       guestName: "Anna Keller",
+      guestEmail: null,
+      guestEmailHidden: true,
       reference: "VAY-1042",
       status: "confirmed",
       checkIn: "2026-12-12",
@@ -415,6 +471,32 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     }
     answer = { status: 200, body: { grandTotal: null } };
     await expect(reader.bookingTotal!(P1, stay)).rejects.toMatchObject({ reason: "unavailable" });
+  });
+
+  // The route hides it as "Hidden until you accept" from a person who may not read contacts.
+  it("reads the booking's email only for a person who may read guest contacts (VAY-2532)", async () => {
+    const reader = await readerAs(OWNER, [...READS, "pms.guest_contact.read"]);
+    expect(await reader.booking(P1, BOOKING)).toMatchObject({
+      guestEmail: "anna@example.test",
+      guestEmailHidden: false,
+    });
+  });
+
+  it("reads a review's text, and whether a response is there or on its way (VAY-2532)", async () => {
+    const reader = await readerAs(OWNER);
+    expect(await reader.review!(P1, "r-open")).toEqual({
+      guestName: "Anna Keller",
+      channel: "booking.com",
+      rating: "9.0",
+      reviewedAt: "2026-12-05T08:00:00.000Z",
+      body: "Lovely room.",
+      answered: false,
+    });
+    expect((await reader.review!(P1, "r-replied"))?.answered).toBe(true);
+    expect((await reader.review!(P1, "r-sending"))?.answered).toBe(true);
+    // A response the channel refused leaves the review open.
+    expect((await reader.review!(P1, "r-failed"))?.answered).toBe(false);
+    expect(await reader.review!(P1, "gone")).toBeNull();
   });
 
   it("is nobody without the person's token", async () => {

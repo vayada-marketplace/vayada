@@ -5,6 +5,7 @@ import pg from "pg";
 import { createAwsFinanceFolioKms } from "../domains/financeFolioKms.js";
 import { createPgLiveStaySearch, type LiveStaySearch } from "../domains/liveStaySearch.js";
 import type { PricingPaymentSwitches } from "../domains/pricingRatePayability.js";
+import type { BookingEmailDelivery } from "../jobs/bookingEmailDelivery.js";
 import type { ConciergeConnectRoutesOptions } from "../routes/concierge.js";
 import {
   createBookingConfirmations,
@@ -22,6 +23,11 @@ import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
 import { createTemplateResponder } from "./templates.js";
+import {
+  CONCIERGE_HOTEL_ALERT_INTERVAL_MS,
+  createHotelAlerts,
+  createPgHotelAlertStore,
+} from "./hotelAlerts.js";
 import { CONCIERGE_TOKEN_CHECK_INTERVAL_MS, createTokenChecks } from "./tokenChecks.js";
 import { createConciergeTokenCodec } from "./tokenCodec.js";
 import { startConciergeWorker } from "./worker.js";
@@ -100,6 +106,8 @@ export function createConciergeRuntime(options: {
   };
   /** VAY-2549: the booking confirmations sweep runs where background workers run. */
   backgroundWorkers: boolean;
+  /** VAY-2552: the hotel's emails (handover, connection lost, reconnect); none without it. */
+  emailDelivery?: Pick<BookingEmailDelivery, "send">;
   fetcher?: typeof fetch;
 }) {
   const { config } = options;
@@ -212,6 +220,29 @@ export function createConciergeRuntime(options: {
         },
       })
     : null;
+  // VAY-2552: the hotel's emails about handovers and its Instagram connection.
+  const hotelAlerts = options.emailDelivery
+    ? createHotelAlerts({
+        store: createPgHotelAlertStore(pool),
+        delivery: options.emailDelivery,
+        bookingAdminOrigin: config.redirectOrigin,
+        propertyIds: config.propertyIds,
+      })
+    : null;
+  const hotelAlertWorker =
+    options.backgroundWorkers && hotelAlerts
+      ? startConciergeWorker({
+          run: (stopped) => hotelAlerts.run(20, stopped),
+          intervalMs: CONCIERGE_HOTEL_ALERT_INTERVAL_MS,
+          done(run) {
+            if (run.failed > 0 || run.unaddressed > 0)
+              options.log.warn(run, "Concierge could not send every hotel email");
+          },
+          failed(error) {
+            options.log.error({ err: error }, "Concierge's hotel emails failed");
+          },
+        })
+      : null;
   const intake = createConciergeIntake({
     connections: store,
     inbox,
@@ -249,7 +280,11 @@ export function createConciergeRuntime(options: {
     tokens,
     pool,
     async close() {
-      await Promise.all([confirmationWorker?.close(), tokenCheckWorker?.close()]);
+      await Promise.all([
+        confirmationWorker?.close(),
+        tokenCheckWorker?.close(),
+        hotelAlertWorker?.close(),
+      ]);
       await intake.idle();
       await Promise.all([pool.end(), liveStaySearch.close()]);
       kms.close();
