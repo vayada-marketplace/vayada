@@ -227,7 +227,11 @@ export interface Booking extends RoomSelectionSnapshot {
     | "expired"
     | "draft"
     | "checked_in"
-    | "checked_out";
+    | "checked_out"
+    // VAY-2183: the hotel marked the guest a no-show.
+    | "no_show";
+  /** VAY-2183: a confirmed stay whose check-out day is over though nobody checked the guest out. */
+  stayEnded?: boolean;
   paymentMethod?: string | null;
   paymentStatus?: string | null;
   paymentDeadline?: string | null;

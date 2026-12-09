@@ -477,6 +477,8 @@
     "checkedInSubtitle": "Masa inap Anda sedang berlangsung.",
     "checkedOutTitle": "Anda sudah check-out",
     "checkedOutSubtitle": "Terima kasih telah menginap bersama kami.",
+    "pastStayTitle": "Masa menginap ini telah berakhir",
+    "pastStaySubtitle": "Tanggal pemesanan Anda di {hotel} telah lewat.",
     "pendingSubtitle": "Permintaan pemesanan Anda telah dikirim kepada kami. Kami akan merespons dalam 24 jam.",
     "cancelledSubtitle": "Pemesanan Anda telah dibatalkan.",
     "declinedTitle": "Permintaan Pemesanan Ditolak",

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { BOOKING_WEB_ANALYTICS_CONSENT_VERSION as CONSENT } from "@vayada/domain-booking/conversion-funnel";
 import { mockBookingApis, SEEDED_BOOKING_SLUG } from "../support/bookingMocks";
+import { watchPageHealth } from "../support/pageHealth";
 
 // VAY-2360: the confirmation page's ticket, perks, cancellation line and hotel card.
 const hotelApi = `**/api/booking-web/hotels/${SEEDED_BOOKING_SLUG}`;
@@ -415,6 +416,37 @@ const waitingFor = (item: (typeof OFFERED)[number]) => ({
   currency: "EUR",
   createdAt: new Date().toISOString(),
 });
+
+// VAY-2183: a no-show, or a stay whose check-out day is over though nobody checked the guest out, is a
+// past stay: neutral words, and nothing to manage, cancel, add or win any more.
+for (const [label, fields] of [
+  ["a no-show", { status: "no_show" }],
+  ["a stay that has ended", { status: "confirmed", stayEnded: true }],
+] as const) {
+  test(`shows ${label} as a past stay, with nothing to manage or add`, async ({
+    page,
+  }, testInfo) => {
+    const assertHealthy = watchPageHealth(page, testInfo);
+    await openConfirmation(page, 1440, fields, undefined, { offered: OFFERED, request: null });
+
+    await expect(
+      page.getByRole("heading", { level: 1, name: "This stay has ended" }),
+    ).toBeVisible();
+    await expect(page.getByText("Past stay", { exact: true })).toBeVisible();
+    await expect(page.getByText(/The dates of your booking at .+ have passed\./)).toBeVisible();
+    // The ticket stays, reference and all (shown in groups of four).
+    await expect(page.getByText("VAY-4737 FF81 38E2 41DF")).toBeVisible();
+    // Past its dates, nothing is due "at check-in" any more.
+    await expect(page.getByText(/Due at check-in/)).toHaveCount(0);
+    for (const gone of ["Manage or cancel", "Manage Booking", "Add to calendar"])
+      await expect(page.getByText(gone, { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId("direct-perks")).toHaveCount(0);
+    await expect(page.getByTestId("confirmation-extras")).toHaveCount(0);
+    await expect(page.getByText(/no-show/i)).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`past-stay-${fields.status}.png`) });
+    await assertHealthy();
+  });
+}
 
 test("shows the extras we confirmed and offers the rest", async ({ page }) => {
   await openConfirmation(page, 1440, {}, undefined, {
