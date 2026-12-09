@@ -556,9 +556,37 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
     // Since it came within the 14 days, 4 days ago.
     expect(reconnect.occurredAt).toBe(since.toISOString());
 
+    // Past the date, until the next token check ends the connection: still to do.
+    await admin.query(
+      "UPDATE booking.concierge_connections SET data_access_expires_at=now() - interval '1 hour' WHERE id=$1",
+      [connection],
+    );
+    expect((await kinds()).map(([kind]) => kind)).toEqual([
+      "concierge_handover",
+      "concierge_reconnect",
+    ]);
+
     // 20 days ahead is too early for the reminder.
     await admin.query(
       "UPDATE booking.concierge_connections SET data_access_expires_at=now() + interval '20 days' WHERE id=$1",
+      [connection],
+    );
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
+
+    // Meta refused the token (error 190) a day ago: lost again. Ended 31 days ago: too old for the bell.
+    await admin.query(
+      `UPDATE booking.concierge_connections
+          SET status='revoked',status_reason='token_invalid',ended_at=now() - interval '1 day',
+              token_ciphertext=NULL,token_key_arn=NULL,updated_at=now()
+        WHERE id=$1`,
+      [connection],
+    );
+    expect((await kinds()).map(([kind]) => kind)).toEqual([
+      "concierge_handover",
+      "concierge_connection_lost",
+    ]);
+    await admin.query(
+      "UPDATE booking.concierge_connections SET ended_at=now() - interval '31 days' WHERE id=$1",
       [connection],
     );
     expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
@@ -570,6 +598,16 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
               token_ciphertext=NULL,token_key_arn=NULL,updated_at=now()
         WHERE id=$1`,
       [connection],
+    );
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
+    // The latest connection decides: an older account Meta ended doesn't come back.
+    await admin.query(
+      `INSERT INTO booking.concierge_connections
+         (property_id,channel,external_account_id,username,status,status_reason,connected_at,ended_at,
+          updated_at)
+       VALUES($1,'instagram',$2,'oldaccount','revoked','token_invalid',now() - interval '60 days',
+         now() - interval '3 days',now() - interval '3 days')`,
+      [hotel, `18${Date.now()}`],
     );
     expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
 

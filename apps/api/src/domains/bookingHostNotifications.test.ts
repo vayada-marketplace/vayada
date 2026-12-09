@@ -638,6 +638,16 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
     const done = buildHostNotificationFeed({ ...all, doneKeys: new Set(keys) }, concierge);
     expect(done.items.every((item) => item.done && item.read)).toBe(true);
 
+    // Without guest contact access the guest's username stays hidden, as in the PMS Inbox; the hotel's
+    // own account still shows.
+    const noContact = buildHostNotificationFeed(all, { ...concierge, canReadGuestContact: false });
+    expect(noContact.items.map((item) => item.concierge?.username)).toEqual([
+      null,
+      "kalanivillas",
+      "kalanivillas",
+    ]);
+    expect(noContact.items[0]?.concierge?.guestName).toBe("Lukas Berger");
+
     // Without the permissions they need, they aren't listed.
     expect(buildHostNotificationFeed(all, viewer).items).toEqual([]);
     expect(
@@ -650,6 +660,32 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
         (item) => item.kind,
       ),
     ).toEqual(["concierge_connection_lost", "concierge_reconnect"]);
+  });
+
+  it("never lets Concierge's handovers push a missed payment out of Needs action (VAY-2552)", () => {
+    const missed = event({
+      eventType: "guest_booking.expired",
+      actorType: "system",
+      lifecycleStatus: "expired",
+      cancellationReason: "accepted_payment_expired",
+      paymentMethod: "bank_transfer",
+      occurredAt: new Date("2026-10-15T09:00:00Z"),
+    });
+    const conciergeHandovers = Array.from({ length: 60 }, (_, index) => ({
+      conversationId: `d0000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      handedOverAt: new Date(Date.UTC(2026, 9, 20, index)),
+      reason: "templates_only",
+      guestUsername: null,
+      guestName: null,
+    }));
+    const feed = buildHostNotificationFeed(
+      sources({ bookingEvents: [missed], conciergeHandovers }),
+      { ...viewer, conciergeHandovers: true },
+    );
+    expect(feed.items.filter((item) => item.kind === "concierge_handover")).toHaveLength(50);
+    expect(feed.items.at(-1)?.kind).toBe("payment_not_received");
+    expect(feed.unread.needsAction).toBe(61);
+    expect(feed.badge).toBe("red");
   });
 
   it("accepts only well-formed keys", () => {

@@ -498,9 +498,12 @@ function promoNotifications(
   return out;
 }
 
-/** A guest's or account's name as one plain line: no control or format characters (text turned around). */
+/** A guest's or account's name as one plain line: no control characters, line breaks or direction marks
+ * (text turned around). Joiners stay, so emoji and names that need them keep their look. */
 const oneLine = (value: string | null) =>
-  value?.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").trim() || null;
+  value
+    ?.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/gu, " ")
+    .trim() || null;
 
 /** Concierge's alerts (VAY-2552), each until someone marks it done or it no longer applies: the chat is no
  * longer with the team, Instagram is connected again, or the data access was renewed. The key names the
@@ -529,7 +532,8 @@ function conciergeNotifications(
         "concierge_handover",
         row.handedOverAt,
         {
-          username: oneLine(row.guestUsername),
+          // The username is a contact handle: the PMS Inbox hides it without guest contact access too.
+          username: viewer.canReadGuestContact ? oneLine(row.guestUsername) : null,
           guestName: oneLine(row.guestName),
           reason: row.reason,
           accessEndsAt: null,
@@ -589,8 +593,8 @@ function allNotifications(
 const URGENT: ReadonlySet<HostNotificationKind> = new Set(["payment_not_received"]);
 
 /** Turns the source rows into the bell's feed: newest first, the newest 50 of each tab's category (done
- * items counted apart, so they never push out what still needs action), and unread counts over all 30
- * days. */
+ * items and Concierge's handovers counted apart, so they never push out what still needs action), and
+ * unread counts over all 30 days. */
 export function buildHostNotificationFeed(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -605,15 +609,22 @@ export function buildHostNotificationFeed(
     unread.all += 1;
     unread.needsAction += 1;
   }
-  const shown: Record<HostNotificationCategory | "done", number> = {
+  const shown: Record<HostNotificationCategory | "done" | "handovers", number> = {
     bookings: 0,
     needs_action: 0,
     updates: 0,
     done: 0,
+    handovers: 0,
   };
   const listed: HostNotification[] = [];
   for (const item of items) {
-    const bucket = item.done ? "done" : item.category;
+    // Concierge's handovers (one per new Instagram chat for now) are counted apart too, so they never push
+    // a missed payment out of Needs action (VAY-2552).
+    const bucket = item.done
+      ? "done"
+      : item.kind === "concierge_handover"
+        ? "handovers"
+        : item.category;
     if (shown[bucket] < HOST_NOTIFICATION_LIST_LIMIT) {
       shown[bucket] += 1;
       listed.push(item);
@@ -825,8 +836,8 @@ WHERE ${CONCIERGE_WENT_LIVE}
     (k.status = 'revoked'
       AND k.status_reason IN ('token_invalid', 'data_access_expired', 'app_removed')
       AND k.ended_at >= now() - make_interval(days => $3))
-    OR (k.status = 'active' AND k.data_access_expires_at > now()
-      AND k.data_access_expires_at <= now() + make_interval(days => $2))
+    -- Also past the date, until the next token check ends the connection.
+    OR (k.status = 'active' AND k.data_access_expires_at <= now() + make_interval(days => $2))
   )`;
 
 const READ_KEYS_SQL = `
