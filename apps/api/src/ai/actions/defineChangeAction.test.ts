@@ -80,7 +80,9 @@ describe("defineChangeAction (VAY-2522)", () => {
         expect(Object.keys(ai.properties), action.key).not.toContain(field);
         expect(Object.keys(kept.properties), action.key).toContain(field);
       }
-      expect(Boolean(action.currentState), action.key).toBe(action.preconditions.length > 0);
+      // Preconditions need their read; a change that adds something new may read only to check.
+      if (action.preconditions.length > 0) expect(action.currentState, action.key).toBeDefined();
+      else expect(action.addsNew, action.key).toBe(true);
     }
   });
 
@@ -114,16 +116,6 @@ describe("defineChangeAction (VAY-2522)", () => {
     ["a precondition on something said to be new", { addsNew: true }],
     ["something new on a DELETE", { addsNew: true, preconditions: [], currentState: undefined }],
     ["preconditions without the read vayada takes them from", { currentState: undefined }],
-    [
-      "a read of preconditions a new thing does not have",
-      {
-        route: "POST /api/pms/properties/:propertyId/room-blocks",
-        pathParams: {},
-        body: z.strictObject({ roomTypeId: z.uuid() }),
-        preconditions: [],
-        addsNew: true,
-      },
-    ],
     [
       "preconditions read by a write",
       { currentState: { ...base.currentState, route: "DELETE /api/pms/properties/:propertyId" } },
@@ -206,6 +198,26 @@ describe("defineChangeAction (VAY-2522)", () => {
         currentState: undefined,
       }),
     ).not.toThrow();
+  });
+
+  // VAY-2532 card A: vayada checks what a new response is for (the review) when the AI asks.
+  it("lets a change that adds something new read only to check what it adds to", () => {
+    expect(() =>
+      defineChangeAction({
+        ...base,
+        name: "test_new_block",
+        route: "POST /api/pms/properties/:propertyId/room-blocks",
+        pathParams: {},
+        body: z.strictObject({ roomTypeId: z.uuid() }),
+        preconditions: [],
+        addsNew: true,
+        // A check gives no values (proposeChange refuses a read that gives any).
+        currentState: { ...base.currentState, pick: () => ({}) },
+      }),
+    ).not.toThrow();
+    expect(reviewReplyPublish.currentState?.route).toBe(
+      "GET /api/pms/properties/:propertyId/reviews/:reviewId",
+    );
   });
 
   it("takes a Booking Admin route's :hotelId as the property, called propertyId (VAY-2527)", () => {
