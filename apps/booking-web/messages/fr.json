@@ -146,6 +146,7 @@
       "freeUntil": "Annulation gratuite jusqu'au {date}, 23:59 (heure locale)",
       "noRefund": "Aucun remboursement en cas d'annulation ou de non-présentation",
       "partialRefundTerms": "En cas d'annulation, nous remboursons une partie du prix. Nos conditions sont à l'étape suivante",
+      "partialRefundBooked": "En cas d'annulation, nous remboursons une partie du prix",
       "windowPassed": "Pas d'annulation gratuite pour ces dates",
       "refundsPassed": "Aucun remboursement pour ces dates",
       "freeEnded": "L'annulation gratuite est terminée",

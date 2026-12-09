@@ -146,6 +146,7 @@
       "freeUntil": "Pembatalan gratis hingga {date}, 23.59 (waktu setempat)",
       "noRefund": "Tidak ada pengembalian dana jika Anda membatalkan atau tidak datang",
       "partialRefundTerms": "Jika Anda membatalkan, kami mengembalikan sebagian harga. Lihat ketentuan kami di langkah berikutnya",
+      "partialRefundBooked": "Jika Anda membatalkan, kami mengembalikan sebagian harga",
       "windowPassed": "Tidak ada pembatalan gratis untuk tanggal ini",
       "refundsPassed": "Tidak ada pengembalian dana untuk tanggal ini",
       "freeEnded": "Pembatalan gratis sudah berakhir",

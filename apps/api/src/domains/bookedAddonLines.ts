@@ -2,15 +2,23 @@
  * checkout's order (the catalogue's, by id; one booking writes its lines at once). A per-guest extra counts its
  * guests, as checkout showed it. `booking` is the outer query's alias for the guest_bookings row. The booking lookup
  * and the booking emails read them (VAY-2428). */
+/** A booked add-on line's quantity as checkout showed it: a per-guest extra counts the guests chosen
+ * for it, any other extra its stored quantity. `item` is a booking_addon_selection_items alias and
+ * `selection` its active_booking_addon_selections row. The booking lookup, the emails, the PMS and
+ * Booking Admin all count with it (VAY-2428, VAY-2434). */
+export function bookedAddonQuantitySql(item: string, selection: string): string {
+  return `CASE
+    WHEN jsonb_typeof(${selection}.addon_snapshot->'selection'->'people') = 'array'
+      AND jsonb_array_length(${selection}.addon_snapshot->'selection'->'people') > 0
+      THEN jsonb_array_length(${selection}.addon_snapshot->'selection'->'people')
+    ELSE ${item}.quantity END`;
+}
+
 export function bookedAddonLinesSql(booking: string): string {
   return `(SELECT COALESCE(jsonb_agg(jsonb_build_object(
               'addonId', item.addon_key,
               'name', item.addon_name,
-              'quantity', CASE
-                WHEN jsonb_typeof(active_selection.addon_snapshot->'selection'->'people') = 'array'
-                  AND jsonb_array_length(active_selection.addon_snapshot->'selection'->'people') > 0
-                  THEN jsonb_array_length(active_selection.addon_snapshot->'selection'->'people')
-                ELSE item.quantity END,
+              'quantity', ${bookedAddonQuantitySql("item", "active_selection")},
               'serviceDates', item.service_dates
             ) ORDER BY item.created_at, active_selection.addon_definition_id, item.selection_id,
               item.item_ordinality), '[]'::jsonb)

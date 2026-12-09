@@ -6,6 +6,7 @@ import type { PropertyPlanReadModel } from "@vayada/domain-finance";
 import { parseFlexibleCancellationTerms, type FlexibleCancellationTerms } from "@vayada/domain-pms";
 import type { BookedCancellationOutcome } from "@vayada/domain-booking";
 import pg from "pg";
+import { bookedAddonQuantitySql } from "./bookedAddonLines.js";
 
 import {
   BOOKING_HAS_EVER_BEEN_ACCEPTED_SQL,
@@ -1322,7 +1323,8 @@ LEFT JOIN LATERAL (
              'selectionId', item.selection_id::text,
              'addonId', item.addon_key,
              'name', item.addon_name,
-             'quantity', item.quantity,
+             -- A per-guest extra counts its guests, as checkout showed it (VAY-2434).
+             'quantity', ${bookedAddonQuantitySql("item", "active_selection")},
              'serviceDates', item.service_dates
            ) ORDER BY item.created_at, active_selection.addon_definition_id, item.selection_id,
              item.item_ordinality

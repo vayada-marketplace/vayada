@@ -362,15 +362,16 @@ describe.skipIf(!TEST_DATABASE_URL)(
         await app.close();
       }
       // VAY-2409: the PMS reads the lines in checkout's order too, and Booking Admin's reservations
-      // count the breakfast for 2 once, not once per night.
+      // count the breakfast for 2 once, not once per night. VAY-2434: both count the spa for its 2
+      // guests, as checkout and the lookup do, not as 1.
       const pms = await createTargetPmsOperationsReadRepository({
         connectionString: TEST_DATABASE_URL!,
         pool: admin as never,
       }).findReservationByGuestBookingId(propertyId, uuid(7));
-      expect(pms?.addOns.map(({ addonId }) => addonId)).toEqual([
-        "spa_partner",
-        breakfastId,
-        breakfastId,
+      expect(pms?.addOns.map(({ addonId, quantity }) => [addonId, quantity])).toEqual([
+        ["spa_partner", 2],
+        [breakfastId, 2],
+        [breakfastId, 2],
       ]);
       const reservations = createTargetBookingReservationsReadRepository({
         connectionString: TEST_DATABASE_URL!,
@@ -385,7 +386,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
             canReadGuestContact: false,
           })
         ).reservations.map(({ addonQuantities }) => addonQuantities);
-      expect(await quantities("VAY-2408-EXTRAS")).toEqual([{ [breakfastId]: 2, spa_partner: 1 }]);
+      expect(await quantities("VAY-2408-EXTRAS")).toEqual([{ [breakfastId]: 2, spa_partner: 2 }]);
       // Lines that differ (older bookings) add up.
       expect(await quantities("VAY-2409-OLDER")).toEqual([{ [breakfastId]: 3 }]);
     });

@@ -250,9 +250,11 @@ test("says when a booked partial-refund room's refunds have ended", async ({ pag
     const rooms = page.getByTestId("booked-rooms");
     await expect(rooms).toContainText("Room 1 · Deluxe Double Room");
     await expect(rooms).toContainText("No meals included · No refund any more");
+    // After booking there is no next step to read the terms on (VAY-2434).
     await expect(rooms).toContainText(
-      "Breakfast included · Part of the price is refunded if you cancel.",
+      /Breakfast included · Part of the price is refunded if you cancel(?!\.)/,
     );
+    await expect(rooms).not.toContainText("next step");
   }
   await assertHealthy();
 });
