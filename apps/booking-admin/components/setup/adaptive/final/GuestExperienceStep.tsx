@@ -232,6 +232,7 @@ export function GuestExperienceStep(props: AdaptiveSetupStepComponentProps) {
   if (!loaded)
     return (
       <AdaptiveSaveError
+        title="Guest rules couldn't be loaded"
         message={error ?? "Guest rules are unavailable."}
         onRetry={() => setRetry((v) => v + 1)}
       />

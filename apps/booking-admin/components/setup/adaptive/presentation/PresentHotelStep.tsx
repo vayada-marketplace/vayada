@@ -497,6 +497,7 @@ export function PresentHotelStep(props: AdaptiveSetupStepComponentProps) {
     return (
       <div className="mx-auto max-w-5xl">
         <AdaptiveSaveError
+          title="The hotel profile couldn't be loaded"
           message={loadError ?? "The hotel profile could not be loaded."}
           onRetry={() => setReload((value) => value + 1)}
         />

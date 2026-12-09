@@ -107,6 +107,8 @@ function ScopedBookingReviewCard({
     setError(null);
     setPollCount(0);
     let requestKey: string | null = null;
+    // Set once the publish is accepted: a later failure is the review's reload, not the publish.
+    let publishAccepted = false;
     try {
       let next = savedAttempt.current;
       const storedNow = readBookingPublicationAttempt(
@@ -145,6 +147,7 @@ function ScopedBookingReviewCard({
         throw new Error("The publication request could not be restored. Refresh to recover it.");
       requestKey = next.idempotencyKey;
       const accepted = await client.publish(next);
+      publishAccepted = true;
       if (!mounted.current) return;
       setRejectedKey(null);
       if (mounted.current)
@@ -157,7 +160,7 @@ function ScopedBookingReviewCard({
       if (mounted.current) setReview(refreshed);
     } catch (cause) {
       if (mounted.current) {
-        setErrorTitle(undefined);
+        setErrorTitle(publishAccepted ? "The booking review couldn't be loaded" : undefined);
         setError(adaptiveStepErrorMessage(cause));
         if (
           cause instanceof ApiErrorResponse &&
