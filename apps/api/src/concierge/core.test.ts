@@ -187,6 +187,8 @@ describe("Concierge core (VAY-2537)", () => {
 
   it("prepares a turn's messages only once it is claimed, and sends nothing when that fails (VAY-2544)", async () => {
     const order: string[] = [];
+    // The store the turn runs against, to read the conversation as it is when prepared.
+    const current: { store?: ReturnType<typeof setup>["store"] } = {};
     const offerTurn = (prepared: () => Promise<OutboundMessage[] | null>): ConciergeResponder => ({
       respond: async ({ conversation }) => ({
         messages: [
@@ -200,7 +202,8 @@ describe("Concierge core (VAY-2537)", () => {
           request: null,
         },
         async prepare() {
-          order.push(`prepared at version ${conversation.version}`);
+          const now = current.store?.conversations.get(base.guestExternalId);
+          order.push(`read at version ${conversation.version}, prepared at ${now?.version}`);
           return prepared();
         },
       }),
@@ -208,11 +211,12 @@ describe("Concierge core (VAY-2537)", () => {
     const sent = setup({
       responder: offerTurn(async () => [{ kind: "text", text: "Good news: here's your offer." }]),
     });
+    current.store = sent.store;
     expect(await sent.core.handle(guestMessage("12 to 15 December, 2 adults"))).toMatchObject({
       outcome: "replied",
     });
     // Claimed first (the version moved on), then prepared; what it prepared is what went out.
-    expect(order).toEqual(["prepared at version 1"]);
+    expect(order).toEqual(["read at version 1, prepared at 2"]);
     expect(sent.channel.sent.map((entry) => entry.message)).toEqual([
       { kind: "text", text: "Good news: here's your offer." },
     ]);

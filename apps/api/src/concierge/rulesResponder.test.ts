@@ -83,16 +83,23 @@ const result = (overrides: Partial<LiveStaySearchResult> = {}): LiveStaySearchRe
   ...overrides,
 });
 
-function setup(search: LiveStaySearchResult | null = result()) {
+function setup(search: LiveStaySearchResult | Error = result()) {
   const deps = {
     hotelName: vi.fn(async () => "Aether Hilltop Villas"),
     today: vi.fn(async () => "2026-12-09"),
-    search: vi.fn(async () => search),
-    offers: { create: vi.fn(async () => ({ offerId: "o1", token: "secret-token" })) },
-    offerUrl: vi.fn(
-      async (_property: string, token: string): Promise<string | null> =>
-        `https://book.example/en/offer/${token}`,
-    ),
+    search: vi.fn(async (): Promise<LiveStaySearchResult> => {
+      if (search instanceof Error) throw search;
+      return search;
+    }),
+    offers: {
+      create: vi.fn(
+        async (): Promise<{ offerId: string; token: string } | null> => ({
+          offerId: "o1",
+          token: "secret-token",
+        }),
+      ),
+    },
+    bookingPage: vi.fn(async (): Promise<string | null> => "https://book.example"),
     guestName: vi.fn(async () => "Anna Berger"),
     now: () => new Date("2026-12-09T10:00:00Z"),
   };
@@ -246,9 +253,21 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
         },
       ],
     });
-    // No booking page or no offer: nothing is sent.
-    deps.offerUrl.mockResolvedValueOnce(null);
+    // The conversation went (made anonymous meanwhile): nothing is sent.
+    deps.offers.create.mockResolvedValueOnce(null);
     expect(await turn!.prepare!()).toBeNull();
+    // Without a booking page the team has it, before anything is claimed or created.
+    deps.offers.create.mockClear();
+    deps.bookingPage.mockResolvedValueOnce(null);
+    const noPage = await responder.respond({
+      conversation: conversation({ status: "asking" }),
+      event: message("12 to 15 December for 2 adults"),
+    });
+    expect(noPage?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "no_booking_page",
+    });
+    expect(noPage?.prepare).toBeUndefined();
   });
 
   it("offers the nearest free dates with a button, and sends the offer on yes", async () => {
@@ -297,12 +316,18 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
   });
 
   it("hands groups and everything it can't offer to the team", async () => {
-    const cases: [LiveStaySearchResult | null, string, string][] = [
+    const cases: [LiveStaySearchResult | Error, string, string][] = [
       [result({ rooms: [], split: { roomCount: 2 } as never }), RULES_TEXTS.handoverGroup, "group"],
       [result({ status: "unavailable", rooms: [] }), RULES_TEXTS.handover, "nothing_free"],
       [result({ status: "not_bookable", rooms: [] }), RULES_TEXTS.handover, "not_bookable"],
       [result({ status: "no_fit", rooms: [] }), RULES_TEXTS.handover, "no_fit"],
-      [null, RULES_TEXTS.handover, "search_failed"],
+      [new Error("database down"), RULES_TEXTS.handover, "search_failed"],
+      // Only several rooms together take the party: an offer can't be sent.
+      [
+        result({ status: "unavailable", rooms: [room("r1", "Villa One", null, "too_small")] }),
+        RULES_TEXTS.handoverGroup,
+        "group",
+      ],
     ];
     for (const [search, text, reason] of cases) {
       const { responder } = setup(search);
@@ -313,6 +338,159 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       expect(textOf(turn), reason).toBe(text);
       expect(turn?.update).toMatchObject({ status: "handed_over", statusReason: reason });
     }
+  });
+
+  it("after an offer, sends a new one only for a new stay or party; anything else goes to the team", async () => {
+    const { responder, deps } = setup();
+    const offer = await responder.respond({
+      conversation: conversation(),
+      event: message("12 to 15 December for 2 adults"),
+    });
+    const sent = conversation({
+      status: "offer_sent",
+      request: offer!.update.request,
+      offersSent: 1,
+    });
+    for (const text of ["Thanks!", "ok", "Is breakfast included?", "3"]) {
+      const next = await responder.respond({ conversation: sent, event: message(text) });
+      expect(next?.update, text).toMatchObject({
+        status: "handed_over",
+        statusReason: "after_offer",
+      });
+      expect(textOf(next), text).toBe(RULES_TEXTS.handover);
+    }
+    // The same stay and party again: no second offer that would replace the first.
+    expect(
+      (await responder.respond({ conversation: sent, event: message("12-15 Dec, 2 adults") }))
+        ?.update.statusReason,
+    ).toBe("after_offer");
+    // New dates: a new offer.
+    deps.search.mockResolvedValueOnce(result({ checkIn: "2026-12-20", checkOut: "2026-12-23" }));
+    const moved = await responder.respond({
+      conversation: sent,
+      event: message("What about 20 to 23 December?"),
+    });
+    expect(moved?.update.status).toBe("offer_sent");
+    expect(deps.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stay: { checkIn: "2026-12-20", checkOut: "2026-12-23" } }),
+    );
+  });
+
+  it("forgets the nearest dates after one turn, and 'no thanks' goes to the team", async () => {
+    const full = result({
+      status: "unavailable",
+      checkIn: "2026-12-24",
+      checkOut: "2026-12-27",
+      rooms: [room("r1", "Villa One", null, "sold_out")],
+      nearestFree: { checkIn: "2027-01-03", checkOut: "2027-01-06" },
+    });
+    const { responder, deps } = setup(full);
+    const ask = await responder.respond({
+      conversation: conversation(),
+      event: message("24 to 27 December for 2 adults"),
+    });
+    const asking = conversation({
+      status: "asking",
+      questionsAsked: 1,
+      request: ask!.update.request,
+    });
+    expect(
+      (await responder.respond({ conversation: asking, event: message("No thanks") }))?.update,
+    ).toMatchObject({ status: "handed_over", statusReason: "declined_nearest" });
+    // Other dates instead: offered; a later "ok" no longer means the old nearest dates.
+    deps.search.mockResolvedValueOnce(result({ checkIn: "2026-12-20", checkOut: "2026-12-23" }));
+    const other = await responder.respond({
+      conversation: asking,
+      event: message("What about 20 to 23 December?"),
+    });
+    expect(other?.update.status).toBe("offer_sent");
+    const ok = await responder.respond({
+      conversation: conversation({ status: "offer_sent", request: other!.update.request }),
+      event: message("Ok"),
+    });
+    expect(ok?.update.statusReason).toBe("after_offer");
+    expect(deps.search).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts everyone together less the children, and reads ages written as a sentence", async () => {
+    const { responder, deps } = setup();
+    const ask = await responder.respond({
+      conversation: conversation(),
+      event: message("We have 2 kids aged 5 and 8, free 12-15 Dec?"),
+    });
+    expect(textOf(ask)).toBe(`${GREETING}\n${RULES_TEXTS.askGuests}`);
+    await responder.respond({
+      conversation: conversation({
+        status: "asking",
+        questionsAsked: 1,
+        request: ask!.update.request,
+      }),
+      event: message("4 people"),
+    });
+    expect(deps.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ adults: 2, childAges: [5, 8] }),
+    );
+    const ages = await responder.respond({
+      conversation: conversation(),
+      event: message("12 to 15 December, 2 adults and 2 kids"),
+    });
+    await responder.respond({
+      conversation: conversation({
+        status: "asking",
+        questionsAsked: 1,
+        request: ages!.update.request,
+      }),
+      event: message("They are 5 and 8 years old"),
+    });
+    expect(deps.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ adults: 2, childAges: [5, 8] }),
+    );
+  });
+
+  it("offers each room at its cheapest rate, in one currency", async () => {
+    const twoRates = {
+      ...room("r5", "Villa Five", "114000"),
+      rates: [
+        { ...rate("120000"), rateId: "flexible" },
+        { ...rate("108000"), rateId: "saver" },
+      ],
+    };
+    const euro = {
+      ...room("r9", "Villa Nine", "50000"),
+      rates: [{ ...rate("50000"), currency: "EUR", rateId: "eur" }],
+    };
+    const { responder, deps } = setup(
+      result({ rooms: [twoRates, euro, room("r3", "Villa Three", "112000")] }),
+    );
+    const turn = await responder.respond({
+      conversation: conversation(),
+      event: message("12 to 15 December for 2 adults"),
+    });
+    await turn!.prepare!();
+    // The euro room is the cheapest, so the offer is in euros, and only that room is in it.
+    expect(deps.offers.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        currency: "EUR",
+        rooms: [{ roomTypeId: "r9", rateId: "eur", name: "Villa Nine", totalMinor: "50000" }],
+      }),
+      expect.any(Date),
+    );
+    const usd = setup(result({ rooms: [twoRates, room("r3", "Villa Three", "112000")] }));
+    const usdTurn = await usd.responder.respond({
+      conversation: conversation(),
+      event: message("12 to 15 December for 2 adults"),
+    });
+    await usdTurn!.prepare!();
+    expect(usd.deps.offers.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        currency: "USD",
+        rooms: [
+          { roomTypeId: "r5", rateId: "saver", name: "Villa Five", totalMinor: "108000" },
+          { roomTypeId: "r3", rateId: "rate-1", name: "Villa Three", totalMinor: "112000" },
+        ],
+      }),
+      expect.any(Date),
+    );
   });
 
   it("stays out of chats the team has, and without the hotel's name", async () => {

@@ -55,7 +55,7 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     await admin?.end();
   });
 
-  it("reads the hotel's today in its time zone, the offer link on its booking page, and the guest's name", async () => {
+  it("reads the hotel's today in its time zone, its booking page, and the guest's name", async () => {
     const sources = createPgRulesSources(pool);
     const day = (timeZone: string) =>
       new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
@@ -69,7 +69,7 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
 
     // The offer link: only on a public booking page; its own domain first.
     const hotel = await property("Asia/Makassar");
-    expect(await sources.offerUrl(hotel, "abc")).toBeNull();
+    expect(await sources.bookingPage(hotel)).toBeNull();
     // The catalog's public profile, which the booking page's profile belongs to.
     await admin.query(
       `INSERT INTO hotel_catalog.property_public_profile_read_model
@@ -88,21 +88,17 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
                '{"status":"ready"}', '{"paymentMethods":["pay_at_property"]}')`,
       [hotel, `vay-2544-${hotel}`, "https://rules-test.next-booking.example"],
     );
-    expect(await sources.offerUrl(hotel, "abc")).toBe(
-      "https://rules-test.next-booking.example/en/offer/abc",
-    );
+    expect(await sources.bookingPage(hotel)).toBe("https://rules-test.next-booking.example");
     await admin.query(
       "UPDATE distribution.public_hotel_bookability_profiles SET custom_domain_url = 'https://book.rules-test.example/' WHERE property_id = $1",
       [hotel],
     );
-    expect(await sources.offerUrl(hotel, "abc")).toBe(
-      "https://book.rules-test.example/en/offer/abc",
-    );
+    expect(await sources.bookingPage(hotel)).toBe("https://book.rules-test.example");
     await admin.query(
       "UPDATE distribution.public_hotel_bookability_profiles SET expires_at = now() - interval '1 minute' WHERE property_id = $1",
       [hotel],
     );
-    expect(await sources.offerUrl(hotel, "abc")).toBeNull();
+    expect(await sources.bookingPage(hotel)).toBeNull();
 
     // The guest's name from the conversation; none for an unknown one.
     const connection = randomUUID();

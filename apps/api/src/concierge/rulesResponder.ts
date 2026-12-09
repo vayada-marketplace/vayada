@@ -8,13 +8,13 @@ import { parseGuestText, type ParsedStay } from "./requestParser.js";
 import type { ConciergeRequest, ConversationState } from "./store.js";
 
 /**
- * VAY-2544, rules first (coordinator 2026-12-09; Flamur's A/B/C pick pending): Concierge reads the
+ * VAY-2544, rules first (decision 274, no AI): Concierge reads the
  * guest's dates and guests with strict rules (requestParser), asks when it isn't sure (at most 3
  * questions), searches with the live stay search and sends an offer link. No AI and no guest text
  * to any provider: every price, date and room comes from the search.
  *
  * Texts: the approved boards (VAY-2531 chats 1–4) and the new lines A–F on the design page
- * https://app.paradev.com/page/concierge-offers-without-ai-gaaya6 (waiting for Flamur's yes).
+ * https://app.paradev.com/page/concierge-offers-without-ai-gaaya6 (approved, decision 274).
  * English only, as every Concierge reply until it knows the guest's language (VAY-2542).
  */
 export const RULES_TEXTS = {
@@ -50,40 +50,57 @@ export function previewReply(hotelName: string | null): string | null {
   const name = hotelName?.trim();
   return name ? `${RULES_TEXTS.greeting(name)}\n${RULES_TEXTS.askGuests}` : null;
 }
+
 export const QUESTIONS_MAX = 3;
 
 type Asked = "dates" | "guests" | "both" | "ages";
+type Stay = { checkIn: string; checkOut: string };
+type Party = { adults: number; childAges: number[] };
 
 /** What Concierge knows of the guest's request so far, kept in the conversation. */
 type RulesRequest = {
   stay?: ParsedStay;
   nights?: number;
   checkIn?: string;
+  /** Adults as the guest named them, or everyone together until the children are known. */
   adults?: number;
+  total?: number;
   children?: number;
   childAges?: number[];
-  asked?: Asked;
-  /** The nearest free dates Concierge asked about ("Shall I send you an offer?"). */
-  nearest?: { checkIn: string; checkOut: string };
+  /** The question of the last turn ("offer": "Shall I send you an offer?"); one turn only. */
+  asked?: Asked | "offer";
+  /** The nearest free dates that question named; one turn only. */
+  nearest?: Stay;
+  /** The stay and party of the last offer sent, so the same one is never sent again. */
+  offered?: Stay & Party;
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const int = (v: unknown, max: number) =>
   typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined;
+const record = (v: unknown) =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const stayOf = (v: unknown): Stay | null => {
+  const r = record(v);
+  return r &&
+    typeof r.checkIn === "string" &&
+    DAY.test(r.checkIn) &&
+    typeof r.checkOut === "string" &&
+    DAY.test(r.checkOut)
+    ? { checkIn: r.checkIn, checkOut: r.checkOut }
+    : null;
+};
+const agesOf = (v: unknown) =>
+  Array.isArray(v) && v.length <= 10 && v.every((age) => int(age, 17) !== undefined)
+    ? (v as number[])
+    : null;
 
 /** The stored request, read defensively: anything it doesn't recognise is dropped. */
 function readRequest(value: ConciergeRequest | null): RulesRequest {
-  const v = (value ?? {}) as Record<string, unknown>;
+  const v = record(value) ?? {};
   const out: RulesRequest = {};
-  const stay = v["stay"] as Record<string, unknown> | undefined;
-  if (
-    stay &&
-    typeof stay.checkIn === "string" &&
-    DAY.test(stay.checkIn) &&
-    typeof stay.checkOut === "string" &&
-    DAY.test(stay.checkOut)
-  )
-    out.stay = { checkIn: stay.checkIn, checkOut: stay.checkOut };
+  const stay = record(v.stay);
+  if (stayOf(stay)) out.stay = stayOf(stay)!;
   else if (
     stay &&
     typeof stay.month === "string" &&
@@ -91,24 +108,22 @@ function readRequest(value: ConciergeRequest | null): RulesRequest {
     int(stay.nights, 30)
   )
     out.stay = { month: stay.month, nights: stay.nights as number };
-  const nearest = v["nearest"] as Record<string, unknown> | undefined;
-  if (
-    nearest &&
-    typeof nearest.checkIn === "string" &&
-    DAY.test(nearest.checkIn) &&
-    typeof nearest.checkOut === "string" &&
-    DAY.test(nearest.checkOut)
-  )
-    out.nearest = { checkIn: nearest.checkIn, checkOut: nearest.checkOut };
-  if (int(v["nights"], 30)) out.nights = v["nights"] as number;
-  if (typeof v["checkIn"] === "string" && DAY.test(v["checkIn"])) out.checkIn = v["checkIn"];
-  if (int(v["adults"], 30)) out.adults = v["adults"] as number;
-  if (int(v["children"], 10) !== undefined) out.children = v["children"] as number;
-  const ages = v["childAges"];
-  if (Array.isArray(ages) && ages.every((age) => int(age, 17) !== undefined))
-    out.childAges = ages as number[];
-  if (["dates", "guests", "both", "ages"].includes(v["asked"] as string))
-    out.asked = v["asked"] as Asked;
+  if (int(v.nights, 30)) out.nights = v.nights as number;
+  if (typeof v.checkIn === "string" && DAY.test(v.checkIn)) out.checkIn = v.checkIn;
+  if (int(v.adults, 30)) out.adults = v.adults as number;
+  if (int(v.total, 30)) out.total = v.total as number;
+  if (int(v.children, 10) !== undefined) out.children = v.children as number;
+  if (agesOf(v.childAges)) out.childAges = agesOf(v.childAges)!;
+  if (["dates", "guests", "both", "ages", "offer"].includes(v.asked as string))
+    out.asked = v.asked as RulesRequest["asked"];
+  if (stayOf(v.nearest)) out.nearest = stayOf(v.nearest)!;
+  const offered = record(v.offered);
+  if (stayOf(offered) && int(offered!.adults, 30) && agesOf(offered!.childAges))
+    out.offered = {
+      ...stayOf(offered)!,
+      adults: offered!.adults as number,
+      childAges: agesOf(offered!.childAges)!,
+    };
   return out;
 }
 
@@ -118,54 +133,79 @@ function addDays(day: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-/** Today's message on top of what Concierge knew; a bare answer to its own question counts. */
+/**
+ * Today's message on top of what Concierge knew. `changed`: the message named a stay or a party.
+ * The last turn's question and its nearest dates count for this message only.
+ */
 function merge(prior: RulesRequest, text: string, today: string) {
   const parsed = parseGuestText(text, today);
   const next: RulesRequest = { ...prior };
+  delete next.asked;
+  delete next.nearest;
+  let changed = false;
   if (parsed.stay) {
     next.stay = parsed.stay;
     delete next.nights;
     delete next.checkIn;
+    changed = true;
   }
-  if (parsed.nights !== null) next.nights = parsed.nights;
-  if (parsed.checkIn !== null) next.checkIn = parsed.checkIn;
+  if (parsed.nights !== null) [next.nights, changed] = [parsed.nights, true];
+  if (parsed.checkIn !== null) [next.checkIn, changed] = [parsed.checkIn, true];
   if (!next.stay && next.checkIn && next.nights) {
     next.stay = { checkIn: next.checkIn, checkOut: addDays(next.checkIn, next.nights) };
     delete next.nights;
     delete next.checkIn;
   }
-  if (parsed.adults !== null) next.adults = parsed.adults;
+  if (parsed.adults !== null) {
+    next.adults = parsed.adults;
+    delete next.total;
+    changed = true;
+  } else if (parsed.total !== null) {
+    next.total = parsed.total;
+    delete next.adults;
+    changed = true;
+  }
   if (parsed.children !== null) {
     next.children = parsed.children;
     if (parsed.childAges === null) delete next.childAges;
+    changed = true;
   }
-  if (parsed.childAges !== null) next.childAges = parsed.childAges;
-  // "2" after "How many guests…?", "5 and 8" after "How old are the children?".
-  const numbers = text.trim().match(/^\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*\s*[.!]?$/i)
+  if (parsed.childAges !== null) [next.childAges, changed] = [parsed.childAges, true];
+  // A bare answer to Concierge's own question: "4" to "How many guests…?", "5 and 8" to the ages.
+  const bare = /^\s*\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*\s*[.!]?\s*$/i.test(text)
     ? (text.match(/\d{1,2}/g) ?? []).map(Number)
     : [];
-  if (
-    prior.asked === "ages" &&
-    parsed.childAges === null &&
-    next.children &&
-    numbers.length === next.children &&
-    numbers.every((age) => age <= 17)
-  )
-    next.childAges = numbers;
+  if (prior.asked === "ages" && next.children && next.childAges === undefined) {
+    const ages = parsed.ages.length > 0 ? parsed.ages : bare;
+    if (ages.length === next.children && ages.every((age) => age <= 17))
+      [next.childAges, changed] = [ages, true];
+  }
   if (
     (prior.asked === "guests" || prior.asked === "both") &&
     parsed.adults === null &&
-    numbers.length === 1 &&
-    numbers[0]! >= 1 &&
-    numbers[0]! <= 30
-  )
-    next.adults = numbers[0];
-  return { next, parsed };
+    parsed.total === null &&
+    bare.length === 1 &&
+    bare[0]! >= 1 &&
+    bare[0]! <= 30
+  ) {
+    next.total = bare[0];
+    delete next.adults;
+    changed = true;
+  }
+  return { next, parsed, changed };
+}
+
+/** The adults: as named, or everyone together less the children; null while unknown or wrong. */
+function adultsOf(request: RulesRequest): number | null {
+  const adults =
+    request.adults ??
+    (request.total !== undefined ? request.total - (request.children ?? 0) : null);
+  return adults !== null && adults >= 1 ? adults : null;
 }
 
 function missing(request: RulesRequest): Asked | null {
   const dates = !request.stay;
-  const guests = request.adults === undefined;
+  const guests = adultsOf(request) === null;
   if (dates && guests) return "both";
   if (dates) return "dates";
   if (guests) return "guests";
@@ -183,11 +223,11 @@ const weekdayRange = (from: string, to: string, month: "short" | "long") => [
   fmt(from, { weekday: "short", day: "numeric", ...(sameMonth(from, to) ? {} : { month }) }),
   fmt(to, { weekday: "short", day: "numeric", month }),
 ];
-function shortRange(from: string, to: string) {
-  return sameMonth(from, to)
+const shortRange = (from: string, to: string) =>
+  sameMonth(from, to)
     ? `${fmt(from, { day: "numeric" })}–${fmt(to, { day: "numeric", month: "short" })}`
     : `${fmt(from, { day: "numeric", month: "short" })}–${fmt(to, { day: "numeric", month: "short" })}`;
-}
+
 /** "US$1,140", "€1,140.50", "IDR 1,500,000": in the currency's decimals as vayada prices it. */
 export function money(minor: string, currency: string): string {
   const digits = pricingCurrencyScale(currency) ?? 2;
@@ -200,7 +240,7 @@ export function money(minor: string, currency: string): string {
   }).format(value);
 }
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-const party = (adults: number, children: number) =>
+const partyText = (adults: number, children: number) =>
   [
     plural(adults, "adult", "adults"),
     ...(children ? [plural(children, "child", "children")] : []),
@@ -211,14 +251,16 @@ const firstName = (name: string | null) => {
   return /^\p{L}[\p{L}'-]{0,29}$/u.test(word) ? word : null;
 };
 
-type Picked = { room: OfferRoom; freeCancellationUntil: string | null };
+type Picked = { room: OfferRoom; currency: string; freeCancellationUntil: string | null };
 
-/** Up to 3 rooms that take the whole party with a priced rate, cheapest first. */
+/** Up to 3 rooms that take the whole party, each at its cheapest priced rate, cheapest first, in
+ * the first one's currency. */
 function pickRooms(result: LiveStaySearchResult): Picked[] {
   const picked: (Picked & { total: number })[] = [];
   for (const room of result.rooms) {
     if (room.status !== "available") continue;
-    const rate = room.rates.find((r) => r.totalMinor !== null && r.rateId);
+    const rates = room.rates.filter((rate) => rate.totalMinor !== null && rate.rateId);
+    const rate = rates.sort((a, b) => Number(a.totalMinor) - Number(b.totalMinor))[0];
     if (!rate) continue;
     picked.push({
       room: {
@@ -227,21 +269,23 @@ function pickRooms(result: LiveStaySearchResult): Picked[] {
         name: room.name,
         totalMinor: rate.totalMinor!,
       },
+      currency: rate.currency,
       freeCancellationUntil: rate.freeCancellationUntil,
       total: Number(rate.totalMinor),
     });
   }
-  return picked.sort((a, b) => a.total - b.total).slice(0, OFFER_ROOMS_MAX);
+  picked.sort((a, b) => a.total - b.total);
+  return picked.filter((entry) => entry.currency === picked[0]?.currency).slice(0, OFFER_ROOMS_MAX);
 }
 
 export type RulesResponderDeps = {
   hotelName(propertyId: string): Promise<string | null>;
   /** The hotel's today (YYYY-MM-DD in its time zone). */
   today(propertyId: string): Promise<string>;
-  search(input: LiveStaySearch): Promise<LiveStaySearchResult | null>;
+  search(input: LiveStaySearch): Promise<LiveStaySearchResult>;
   offers: Pick<ConciergeOffers, "create">;
-  /** The offer page on the hotel's booking page; null without one. */
-  offerUrl(propertyId: string, token: string): Promise<string | null>;
+  /** The hotel's live booking page (https origin), where the offer page is; null without one. */
+  bookingPage(propertyId: string): Promise<string | null>;
   /** The guest's name as the channel gave it, for "Good news, Anna". */
   guestName(conversationId: string): Promise<string | null>;
   now?: () => Date;
@@ -256,26 +300,33 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       const hotel = (await deps.hotelName(conversation.propertyId))?.trim();
       if (!hotel) return null;
       const first = conversation.status === "new";
+      const afterOffer =
+        conversation.status === "offer_sent" || conversation.status === "offer_opened";
       const say = (text: string) => (first ? `${RULES_TEXTS.greeting(hotel)}\n${text}` : text);
       const today = await deps.today(conversation.propertyId);
       const prior = readRequest(conversation.request);
       const text = event.kind === "guest_message" ? (event.text ?? "") : "";
-      const { next, parsed } = merge(prior, text, today);
-      const tappedYes =
+      const { next, parsed, changed } = merge(prior, text, today);
+      const tapped =
         (event.kind === "button_tap" && event.payload === SEND_OFFER_PAYLOAD) ||
-        (event.kind === "guest_message" && event.quickReply === SEND_OFFER_PAYLOAD) ||
-        parsed.yes ||
-        text.trim().toLowerCase() === RULES_TEXTS.sendOfferButton.toLowerCase();
+        (event.kind === "guest_message" && event.quickReply === SEND_OFFER_PAYLOAD);
+      // A yes counts only as the answer to "Shall I send you an offer?" of the last turn.
+      const yes =
+        prior.asked === "offer" &&
+        prior.nearest !== undefined &&
+        (tapped ||
+          parsed.yes ||
+          text.trim().toLowerCase() === RULES_TEXTS.sendOfferButton.toLowerCase());
 
       const turn = (
         message: string,
         update: Pick<ConversationState, "status" | "statusReason" | "questionsAsked"> & {
-          request: RulesRequest | null;
+          request: RulesRequest;
         },
         quickReplies?: QuickReply[],
       ): ConciergeTurn => ({
         messages: [{ kind: "text", text: say(message), ...(quickReplies ? { quickReplies } : {}) }],
-        update: { ...update, request: update.request as ConciergeRequest | null },
+        update: { ...update, request: update.request as ConciergeRequest },
       });
       const handover = (message: string, reason: string) =>
         turn(message, {
@@ -305,66 +356,77 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
             );
 
       // Not a booking request: the holding reply, and the team has the chat (decision 248).
-      if (first && !parsed.bookingIntent && !tappedYes)
-        return handover(RULES_TEXTS.holding, "not_a_request");
-      if (tappedYes && prior.nearest) {
-        next.stay = prior.nearest;
-        delete next.nearest;
-      }
-      if (parsed.unclear) return ask(missing(next) ?? prior.asked ?? "both");
+      if (first && !parsed.bookingIntent) return handover(RULES_TEXTS.holding, "not_a_request");
+      if (yes) next.stay = prior.nearest!;
+      // "No thanks" to the nearest dates, or anything but a new stay or party after an offer
+      // ("Thanks!", "Is breakfast included?"): the team answers, and the guest's offer stays.
+      else if (prior.asked === "offer" && !changed)
+        return handover(RULES_TEXTS.handover, "declined_nearest");
+      else if (afterOffer && !changed) return handover(RULES_TEXTS.handover, "after_offer");
+      if (parsed.unclear) return ask(missing(next) ?? "dates");
       const need = missing(next);
       if (need) return ask(need);
       const stay = next.stay!;
-      if ("checkIn" in stay && stay.checkIn < today) {
+      const withoutStay = () => {
         const rest = { ...next };
         delete rest.stay;
-        return ask("dates", RULES_TEXTS.pastDates, rest);
-      }
+        return rest;
+      };
+      if ("checkIn" in stay && stay.checkIn < today)
+        return ask("dates", RULES_TEXTS.pastDates, withoutStay());
 
-      const adults = next.adults!;
+      const adults = adultsOf(next)!;
       const childAges = next.childAges ?? [];
-      const result = await deps.search({
-        propertyId: conversation.propertyId,
-        stay,
-        adults,
-        childAges,
-      });
-      if (!result || result.status === "not_bookable" || result.status === "no_fit")
-        return handover(RULES_TEXTS.handover, result?.status ?? "search_failed");
-      if (result.status === "past") {
-        const rest = { ...next };
-        delete rest.stay;
-        return ask("dates", RULES_TEXTS.pastDates, rest);
+      const sameParty = (offered: RulesRequest["offered"], dates: Stay) =>
+        offered !== undefined &&
+        offered.checkIn === dates.checkIn &&
+        offered.checkOut === dates.checkOut &&
+        offered.adults === adults &&
+        offered.childAges.join() === childAges.join();
+      if ("checkIn" in stay && sameParty(next.offered, stay))
+        return handover(RULES_TEXTS.handover, "after_offer");
+      // Checked before the turn is claimed: without a booking page no offer link can be made.
+      const bookingPage = await deps.bookingPage(conversation.propertyId);
+      if (!bookingPage) return handover(RULES_TEXTS.handover, "no_booking_page");
+      let result: LiveStaySearchResult;
+      try {
+        result = await deps.search({
+          propertyId: conversation.propertyId,
+          stay,
+          adults,
+          childAges,
+        });
+      } catch {
+        return handover(RULES_TEXTS.handover, "search_failed");
       }
-      const guests = party(adults, childAges.length);
+      if (result.status === "not_bookable" || result.status === "no_fit")
+        return handover(RULES_TEXTS.handover, result.status);
+      if (result.status === "past") return ask("dates", RULES_TEXTS.pastDates, withoutStay());
+      const guests = partyText(adults, childAges.length);
+      // Only a group over several rooms fits: the team (board chat 4), as an offer can't be sent.
+      const group =
+        result.rooms.length > 0 && result.rooms.every((room) => room.status === "too_small");
       if (result.status === "unavailable") {
+        if (group) return handover(RULES_TEXTS.handoverGroup, "group");
         if (!result.nearestFree) return handover(RULES_TEXTS.handover, "nothing_free");
-        const [from, to] = [
-          fmt(result.checkIn, { day: "numeric" }),
-          fmt(result.checkOut, { day: "numeric", month: "long" }),
-        ];
+        if (conversation.questionsAsked >= QUESTIONS_MAX)
+          return handover(RULES_TEXTS.handover, "unclear");
+        const from = sameMonth(result.checkIn, result.checkOut)
+          ? fmt(result.checkIn, { day: "numeric" })
+          : fmt(result.checkIn, { day: "numeric", month: "long" });
+        const to = fmt(result.checkOut, { day: "numeric", month: "long" });
         const [nearFrom, nearTo] = weekdayRange(
           result.nearestFree.checkIn,
           result.nearestFree.checkOut,
           "long",
         );
-        if (conversation.questionsAsked >= QUESTIONS_MAX)
-          return handover(RULES_TEXTS.handover, "unclear");
         return turn(
-          RULES_TEXTS.fullyBooked(
-            sameMonth(result.checkIn, result.checkOut)
-              ? from
-              : fmt(result.checkIn, { day: "numeric", month: "long" }),
-            to,
-            guests,
-            nearFrom!,
-            nearTo!,
-          ),
+          RULES_TEXTS.fullyBooked(from, to, guests, nearFrom!, nearTo!),
           {
             status: "asking",
             statusReason: null,
             questionsAsked: conversation.questionsAsked + 1,
-            request: { ...next, nearest: result.nearestFree },
+            request: { ...withoutStay(), asked: "offer", nearest: result.nearestFree },
           },
           [{ title: RULES_TEXTS.sendOfferButton, payload: SEND_OFFER_PAYLOAD }],
         );
@@ -372,15 +434,14 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       const picked = pickRooms(result);
       if (picked.length === 0)
         return handover(
-          result.split ? RULES_TEXTS.handoverGroup : RULES_TEXTS.handover,
-          result.split ? "group" : "nothing_priced",
+          result.split || group ? RULES_TEXTS.handoverGroup : RULES_TEXTS.handover,
+          result.split || group ? "group" : "nothing_priced",
         );
+      const dates = { checkIn: result.checkIn, checkOut: result.checkOut };
+      if (sameParty(next.offered, dates)) return handover(RULES_TEXTS.handover, "after_offer");
 
-      const currency = result.rooms
-        .flatMap((room) => room.rates)
-        .find((rate) => rate.totalMinor)?.currency;
-      if (!currency) return handover(RULES_TEXTS.handover, "nothing_priced");
       const best = picked[0]!;
+      const currency = best.currency;
       const nights = result.nights;
       const [from, to] = weekdayRange(result.checkIn, result.checkOut, "short");
       const cards = (url: string): OfferCard[] =>
@@ -407,7 +468,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         // What the turn counts: one text and one offer.
         messages: [
           { kind: "text", text: offerText(null) },
-          { kind: "offer_cards", cards: cards("https://example.invalid/") },
+          { kind: "offer_cards", cards: cards(bookingPage) },
         ],
         update: {
           status: "offer_sent",
@@ -415,16 +476,16 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
           questionsAsked: conversation.questionsAsked,
           request: {
             ...next,
-            stay: { checkIn: result.checkIn, checkOut: result.checkOut },
-          } as ConciergeRequest,
+            stay: dates,
+            offered: { ...dates, adults, childAges },
+          } satisfies RulesRequest as ConciergeRequest,
         },
         // Created only now that the turn is claimed, so an offer never replaces the guest's for nothing.
         async prepare() {
           const created = await deps.offers.create(
             {
               conversationId: conversation.id,
-              checkIn: result.checkIn,
-              checkOut: result.checkOut,
+              ...dates,
               adults,
               childAges,
               currency,
@@ -434,8 +495,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
             now(),
           );
           if (!created) return null;
-          const url = await deps.offerUrl(conversation.propertyId, created.token);
-          if (!url) return null;
+          const url = `${bookingPage}/en/offer/${encodeURIComponent(created.token)}`;
           return [
             { kind: "text", text: offerText(firstName(await deps.guestName(conversation.id))) },
             { kind: "offer_cards", cards: cards(url) },

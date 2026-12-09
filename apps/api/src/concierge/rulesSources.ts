@@ -21,9 +21,9 @@ export function createPgRulesSources(pool: Pick<pg.Pool, "query">) {
       }
     },
 
-    /** The offer page on the hotel's live booking page (its own domain first), in English as
-     * Concierge's replies; null without a public booking page. */
-    async offerUrl(propertyId: string, token: string): Promise<string | null> {
+    /** The hotel's live booking page (its own domain first), where the offer page is; null without
+     * a public one. */
+    async bookingPage(propertyId: string): Promise<string | null> {
       const { rows } = await pool.query<{ custom: string | null; base: string | null }>(
         `SELECT profile.custom_domain_url AS custom, profile.booking_base_url AS base
            FROM distribution.public_hotel_bookability_profiles profile
@@ -33,8 +33,7 @@ export function createPgRulesSources(pool: Pick<pg.Pool, "query">) {
             AND (profile.expires_at IS NULL OR profile.expires_at > now())`,
         [propertyId],
       );
-      const origin = httpsOrigin(rows[0]?.custom ?? null) ?? httpsOrigin(rows[0]?.base ?? null);
-      return origin ? `${origin}/en/offer/${encodeURIComponent(token)}` : null;
+      return httpsOrigin(rows[0]?.custom ?? null) ?? httpsOrigin(rows[0]?.base ?? null);
     },
 
     async guestName(conversationId: string): Promise<string | null> {
