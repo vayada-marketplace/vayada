@@ -355,7 +355,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/hotel-setup/properties/:propertyId/public-profile": later(),
   "PUT /api/hotel-setup/properties/:propertyId/public-profile": later(),
   "GET /api/hotel-setup/properties/:propertyId/publications/booking": later(),
-  "POST /api/hotel-setup/properties/:propertyId/publications/booking": later(),
+  "GET /api/hotel-setup/properties/:propertyId/publications/booking/operations/:operationId":
+    later(),
   "GET /api/hotel-setup/properties/:propertyId/route": later(),
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId": later(),
   "POST /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId/reset": later(),

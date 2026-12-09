@@ -20,6 +20,8 @@ import {
   type CardChangeRequest,
   type CardExtrasRequest,
   type CardHostActionPreview,
+  type CardPublication,
+  type CardPublicationOperation,
   type CardReader,
   type CardReview,
   type CardRoomBlock,
@@ -891,6 +893,156 @@ describe("the Yes/No card (VAY-2524)", () => {
       details: [{ label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" }],
       effects: [],
     });
+  });
+
+  it("publishes the booking page only as vayada checked it, and says whether it is live yet (VAY-2532 F)", async () => {
+    const MANIFEST = `sha256:${"a".repeat(64)}`;
+    const READINESS = `sha256:${"b".repeat(64)}`;
+    const LIVE = "f0f0f0f0-0000-4000-8000-000000000001";
+    const page: CardPublication = {
+      propertyName: "TEST ONLY Agent",
+      activeContentRevisionId: null,
+      liveSince: null,
+      inProgress: false,
+      readiness: {
+        ready: true,
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: MANIFEST,
+        readinessHash: READINESS,
+      },
+    };
+    const reads: unknown[][] = [];
+    const publishing = (
+      changes: Partial<CardPublication> = {},
+      ran: CardPublicationOperation | null = null,
+    ) =>
+      reader({
+        bookingPublication: async (...read) => {
+          reads.push(read);
+          return { ...page, ...changes };
+        },
+        publicationOperation: async (...read) => {
+          reads.push(read);
+          return ran;
+        },
+      });
+    const args = {
+      propertyId: P,
+      expectedActiveContentRevisionId: null,
+      expectedSourceManifestHash: MANIFEST,
+      expectedReadinessHash: READINESS,
+    };
+    // A first publish.
+    expect(await write("booking_page_publish@1", args, publishing())).toEqual({
+      question: "Publish the booking page of TEST ONLY Agent?",
+      doneTitle: "Published the booking page of TEST ONLY Agent",
+      yesLabel: "Yes, publish it",
+      details: [
+        { label: "Hotel", value: "TEST ONLY Agent" },
+        { label: "Checks", value: "Ready: every setup check passed at Wed 9 Dec, 14:02 UTC" },
+        { label: "Live now", value: "Not published yet" },
+      ],
+      effects: [
+        "The booking page goes online within a minute: guests can find it and book.",
+        "vayada can't undo a publish.",
+      ],
+    });
+    expect(reads).toEqual([[P]]);
+    // A page live now: its version is replaced; when it went live, when vayada knows.
+    const live = { ...args, expectedActiveContentRevisionId: LIVE };
+    const replaced = await write(
+      "booking_page_publish@1",
+      live,
+      publishing({ activeContentRevisionId: LIVE, liveSince: "2026-12-07T10:40:00.000Z" }),
+    );
+    expect(replaced.details.at(-1)).toEqual({
+      label: "Live now",
+      value: "Published Mon 7 Dec, 10:40 UTC",
+    });
+    expect(replaced.effects).toEqual([
+      "Guests see the new version within a minute and can book from it.",
+      "The version live now is replaced.",
+      "vayada can't undo a publish. To change it again, edit the setup and publish again.",
+    ]);
+    expect(
+      (
+        await write("booking_page_publish@1", live, publishing({ activeContentRevisionId: LIVE }))
+      ).details.at(-1),
+    ).toEqual({ label: "Live now", value: "Published" });
+    expect(
+      (await write("booking_page_publish@1", args, publishing({ propertyName: null }))).question,
+    ).toBe("Publish the booking page of this hotel?");
+    // While it waits, the card closes once the setup or the live version isn't what vayada
+    // checked (the Publish would refuse it), or a publication is running.
+    for (const [changes, why] of [
+      [{ inProgress: true }, "publishing now"],
+      [{ readiness: { ...page.readiness, ready: false } }, "no longer ready"],
+      [
+        { readiness: { ...page.readiness, sourceManifestHash: `sha256:${"c".repeat(64)}` } },
+        "setup edited",
+      ],
+      [
+        { readiness: { ...page.readiness, readinessHash: `sha256:${"d".repeat(64)}` } },
+        "checks changed",
+      ],
+      [{ activeContentRevisionId: LIVE }, "published by someone meanwhile"],
+    ] as const) {
+      await expect(write("booking_page_publish@1", args, publishing(changes)), why).rejects.toThrow(
+        CardTargetMissingError,
+      );
+    }
+    await expect(write("booking_page_publish@1", args, reader())).rejects.toThrow(CardReadError);
+    // Afterwards: the publication this Yes started, never "published" before it is live.
+    const answered = (
+      ran: CardPublicationOperation | null,
+      result: unknown = { operationId: "op-1" },
+    ) =>
+      writeChangeCard("booking_page_publish@1", {
+        propertyId: P,
+        arguments: args,
+        reader: publishing({ activeContentRevisionId: LIVE }, ran),
+        now: NOW,
+        waiting: false,
+        result,
+      });
+    const hotel = { label: "Hotel", value: "TEST ONLY Agent" };
+    expect(
+      await answered({ status: "pending", completedAt: null, failureCode: null }),
+    ).toMatchObject({
+      doneTitle: "Publishing the booking page of TEST ONLY Agent",
+      details: [hotel, { label: "Status", value: "Publishing: live within a minute" }],
+    });
+    expect(reads.at(-1)).toEqual([P, "op-1"]);
+    expect(
+      await answered({
+        status: "succeeded",
+        completedAt: "2026-12-09T14:03:00.000Z",
+        failureCode: null,
+      }),
+    ).toMatchObject({
+      doneTitle: "Published the booking page of TEST ONLY Agent",
+      details: [hotel, { label: "Live", value: "Since Wed 9 Dec, 14:03 UTC" }],
+    });
+    expect(
+      await answered({
+        status: "failed",
+        completedAt: null,
+        failureCode: "source_content_changed",
+      }),
+    ).toMatchObject({
+      doneTitle: "The booking page of TEST ONLY Agent wasn't published",
+      details: [hotel, { label: "Why", value: "The setup changed while it was being published." }],
+      effects: ["Nothing changed for guests. Publish it again in vayada."],
+    });
+    // Can't tell (not read, or nothing kept from the run): only what vayada did, never "published".
+    for (const [ran, result] of [
+      [null, { operationId: "op-1" }],
+      [{ status: "succeeded", completedAt: null, failureCode: null }, null],
+    ] as const)
+      expect(await answered(ran, result)).toMatchObject({
+        doneTitle: "Asked vayada to publish the booking page of TEST ONLY Agent",
+        details: [hotel],
+      });
   });
 
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {

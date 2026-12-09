@@ -323,6 +323,7 @@ export async function registerPendingActionRoutes(
         reader: readerFor(authorization),
         now: now(),
         waiting: false,
+        result: operation.result,
       });
     } catch {
       return null;

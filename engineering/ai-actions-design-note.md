@@ -748,7 +748,12 @@ write can not escape a delegation narrowed to fewer properties). Beside the read
   atomically once the booking or its impact changed or the preview expired (`stale_preview`,
   shown as `changed`). The card shows the stored preview, and its answer window ends at least a
   minute before the preview expires (`answerBy`), so a Yes never applies more than the card showed.
-  A retry of the ask makes a new preview, so it closes the old card as `changed` and asks anew. While the change waits, the card compares the
+  A retry of the ask makes a new preview, so it closes the old card as `changed` and asks anew.
+  A change whose route only starts the work (VAY-2532 F, `booking_page_publish`: the publisher
+  makes the page live within a minute, or fails) keeps that work's id in its output allow-list, and
+  its card and `change_status` read the work's own status afterwards (publishing, live or failed,
+  "unconfirmed" when vayada can't tell): "done" means vayada took the request, never that the page
+  is live. While the change waits, the card compares the
   record's version again, so one a person changed before the Yes closes as `changed`; between the
   Yes and the run the route itself refuses it (`*_conflict`, also `changed`);
 - `authoritySites`: every rights check inside the transaction, from

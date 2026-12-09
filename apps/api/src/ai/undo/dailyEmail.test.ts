@@ -162,6 +162,14 @@ describe("the daily email's lines (no guest data)", () => {
         guestMessage: "Dear Maria Keller, we are sorry.",
       }),
     ).toBe("Rejected the request for booking TEST-1038");
+    // VAY-2532 F: what was asked for; whether it went live is the card's and change_status's.
+    expect(
+      title("booking_page_publish@1", {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: "sha256:x",
+        expectedReadinessHash: "sha256:y",
+      }),
+    ).toBe("Published the booking page");
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

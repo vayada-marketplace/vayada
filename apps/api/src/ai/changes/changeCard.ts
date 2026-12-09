@@ -77,11 +77,42 @@ export type ChangeCardPriceTable = Readonly<{
 }>;
 
 /** The records a card names, read as the person who answers (their own rights). */
+/** The booking page's publication as the person reads it (VAY-2532 F). */
+export type CardPublication = {
+  /** The property's public name; null while it has none. */
+  propertyName: string | null;
+  /** The version live now; null before the first publish. */
+  activeContentRevisionId: string | null;
+  /** When the live version was published, when the review says (its latest publication made it). */
+  liveSince: string | null;
+  /** A publication is running now. */
+  inProgress: boolean;
+  /** The setup's checks: ready to publish, and what a Publish binds to. */
+  readiness: {
+    ready: boolean;
+    evaluatedAt: string;
+    sourceManifestHash: string | null;
+    readinessHash: string | null;
+  };
+};
+/** One publication's status (VAY-2532 F): live once it succeeded. */
+export type CardPublicationOperation = {
+  status: "pending" | "succeeded" | "failed" | "unknown";
+  completedAt: string | null;
+  failureCode: string | null;
+};
 export type CardReader = {
   rooms(propertyId: string): Promise<readonly CardRoom[]>;
   roomTypeNames(propertyId: string): Promise<ReadonlyMap<string, string>>;
   /** Null when the block is gone. */
   roomBlock(propertyId: string, blockId: string): Promise<CardRoomBlock | null>;
+  /** The booking page's publication (VAY-2532 F); a reader without it can't write that card. */
+  bookingPublication?(propertyId: string): Promise<CardPublication>;
+  /** One publication's status, null when it isn't the property's (VAY-2532 F). */
+  publicationOperation?(
+    propertyId: string,
+    operationId: string,
+  ): Promise<CardPublicationOperation | null>;
   /** Other room types that share rooms with this one (linked inventory). */
   linkedRoomTypeIds(propertyId: string, roomTypeId: string): Promise<readonly string[]>;
   /** Null when the conversation is gone. */
@@ -301,6 +332,8 @@ type CardInput = {
    * "changed". After the answer the card is only its title.
    */
   waiting: boolean;
+  /** After it ran: what its route answered, as the change's allow-list keeps it (VAY-2532 F). */
+  result?: unknown;
 };
 type CardWriter = (input: CardInput) => Promise<ChangeCard>;
 
@@ -1430,6 +1463,118 @@ const bookingRequestReject: CardWriter = async (input) => {
   };
 };
 
+/** vayada's words for why a publication didn't go live (BOOKING_PUBLICATION_FAILURE_CODES). */
+const PUBLICATION_FAILURES: Readonly<Record<string, string>> = {
+  source_content_changed: "The setup changed while it was being published.",
+  projection_failed: "vayada couldn't build the new version of the page.",
+  external_result_unconfirmed: "vayada couldn't confirm that the new version went online.",
+};
+
+/**
+ * Publish the booking page (VAY-2532 F). While it waits, the card shows the setup's checks and what
+ * is live now, and closes once the setup or the live version is no longer what vayada checked when
+ * the AI asked (the Publish refuses it then). Afterwards it reads the publication this Yes started,
+ * so it never says "published" before the page is live.
+ */
+const bookingPagePublish: CardWriter = async (input) => {
+  const read = input.reader.bookingPublication;
+  if (!read) throw new CardReadError("unavailable");
+  const page = await read.call(input.reader, input.propertyId);
+  const hotel = page.propertyName?.trim() || "this hotel";
+  const base = {
+    question: `Publish the booking page of ${hotel}?`,
+    doneTitle: `Published the booking page of ${hotel}`,
+    yesLabel: "Yes, publish it",
+  };
+  const hotelRow = { label: "Hotel", value: hotel };
+  if (!input.waiting) {
+    const operationId = str(record(input.result).operationId);
+    const status = input.reader.publicationOperation;
+    const ran =
+      operationId && status ? await status.call(input.reader, input.propertyId, operationId) : null;
+    // Not known whether it is live: say only what vayada did.
+    if (!ran)
+      return {
+        ...base,
+        doneTitle: `Asked vayada to publish the booking page of ${hotel}`,
+        details: [hotelRow],
+        effects: [],
+      };
+    if (ran.status === "succeeded")
+      return {
+        ...base,
+        details: [
+          hotelRow,
+          {
+            label: "Live",
+            value: ran.completedAt ? `Since ${dateTimeText(ran.completedAt, input.now)}` : "Yes",
+          },
+        ],
+        effects: [],
+      };
+    if (ran.status === "failed")
+      return {
+        ...base,
+        doneTitle: `The booking page of ${hotel} wasn't published`,
+        details: [
+          hotelRow,
+          {
+            label: "Why",
+            value: PUBLICATION_FAILURES[ran.failureCode ?? ""] ?? "vayada couldn't publish it.",
+          },
+        ],
+        effects: ["Nothing changed for guests. Publish it again in vayada."],
+      };
+    return {
+      ...base,
+      doneTitle: `Publishing the booking page of ${hotel}`,
+      details: [hotelRow, { label: "Status", value: "Publishing: live within a minute" }],
+      effects: [],
+    };
+  }
+  // The Publish binds to what vayada checked when the AI asked: anything else is "changed since".
+  const { readiness } = page;
+  if (
+    page.inProgress ||
+    !readiness.ready ||
+    readiness.sourceManifestHash !== input.arguments.expectedSourceManifestHash ||
+    readiness.readinessHash !== input.arguments.expectedReadinessHash ||
+    (page.activeContentRevisionId?.toLowerCase() ?? null) !==
+      (input.arguments.expectedActiveContentRevisionId ?? null)
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const live = page.activeContentRevisionId !== null;
+  return {
+    ...base,
+    details: [
+      hotelRow,
+      {
+        label: "Checks",
+        value: `Ready: every setup check passed at ${dateTimeText(readiness.evaluatedAt, input.now)}`,
+      },
+      {
+        label: "Live now",
+        value: !live
+          ? "Not published yet"
+          : page.liveSince
+            ? `Published ${dateTimeText(page.liveSince, input.now)}`
+            : "Published",
+      },
+    ],
+    effects: live
+      ? [
+          "Guests see the new version within a minute and can book from it.",
+          "The version live now is replaced.",
+          "vayada can't undo a publish. To change it again, edit the setup and publish again.",
+        ]
+      : [
+          "The booking page goes online within a minute: guests can find it and book.",
+          "vayada can't undo a publish.",
+        ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -2005,6 +2150,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_extras_accept@1": bookingExtrasAccept,
   "booking_extras_decline@1": bookingExtrasDecline,
   "booking_request_reject@1": bookingRequestReject,
+  "booking_page_publish@1": bookingPagePublish,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,

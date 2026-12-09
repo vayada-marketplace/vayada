@@ -48,7 +48,45 @@ export type McpChanges = {
   pmsOrigin: string;
   /** VAY-2559: Undo, for undo_change (ai/undo/mcpUndo.ts). */
   undo?: McpUndo;
+  /**
+   * VAY-2532 F: the status of the booking page publication a done booking_page_publish started,
+   * read as the person it ran for; null when it can't be read.
+   */
+  publication?(
+    operation: AiOperation,
+    publicationId: string,
+  ): Promise<{ status: string; completedAt: string | null; failureCode: string | null } | null>;
 };
+
+/** The publish action whose done change_status reads the publication it started (VAY-2532 F). */
+const PUBLISH_ACTION = "booking_page_publish";
+/** vayada's words for why a publication didn't go live (BOOKING_PUBLICATION_FAILURE_CODES). */
+const PUBLICATION_FAILURES: Readonly<Record<string, string>> = {
+  source_content_changed: "the setup changed while it was being published",
+  projection_failed: "vayada couldn't build the new version of the page",
+  external_result_unconfirmed: "vayada couldn't confirm that the new version went online",
+};
+type PublicationState = NonNullable<ChangeAnswer["publication"]>;
+
+/** What the AI app hears about a publish that ran: never "live" before it is. */
+function publicationMessage(publication: PublicationState): string {
+  if (publication.state === "live")
+    return `Done: the person said yes in vayada and the booking page is live (since ${publication.at ?? "just now"}).`;
+  if (publication.state === "failed")
+    return (
+      `The person said yes in vayada, but the booking page was not published: ${publication.reason}. ` +
+      "Nothing changed for guests; a person can publish it again in vayada."
+    );
+  if (publication.state === "unconfirmed")
+    return (
+      "The person said yes in vayada and vayada took the request to publish the booking page, but " +
+      "it can't confirm whether the page is live. Don't say it is live; the person can check in vayada."
+    );
+  return (
+    "The person said yes in vayada and vayada is publishing the booking page: it is not live yet. " +
+    "It takes up to a minute; call change_status again to learn when it is live."
+  );
+}
 
 export const CHANGE_STATUS_TOOL = "change_status";
 
@@ -71,6 +109,18 @@ export const CHANGE_ANSWER = z.object({
    * and how many stay as a person set them since. Absent otherwise.
    */
   prices: z.object({ restored: z.number().int(), kept: z.number().int() }).optional(),
+  /**
+   * A booking page publish that ran (VAY-2532 F): whether the page is live yet ("publishing", then
+   * "live" with the time, or "failed" with vayada's reason; "unconfirmed" when vayada can't tell).
+   * Absent otherwise.
+   */
+  publication: z
+    .object({
+      state: z.enum(["publishing", "live", "failed", "unconfirmed"]),
+      at: z.string().nullable(),
+      reason: z.string().nullable(),
+    })
+    .optional(),
 });
 export type ChangeAnswer = z.infer<typeof CHANGE_ANSWER>;
 
@@ -420,10 +470,33 @@ export function createMcpChangeCalls(options: {
           undonePrices = undoneCounts(latest);
         }
       }
-      return {
-        ok: true,
-        data: changeAnswer(own, options.changes.pmsOrigin, now(), undo, undonePrices),
-      };
+      const answer = changeAnswer(own, options.changes.pmsOrigin, now(), undo, undonePrices);
+      // VAY-2532 F: a publish is done once vayada took it; the page is live only once it succeeded.
+      const publicationId = (own.result as { operationId?: unknown } | null)?.operationId;
+      if (own.action === PUBLISH_ACTION && answer.state === "done") {
+        const ran =
+          typeof publicationId === "string" && options.changes.publication
+            ? await options.changes.publication(own, publicationId).catch(() => null)
+            : null;
+        const publication: PublicationState =
+          ran?.status === "succeeded"
+            ? { state: "live", at: ran.completedAt, reason: null }
+            : ran?.status === "failed"
+              ? {
+                  state: "failed",
+                  at: ran.completedAt,
+                  reason:
+                    PUBLICATION_FAILURES[ran.failureCode ?? ""] ?? "vayada couldn't publish it",
+                }
+              : ran?.status === "pending"
+                ? { state: "publishing", at: null, reason: null }
+                : { state: "unconfirmed", at: null, reason: null };
+        return {
+          ok: true,
+          data: { ...answer, message: publicationMessage(publication), publication },
+        };
+      }
+      return { ok: true, data: answer };
     },
   };
 }

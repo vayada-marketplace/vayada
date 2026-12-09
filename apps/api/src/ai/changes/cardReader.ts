@@ -118,6 +118,34 @@ const booking = z.object({
   }),
 });
 
+// The booking page's publication review (VAY-2532 F): what is live, the latest publication and the
+// setup's readiness.
+const publicationOperation = z.object({
+  operationId: z.string(),
+  status: z.enum(["pending", "succeeded", "failed", "unknown"]),
+  resultContentRevisionId: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+const publicationReview = z.object({
+  activeContentRevisionId: z.string().nullable(),
+  latestOperation: publicationOperation.nullable(),
+  readiness: z.object({
+    outcome: z.string(),
+    status: z.string(),
+    evaluatedAt: z.string(),
+    sourceManifestHash: z.string().optional(),
+    readinessHash: z.string().optional(),
+  }),
+});
+const setupStatus = z.object({
+  propertySelection: z.object({
+    availableProperties: z.array(
+      z.object({ propertyId: z.string(), displayName: z.string().nullable() }),
+    ),
+  }),
+});
+
 // A booking's latest date change request (VAY-2532 E); null when it has none.
 const changeRequest = z
   .object({
@@ -390,6 +418,50 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           inventory: value.impact.inventory,
           cardRefund: value.impact.cardRefund ?? null,
           expiresAt: value.expiresAt,
+        }
+      );
+    },
+    async bookingPublication(propertyId) {
+      const value = await list(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking`,
+        publicationReview,
+      );
+      // The hotel's name only names it on the card: without it the card says "this hotel".
+      const setup = await get("/api/hotel-setup/status", setupStatus).catch(() => null);
+      const latest = value.latestOperation;
+      const name = setup?.propertySelection.availableProperties.find(
+        (item) => item.propertyId.toLowerCase() === propertyId.toLowerCase(),
+      )?.displayName;
+      const ready = value.readiness.outcome === "evaluated" && value.readiness.status === "ready";
+      return {
+        propertyName: name ?? null,
+        activeContentRevisionId: value.activeContentRevisionId,
+        // The live version's time only when its latest publication is what made it live.
+        liveSince:
+          latest?.status === "succeeded" &&
+          value.activeContentRevisionId !== null &&
+          latest.resultContentRevisionId === value.activeContentRevisionId
+            ? latest.completedAt
+            : null,
+        inProgress: latest?.status === "pending",
+        readiness: {
+          ready,
+          evaluatedAt: value.readiness.evaluatedAt,
+          sourceManifestHash: value.readiness.sourceManifestHash ?? null,
+          readinessHash: value.readiness.readinessHash ?? null,
+        },
+      };
+    },
+    async publicationOperation(propertyId, operationId) {
+      const value = await get(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking/operations/${encodeURIComponent(operationId)}`,
+        publicationOperation,
+      );
+      return (
+        value && {
+          status: value.status,
+          completedAt: value.completedAt,
+          failureCode: value.failureCode,
         }
       );
     },

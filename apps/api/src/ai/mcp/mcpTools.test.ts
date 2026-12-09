@@ -827,6 +827,77 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(refused.content[0].text).toBe("This AI app asked for no change with this id.");
   });
 
+  it("tells the AI app whether a booking page it asked to publish is live yet, never before it is (VAY-2532 F)", async () => {
+    const publish = operation({
+      status: "done",
+      action: "booking_page_publish",
+      result: { operationId: "f1f1f1f1-0000-4000-8000-000000000001", status: "pending" },
+    });
+    const statusOf = async (
+      ran: { status: string; completedAt: string | null; failureCode: string | null } | null,
+      stored = publish,
+    ) => {
+      const publication = vi.fn(async () => ran);
+      const { post } = mcpApp({
+        permissions: blocks,
+        changes: { ...changesFor("on", stored), publication },
+      });
+      const call = modern(4, "tools/call", {
+        name: "change_status",
+        arguments: { pendingActionId: PENDING },
+      });
+      const answer = (await post(call.body, call.headers)).json().result.structuredContent;
+      return { answer, publication };
+    };
+    const publishing = await statusOf({ status: "pending", completedAt: null, failureCode: null });
+    expect(publishing.answer).toMatchObject({
+      state: "done",
+      publication: { state: "publishing", at: null, reason: null },
+    });
+    expect(publishing.answer.message).toMatch(/it is not live yet/);
+    // Read as the person it ran for, for that publication only.
+    expect(publishing.publication).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: WORLD.OWNER, propertyId: WORLD.P1 }),
+      "f1f1f1f1-0000-4000-8000-000000000001",
+    );
+    const live = await statusOf({
+      status: "succeeded",
+      completedAt: "2026-12-09T14:03:00.000Z",
+      failureCode: null,
+    });
+    expect(live.answer).toMatchObject({
+      publication: { state: "live", at: "2026-12-09T14:03:00.000Z" },
+    });
+    expect(live.answer.message).toMatch(/the booking page is live \(since 2026-12-09T14:03/);
+    const failed = await statusOf({
+      status: "failed",
+      completedAt: null,
+      failureCode: "source_content_changed",
+    });
+    expect(failed.answer).toMatchObject({
+      publication: { state: "failed", reason: "the setup changed while it was being published" },
+    });
+    expect(failed.answer.message).toMatch(/was not published: the setup changed/);
+    // vayada can't tell (the publisher couldn't confirm, or the status can't be read): never "live".
+    for (const ran of [{ status: "unknown", completedAt: null, failureCode: null }, null]) {
+      const unconfirmed = await statusOf(ran);
+      expect(unconfirmed.answer.publication).toEqual({
+        state: "unconfirmed",
+        at: null,
+        reason: null,
+      });
+      expect(unconfirmed.answer.message).toMatch(/can't confirm whether the page is live/);
+      expect(unconfirmed.answer.message).not.toMatch(/is live \(/);
+    }
+    // Still waiting, or another change: no publication field.
+    expect(
+      (await statusOf(null, operation({ action: "booking_page_publish" }))).answer,
+    ).not.toHaveProperty("publication");
+    expect((await statusOf(null, operation({ status: "done" }))).answer).not.toHaveProperty(
+      "publication",
+    );
+  });
+
   it("tells the AI app when a person undid its change in vayada, or undid it and made it again (VAY-2642)", async () => {
     const done = operation({ status: "done" });
     const undone = operation({
