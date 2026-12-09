@@ -72,6 +72,8 @@ export function handoffReturnToForOrganization(
   const organizationId = organization.organizationId?.trim();
   const workosOrganizationId = organization.workosOrganizationId?.trim();
   if (organizationId) hash.set("organization_id", organizationId);
+  // VAY-2181: the hint named another group; with only the chosen group's WorkOS id it can't stay.
+  else if (workosOrganizationId) hash.delete("organization_id");
   if (workosOrganizationId) hash.set("workos_organization_id", workosOrganizationId);
 
   return `${url.pathname}${url.search}${hash.size > 0 ? `#${hash.toString()}` : ""}`;
