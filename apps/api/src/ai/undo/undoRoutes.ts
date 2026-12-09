@@ -1,7 +1,8 @@
 // Undo of a done AI change (VAY-2559; plan 3.6):
 //
 //   GET  /api/ai/pending-actions/:id/undo   whether the change can be undone now, and until when
-//   POST /api/ai/pending-actions/:id/undo   undo it now (empty body)
+//   POST /api/ai/pending-actions/:id/undo   undo it now (empty body; or {"chargesStatement": true}
+//                                           when its view asks for the charges statement)
 //   POST /api/ai/pending-actions/:id/redo   undo its Undo now (empty body): Redo, once
 //
 // The person the AI asked and the account's owner (decision 254, 3B), in a vayada app, with their
@@ -63,6 +64,12 @@ export type UndoView = {
     kept: number;
     keptCells: { roomTypeId: string; offerId: string; date: string; kind: "price" | "min_stay" }[];
   };
+  /**
+   * Undo puts back prices that need the person's charges statement (VAY-2641, decision 273): the
+   * app shows "By undoing, you confirm these prices include all mandatory taxes and fees" under
+   * Undo, and the press sends it. Only while Undo can be pressed.
+   */
+  chargesStatement?: true;
 };
 
 /** What an undo of prices reports (prices_change_undo@1's answer), or nothing. */
@@ -155,10 +162,14 @@ export function undoView(
             ? "failed"
             : "available";
   // After an unsure undo, never a second one: the first may have gone through (VAY-2559 review).
+  const until = plan.ok && state !== "unsure" && state !== "too_late" ? plan.until : null;
   return {
     state,
-    until: plan.ok && state !== "unsure" && state !== "too_late" ? plan.until : null,
+    until,
     undoneAt: null,
+    ...(until && plan.ok && plan.arguments.chargesStatement === true
+      ? { chargesStatement: true as const }
+      : {}),
   };
 }
 
@@ -302,8 +313,19 @@ export async function registerUndoRoutes(
     body !== undefined &&
     body !== null &&
     (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0);
-  const invalidBody = (reply: FastifyReply) =>
-    sendError(reply, { statusCode: 422, code: "invalid_body", message: "Send an empty body." });
+  const invalidBody = (reply: FastifyReply, message = "Send an empty body.") =>
+    sendError(reply, { statusCode: 422, code: "invalid_body", message });
+  /** Undo's body: empty (false), or only the person's charges statement (true); null otherwise. */
+  const statementIn = (body: unknown): boolean | null =>
+    !notEmpty(body)
+      ? false
+      : typeof body === "object" &&
+          body !== null &&
+          !Array.isArray(body) &&
+          Object.keys(body).length === 1 &&
+          (body as { chargesStatement?: unknown }).chargesStatement === true
+        ? true
+        : null;
 
   app.get<{ Params: Params }>("/pending-actions/:id/undo", async (request, reply) => {
     const loaded = await load(request, reply, false);
@@ -322,7 +344,9 @@ export async function registerUndoRoutes(
     async (request, reply) => {
       const loaded = await load(request, reply, true);
       if (!loaded) return reply;
-      if (notEmpty(request.body)) return invalidBody(reply);
+      const statement = statementIn(request.body);
+      if (statement === null)
+        return invalidBody(reply, "Send an empty body, or only chargesStatement: true.");
       const { context, operation } = loaded;
       try {
         const { latest, redo } = await undosOf(operation);
@@ -361,6 +385,20 @@ export async function registerUndoRoutes(
             code: "not_allowed",
             message: "Your access doesn't allow undoing this. Nothing was changed.",
           });
+        }
+        // Prices that need the charges statement: the press gives it, under the line the app
+        // shows (chargesStatement on the view). Without it, nothing runs.
+        if (plan.arguments.chargesStatement === true && !statement) {
+          return sendError(
+            reply,
+            {
+              statusCode: 422,
+              code: "charges_statement_needed",
+              message:
+                "Undoing these prices needs your statement that they include all mandatory taxes and fees. Nothing was changed.",
+            },
+            answerOf(operation, latest, null, zone),
+          );
         }
         // One winner runs it; a second press or tab gets that undo, running or done. A refused
         // undo (a person changed the record since) comes back as its view: "changed".

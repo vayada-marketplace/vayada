@@ -4,6 +4,9 @@
 // still as the change left them (pricingBulkChangeUndo.ts); then prepares, saves a draft and
 // publishes once, with the same steps and retry keys as the change itself. A cell someone changed
 // since stays as they set it and is counted; when none could be put back, nothing is published.
+// Prices without a fixed charge policy need the person's charges statement on every publish: an
+// Undo there publishes only with the one the person gave by pressing Undo under it (decision 273),
+// marked as given there.
 import type { RequestContext } from "@vayada/backend-auth";
 import { parsePricingConfiguration, type PricingConfiguration } from "@vayada/domain-pms";
 import { createHash } from "node:crypto";
@@ -119,25 +122,59 @@ export async function applyPricingBulkChangeUndo(
     const undo = planPricingBulkChangeUndo(base, changed, basis.rooms);
     // Every cell changed since: nothing to put back, nothing is published.
     if (undo.restored.length === 0) throw new PricingStorageError("stale", "changed_since");
-    // Prices without a fixed charge policy need the person's statement (VAY-2641, decision 6).
-    if (!basis.chargesReference) throw new PricingStorageError("charges_statement_needed");
+    // Prices without a fixed charge policy need the person's statement (VAY-2641, decision 273).
+    if (!basis.chargesReference && !command.chargesStatement)
+      throw new PricingStorageError("charges_statement_needed");
     const revision = basis.revision + 1;
     const prepared = await commands.prepare(propertyId, {
       currency: basis.currency,
       rooms: undo.rooms.map((room) => ({ ...room, revision })),
     });
+    const snapshot = basis.chargesReference
+      ? {
+          ...prepared.snapshot,
+          ownerReferences: {
+            ...prepared.snapshot.ownerReferences,
+            charges: basis.chargesReference,
+          },
+        }
+      : prepared.snapshot;
     await commands.saveDraft(propertyId, {
       draftId,
       expectedDraftRevision: 0,
       baseRevision: basis.revision,
       sources: prepared.sources,
-      snapshot: {
-        ...prepared.snapshot,
-        ownerReferences: { ...prepared.snapshot.ownerReferences, charges: basis.chargesReference },
-      },
+      snapshot,
     });
     draft = await commands.readDraft(propertyId, draftId);
     if (!draft) throw new PricingStorageError("stale");
+  }
+  // The statement the person gave by pressing Undo under it, for these prices; a retry confirms
+  // with the same request, so it is recorded once.
+  if (!draft.snapshot.ownerReferences.charges) {
+    if (!command.chargesStatement) throw new PricingStorageError("charges_statement_needed");
+    const review = await commands.reviewCharges(propertyId, draftId);
+    if (!review || review.revision !== draft.revision) throw new PricingStorageError("stale");
+    const declared = await commands.confirmCharges(propertyId, {
+      draftId,
+      expectedDraftRevision: draft.revision,
+      claimedFingerprint: review.fingerprint,
+      declaration: "all_mandatory_charges_included",
+      declaredVia: "ai_change_undo",
+      requestId: `${command.requestId}:charges`,
+    });
+    await commands.saveDraft(propertyId, {
+      draftId,
+      expectedDraftRevision: draft.revision,
+      baseRevision: draft.baseRevision,
+      sources: draft.sources,
+      snapshot: {
+        ...draft.snapshot,
+        ownerReferences: { ...draft.snapshot.ownerReferences, charges: declared.id },
+      },
+    });
+    draft = await commands.readDraft(propertyId, draftId);
+    if (!draft?.snapshot.ownerReferences.charges) throw new PricingStorageError("stale");
   }
   const published = await commands.publish(propertyId, {
     expectedRevision: draft.baseRevision,

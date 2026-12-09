@@ -359,6 +359,70 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect(undos).toEqual([]);
   });
 
+  it("undoes prices that need the charges statement only with it, given by the press (VAY-2641)", async () => {
+    const prices = (chargesStatement: boolean) =>
+      made({
+        action: "prices_change",
+        arguments: {
+          propertyId: P1,
+          from: "2026-12-12",
+          through: "2026-12-14",
+          change: { kind: "percent", basisPoints: 1000 },
+          rounding: "whole",
+          expectedRevision: 7,
+          planSha256: "a".repeat(64),
+          priceCount: 6,
+          minStayCount: 0,
+          chargesStatement,
+        },
+        result: { revision: 8, replayed: false, prices: 6, minStay: 0 },
+      });
+    const statement = prices(true);
+    const fixed = prices(false);
+    const { get, undo, undos } = await setUp([statement, fixed], {
+      permissions: ["pms.rooms_rates.manage", "pms.rooms_rates.read"],
+    });
+    // The app shows the statement under Undo.
+    expect((await get(statement.id)).json<UndoAnswer>()).toEqual({
+      id: statement.id,
+      undo: { state: "available", until: UNTIL, undoneAt: null, chargesStatement: true },
+    });
+    expect((await get(fixed.id)).json<UndoAnswer>()).toEqual({
+      id: fixed.id,
+      undo: { state: "available", until: UNTIL, undoneAt: null },
+    });
+    // Without it, or with anything else, nothing runs.
+    const without = await undo(statement.id);
+    expect(without.statusCode).toBe(422);
+    expect(without.json()).toMatchObject({
+      code: "charges_statement_needed",
+      undo: { state: "available", chargesStatement: true },
+    });
+    for (const body of [{ chargesStatement: false }, { chargesStatement: true, force: true }]) {
+      const response = await undo(statement.id, "owner", ORIGIN, body);
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({ code: "invalid_body" });
+    }
+    expect(undos).toEqual([]);
+    // The press under the statement gives it, for these prices only.
+    const pressed = await undo(statement.id, "owner", ORIGIN, { chargesStatement: true });
+    expect(pressed.statusCode).toBe(200);
+    expect(pressed.json()).toMatchObject({ undo: { state: "undone", redo: null } });
+    expect(await undo(fixed.id)).toMatchObject({ statusCode: 200 });
+    expect(
+      undos.map((each) => [`${each.action.name}@${each.action.version}`, each.arguments]),
+    ).toEqual([
+      [
+        "prices_change_undo@1",
+        { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: true },
+      ],
+      [
+        "prices_change_undo@1",
+        { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: false },
+      ],
+    ]);
+  });
+
   it("answers 503 without detail when the undo can't start", async () => {
     const op = made();
     const { undo } = await setUp([op], { startFails: true });

@@ -389,6 +389,9 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // as it left them: from the revision it was planned from to the one it published, both kept
   // for good. Too late once its last night has passed. Prices have no Redo (coordinator,
   // 2026-12-08): its undo has no inverse.
+  // Prices without a fixed charge policy need the person's charges statement on every publish:
+  // the undo needs it too when the change did (decision 273). Only the Undo button gives it, by
+  // the person pressing Undo under the statement; undo_change refuses such an undo.
   "prices_change@1": {
     inverse(change) {
       const base = change.arguments.expectedRevision;
@@ -401,16 +404,13 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       ) {
         return NOT_UNDOABLE;
       }
-      // Prices without a fixed charge policy need the person's statement on every publish, also
-      // an Undo's: not undoable here until the card shows it (VAY-2641, decision 6).
-      if (change.arguments.chargesStatement === true) return NOT_UNDOABLE;
       if (typeof change.arguments.through === "string" && change.arguments.through < change.today)
         return TOO_LATE;
       return run("prices_change_undo@1", {
         propertyId: change.arguments.propertyId,
         baseRevision: base,
         changeRevision: published.data.revision,
-        chargesStatement: false,
+        chargesStatement: change.arguments.chargesStatement === true,
       });
     },
   },

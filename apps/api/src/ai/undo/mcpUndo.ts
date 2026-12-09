@@ -5,6 +5,8 @@
 // undo, and the route it calls refuses it if a person changed the record since (undoPlan.ts).
 // Unlike the button, only while staff's AI changes switch is on: an AI app changes nothing while
 // it is off. The AI app gets the undo's state only, never hotel data.
+// Prices that need the person's charges statement (VAY-2641, decision 273) are undone only with
+// the Undo button, where the person gives it: undo_change refuses them and says so.
 import { randomUUID } from "node:crypto";
 
 import type { RequestContext } from "@vayada/backend-auth";
@@ -46,7 +48,12 @@ export const UNDO_CHANGE_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-type UndoChangeState = Exclude<UndoState, "available"> | "redone" | "not_undoable" | "not_done";
+type UndoChangeState =
+  | Exclude<UndoState, "available">
+  | "redone"
+  | "not_undoable"
+  | "not_done"
+  | "undo_in_vayada";
 
 /** What undo_change answers, as the AI app reads it. */
 export const UNDO_ANSWER = z.object({
@@ -79,6 +86,8 @@ const MESSAGE: Record<UndoChangeState, string> = {
   not_undoable: "vayada can't undo this change. Nothing was changed.",
   not_done:
     "This change was not made, so there is nothing to undo. change_status tells how it stands.",
+  undo_in_vayada:
+    "Not undone: this hotel's prices need the person to confirm they include all mandatory taxes and fees, so only the person can undo this change, with Undo in vayada (Settings, AI changes). Nothing was changed.",
 };
 
 /** An undone price change (VAY-2641): what came back, and what a person changed since and stays. */
@@ -101,6 +110,7 @@ const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
   too_late: "refused",
   not_undoable: "refused",
   not_done: "refused",
+  undo_in_vayada: "refused",
 };
 
 export function createMcpUndoCalls(options: {
@@ -227,6 +237,8 @@ export function createMcpUndoCalls(options: {
       const timeZone = (await options.undo.store.propertyTimeZone?.(own.propertyId)) ?? null;
       const plan = undoPlan(own, now(), undefined, null, timeZone);
       if (!plan.ok) return answer(own, plan.reason);
+      // The charges statement is the person's to give, in vayada: never an AI app's.
+      if (plan.arguments.chargesStatement === true) return answer(own, "undo_in_vayada");
       if (!mayMakeChange(context, plan.action, own.propertyId)) {
         await log("denied", "not_allowed");
         return {

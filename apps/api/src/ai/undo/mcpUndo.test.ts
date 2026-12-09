@@ -383,6 +383,52 @@ describe("undo_change (VAY-2559)", () => {
     );
   });
 
+  it("leaves prices that need the charges statement to the person, in vayada (VAY-2641)", async () => {
+    const prices = (chargesStatement: boolean) =>
+      made({
+        action: "prices_change",
+        arguments: {
+          propertyId: P1,
+          from: "2026-12-12",
+          through: "2026-12-14",
+          change: { kind: "percent", basisPoints: 1000 },
+          rounding: "whole",
+          expectedRevision: 7,
+          planSha256: "a".repeat(64),
+          priceCount: 6,
+          minStayCount: 0,
+          chargesStatement,
+        },
+        result: { revision: 8, replayed: false, prices: 6, minStay: 0 },
+      });
+    const RATES: PermissionKey[] = ["pms.rooms_rates.manage", "pms.rooms_rates.read"];
+    const statement = prices(true);
+    const { undo, log, call } = setUp([statement]);
+    expect(await call({ pendingActionId: statement.id }, RATES)).toEqual({
+      ok: true,
+      data: {
+        pendingActionId: statement.id,
+        state: "undo_in_vayada",
+        undoneAt: null,
+        message: expect.stringMatching(
+          /^Not undone: this hotel's prices need the person to confirm they include all mandatory taxes and fees, so only the person can undo this change, with Undo in vayada .*Nothing was changed\.$/,
+        ),
+      },
+    });
+    expect(undo.startUndo).not.toHaveBeenCalled();
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "undo_in_vayada" });
+    // At a hotel with a fixed charge policy, the AI app undoes it.
+    const fixed = prices(false);
+    const other = setUp([fixed]);
+    expect(await other.call({ pendingActionId: fixed.id }, RATES)).toMatchObject({
+      ok: true,
+      data: { state: "undone" },
+    });
+    expect(other.undo.started.map((each) => each.arguments)).toEqual([
+      { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: false },
+    ]);
+  });
+
   it("reads nothing while staff's AI changes switch is off", async () => {
     const change = made();
     const { changes, undo, call } = setUp([change], { state: "off" });

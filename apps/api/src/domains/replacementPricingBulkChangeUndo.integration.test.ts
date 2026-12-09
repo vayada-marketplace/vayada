@@ -223,4 +223,56 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
     ).toEqual({ code: "charges_statement_needed", reason: undefined });
     expect(await head(g.propertyId)).toBe(statement.changeRevision);
   });
+
+  it("puts back prices that need the statement with the one the person gave by pressing Undo", async () => {
+    // A hotel without a fixed charge policy: its AI change published with the person's statement.
+    const f = await published();
+    const { baseRevision, changeRevision } = await changed(f, 4, true);
+    const command = {
+      requestId: randomUUID(),
+      baseRevision,
+      changeRevision,
+      chargesStatement: true,
+    };
+    expect(await f.commands.bulkChangeUndo(f.propertyId, command)).toEqual({
+      revision: changeRevision + 1,
+      replayed: false,
+      restored: 4,
+      kept: 0,
+      keptCells: [],
+    });
+    expect(ownPrices(await roomsAt(f.propertyId, changeRevision + 1))).toEqual(
+      ownPrices(await roomsAt(f.propertyId, baseRevision)),
+    );
+    // A retry publishes nothing new and records the statement once.
+    expect(await f.commands.bulkChangeUndo(f.propertyId, command)).toMatchObject({
+      revision: changeRevision + 1,
+      replayed: true,
+      restored: 4,
+    });
+    // The statements: the first save's, the AI change's (a person's own change in this test, so
+    // unmarked), and the Undo's, marked as given there.
+    const declared = await pool.query(
+      `SELECT audit_metadata FROM platform.product_audit_events
+        WHERE property_id=$1 AND action='pricing.v2.charges.confirmed' ORDER BY occurred_at`,
+      [f.propertyId],
+    );
+    expect(declared.rows.map((row) => row.audit_metadata)).toEqual([
+      {},
+      {},
+      { declaredVia: "ai_change_undo" },
+    ]);
+    // The published prices name the Undo's statement, the person's own.
+    const charges = await pool.query(
+      `SELECT d.request_id, d.actor_user_id FROM pms.pricing_v2_revisions r
+         JOIN pms.pricing_v2_charge_declarations d
+           ON d.property_id = r.property_id AND d.id::text = r.owner_references->>'charges'
+        WHERE r.property_id=$1 AND r.revision=$2`,
+      [f.propertyId, changeRevision + 1],
+    );
+    expect(charges.rows).toEqual([
+      { request_id: `${command.requestId}:charges`, actor_user_id: f.actorUserId },
+    ]);
+    expect(await head(f.propertyId)).toBe(changeRevision + 1);
+  });
 });

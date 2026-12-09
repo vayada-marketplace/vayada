@@ -353,10 +353,10 @@ describe("Undo's inverses (VAY-2559)", () => {
     });
     // No revision it published, or one not after the one it started from: no Undo.
     expect(plan(prices({}, null))).toEqual({ ok: false, reason: "not_undoable" });
-    // Prices that needed the person's charges statement: no Undo without it (decision 6).
-    expect(plan(prices({ chargesStatement: true }, published))).toEqual({
-      ok: false,
-      reason: "not_undoable",
+    // Prices that needed the person's charges statement: the undo needs it too (decision 273).
+    expect(plan(prices({ chargesStatement: true }, published))).toMatchObject({
+      action: "prices_change_undo@1",
+      arguments: { propertyId: P, baseRevision: 7, changeRevision: 8, chargesStatement: true },
     });
     expect(plan(prices({}, { ...published, revision: 7 }))).toEqual({
       ok: false,
