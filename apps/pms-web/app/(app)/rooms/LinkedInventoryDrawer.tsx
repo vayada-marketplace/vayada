@@ -40,7 +40,7 @@ export default function LinkedInventoryDrawer({
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div className="fixed inset-0 z-50 !m-0 flex justify-end">
       <div className="absolute inset-0 bg-gray-900/40" onClick={onClose} />
       <div
         ref={panel}

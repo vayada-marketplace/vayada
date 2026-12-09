@@ -296,7 +296,8 @@ export default function MyBookingPageClient() {
             </button>
           </div>
 
-          {error && (
+          {/* VAY-2164: while the cancel dialog is open, its own error line says it (not twice). */}
+          {error && !showConfirmDialog && (
             <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
               {error}
             </div>

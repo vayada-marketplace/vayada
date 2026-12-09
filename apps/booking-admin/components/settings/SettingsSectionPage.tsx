@@ -2109,7 +2109,7 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
               role="dialog"
               aria-modal="true"
               aria-labelledby="billing-plan-dialog-title"
-              className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/40 p-4"
+              className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-gray-950/40 p-4"
             >
               <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
                 <h2

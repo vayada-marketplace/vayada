@@ -96,7 +96,7 @@ export function EditorModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/45 p-0 sm:p-4"
+      className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-gray-950/45 p-0 sm:p-4"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
