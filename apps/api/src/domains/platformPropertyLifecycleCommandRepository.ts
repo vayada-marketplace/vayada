@@ -149,6 +149,12 @@ async function runRetirementCommand(
   return inTransaction(pool, async (client) => {
     await requireAuthorizedPlatformActor(client, input.audit);
     await lockBookingPublication(client, input.propertyId);
+    // VAY-2485: lock the property row in a statement of its own first. The impact read takes its
+    // snapshot when it starts, so if it waited on a Booking writer's FOR SHARE itself, a draft that
+    // writer commits meanwhile would not be counted and the retirement would go through. Once this
+    // lock is held, the impact read starts after the writer committed and sees its draft. The
+    // account admin's delete locks the same way (hotelPropertyDeletionRepository.ts).
+    await lockProperty(client, input.propertyId);
     const impact = await readPlatformPropertyRetirementImpact(client, input.propertyId, true);
     if (!impact) throw new PlatformPropertyLifecycleError("property_not_found");
     const operation = "platform.property.lifecycle.retire";
