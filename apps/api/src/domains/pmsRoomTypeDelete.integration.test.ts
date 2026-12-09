@@ -432,6 +432,35 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL room type Delete with cleanup", 
     expect((await snapshot()).room).toMatchObject({ active: true });
   });
 
+  it("lets a Hotel Admin with Rooms & Rates edit delete a room type, not one without it (VAY-2617)", async () => {
+    const agencyManager = (
+      await admin.query(
+        "SELECT id FROM identity.organization_roles WHERE organization_id=$1 AND preset_key='agency_manager'",
+        [organizationId],
+      )
+    ).rows[0].id as string;
+    const member = (set: string, values: unknown[] = []) =>
+      admin.query(
+        `UPDATE identity.organization_memberships SET ${set} WHERE organization_id=$1 AND user_id=$2`,
+        [organizationId, actorUserId, ...values],
+      );
+    await member(
+      `role_key='hotel_manager', role_definition_id=$3, property_access_mode='all',
+       permission_overrides='{"grant":[],"deny":["pms.rooms_rates.manage"]}'::jsonb`,
+      [agencyManager],
+    );
+    expect(
+      await rooms.retireRoomType(deleteCommand(roomTypeA, "room-type-facts-v3")),
+    ).toMatchObject({ ok: false, statusCode: 403, code: "room_type_delete_not_allowed" });
+    expect((await snapshot()).room).toMatchObject({ active: true });
+
+    await member("permission_overrides=NULL");
+    expect(
+      await rooms.retireRoomType(deleteCommand(roomTypeA, "room-type-facts-v3")),
+    ).toMatchObject({ ok: true, impact: { version: "room-type-facts-v4" } });
+    expect((await snapshot()).room).toMatchObject({ active: false });
+  });
+
   it("refuses a stale version, a front-desk or foreign actor, and keeps today's Delete when off", async () => {
     expect(
       await rooms.retireRoomType(deleteCommand(roomTypeA, "room-type-facts-v2")),

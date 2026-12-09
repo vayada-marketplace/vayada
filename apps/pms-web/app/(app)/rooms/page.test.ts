@@ -255,7 +255,7 @@ describe("staff roles (VAY-2612)", () => {
         .filter((button) => button.children.includes("rooms.addRoom")),
     ].map((control) => control.props.disabled);
 
-  it("lets Rooms & Rates edit change rooms, without the setup reads and linked-group edits", async () => {
+  it("lets Rooms & Rates edit change rooms, room types and linked groups, without the setup reads (VAY-2617)", async () => {
     access.permissions = ["pms.room_status.read", "pms.rooms_rates.read", "pms.rooms_rates.manage"];
     await mount();
     expect(view.root.findAllByType(PreparedHotelImportPanel)).toHaveLength(0);
@@ -276,7 +276,9 @@ describe("staff roles (VAY-2612)", () => {
           button.findAll((node) => node.children.includes("rooms.linkedInventory")).length,
       )!;
     await act(async () => linked.props.onClick());
-    expect(view.root.findByType(LinkedInventoryGroupsPanel).props.canEdit).toBe(false);
+    expect(view.root.findByType(LinkedInventoryGroupsPanel).props.canEdit).toBe(true);
+    // Room types too: Add room type (VAY-2617).
+    expect(view.root.findAllByProps({ href: "/rooms/new" }).length).toBeGreaterThan(0);
   });
 
   it("shows rooms read-only to Rooms & Rates read", async () => {
@@ -284,6 +286,9 @@ describe("staff roles (VAY-2612)", () => {
     await mount();
     await expand();
     expect(roomControlsDisabled()).toEqual(Array(7).fill(true));
+    // No Add room type and no Duplicate without Rooms & Rates edit (VAY-2617).
+    expect(view.root.findAllByProps({ href: "/rooms/new" })).toHaveLength(0);
+    expect(view.root.findAllByProps({ title: "rooms.duplicateRoomType" })).toHaveLength(0);
     await act(async () =>
       view.root.findByProps({ "aria-label": "rooms.menu.label" }).props.onClick(),
     );

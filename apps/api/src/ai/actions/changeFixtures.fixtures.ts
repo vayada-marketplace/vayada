@@ -430,6 +430,9 @@ function extrasRequestAnswer(status: "pending" | "accepted" | "declined") {
 
 /** VAY-2532 D2: a booking request's reject preview and its Apply. */
 const PREVIEW = "eeeeeeee-0000-4000-8000-00000000000f";
+/** VAY-2560: a cancel's preview, applied on the same route as the reject's. */
+const CANCEL_PREVIEW = "eeeeeeee-0000-4000-8000-0000000000cf";
+const DATES_PREVIEW = "eeeeeeee-0000-4000-8000-0000000000df";
 const hostActionApplies: unknown[] = [];
 const hostActions: BookingHostActions = {
   async preview() {
@@ -440,7 +443,13 @@ const hostActions: BookingHostActions = {
     };
   },
   async findAction(_scope, previewId) {
-    return previewId === PREVIEW ? "reject" : null;
+    return previewId === PREVIEW
+      ? "reject"
+      : previewId === CANCEL_PREVIEW
+        ? "cancel"
+        : previewId === DATES_PREVIEW
+          ? "edit_dates"
+          : null;
   },
   async findPreview() {
     return null;
@@ -798,6 +807,32 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       previewId: PREVIEW,
       reason: "The room is closed for repairs.",
       guestMessage: "We are sorry: the room is closed for repairs on these dates.",
+    }),
+    commands: () => hostActionApplies,
+  },
+  {
+    action: "booking_cancel@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: CANCEL_PREVIEW,
+      cancellationKind: "property",
+      reason: "Water damage in the room.",
+      guestMessage: "We are very sorry: a water leak means we can't host you on these dates.",
+    }),
+    commands: () => hostActionApplies,
+  },
+  {
+    action: "booking_dates_change@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: DATES_PREVIEW,
+      checkIn: "2027-02-19",
+      checkOut: "2027-02-22",
+      reason: "Guest asked by phone to come a week later.",
     }),
     commands: () => hostActionApplies,
   },

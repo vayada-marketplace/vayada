@@ -22,11 +22,16 @@ import {
   roomTypeDeleteMessage,
 } from "@/components/rooms/roomTypeDeleteText";
 import { useTranslation } from "@/lib/i18n";
+import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 import { localizedErrorText } from "@/lib/i18n/localizedErrorText";
 
 export default function EditRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { t } = useTranslation();
+  // Changing or deleting a room type takes Rooms & Rates edit, or the owner key (VAY-2617).
+  const roomsRatesManage = useHasPmsPermission("pms.rooms_rates.manage");
+  const ownerKey = useHasPmsPermission("pms.operations.manage");
+  const canManageRooms = roomsRatesManage || ownerKey;
   const router = useRouter();
   const searchParams = useSearchParams();
   // Links open the Prices tab, or the Location tab (Booking Admin's room without a pin, VAY-2452).
@@ -217,15 +222,17 @@ export default function EditRoomPage({ params }: { params: Promise<{ id: string 
             {t("rooms.edit.title", { name: room.name })}
           </h1>
         </div>
-        <button
-          onClick={() => void openDelete()}
-          disabled={deleting || checkingDelete}
-          aria-label={t("common.delete")}
-          className="inline-flex items-center gap-1.5 px-3 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 shrink-0"
-        >
-          <TrashIcon className="w-4 h-4" />
-          <span className="hidden md:inline">{t("common.delete")}</span>
-        </button>
+        {canManageRooms && (
+          <button
+            onClick={() => void openDelete()}
+            disabled={deleting || checkingDelete}
+            aria-label={t("common.delete")}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50 shrink-0"
+          >
+            <TrashIcon className="w-4 h-4" />
+            <span className="hidden md:inline">{t("common.delete")}</span>
+          </button>
+        )}
       </div>
 
       <RoomTabBar tab={tab} onTabChange={showTab} />
@@ -244,6 +251,7 @@ export default function EditRoomPage({ params }: { params: Promise<{ id: string 
 
       <RoomTypeForm
         key={formKey}
+        readOnly={!canManageRooms}
         form={form}
         onChange={setForm}
         onSubmit={handleSubmit}

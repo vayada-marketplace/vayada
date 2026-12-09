@@ -163,6 +163,21 @@ function bookingStatusLabel(status: string, t: Translate): string {
   return key ? t(key) : status;
 }
 
+/** VAY-2560: what an AI change a person said yes to did, for the "Made by AI" lines. */
+const MADE_BY_AI_LABELS: Record<string, string> = {
+  dates_changed: "bookings.detail.datesChanged",
+  change_request_approved: "bookings.detail.madeByAiChangeApproved",
+  change_request_declined: "bookings.detail.madeByAiChangeDeclined",
+  extras_accepted: "bookings.detail.madeByAiExtrasAccepted",
+  extras_declined: "bookings.detail.madeByAiExtrasDeclined",
+  marked_paid: "bookings.detail.madeByAiMarkedPaid",
+};
+
+function madeByAiLabel(change: string, t: Translate): string {
+  const key = MADE_BY_AI_LABELS[change];
+  return key ? t(key) : bookingStatusLabel(change, t);
+}
+
 function paymentStatusDisplayLabel(status: string, t: Translate): string {
   const knownStatuses = new Set([
     "unpaid",
@@ -2219,6 +2234,35 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
         <p role="alert" className="-mt-3 mb-6 text-sm text-red-600">
           {otaStartError}
         </p>
+      )}
+      {/* VAY-2560: each change an AI asked for and a person said yes to (a cancellation, decline,
+          date change, an answer to the guest's change or extras request, a payment recorded), in
+          Booking Admin's words for AI promo codes. */}
+      {booking.madeByAi && booking.madeByAi.length > 0 && (
+        <ul
+          className="-mt-3 mb-6 space-y-1 text-sm"
+          aria-label={t("bookings.detail.madeByAiNoName")}
+        >
+          {booking.madeByAi.map((made) => (
+            <li key={`${made.change}-${made.at}`} className="flex flex-wrap items-center gap-x-2">
+              <span
+                className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                  made.change === "dates_changed"
+                    ? "bg-blue-50 text-blue-700"
+                    : BOOKING_STATUS_STYLES[made.change] || "bg-gray-100 text-gray-600"
+                }`}
+              >
+                {madeByAiLabel(made.change, t)}
+              </span>
+              <span className="text-gray-900">
+                {made.approvedBy
+                  ? t("bookings.detail.madeByAi", { name: made.approvedBy })
+                  : t("bookings.detail.madeByAiNoName")}
+              </span>
+              <span className="text-gray-500">{formatDateTime(made.at, locale)}</span>
+            </li>
+          ))}
+        </ul>
       )}
 
       {/* VAY-2348: waiting for the guest's bank transfer (or PayPal): the deadline in hotel time. */}

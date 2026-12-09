@@ -2666,6 +2666,24 @@ describe("platform media upload routes", () => {
     expect((response.body as ErrorResponse).code).toBe("unsupported_media_type");
   });
 
+  it("lets Rooms & Rates edit upload room-type photos, not Rooms & Rates read (VAY-2617)", async () => {
+    const create = (target: ReturnType<typeof buildMediaApp>) =>
+      injectJson(target, {
+        method: "POST",
+        url: pmsRoomTypeMediaCase.request.path,
+        headers: { authorization: "Bearer valid-token" },
+        payload: pmsRoomTypeMediaCase.request.body,
+      });
+    const editor = buildMediaApp({
+      permissions: ["pms.rooms_rates.read", "pms.rooms_rates.manage"] as PermissionKey[],
+    });
+    expect((await create(editor)).statusCode).toBe(201);
+    await editor.close();
+    const reader = buildMediaApp({ permissions: ["pms.rooms_rates.read"] as PermissionKey[] });
+    expect((await create(reader)).statusCode).toBe(403);
+    await reader.close();
+  });
+
   it("lets Design edit access (a Hotel Admin) upload the cover and gallery, not the logo (VAY-2610)", async () => {
     const propertyId = "00000000-0000-4000-8000-000000000040";
     const hotelAdmin = {

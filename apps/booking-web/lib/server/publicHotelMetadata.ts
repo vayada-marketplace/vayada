@@ -4,6 +4,7 @@ import { cache } from "react";
 import { routing } from "@/i18n/routing";
 import { getRequestHost } from "@/lib/requestHost";
 import { resolvePublicHotelUrls, type PublicHotelUrlPolicy } from "@/lib/server/publicUrls";
+import { fetchApi } from "@/services/api/client";
 
 export type PublicHotelMetadata = {
   name?: string;
@@ -75,7 +76,7 @@ async function fetchPublicHotelUncached(
   if (locale) params.set("locale", locale);
   const qs = params.toString();
   try {
-    const res = await fetch(
+    const res = await fetchApi(
       `${apiUrl}/api/booking-web/hotels/${encodeURIComponent(slug)}${qs ? `?${qs}` : ""}`,
       {
         next: { revalidate: PUBLIC_HOTEL_METADATA_REVALIDATE_SECONDS },

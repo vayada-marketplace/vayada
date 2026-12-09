@@ -5,6 +5,8 @@ import { createBookingHostActions, type HostActionScope } from "./bookingHostAct
 import { targetBookingHostActionGuards } from "./bookingHostActionGuards.js";
 import { captureDirectNightlyRevenueEvidence } from "./stripeBookingSettlement.js";
 import { loadPricingBookingCancellation } from "./pricingBookingCancellation.js";
+import { createTargetPmsOperationsReadRepository } from "./pmsOperationsReadModel.js";
+import { recordAiBookingChange } from "./aiBookingChangeMark.js";
 
 // The booked-terms read has its own PostgreSQL proof (pricingInventoryAdoption); here it is fixed.
 // The rest stays real: the booking emails read the terms through it too (VAY-2392).
@@ -211,6 +213,16 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     expect(await count("booking.booking_status_events", "guest_booking_id", scope.bookingId)).toBe(
       1,
     );
+    // A person's own cancel says nothing of AI (VAY-2560).
+    expect(
+      (
+        await pool.query(
+          `SELECT event_payload ? 'madeByAi' AS ai FROM booking.booking_status_events
+            WHERE guest_booking_id=$1`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([{ ai: false }]);
     expect(await count("booking.booking_notes_public", "guest_booking_id", scope.bookingId)).toBe(
       1,
     );
@@ -446,6 +458,8 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       randomUUID(),
       await running(randomUUID()),
       await running(contact.previewId, { action: "booking_change_decline" }),
+      // VAY-2560: a cancel's Yes on this reject preview's id is not a Yes to rejecting.
+      await running(contact.previewId, { action: "booking_cancel" }),
       await running(contact.previewId, { userId: other }),
       await running(contact.previewId, { organizationId: otherOrg }),
       await running(contact.previewId, { waiting: true }),
@@ -543,6 +557,226 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     await actions.apply(scope, p.previewId, "person-bank");
     expect(await status()).toBe("declined");
   });
+  it("applies a cancel only for its own change: a reject's card can't cancel (VAY-2560)", async () => {
+    const org = randomUUID();
+    await pool.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI cancel', $2, 'active')`,
+      [org, `ai-cancel-${org}`],
+    );
+    const running = async (previewId: string, action: string) =>
+      (
+        await pool.query<{ id: string }>(
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, client, action,
+              action_version, action_group, business_key, arguments, status, lease_owner,
+              lease_expires_at, started_at)
+           VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, 'ask', $6, $7::jsonb, 'running',
+                   'test', now() + interval '1 minute', now())
+           RETURNING id`,
+          [
+            org,
+            scope.propertyId,
+            scope.actorUserId,
+            randomUUID(),
+            action,
+            randomBytes(32).toString("hex"),
+            JSON.stringify({ previewId }),
+          ],
+        )
+      ).rows[0]!.id;
+    const ai = (operationId: string) => ({ operationId, organizationId: org });
+    const p = await actions.preview(
+      scope,
+      {
+        action: "cancel",
+        reason: "Water damage",
+        cancellationKind: "property",
+        guestMessage: "We are very sorry: a water leak means we can't host you.",
+      },
+      { requestsOnly: false, waitingRequestsOnly: true },
+    );
+    // A running reject on this preview's id is not a Yes to cancelling.
+    await expect(
+      actions.apply(
+        scope,
+        p.previewId,
+        "ai-wrong",
+        undefined,
+        ai(await running(p.previewId, "booking_request_reject")),
+      ),
+    ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
+    expect(await status()).toBe("confirmed");
+    expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+    // The cancel's own change: cancelled, and the guest's email queued.
+    const op = await running(p.previewId, "booking_cancel");
+    await actions.apply(scope, p.previewId, "ai-cancel", undefined, ai(op));
+    expect(await status()).toBe("canceled");
+    expect(
+      (
+        await pool.query(
+          `SELECT job_type FROM platform.jobs WHERE resource_id=$1 AND queue_name='platform.email'`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([{ job_type: "email.booking-canceled" }]);
+    // The cancellation records who said Yes to the AI's change, and Booking Detail reads it as
+    // "Made by AI · <name> said yes".
+    expect(
+      (
+        await pool.query(
+          `SELECT event_type, event_payload->'madeByAi' AS mark FROM booking.booking_status_events
+            WHERE guest_booking_id=$1`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        event_type: "guest_booking.canceled",
+        mark: { operationId: op, approvedByUserId: scope.actorUserId },
+      },
+    ]);
+    const detail = createTargetPmsOperationsReadRepository({ connectionString: url! });
+    const madeByAi = async () =>
+      (await detail.findReservationByGuestBookingId(scope.propertyId, scope.bookingId))?.madeByAi;
+    try {
+      expect(await madeByAi()).toEqual([
+        { change: "cancelled", approvedBy: null, at: expect.any(String) },
+      ]);
+      await pool.query(`UPDATE identity.users SET name='Test Owner' WHERE id=$1`, [
+        scope.actorUserId,
+      ]);
+      expect(await madeByAi()).toEqual([
+        { change: "cancelled", approvedBy: "Test Owner", at: expect.any(String) },
+      ]);
+    } finally {
+      await detail.close?.();
+    }
+  });
+  it("applies a date change's preview only for the date change's own Yes (VAY-2560)", async () => {
+    const org = randomUUID();
+    await pool.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI dates', $2, 'active')`,
+      [org, `ai-dates-${org}`],
+    );
+    // A person's stored preview of new dates (an old-format booking's dates can't really change:
+    // what follows the Yes check is the domain's own date change, covered with pricing v2).
+    const previewId = randomUUID();
+    await pool.query(
+      `INSERT INTO booking.host_action_previews
+         (id,property_id,guest_booking_id,actor_user_id,booking_revision,action,request,impact,
+          created_at,expires_at)
+       VALUES ($1,$2,$3,$4,'r','edit_dates',$5::jsonb,'{}'::jsonb,$6,$7)`,
+      [
+        previewId,
+        scope.propertyId,
+        scope.bookingId,
+        scope.actorUserId,
+        JSON.stringify({
+          action: "edit_dates",
+          checkIn: "2026-09-14",
+          checkOut: "2026-09-15",
+          reason: "Guest called",
+        }),
+        "2026-09-06T10:00:00Z",
+        "2026-09-06T10:10:00Z",
+      ],
+    );
+    const running = async (action: string) =>
+      (
+        await pool.query<{ id: string }>(
+          `INSERT INTO platform.ai_operations
+             (organization_id, property_id, user_id, surface, connection_id, client, action,
+              action_version, action_group, business_key, arguments, status, lease_owner,
+              lease_expires_at, started_at)
+           VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, 'ask', $6, $7::jsonb, 'running',
+                   'test', now() + interval '1 minute', now())
+           RETURNING id`,
+          [
+            org,
+            scope.propertyId,
+            scope.actorUserId,
+            randomUUID(),
+            action,
+            randomBytes(32).toString("hex"),
+            JSON.stringify({ previewId }),
+          ],
+        )
+      ).rows[0]!.id;
+    // A cancel's or a reject's Yes on this preview's id is not a Yes to new dates.
+    for (const action of ["booking_cancel", "booking_request_reject"]) {
+      await expect(
+        actions.apply(scope, previewId, `ai-${action}`, undefined, {
+          operationId: await running(action),
+          organizationId: org,
+        }),
+        action,
+      ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
+    }
+    // The date change's own Yes passes the check. This booking isn't a pricing-v2 stay, whose
+    // older date path records no "Made by AI": an AI's date change of it is refused (VAY-2560).
+    const olderPath = {
+      code: "unsupported_edit",
+      message:
+        "This booking's dates can't be changed by an AI app. A person can change them in vayada.",
+    };
+    await expect(
+      actions.apply(scope, previewId, "ai-dates", undefined, {
+        operationId: await running("booking_dates_change"),
+        organizationId: org,
+      }),
+    ).rejects.toMatchObject(olderPath);
+    // ... and so is an AI app's preview of it, before any card.
+    await expect(
+      actions.preview(
+        scope,
+        { action: "edit_dates", checkIn: "2026-09-14", checkOut: "2026-09-15", reason: "Later" },
+        { requestsOnly: false, waitingRequestsOnly: true },
+      ),
+    ).rejects.toMatchObject(olderPath);
+    expect(await status()).toBe("confirmed");
+    expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+  });
+  it("an AI change's mark itself leaves the booking's status, its jobs and the channel manager's queue alone (VAY-2560)", async () => {
+    const state = async () => ({
+      ...(
+        await pool.query(
+          `SELECT lifecycle_status, payment_status, updated_at::text AS "updatedAt",
+             (SELECT count(*)::int FROM platform.outbox_events WHERE property_id=$2) AS outbox
+           FROM booking.guest_bookings WHERE id=$1`,
+          [scope.bookingId, scope.propertyId],
+        )
+      ).rows[0],
+      jobs: await count("platform.jobs", "resource_id", scope.bookingId),
+    });
+    const before = await state();
+    const actions = ["booking_mark_paid", "booking_change_accept", "not_a_change_we_name"];
+    for (const [index, action] of actions.entries())
+      await recordAiBookingChange(pool, {
+        guestBookingId: scope.bookingId,
+        action,
+        operationId: randomUUID(),
+        approvedByUserId: scope.actorUserId,
+        occurredAt: new Date(clock.getTime() + index * 1000),
+      });
+    expect(await state()).toEqual(before);
+    // Booking Detail lists the ones it names, oldest first, with who said Yes.
+    await pool.query(`UPDATE identity.users SET name='Test Owner' WHERE id=$1`, [
+      scope.actorUserId,
+    ]);
+    const detail = createTargetPmsOperationsReadRepository({ connectionString: url! });
+    try {
+      const read = await detail.findReservationByGuestBookingId(scope.propertyId, scope.bookingId);
+      expect(read?.status).toBe(before.lifecycle_status);
+      expect(read?.madeByAi?.map(({ change, approvedBy }) => [change, approvedBy])).toEqual([
+        ["marked_paid", "Test Owner"],
+        ["change_request_approved", "Test Owner"],
+      ]);
+    } finally {
+      await detail.close?.();
+    }
+  });
   it("shows a stored preview only to its person, for its booking, until it expires", async () => {
     await pool.query(
       `UPDATE booking.guest_bookings SET lifecycle_status='pending_payment' WHERE id=$1`,
@@ -569,6 +803,19 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       await actions.findPreview({ ...scope, propertyId: randomUUID() }, p.previewId),
     ).toBeNull();
     expect(await actions.findPreview(scope, randomUUID())).toBeNull();
+    // VAY-2560: once the booking changed since, the preview no longer says what its Apply would
+    // do (the Apply refuses it as stale), so it isn't shown either.
+    const changed = await actions.preview(scope, {
+      action: "reject",
+      reason: "internal",
+      guestMessage: "Sorry!",
+    });
+    expect(await actions.findPreview(scope, changed.previewId)).not.toBeNull();
+    await pool.query(
+      `UPDATE booking.guest_bookings SET updated_at = updated_at + interval '1 second' WHERE id=$1`,
+      [scope.bookingId],
+    );
+    expect(await actions.findPreview(scope, changed.previewId)).toBeNull();
     clock = new Date("2026-09-06T10:10:00Z");
     expect(await actions.findPreview(scope, p.previewId)).toBeNull();
   });

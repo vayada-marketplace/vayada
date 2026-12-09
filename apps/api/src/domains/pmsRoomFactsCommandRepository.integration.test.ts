@@ -200,6 +200,40 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-facts command repositor
     });
   });
 
+  it("lets a Hotel Admin with Rooms & Rates edit change room types, not one without it (VAY-2617)", async () => {
+    const agencyManager = (
+      await admin.query(
+        "SELECT id FROM identity.organization_roles WHERE organization_id=$1 AND preset_key='agency_manager'",
+        [organizationId],
+      )
+    ).rows[0].id as string;
+    const member = (set: string, values: unknown[] = []) =>
+      admin.query(
+        `UPDATE identity.organization_memberships SET ${set} WHERE organization_id=$1 AND user_id=$2`,
+        [organizationId, actorUserId, ...values],
+      );
+    // The account's Agency manager role (a Hotel Admin), without the owner key; edit denied.
+    await member(
+      `role_key='hotel_manager', role_definition_id=$3, property_access_mode='all',
+       permission_overrides='{"grant":[],"deny":["pms.rooms_rates.manage"]}'::jsonb`,
+      [agencyManager],
+    );
+    await expect(
+      repository.createRoomTypeFacts(createCommand("admin-denied", "admin-denied", facts("Denied"))),
+    ).resolves.toEqual({ ok: false, error: { code: "setup_scope_unavailable" } });
+    await expect(roomTypeCount()).resolves.toBe(0);
+
+    await member("permission_overrides=NULL");
+    const created = await repository.createRoomTypeFacts(
+      createCommand("admin-create", "admin-draft", facts("Admin Suite")),
+    );
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const roomTypeId = created.response.roomType.roomTypeId;
+    await expect(
+      repository.safeDeleteRoomType(safeDeleteCommand("admin-delete", roomTypeId, 1)),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
   it("rechecks authorization before replay after the committed scope is removed", async () => {
     const command = createCommand("scope-before-replay", "scope-draft", facts("Scope Room"));
     await expect(repository.createRoomTypeFacts(command)).resolves.toMatchObject({ ok: true });
