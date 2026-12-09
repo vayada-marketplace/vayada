@@ -393,7 +393,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
           "asked_for_person",
           afterOffer
             ? before()
-            : prior.asked === "offer" && prior.wanted && !stayChanged
+            : prior.asked === "offer" && prior.wanted && !next.stay
               ? { ...next, stay: prior.wanted }
               : next,
         );

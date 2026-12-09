@@ -310,7 +310,7 @@ describe("notification rows (VAY-2349)", () => {
       }).meta,
     ).toBe("7 nights · March · 5 min ago");
     // A reason this version doesn't know says nothing; a name alone or a username alone is the guest.
-    expect(handover({ reason: "asked_for_person", guestName: null }).detail).toBe("@lukas.travels");
+    expect(handover({ reason: "some_new_reason", guestName: null }).detail).toBe("@lukas.travels");
     expect(handover({ username: null }).detail).toBe("Lukas Berger · first reply sent");
     // Without a username there's no chat to open; a username Instagram wouldn't give isn't linked.
     expect(handover({ username: null, guestName: null })).toMatchObject({

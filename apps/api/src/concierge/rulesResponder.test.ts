@@ -483,8 +483,12 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
     });
     expect(
-      (await responder.respond({ conversation: asking, event: message("Can I talk to someone?") }))
-        ?.update,
+      (
+        await responder.respond({
+          conversation: asking,
+          event: message("Can I talk to someone? We could do 4 nights"),
+        })
+      )?.update,
     ).toMatchObject({
       status: "handed_over",
       statusReason: "asked_for_person",
