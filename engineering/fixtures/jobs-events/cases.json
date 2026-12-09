@@ -94,25 +94,24 @@
       }
     },
     {
-      "caseId": "pms-incremental-ari-push-reuses-idempotency-window",
-      "description": "A pms.inventory.ari_changed outbox event enqueues one Channex ARI push for the room/date/inventory-version window; duplicate scheduler claims reuse the same job.",
+      "caseId": "pms-inventory-change-queues-one-property-ari-sync",
+      "description": "A pms.inventory.ari_changed outbox event at a connected or degraded Channex hotel queues one channex.sync_ari job for the whole property (trigger pms_inventory_outbox_ari_changed, migration 0323). More events in the same transaction reuse that job. The sync then sends only the nights that differ from what Channex last confirmed.",
       "input": {
         "eventType": "pms.inventory.ari_changed",
         "propertyId": "prop_alpenrose",
-        "roomTypeId": "rt_deluxe",
-        "dateRange": {
-          "from": "2026-09-12",
-          "to": "2026-09-15"
-        },
-        "inventoryVersion": "outbox-ari-001",
-        "outboxKey": "pms.inventory.ari_changed:prop_alpenrose:rt_deluxe:2026-09-12_2026-09-15"
+        "transactionId": "48211",
+        "eventsInTransaction": 2
       },
       "expected": {
-        "domainEventKey": "channex.push-ari:prop_alpenrose:rt_deluxe:2026-09-12_2026-09-15:outbox-ari-001:v1",
         "job": {
-          "jobType": "channex.push-ari",
-          "queueName": "pms.channex.scheduler",
-          "idempotencyKey": "channex.push-ari:room_type:rt_deluxe:2026-09-12_2026-09-15:outbox-ari-001:v1"
+          "jobType": "channex.sync_ari",
+          "queueName": "pms.channex.management",
+          "jobKey": "channex.ari:prop_alpenrose:inventory:48211",
+          "payload": {
+            "operationType": "sync_ari",
+            "restrictionsOnly": false
+          },
+          "maxAttempts": 5
         },
         "duplicateClaim": {
           "createdNewJob": false,
@@ -121,51 +120,51 @@
       }
     },
     {
-      "caseId": "pms-full-ari-push-persists-provider-attempt",
-      "description": "The full ARI scheduler writes Channex provider attempt evidence with the provider request id for rehearsal audit.",
+      "caseId": "pms-ari-sync-records-batched-availability-delivery",
+      "description": "A channex.sync_ari job sends room availability in batches of at most 100 values and 400 nights. Each request is recorded as a delivery with its nights and Channex's receipt, then checked with one task read and one availability read; each night's check is kept.",
       "job": {
-        "jobType": "channex.push-ari",
-        "idempotencyKey": "channex.push-ari:room_type:rt_suite:2026-09-01_2027-03-01:full-2026-09-01:v1",
+        "jobType": "channex.sync_ari",
+        "jobKey": "channex.ari:prop_alpenrose:inventory:48211",
         "propertyId": "prop_alpenrose",
-        "roomTypeId": "rt_suite",
         "maxAttempts": 5
       },
       "providerAttempt": {
         "provider": "channex",
-        "providerRequestId": "chx_req_full_1",
+        "request": "POST /api/v1/availability",
         "attemptNumber": 1,
-        "status": "succeeded",
         "statusCode": 200,
-        "requestPayloadHash": "sha256:<stable-ari-payload>"
+        "receiptOutcome": "complete_json"
       },
       "expected": {
         "jobStatus": "succeeded",
-        "attemptRecordPersisted": true,
-        "auditEvidenceFields": [
-          "providerRequestId",
-          "jobKey",
-          "attemptNumber",
-          "requestPayloadHash"
-        ]
+        "deliveryState": "reconciled",
+        "evidenceTables": [
+          "pms.channex_room_availability_deliveries",
+          "pms.channex_room_availability_delivery_nights",
+          "pms.channex_room_availability_delivery_receipts",
+          "pms.channex_room_availability_delivery_night_checks"
+        ],
+        "nightCheckOutcome": "confirmed"
       }
     },
     {
-      "caseId": "pms-ari-provider-retry-dead-letters",
-      "description": "Retryable Channex failures append provider attempts and create a dead-letter record after max attempts.",
+      "caseId": "pms-ari-sync-retry-dead-letters",
+      "description": "Retryable Channex failures of a channex.sync_ari job record one failed job attempt each and dead-letter the job after max attempts.",
       "job": {
-        "jobType": "channex.push-ari",
-        "idempotencyKey": "channex.push-ari:room_type:rt_deluxe:2026-09-12_2026-09-15:outbox-ari-retry-001:v1",
+        "jobType": "channex.sync_ari",
+        "jobKey": "channex.ari:prop_alpenrose:inventory:48211",
         "maxAttempts": 5,
         "failureCategory": "provider_5xx"
       },
       "expected": {
         "attemptCount": 5,
-        "providerAttemptRecords": 5,
+        "jobAttemptRecords": 5,
         "finalStatus": "dead_lettered",
         "deadLetter": {
+          "sourceKind": "job",
+          "resourceType": "channex_connection",
           "reasonCode": "max_attempts_exhausted",
-          "replayEligible": true,
-          "ownerPackage": "backend-events"
+          "replayEligible": true
         }
       }
     },
