@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "Сейчас автоматических ответов нет.",
   "concierge.preview.title": "Что получают гости",
   "concierge.preview.guest": "Здравствуйте! Вилла свободна 12–15 дек.?",
-  "concierge.preview.note": "Один ответ на каждый новый чат. Дальше отвечает ваша команда.",
+  "concierge.preview.note": "Concierge спрашивает даты и число гостей, затем отправляет предложение. Всё остальное передаётся вашей команде.",
   "concierge.settings.account": "Аккаунт Instagram",
   "concierge.settings.connectedSince": "Подключён с {date} · через вход Facebook",
   "concierge.settings.reconnect": "Подключить заново",

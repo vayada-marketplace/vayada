@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "No automatic replies right now.",
   "concierge.preview.title": "What guests get",
   "concierge.preview.guest": "Hi! Is the villa free 12–15 Dec?",
-  "concierge.preview.note": "One reply per new chat. After it, your team answers.",
+  "concierge.preview.note": "Concierge asks for the dates and guests, then sends an offer. Anything else goes to your team.",
   "concierge.settings.account": "Instagram account",
   "concierge.settings.connectedSince": "Connected since {date} · via Facebook login",
   "concierge.settings.reconnect": "Reconnect",

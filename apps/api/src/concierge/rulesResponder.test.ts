@@ -90,7 +90,8 @@ function setup(search: LiveStaySearchResult | null = result()) {
     search: vi.fn(async () => search),
     offers: { create: vi.fn(async () => ({ offerId: "o1", token: "secret-token" })) },
     offerUrl: vi.fn(
-      async (_property: string, token: string) => `https://book.example/en/offer/${token}`,
+      async (_property: string, token: string): Promise<string | null> =>
+        `https://book.example/en/offer/${token}`,
     ),
     guestName: vi.fn(async () => "Anna Berger"),
     now: () => new Date("2026-12-09T10:00:00Z"),

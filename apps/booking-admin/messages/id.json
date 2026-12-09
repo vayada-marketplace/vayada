@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "Tidak ada balasan otomatis saat ini.",
   "concierge.preview.title": "Yang diterima tamu",
   "concierge.preview.guest": "Halo! Apakah vilanya tersedia 12–15 Des?",
-  "concierge.preview.note": "Satu balasan per chat baru. Setelah itu, tim Anda yang menjawab.",
+  "concierge.preview.note": "Concierge menanyakan tanggal dan jumlah tamu, lalu mengirim penawaran. Selebihnya diteruskan ke tim Anda.",
   "concierge.settings.account": "Akun Instagram",
   "concierge.settings.connectedSince": "Terhubung sejak {date} · melalui login Facebook",
   "concierge.settings.reconnect": "Hubungkan ulang",

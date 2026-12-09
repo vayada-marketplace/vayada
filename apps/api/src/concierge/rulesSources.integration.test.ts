@@ -70,6 +70,14 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     // The offer link: only on a public booking page; its own domain first.
     const hotel = await property("Asia/Makassar");
     expect(await sources.offerUrl(hotel, "abc")).toBeNull();
+    // The catalog's public profile, which the booking page's profile belongs to.
+    await admin.query(
+      `INSERT INTO hotel_catalog.property_public_profile_read_model
+         (property_id, public_id, display_name, canonical_slug, default_locale,
+          supported_locales, profile_status)
+       VALUES ($1::uuid, $2, 'Rules Test', $2, 'en', ARRAY['en'], 'complete')`,
+      [hotel, `vay-2544-${hotel}`],
+    );
     await admin.query(
       `INSERT INTO distribution.public_hotel_bookability_profiles
          (property_id, public_id, canonical_slug, canonical_url, booking_base_url,

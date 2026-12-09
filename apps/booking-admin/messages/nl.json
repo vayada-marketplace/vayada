@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "Op dit moment geen automatische antwoorden.",
   "concierge.preview.title": "Wat gasten krijgen",
   "concierge.preview.guest": "Hoi! Is de villa vrij van 12 t/m 15 dec.?",
-  "concierge.preview.note": "Eén antwoord per nieuwe chat. Daarna antwoordt je team.",
+  "concierge.preview.note": "Concierge vraagt naar de data en het aantal gasten en stuurt dan een aanbieding. Al het andere gaat naar je team.",
   "concierge.settings.account": "Instagram-account",
   "concierge.settings.connectedSince": "Gekoppeld sinds {date} · via inloggen met Facebook",
   "concierge.settings.reconnect": "Opnieuw koppelen",
