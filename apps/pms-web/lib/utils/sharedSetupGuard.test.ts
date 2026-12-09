@@ -4,6 +4,77 @@ import type { AdaptiveHotelSetupStatus } from "@vayada/product-onboarding";
 import { resolvePmsSetupGuard } from "./sharedSetupGuard";
 
 describe("resolvePmsSetupGuard", () => {
+  // VAY-2628: several properties, none chosen; the session's first is a deleted property.
+  const severalProperties = (availableIds: string[]): AdaptiveHotelSetupStatus => {
+    const base = status({ product: "pms", propertyId: "property-x", decision: "enter" });
+    return {
+      ...base,
+      propertySelection: {
+        state: "multiple_properties",
+        selectedPropertyId: null,
+        availableProperties: availableIds.map((propertyId) => ({
+          propertyId,
+          publicId: propertyId,
+          displayName: propertyId,
+          locationSummary: null,
+        })),
+      },
+      entryDecision: null,
+      setupPlan: null,
+    };
+  };
+
+  it("opens the first property the setup status lists, never asking for a deleted one (VAY-2628)", async () => {
+    const asked: (string | null | undefined)[] = [];
+    const api = {
+      getStatus: vi.fn(async (input: { propertyId?: string | null }) => {
+        asked.push(input.propertyId);
+        return input.propertyId
+          ? status({
+              product: "pms",
+              propertyId: input.propertyId,
+              decision: "enter",
+              destinationRouteKey: "pms.workspace",
+            })
+          : severalProperties(["property-live", "property-other"]);
+      }),
+    };
+    const storage = memoryStorage({ pmsSessionFirstPropertyId: "property-deleted" });
+
+    await expect(resolvePmsSetupGuard("/dashboard", api, storage)).resolves.toMatchObject({
+      action: "enter_product",
+      propertyId: "property-live",
+    });
+    expect(asked).toEqual([null, "property-live"]);
+    expect(storage.getItem("selectedHotelId")).toBe("property-live");
+    expect(storage.getItem("selectedSharedPropertyId")).toBe("property-live");
+    expect(storage.getItem("pmsSessionFirstPropertyId")).toBeNull();
+  });
+
+  it("falls back to the session's first property when the setup status lists none (VAY-2628)", async () => {
+    const asked: (string | null | undefined)[] = [];
+    const api = {
+      getStatus: vi.fn(async (input: { propertyId?: string | null }) => {
+        asked.push(input.propertyId);
+        return input.propertyId
+          ? status({
+              product: "pms",
+              propertyId: input.propertyId,
+              decision: "enter",
+              destinationRouteKey: "pms.workspace",
+            })
+          : severalProperties([]);
+      }),
+    };
+    const storage = memoryStorage({ pmsSessionFirstPropertyId: "property-first" });
+
+    await expect(resolvePmsSetupGuard("/dashboard", api, storage)).resolves.toMatchObject({
+      action: "enter_product",
+      propertyId: "property-first",
+    });
+    expect(asked).toEqual([null, "property-first"]);
+  });
+
   it("routes setup_required decisions to the local /setup alias by default", async () => {
     const api = {
       getStatus: vi.fn(async () =>
