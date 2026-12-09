@@ -57,6 +57,22 @@ describe("Settings › AI changes rows (VAY-2559)", () => {
       label: "Undone 09:30",
       tone: "grey",
     });
+    // An undone price change some of whose prices stayed (VAY-2641): how many, under the pill.
+    const prices = (kept: number) => ({ restored: 680, kept, keptCells: [] });
+    expect(
+      statusOf(
+        item({ undo: { state: "undone", until: null, undoneAt, prices: prices(12) } }),
+        m,
+        "en",
+      ),
+    ).toEqual({ label: "Undone 09:30", tone: "grey", note: "12 stayed: changed since" });
+    expect(
+      statusOf(
+        item({ undo: { state: "undone", until: null, undoneAt, prices: prices(0) } }),
+        m,
+        "en",
+      ),
+    ).toEqual({ label: "Undone 09:30", tone: "grey" });
     // Undone, then redone: done again, at the Redo's time.
     const redoneAt = new Date(2026, 11, 4, 9, 45).toISOString();
     const redo = { state: "undone" as const, until: null, undoneAt: redoneAt };

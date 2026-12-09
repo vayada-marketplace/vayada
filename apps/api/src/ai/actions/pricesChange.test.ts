@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { GARDEN, pricedRoom, pricesBasis, VILLA } from "./pricesChange.fixtures.js";
+import { pricingBulkChangePlanSha256 } from "../../domains/pricingBulkChange.js";
 import { assessPricesChange, parsePricesChangeBasis, pricesChange } from "./pricesChange.js";
 
 const P = "cccccccc-0000-4000-8000-000000000001";
@@ -24,10 +25,18 @@ describe("prices_change@1 (VAY-2526)", () => {
     const answer = pricesBasis(P);
     expect(refusal(ask, answer)).toBeNull();
     const values = state.pick(answer, ask)!;
-    expect(values).toMatchObject({ expectedRevision: 7, minStay: [], chargesStatement: true });
-    // Two room types, two rates, two nights.
-    expect(values.prices).toHaveLength(8);
-    expect((values.prices as unknown[])[0]).toEqual({
+    // VAY-2641: the plan's fingerprint and counts, not every price (two room types, two rates,
+    // two nights).
+    const { planned } = assessPricesChange(answer, ask);
+    if (!planned.ok) throw new Error("not planned");
+    expect(values).toEqual({
+      expectedRevision: 7,
+      planSha256: pricingBulkChangePlanSha256(planned.plan),
+      priceCount: 8,
+      minStayCount: 0,
+      chargesStatement: true,
+    });
+    expect(planned.plan.prices[0]).toEqual({
       roomTypeId: GARDEN,
       offerId: "flex",
       date: "2026-12-20",
@@ -45,21 +54,19 @@ describe("prices_change@1 (VAY-2526)", () => {
   });
 
   it("says no past the AI's limits in vayada's words, naming each limit", () => {
-    // Nine nights: 18 Garden Room prices and 16 Pool Villa ones (closed on 24 Dec).
-    const many = refusal({ ...ask, through: "2026-12-28", minStayNights: 31 });
-    expect(many).toEqual({
+    // Nine nights, 34 prices: inside the 1,000 (VAY-2641); a minimum stay of 31 nights is not.
+    expect(refusal({ ...ask, through: "2026-12-28" })).toBeNull();
+    const long = refusal({ ...ask, through: "2026-12-28", minStayNights: 31 });
+    expect(long).toEqual({
       code: "outside_limits",
       message: [
-        "vayada can't make this change. AI can change at most 30 prices and 30 minimum stays " +
-          "at once, move a price by at most 15% and set a minimum stay of at most 30 nights.",
-        "This is 34 prices. AI can change 30 at once. Ask for fewer nights or fewer room types.",
+        "vayada can't make this change. AI can change prices for at most 90 nights still to " +
+          "come, at most 1000 prices and 1000 minimum stays at once, move a price by at most " +
+          "15% and set a minimum stay of at most 30 nights.",
         "AI can set a minimum stay of 30 nights at most. Set longer ones in Rooms & Rates.",
         "The person can change these prices by hand in Rooms & Rates.",
       ].join("\n"),
-      limits: [
-        "This is 34 prices. AI can change 30 at once. Ask for fewer nights or fewer room types.",
-        "AI can set a minimum stay of 30 nights at most. Set longer ones in Rooms & Rates.",
-      ],
+      limits: ["AI can set a minimum stay of 30 nights at most. Set longer ones in Rooms & Rates."],
     });
     expect(refusal({ ...ask, change: { kind: "percent", basisPoints: -1600 } })).toMatchObject({
       code: "outside_limits",

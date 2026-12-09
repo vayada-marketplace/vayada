@@ -80,7 +80,9 @@ describe("defineChangeAction (VAY-2522)", () => {
         expect(Object.keys(ai.properties), action.key).not.toContain(field);
         expect(Object.keys(kept.properties), action.key).toContain(field);
       }
-      expect(Boolean(action.currentState), action.key).toBe(action.preconditions.length > 0);
+      // Preconditions need their read; a change that adds something new may read only to check.
+      if (action.preconditions.length > 0) expect(action.currentState, action.key).toBeDefined();
+      else expect(action.addsNew, action.key).toBe(true);
     }
   });
 
@@ -114,16 +116,6 @@ describe("defineChangeAction (VAY-2522)", () => {
     ["a precondition on something said to be new", { addsNew: true }],
     ["something new on a DELETE", { addsNew: true, preconditions: [], currentState: undefined }],
     ["preconditions without the read vayada takes them from", { currentState: undefined }],
-    [
-      "a read of preconditions a new thing does not have",
-      {
-        route: "POST /api/pms/properties/:propertyId/room-blocks",
-        pathParams: {},
-        body: z.strictObject({ roomTypeId: z.uuid() }),
-        preconditions: [],
-        addsNew: true,
-      },
-    ],
     [
       "preconditions read by a write",
       { currentState: { ...base.currentState, route: "DELETE /api/pms/properties/:propertyId" } },
@@ -206,6 +198,26 @@ describe("defineChangeAction (VAY-2522)", () => {
         currentState: undefined,
       }),
     ).not.toThrow();
+  });
+
+  // VAY-2532 card A: vayada checks what a new response is for (the review) when the AI asks.
+  it("lets a change that adds something new read only to check what it adds to", () => {
+    expect(() =>
+      defineChangeAction({
+        ...base,
+        name: "test_new_block",
+        route: "POST /api/pms/properties/:propertyId/room-blocks",
+        pathParams: {},
+        body: z.strictObject({ roomTypeId: z.uuid() }),
+        preconditions: [],
+        addsNew: true,
+        // A check gives no values (proposeChange refuses a read that gives any).
+        currentState: { ...base.currentState, pick: () => ({}) },
+      }),
+    ).not.toThrow();
+    expect(reviewReplyPublish.currentState?.route).toBe(
+      "GET /api/pms/properties/:propertyId/reviews/:reviewId",
+    );
   });
 
   it("takes a Booking Admin route's :hotelId as the property, called propertyId (VAY-2527)", () => {
@@ -508,9 +520,12 @@ describe("the change registry (VAY-2522)", () => {
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
-    // a review response and sending a message to a guest (each only after a person's Yes), then
-    // approving and declining a guest's change request and the request's read.
-    expect(reachable).toHaveLength(43);
+    // a review response and sending a message to a guest (each only after a person's Yes).
+    // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
+    // bulk change's read). VAY-2532 B1 adds the booking confirmation again, and B2 marking a
+    // booking paid (its version read is the reservation, read already). VAY-2532 E adds approving
+    // and declining a guest's change request and the request's read.
+    expect(reachable).toHaveLength(46);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -519,6 +534,8 @@ describe("the change registry (VAY-2522)", () => {
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply",
         "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid",
         "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
@@ -573,6 +590,10 @@ describe("the change registry (VAY-2522)", () => {
       ["promo_code_create", ["mcp", "in_app"], "ask"],
       // VAY-2526: a bulk price change always asks first.
       ["prices_change", ["mcp"], "ask"],
+      // VAY-2532 B1: the booking confirmation again always asks first.
+      ["booking_confirmation_email_send", ["mcp"], "ask"],
+      // VAY-2532 B2: a payment recorded always asks first (no Undo).
+      ["booking_mark_paid", ["mcp"], "ask"],
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],
@@ -590,6 +611,7 @@ describe("the change registry (VAY-2522)", () => {
       "booking_note_delete",
       "room_block_release_many",
       "booking_check_in_reverse",
+      "prices_change_undo",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

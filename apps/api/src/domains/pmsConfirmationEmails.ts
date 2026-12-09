@@ -7,6 +7,15 @@ import {
   loadBookingNotificationSnapshot,
 } from "../jobs/bookingEmails.js";
 
+/** The booking states a confirmation is sent again for (VAY-2532 B1's card shows only these). */
+export const CONFIRMATION_RESEND_STATUSES: readonly string[] = [
+  "confirmed",
+  "checked_in",
+  "in_house",
+  "checked_out",
+  "completed",
+];
+
 export function createPmsConfirmationEmails(connectionString: string) {
   const pool = new pg.Pool({ connectionString, max: 2 });
   return {
@@ -50,12 +59,7 @@ export function createPmsConfirmationEmails(connectionString: string) {
           propertyId,
           guestBookingId,
         });
-        if (
-          !booking ||
-          !["confirmed", "checked_in", "in_house", "checked_out", "completed"].includes(
-            booking.status,
-          )
-        ) {
+        if (!booking || !CONFIRMATION_RESEND_STATUSES.includes(booking.status)) {
           await client.query("ROLLBACK");
           return { error: "A confirmed reservation is required." };
         }

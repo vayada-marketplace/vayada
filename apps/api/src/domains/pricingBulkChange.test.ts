@@ -6,6 +6,7 @@ import {
   parsePricingBulkChangeRequest,
   planPricingBulkChange,
   pricingBulkChangeNights,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangePlan,
   type PricingBulkChangeRequest,
 } from "./pricingBulkChange.js";
@@ -209,6 +210,59 @@ describe("planPricingBulkChange (VAY-2526)", () => {
       plan.rooms[1]!.offers[0]!.price as Extract<PricingOffer["price"], { kind: "independent" }>
     ).calendar.dates;
     expect(villaDates.map((d) => d.date)).toEqual(["2026-12-22", "2026-12-23"]);
+  });
+
+  it("plans 90 nights across room types inside the AI's limits, keeping closed and own-price nights (VAY-2641)", () => {
+    const gardenOwn = room(GARDEN, flat("14000"), {
+      weekdays: weekend,
+      dates: [{ date: "2027-01-15", price: flat("20000") }],
+    });
+    const villa = room(VILLA, flat("32000"), {
+      restrictionDates: ["2027-02-10", "2027-02-11", "2027-02-12"].map((date) => ({
+        date,
+        rules: rules({ stopSell: true }),
+      })),
+    });
+    const quarter = {
+      ...raise,
+      from: "2027-01-01",
+      through: "2027-03-31",
+      rounding: "none" as const,
+    };
+    const plan = planned([gardenOwn, villa], quarter, TODAY);
+    const kept = plan.kept
+      .map(
+        (one) =>
+          `${one.roomTypeId === VILLA ? "villa" : "garden"} ${one.offerId} ${one.date} ${one.reason}`,
+      )
+      .sort();
+    expect(kept).toEqual([
+      "garden flex 2027-01-15 own_price",
+      "garden nr 2027-01-15 own_price",
+      "villa flex 2027-02-10 closed",
+      "villa flex 2027-02-11 closed",
+      "villa flex 2027-02-12 closed",
+      "villa nr 2027-02-10 closed",
+      "villa nr 2027-02-11 closed",
+      "villa nr 2027-02-12 closed",
+    ]);
+    // 2 room types x 2 rates x 90 nights, less the 8 kept.
+    expect(plan.prices).toHaveLength(2 * 2 * 90 - 8);
+    expect(aiPriceLimitBreaches(plan)).toEqual([]);
+    // Each main price is now its night's own price (with the one kept): a later change leaves them.
+    const gardenDates = (
+      plan.rooms[0]!.offers[0]!.price as Extract<PricingOffer["price"], { kind: "independent" }>
+    ).calendar.dates;
+    expect(gardenDates).toHaveLength(90);
+    // The fingerprint names exactly these prices: any one moved gives another.
+    const sha = pricingBulkChangePlanSha256(plan);
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      pricingBulkChangePlanSha256({ prices: [...plan.prices], minStay: [...plan.minStay] }),
+    ).toBe(sha);
+    const moved = [...plan.prices];
+    moved[100] = { ...moved[100]!, toMinor: String(BigInt(moved[100]!.toMinor) + 1n) };
+    expect(pricingBulkChangePlanSha256({ prices: moved, minStay: plan.minStay })).not.toBe(sha);
   });
 
   it("refuses when every night has passed", () => {
@@ -492,39 +546,44 @@ describe("parsePricingBulkChangeRequest", () => {
 });
 
 describe("aiPriceLimitBreaches", () => {
-  it("names each limit an AI app goes past", () => {
+  it("names each limit an AI app goes past (VAY-2641: 1,000 prices, 90 nights, 15%)", () => {
     const prices = Array.from(
-      { length: 31 },
+      { length: 1001 },
       () => ({}) as PricingBulkChangePlan["prices"][number],
     );
     expect(
-      aiPriceLimitBreaches({ prices: prices.slice(0, 30), maxMoveBasisPoints: 1500, minStay: [] }),
+      aiPriceLimitBreaches({
+        prices: prices.slice(0, 1000),
+        maxMoveBasisPoints: 1500,
+        minStay: [],
+      }),
     ).toEqual([]);
     expect(aiPriceLimitBreaches({ prices, maxMoveBasisPoints: 1501, minStay: [] })).toEqual([
-      "This is 31 prices. AI can change 30 at once. Ask for fewer nights or fewer room types.",
+      "This is 1001 prices. AI can change 1000 at once. Ask for fewer nights or fewer room types.",
       "AI can move a price by 15% at most. Make bigger changes in Rooms & Rates.",
     ]);
     expect(AI_PRICE_LIMITS).toEqual({
-      maxPrices: 30,
+      maxNights: 90,
+      maxPrices: 1000,
       maxMoveBasisPoints: 1500,
-      maxMinStays: 30,
+      maxMinStays: 1000,
       maxMinStayNights: 30,
     });
   });
 
-  it("holds minimum stays to 30 at once and 30 nights", () => {
+  it("holds minimum stays to 1,000 at once and 30 nights", () => {
     const stays = (count: number, toNights: number) =>
       Array.from(
         { length: count },
         () => ({ toNights }) as PricingBulkChangePlan["minStay"][number],
       );
     expect(
-      aiPriceLimitBreaches({ prices: [], maxMoveBasisPoints: 0, minStay: stays(30, 30) }),
+      aiPriceLimitBreaches({ prices: [], maxMoveBasisPoints: 0, minStay: stays(1000, 30) }),
     ).toEqual([]);
     expect(
-      aiPriceLimitBreaches({ prices: [], maxMoveBasisPoints: 0, minStay: stays(31, 31) }),
+      aiPriceLimitBreaches({ prices: [], maxMoveBasisPoints: 0, minStay: stays(1001, 31) }),
     ).toEqual([
-      "This is 31 minimum stays. AI can change 30 at once. Ask for fewer nights or fewer room types.",
+      "This is 1001 minimum stays. AI can change 1000 at once. Ask for fewer nights or fewer room types.",
       "AI can set a minimum stay of 30 nights at most. Set longer ones in Rooms & Rates.",
     ]);
   });

@@ -9,6 +9,7 @@ import type {
 } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
+import type { PmsConfirmationEmails } from "../../domains/pmsConfirmationEmails.js";
 import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingHotelChangeRequestRepository } from "../../routes/bookingChangeRequests.js";
@@ -42,6 +43,19 @@ const ASSIGNMENT = "eeeeeeee-0000-4000-8000-000000000009";
 const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
+
+/** VAY-2532 B1: the resend of a booking confirmation; its job id never reaches the AI. */
+const confirmationCommands: unknown[] = [];
+const confirmationEmails = {
+  async request(propertyId: string, guestBookingId: string, key: string, actorUserId: string) {
+    confirmationCommands.push({ propertyId, guestBookingId, key, actorUserId });
+    return { jobId: FORBIDDEN };
+  },
+  async status() {
+    return null;
+  },
+  async close() {},
+} as unknown as PmsConfirmationEmails;
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
 const pmsRoutes = () => ACTION_FIXTURES.find((f) => f.action === "rooms_list@1")!.appOptions();
@@ -154,6 +168,10 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
   },
+  async markBookingPaid(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
   async executeCheckOutCommand(command: { guestBookingId: string }) {
     opsCommands.push(command);
     return {
@@ -203,6 +221,20 @@ const pricingRoutes = (): Partial<AppOptions> => ({
         async bulkChange(propertyId: string, command: unknown) {
           priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
           return { revision: 8, replayed: false, prices: 2, minStay: 0, requestHash: FORBIDDEN };
+        },
+        // VAY-2641: the Undo of a bulk price change.
+        async bulkChangeUndo(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return {
+            revision: 9,
+            replayed: false,
+            restored: 2,
+            kept: 0,
+            keptCells: [],
+            currency: "EUR",
+            scale: 2,
+            requestHash: FORBIDDEN,
+          };
         },
       }) as unknown as PricingCommands,
   },
@@ -566,6 +598,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     commands: () => opsCommands,
   },
   {
+    action: "booking_mark_paid@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      settlementMethod: "cash",
+      expectedBalanceAmount: "1545000.00",
+      expectedCurrency: "IDR",
+    }),
+    commands: () => opsCommands,
+  },
+  {
     action: "booking_create@1",
     appOptions: () => ({ ...pmsRoutes(), pmsManualBookingCreate: { command: bookingPort } }),
     input: (propertyId) => ({
@@ -609,15 +653,28 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       change: { kind: "percent", basisPoints: 1500 },
       rounding: "whole",
       expectedRevision: 7,
-      prices: ["2026-12-20", "2026-12-21"].map((date) => ({
-        roomTypeId: ROOM_TYPE,
-        offerId: "flex",
-        date,
-        fromMinor: "14000",
-        toMinor: "16100",
-      })),
-      minStay: [],
+      planSha256: "a".repeat(64),
+      priceCount: 2,
+      minStayCount: 0,
       chargesStatement: true,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "booking_confirmation_email_send@1",
+    appOptions: () => ({ pmsConfirmationEmails: confirmationEmails }),
+    input: (propertyId) => ({ propertyId, guestBookingId: BOOKING }),
+    commands: () => confirmationCommands,
+  },
+  {
+    action: "prices_change_undo@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      baseRevision: 7,
+      changeRevision: 8,
+      chargesStatement: false,
     }),
     commands: () => priceCommands,
     narrowing: () => priceCommands.at(-1)?.narrowing,

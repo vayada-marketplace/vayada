@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { WORLD, worldAuthorization, worldIdentity } from "../actions/actionTestWorld.fixtures.js";
 import type { AiOperation, ProposedUndo } from "../executor/operationStore.js";
+import { undoPlan } from "./undoPlan.js";
 import { registerUndoRoutes, undoView, type UndoAnswer } from "./undoRoutes.js";
 
 const { OWNER, MEMBER, ORG_A, P1, CONVERSATION } = WORLD;
@@ -358,6 +359,76 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     expect(undos).toEqual([]);
   });
 
+  it("undoes prices that need the charges statement only with it, given by the press (VAY-2641)", async () => {
+    const prices = (chargesStatement: boolean) =>
+      made({
+        action: "prices_change",
+        arguments: {
+          propertyId: P1,
+          from: "2026-12-12",
+          through: "2026-12-14",
+          change: { kind: "percent", basisPoints: 1000 },
+          rounding: "whole",
+          expectedRevision: 7,
+          planSha256: "a".repeat(64),
+          priceCount: 6,
+          minStayCount: 0,
+          chargesStatement,
+        },
+        result: { revision: 8, replayed: false, prices: 6, minStay: 0 },
+      });
+    const statement = prices(true);
+    const fixed = prices(false);
+    const { get, undo, undos } = await setUp([statement, fixed], {
+      permissions: ["pms.rooms_rates.manage", "pms.rooms_rates.read"],
+    });
+    // The app shows the statement under Undo.
+    expect((await get(statement.id)).json<UndoAnswer>()).toEqual({
+      id: statement.id,
+      undo: {
+        state: "available",
+        until: UNTIL,
+        undoneAt: null,
+        what: "prices",
+        chargesStatement: true,
+      },
+    });
+    expect((await get(fixed.id)).json<UndoAnswer>()).toEqual({
+      id: fixed.id,
+      undo: { state: "available", until: UNTIL, undoneAt: null, what: "prices" },
+    });
+    // Without it, or with anything else, nothing runs.
+    const without = await undo(statement.id);
+    expect(without.statusCode).toBe(422);
+    expect(without.json()).toMatchObject({
+      code: "charges_statement_needed",
+      undo: { state: "available", chargesStatement: true },
+    });
+    for (const body of [{ chargesStatement: false }, { chargesStatement: true, force: true }]) {
+      const response = await undo(statement.id, "owner", ORIGIN, body);
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({ code: "invalid_body" });
+    }
+    expect(undos).toEqual([]);
+    // The press under the statement gives it, for these prices only.
+    const pressed = await undo(statement.id, "owner", ORIGIN, { chargesStatement: true });
+    expect(pressed.statusCode).toBe(200);
+    expect(pressed.json()).toMatchObject({ undo: { state: "undone", redo: null } });
+    expect(await undo(fixed.id)).toMatchObject({ statusCode: 200 });
+    expect(
+      undos.map((each) => [`${each.action.name}@${each.action.version}`, each.arguments]),
+    ).toEqual([
+      [
+        "prices_change_undo@1",
+        { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: true },
+      ],
+      [
+        "prices_change_undo@1",
+        { propertyId: P1, baseRevision: 7, changeRevision: 8, chargesStatement: false },
+      ],
+    ]);
+  });
+
   it("answers 503 without detail when the undo can't start", async () => {
     const op = made();
     const { undo } = await setUp([op], { startFails: true });
@@ -505,6 +576,50 @@ describe("undoView", () => {
       until: UNTIL,
       undoneAt: null,
     });
+  });
+
+  it("says how many prices an undone price change put back, and which stayed (VAY-2641)", () => {
+    const op = made({ action: "prices_change", arguments: { propertyId: P1 } });
+    const keptCells = [
+      { roomTypeId: DELUXE, offerId: "flex", date: "2026-12-12", kind: "price" as const },
+    ];
+    const undone = made({
+      undoesOperationId: op.id,
+      group: "do",
+      action: "prices_change_undo",
+      result: { revision: 9, replayed: false, restored: 11, kept: 1, keptCells },
+    });
+    expect(undoView(op, undone, NOW)).toEqual({
+      state: "undone",
+      until: null,
+      undoneAt: undone.finishedAt,
+      what: "prices",
+      prices: { restored: 11, kept: 1, keptCells },
+    });
+    // What it set, for the app's words: minimum stays alone, or prices and minimum stays.
+    const stays = (priceCount: number) =>
+      undoView(
+        made({
+          action: "prices_change",
+          arguments: { propertyId: P1, priceCount, minStayCount: 4 },
+        }),
+        undone,
+        NOW,
+      );
+    expect(stays(0)).toMatchObject({ what: "min_stays" });
+    expect(stays(8)).toMatchObject({ what: "prices_and_min_stays" });
+    // Other changes say nothing of prices.
+    expect(undoView(made(), null, NOW)).not.toHaveProperty("what");
+    // Other undos carry no counts.
+    expect(
+      undoView(made(), made({ undoesOperationId: op.id, group: "do" }), NOW),
+    ).not.toHaveProperty("prices");
+    // Prices have no Redo (the card says so): none offered, and none planned.
+    expect(undoView(op, undone, NOW, undefined, { redo: null })).toMatchObject({
+      state: "undone",
+      redo: null,
+    });
+    expect(undoPlan(undone, NOW, undefined, op)).toEqual({ ok: false, reason: "not_undoable" });
   });
 
   it("says changed for a record taken or gone since, and too late for a stay that is over", () => {
