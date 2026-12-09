@@ -106,6 +106,9 @@ const repository = {
         balanceAmount: { amountDecimal: "1545000.00", currency: "IDR" },
       },
       payment: { method: "card", expectedMethod: "card", status: "partially_paid" },
+      // VAY-2532 D1: a request's deadline and room (no card held: this stay is confirmed).
+      hostResponseDeadlineAt: null,
+      bookedOffer: { roomTypeId: "b1b1b1b1-0000-4000-8000-000000000001", roomName: "Deluxe Double" },
       stay: { checkIn: "2026-12-12", checkOut: "2026-12-15", adults: 2, children: 0 },
       primaryGuest: {
         displayName: "Anna Keller",
@@ -396,7 +399,11 @@ describe("the card's reads, as the person (VAY-2524)", () => {
         status: "partially_paid",
         amountUnverified: false,
         awaitingConfirmation: false,
+        // VAY-2532 D1: a request's deadline and the card held for it.
+        deadline: null,
+        cardHold: null,
       },
+      roomName: "Deluxe Double",
     });
     // Gone: the card closes the question as "changed".
     expect(await reader.booking(P1, "adadadad-0000-4000-8000-000000000099")).toBeNull();

@@ -185,6 +185,14 @@ describe("the daily email's lines (no guest data)", () => {
         expectedCurrency: "IDR",
       }),
     ).toBe("Marked booking TEST-1038 as paid");
+    // VAY-2532 D1: the amount stays on the card, not in the email.
+    expect(
+      title("booking_request_accept@1", {
+        guestBookingId: BOOKING_38,
+        expectedAmount: "1545000.00",
+        expectedCurrency: "IDR",
+      }),
+    ).toBe("Accepted the request for booking TEST-1038");
     expect(title("promo_code_create@1", { code: "WINTER15" })).toBe(
       "Created the promo code WINTER15",
     );

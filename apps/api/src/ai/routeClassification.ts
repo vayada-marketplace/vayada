@@ -547,7 +547,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PATCH /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "POST /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/accept": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests": notForAi(
     "data_deny_list",
     "full guest personal data",

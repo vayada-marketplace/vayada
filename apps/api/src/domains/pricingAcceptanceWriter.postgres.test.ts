@@ -2101,22 +2101,43 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
         quoteId: fixture.f.current.quote.quoteId,
         requestId: fixture.f.command.requestId,
       });
-      capturePaymentIntent.mockResolvedValue({ ...intent, status: "succeeded" });
-      await expect(
+      // VAY-2532 D1: the reservation shows the deposit held, which an AI change's Accept names.
+      // One that names anything else (here the total) accepts nothing and moves no money.
+      const reservations = createTargetPmsOperationsReadRepository({
+        connectionString: url!,
+        pool: pmsPool,
+      });
+      const read = async () =>
+        await reservations.findReservationByGuestBookingId(fixture.propertyId, accepted.bookingId);
+      const waiting = await read();
+      expect(waiting?.cardHold).toEqual({ amountDecimal: decimal(dueNowMinor), currency: "EUR" });
+      const aiAccept = (expectedAmount: string) =>
         pms.acceptBooking({
           propertyId: fixture.propertyId,
           guestBookingId: accepted.bookingId,
           commandId: randomUUID(),
-          idempotencyKey: randomUUID(),
+          idempotencyKey: `op_${randomUUID()}`,
+          expectedAmount,
+          expectedCurrency: "EUR",
           audit: {
             actor: { kind: "user", userId: hotelUser, organizationId: fixture.organizationId },
             requestId: randomUUID(),
             reason: "Request accepted",
             requestedAt: new Date().toISOString(),
           },
-        }),
-      ).resolves.toMatchObject({ ok: true });
+        });
+      const retrievedBefore = retrievePaymentIntent.mock.calls.length;
+      await expect(aiAccept(waiting!.pricing!.totalAmount.amountDecimal)).resolves.toMatchObject({
+        ok: false,
+        code: "version_conflict",
+      });
+      expect(retrievePaymentIntent.mock.calls.length).toBe(retrievedBefore);
+      expect(capturePaymentIntent).not.toHaveBeenCalled();
+      capturePaymentIntent.mockResolvedValue({ ...intent, status: "succeeded" });
+      await expect(aiAccept(decimal(dueNowMinor))).resolves.toMatchObject({ ok: true });
       expect(capturePaymentIntent).toHaveBeenCalledOnce();
+      // Captured: nothing is held any more.
+      expect((await read())?.cardHold).toBeUndefined();
       expect(
         (
           await fixture.observer.query(
@@ -2941,6 +2962,70 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
     stripeTestTimeout,
   );
 
+
+  it.skipIf(!stripeTestMode)(
+    "Stripe test mode: an AI change's Accept charges only the held deposit it named, once (VAY-2532 D1)",
+    async () => {
+      const stay = await stripeTestStay({ mode: "request", deposit: true });
+      try {
+        expect(stay.confirmed.status).toBe("requires_capture");
+        const reservations = createTargetPmsOperationsReadRepository({
+          connectionString: url!,
+          pool: stay.pool,
+        });
+        const read = await reservations.findReservationByGuestBookingId(
+          stay.fixture.propertyId,
+          stay.required.bookingId,
+        );
+        const dueNow = Number(stay.fixture.f.current.quote.evidence.dueNowMinor);
+        expect(read?.cardHold?.currency).toBe(stripeCurrency);
+        const pms = createTargetPmsOperationsCommandRepository({
+          connectionString: url!,
+          pool: stay.pool,
+          stripePaymentProvider: stay.provider,
+          readRepository: {
+            findReservationByGuestBookingId: async () => ({}),
+          } as unknown as PmsOperationsReadRepository,
+        });
+        const hotelUser = randomUUID();
+        await stay.fixture.observer.query(
+          "INSERT INTO identity.users (id,email,status) VALUES ($1,$2,'active')",
+          [hotelUser, `${hotelUser}@example.test`],
+        );
+        const key = `op_${randomUUID()}`;
+        const aiAccept = (expectedAmount: string, idempotencyKey = key) =>
+          pms.acceptBooking({
+            propertyId: stay.fixture.propertyId,
+            guestBookingId: stay.required.bookingId,
+            commandId: idempotencyKey,
+            idempotencyKey,
+            expectedAmount,
+            expectedCurrency: read!.cardHold!.currency,
+            audit: {
+              actor: { kind: "user", userId: hotelUser, organizationId: stay.fixture.organizationId },
+              requestId: randomUUID(),
+              reason: "Accept booking",
+              requestedAt: new Date().toISOString(),
+            },
+          });
+        // Naming the total, not what is held: nothing accepted, the hold stays uncaptured.
+        await expect(
+          aiAccept(read!.pricing!.totalAmount.amountDecimal, `op_${randomUUID()}`),
+        ).resolves.toMatchObject({ ok: false, code: "version_conflict" });
+        expect(await stay.stripe()).toMatchObject({ status: "requires_capture" });
+        // The held deposit: captured at Stripe, the booking confirmed.
+        await expect(aiAccept(read!.cardHold!.amountDecimal)).resolves.toMatchObject({ ok: true });
+        expect(await stay.stripe()).toMatchObject({ status: "succeeded", amountMinor: dueNow });
+        expect(await stay.state()).toMatchObject({ lifecycle_status: "confirmed" });
+        // The executor's retry with the same key replays the answer and charges nothing more.
+        await expect(aiAccept(read!.cardHold!.amountDecimal)).resolves.toMatchObject({ ok: true });
+        expect(await stay.stripe()).toMatchObject({ status: "succeeded", amountMinor: dueNow });
+      } finally {
+        await stay.close();
+      }
+    },
+    stripeTestTimeout,
+  );
   it.skipIf(!stripeTestMode)(
     "Stripe test mode: declining a card request voids the hold at Stripe",
     async () => {

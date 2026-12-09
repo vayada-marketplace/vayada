@@ -254,6 +254,10 @@ type BookingPaymentLifecycleRow = QueryResultRow & {
   providerPaymentIntentId: string | null;
   providerAccountRef: string | null;
   chargeType: string | null;
+  /** The card payment's amount, currency and status (VAY-2532 D1): what accepting captures. */
+  cardAmount?: string | null;
+  cardCurrency?: string | null;
+  cardStatus?: string | null;
 };
 type PmsOperationalTemplateOperation =
   | "checkin_checklist_template_update"
@@ -5948,6 +5952,14 @@ async function applyBookingAcceptanceCommandMutation(
 ): Promise<PmsOperationalMutationSuccess | Exclude<PmsOperationalCommandResult, { ok: true }>> {
   const booking = await loadBookingPaymentLifecycle(client, command);
   if (!booking) return reservationNotFound(command.guestBookingId);
+  // VAY-2532 D1: only for the amount it was read with (the booking row is locked above), before
+  // any money moves: a held card's amount, which accepting captures, else the booking's total.
+  if (command.expectedAmount !== undefined && !acceptsExpectedAmount(booking, command)) {
+    return operationalConflict(
+      "version_conflict",
+      "The booking's amount changed since it was read. Read it again before accepting it.",
+    );
+  }
   // Pricing-v2 bookings confirm from their stored acceptance, never the legacy offer snapshot.
   if (jsonObject(booking.bookingMetadata)["targetSource"] === "pricing_quote_draft") {
     const outcome = await acceptPricingRequest(
@@ -6514,13 +6526,19 @@ async function loadBookingPaymentLifecycle(
        booking.booking_metadata ->> 'acceptedPaymentDeadlineAt' AS "acceptedPaymentDeadlineAt",
        card_payment.provider_payment_intent_id AS "providerPaymentIntentId",
        card_payment.provider_account_ref AS "providerAccountRef",
-       card_payment.charge_type AS "chargeType"
+       card_payment.charge_type AS "chargeType",
+       card_payment.amount AS "cardAmount",
+       card_payment.currency AS "cardCurrency",
+       card_payment.status AS "cardStatus"
      FROM booking.guest_bookings booking
      LEFT JOIN finance.payment_settings payment ON payment.property_id = booking.property_id
      LEFT JOIN LATERAL (
        SELECT card.provider_payment_intent_id,
               account.provider_account_id AS provider_account_ref,
-              card.payment_metadata ->> 'chargeType' AS charge_type
+              card.payment_metadata ->> 'chargeType' AS charge_type,
+              card.amount::text AS amount,
+              card.currency,
+              card.status
        FROM finance.payments card
        JOIN finance.payment_provider_accounts account
          ON account.id = card.provider_account_id
@@ -7994,6 +8012,26 @@ function operationalInvalidBody(
   message: string,
 ): Exclude<PmsOperationalCommandResult, { ok: true }> {
   return { ok: false, statusCode: 400, code: "invalid_body", message };
+}
+
+/**
+ * VAY-2532 D1: what accepting a request charges is still what the AI change read: an authorized
+ * card's amount and currency (the capture), else the booking's total.
+ */
+function acceptsExpectedAmount(
+  booking: BookingPaymentLifecycleRow,
+  command: PmsBookingLifecycleCommand,
+): boolean {
+  const card = booking.paymentMethod === "card";
+  if (card && booking.cardStatus !== "authorized") return false;
+  const amount = card ? booking.cardAmount : booking.totalAmount;
+  const currency = card ? booking.cardCurrency : booking.currency;
+  return (
+    typeof amount === "string" &&
+    typeof currency === "string" &&
+    currency.toUpperCase() === command.expectedCurrency &&
+    sameDecimalAmount(amount, command.expectedAmount ?? "")
+  );
 }
 
 /** Two decimal amounts compared in cents: "1545000" is "1545000.00" (VAY-2532 B2). */

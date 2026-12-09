@@ -504,6 +504,12 @@ export type PmsBookingLifecycleCommand = {
    */
   expectedBalanceAmount?: string;
   expectedCurrency?: string;
+  /**
+   * Accept only (VAY-2532 D1): what accepting the request charges as it was read, with
+   * `expectedCurrency`, both or neither: a held card's amount, else the booking's total. Once it
+   * changed, nothing is accepted. An AI change always names it.
+   */
+  expectedAmount?: string;
 };
 
 export type PmsCheckOutCommand = {
@@ -4688,6 +4694,17 @@ export async function registerPmsOperationsRoutes(
           ))
         )
           return reply;
+        // VAY-2532 D1: an AI change's card shows the booking and what accepting it charges.
+        if (
+          !(await enforceAiChangeCardReads(
+            request,
+            reply,
+            propertyId,
+            options.propertyAccessRepository,
+            "pms.reservation.read",
+          ))
+        )
+          return reply;
         const command = toBookingLifecycleCommand(
           propertyId,
           guestBookingId,
@@ -4695,7 +4712,15 @@ export async function registerPmsOperationsRoutes(
           "Accept booking",
         );
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
-        const result = await commandRepository.acceptBooking(command.value);
+        const expectedAmount = toExpectedAcceptAmount(
+          request.body as Record<string, unknown>,
+          request.authContext?.delegation?.access === "change",
+        );
+        if ("error" in expectedAmount) return sendPmsOperationsError(reply, expectedAmount.error);
+        const result = await commandRepository.acceptBooking({
+          ...command.value,
+          ...expectedAmount.value,
+        });
         if (!result.ok) return sendPmsOperationalCommandError(reply, result);
         return {
           contractVersion: PMS_OPERATIONS_CONTRACT_VERSION,
@@ -8026,6 +8051,36 @@ function toExpectedBalance(
     };
   }
   return { value: { expectedBalanceAmount: amount, expectedCurrency: currency } };
+}
+
+/**
+ * Accept (VAY-2532 D1): what accepting charges as the reservation was read (a held card's amount,
+ * else the total) and its currency, both or neither. An AI change always names them, so a request
+ * is accepted only for the amount the person said Yes to.
+ */
+function toExpectedAcceptAmount(
+  body: Record<string, unknown>,
+  aiChange: boolean,
+):
+  | { value: Pick<PmsBookingLifecycleCommand, "expectedAmount" | "expectedCurrency"> }
+  | { error: PmsOperationsError } {
+  const amount = body.expectedAmount;
+  const currency = body.expectedCurrency;
+  if (amount === undefined && currency === undefined && !aiChange) return { value: {} };
+  if (
+    typeof amount !== "string" ||
+    !/^\d{1,13}(?:\.\d{1,2})?$/.test(amount) ||
+    typeof currency !== "string" ||
+    !/^[A-Z]{3}$/.test(currency)
+  ) {
+    return {
+      error: invalidBody(
+        "expectedAmount (a decimal amount) and expectedCurrency (a 3-letter code) go together, " +
+          "and an AI change needs both.",
+      ),
+    };
+  }
+  return { value: { expectedAmount: amount, expectedCurrency: currency } };
 }
 
 function toCheckInCommand(

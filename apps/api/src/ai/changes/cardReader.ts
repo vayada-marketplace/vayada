@@ -114,6 +114,10 @@ const booking = z.object({
       .optional(),
     payment: z.object({ method: z.string().nullable(), status: z.string() }).optional(),
     awaitingHotelPaymentConfirmation: z.literal(true).optional(),
+    // VAY-2532 D1: a booking request's deadline, its room and the card amount held for it.
+    hostResponseDeadlineAt: z.string().nullable().optional(),
+    bookedOffer: z.object({ roomName: z.string() }).optional(),
+    cardHold: money.optional(),
   }),
 });
 
@@ -353,9 +357,12 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
                   status: value.item.payment.status,
                   amountUnverified: value.item.pricing.amountStatus === "unverified",
                   awaitingConfirmation: value.item.awaitingHotelPaymentConfirmation === true,
+                  deadline: value.item.hostResponseDeadlineAt ?? null,
+                  cardHold: value.item.cardHold ?? null,
                 },
               }
             : {}),
+          ...(value.item.bookedOffer ? { roomName: value.item.bookedOffer.roomName } : {}),
         }
       );
     },

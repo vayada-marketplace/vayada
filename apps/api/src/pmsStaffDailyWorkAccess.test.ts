@@ -375,6 +375,71 @@ describe("PMS daily work for staff roles (VAY-2498)", () => {
     },
   );
 
+  it.each([
+    // A person's Accept is unchanged: no amount, no check.
+    ["a person, with neither", undefined, frontDesk, {}, 200],
+    [
+      "a person, with both",
+      undefined,
+      frontDesk,
+      { expectedAmount: "1545000.00", expectedCurrency: "IDR" },
+      200,
+    ],
+    ["a person, with the amount only", undefined, frontDesk, { expectedAmount: "10" }, 400],
+    [
+      "an AI change, with both",
+      "change",
+      frontDesk,
+      { expectedAmount: "1545000.00", expectedCurrency: "IDR" },
+      200,
+    ],
+    ["an AI change, with neither", "change", frontDesk, {}, 400],
+    [
+      "an AI change, with an amount that isn't a decimal",
+      "change",
+      frontDesk,
+      { expectedAmount: "1,545,000", expectedCurrency: "IDR" },
+      400,
+    ],
+    [
+      "an AI change, without the booking read key",
+      "change",
+      without(frontDesk, "pms.reservation.read"),
+      { expectedAmount: "1545000.00", expectedCurrency: "IDR" },
+      403,
+    ],
+  ] as const)(
+    "VAY-2532 D1: accept with the amount it charges as read: %s",
+    async (_label, delegation, actor, expected, statusCode) => {
+      const commands: Record<string, unknown>[] = [];
+      app = await testApp(actor, { calls: [] }, delegation ? { delegation } : {}, {
+        async acceptBooking(command: Record<string, unknown>) {
+          commands.push(command);
+          return {
+            ok: true,
+            reservation: { guestBookingId: command.guestBookingId },
+            commandMeta: { commandId: command.commandId },
+          };
+        },
+      });
+      const response = await app.inject({
+        method: "POST",
+        url: `${reservation}/accept`,
+        headers: { authorization: "Bearer valid", "content-type": "application/json" },
+        payload: JSON.stringify({ commandId: "cmd-accept", idempotencyKey: "cmd-accept", ...expected }),
+      });
+      expect(response.statusCode).toBe(statusCode);
+      // Only a request the route takes reaches the command, with the amount as sent.
+      expect(commands).toHaveLength(statusCode === 200 ? 1 : 0);
+      if (commands[0]) {
+        expect({
+          expectedAmount: commands[0].expectedAmount,
+          expectedCurrency: commands[0].expectedCurrency,
+        }).toEqual({ expectedAmount: undefined, expectedCurrency: undefined, ...expected });
+      }
+    },
+  );
+
   it.each(ownerOnly)("$method $url stays with the account admin", async (route) => {
     const allStaffKeys: Actor = {
       roleKey: "hotel_manager",

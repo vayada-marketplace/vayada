@@ -31,6 +31,10 @@ import {
   markPaidProblem,
   type MarkPaidState,
 } from "../actions/bookingMarkPaid.js";
+import {
+  requestAcceptProblem,
+  type RequestAcceptState,
+} from "../actions/bookingRequestAccept.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { pricesChangeRequest, type PricesChangeBasis } from "../actions/pricesChange.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -179,6 +183,8 @@ export type CardBooking = {
   addOns: readonly CardBookingAddOn[];
   /** Its amounts and payment (VAY-2532 B2), when the read gives them. */
   payment?: CardBookingPayment;
+  /** The room type the guest booked, by name (VAY-2532 D1), when the read gives it. */
+  roomName?: string;
 };
 /** A booking's total, what is left to pay, and how and whether it is paid. */
 export type CardBookingPayment = {
@@ -192,6 +198,10 @@ export type CardBookingPayment = {
   amountUnverified: boolean;
   /** A booking-page bank transfer or PayPal payment waits for the hotel to confirm it. */
   awaitingConfirmation: boolean;
+  /** When the hotel's answer to a request is due (VAY-2532 D1); null when nothing waits. */
+  deadline?: string | null;
+  /** The card amount held for a request (VAY-2532 D1): what accepting it captures. */
+  cardHold?: CardMoney | null;
 };
 /** A guest's date change request from vayada's booking page (VAY-2532 E). */
 export type CardChangeRequest = {
@@ -875,6 +885,109 @@ const bookingMarkPaid: CardWriter = async (input) => {
     ],
   };
 };
+
+/**
+ * VAY-2532 D1: a booking request accepted, as Accept in the PMS does, for the amount the change
+ * read when the AI asked (its preconditions): a card request's held amount, which accepting
+ * charges through Stripe, else the booking's total. The route accepts nothing once it changed.
+ */
+const bookingRequestAccept: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  const payment = booking?.payment;
+  if (!booking || !payment) throw new CardTargetMissingError();
+  const amount: CardMoney = {
+    amountDecimal: str(input.arguments.expectedAmount),
+    currency: str(input.arguments.expectedCurrency),
+  };
+  const card = payment.method === "card";
+  const state: RequestAcceptState = {
+    bookingStatus: booking.status,
+    method: payment.method,
+    paymentStatus: payment.status,
+    deadline: payment.deadline ?? null,
+    amountUnverified: payment.amountUnverified,
+    awaitingConfirmation: payment.awaitingConfirmation,
+    cardHold: payment.cardHold ?? null,
+  };
+  const charged = card ? payment.cardHold : payment.total;
+  // While it waits, it asks only while the route would still accept for that same amount.
+  if (
+    input.waiting &&
+    (requestAcceptProblem(state, input.now) !== null ||
+      !charged ||
+      charged.amountDecimal !== amount.amountDecimal ||
+      charged.currency !== amount.currency)
+  )
+    throw new CardTargetMissingError();
+  const { whose, value } = bookingText(booking, input.now);
+  const guest = booking.guestName.trim();
+  const theGuest = guest || "The guest";
+  const request = guest ? `${whose} request` : `the request for ${whose}`;
+  const bankTransfer = payment.method === "bank_transfer";
+  return {
+    question: `Accept ${request}?`,
+    doneTitle: `Accepted ${request}`,
+    yesLabel: card ? `Yes, accept and charge ${acceptMoneyText(amount)}` : "Yes, accept it",
+    details: [
+      { label: "Booking", value },
+      ...(booking.roomName?.trim() ? [{ label: "Room", value: booking.roomName.trim() }] : []),
+      { label: "Total", value: acceptMoneyText(payment.total) },
+      {
+        label: "Payment",
+        value: card
+          ? `Card, held when ${guest || "the guest"} asked`
+          : bankTransfer
+            ? "Bank transfer"
+            : "At the hotel",
+      },
+    ],
+    effects: card
+      ? [
+          `vayada charges ${acceptMoneyText(amount)} to ${guest ? `${guest}'s` : "the guest's"} card ` +
+            "through Stripe: the amount held when they asked.",
+          // A deposit request (VAY-2205): only the deposit was held.
+          ...restAfter(amount, payment.total),
+          `${theGuest} gets an email that the booking is confirmed.`,
+        ]
+      : bankTransfer
+        ? [`${theGuest} gets your bank details and has 24 hours to pay.`]
+        : [
+            `Nothing is charged now: ${guest || "the guest"} pays at the hotel.`,
+            `${theGuest} gets an email that the booking is confirmed.`,
+          ],
+  };
+};
+
+/**
+ * D1's amounts as the PMS booking page shows a request's total next to Accept: whole units without
+ * decimals ("IDR 1,545,000"), but cents kept when there are any, so a charge is never rounded
+ * ("EUR 320.50").
+ */
+function acceptMoneyText({ amountDecimal, currency }: CardMoney): string {
+  const amount = Number(amountDecimal);
+  if (!Number.isFinite(amount) || pricingCurrencyScale(currency) === null)
+    throw new CardTargetMissingError();
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  const value = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(amount);
+  return `${currency} ${value}`;
+}
+
+/** "The rest, EUR 420.00, is left to pay.": what a charge leaves of the total; none when nothing. */
+function restAfter(charged: CardMoney, total: CardMoney): string[] {
+  const cents = (value: string) => {
+    const match = /^(\d+)\.(\d{2})$/.exec(value);
+    return match ? BigInt(match[1]!) * 100n + BigInt(match[2]!) : null;
+  };
+  const paid = cents(charged.amountDecimal);
+  const all = cents(total.amountDecimal);
+  if (paid === null || all === null || charged.currency !== total.currency || all <= paid) return [];
+  const rest = all - paid;
+  const amountDecimal = `${rest / 100n}.${String(rest % 100n).padStart(2, "0")}`;
+  return [`The rest, ${acceptMoneyText({ amountDecimal, currency: total.currency })}, is left to pay.`];
+}
 
 /** Undo of an added note (VAY-2559): no AI asks for it. */
 const bookingNoteDelete: CardWriter = async (input) => {
@@ -1811,6 +1924,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_confirmation_email_send@1": bookingConfirmationEmailSend,
   "prices_change@1": pricesChange,
   "booking_mark_paid@1": bookingMarkPaid,
+  "booking_request_accept@1": bookingRequestAccept,
 };
 
 /**

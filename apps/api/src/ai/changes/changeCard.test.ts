@@ -959,6 +959,127 @@ describe("the Yes/No card (VAY-2524)", () => {
     ).rejects.toBeInstanceOf(CardTargetMissingError);
   });
 
+  it("asks to accept a booking request, for the amount it charges (VAY-2532 D1)", async () => {
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      expectedAmount: "1545000.00",
+      expectedCurrency: "IDR",
+    };
+    const IDR = (amountDecimal: string) => ({ amountDecimal, currency: "IDR" });
+    const request = (
+      payment: Partial<CardBookingPayment>,
+      guestName = "Test Guest",
+      status = "pending_payment",
+    ) =>
+      reader({
+        booking: async () => ({
+          ...(await reader().booking(P, BOOKING))!,
+          guestName,
+          status,
+          roomName: "Deluxe Double",
+          payment: {
+            total: IDR("1545000.00"),
+            balance: IDR("1545000.00"),
+            method: "card",
+            status: "authorized",
+            amountUnverified: false,
+            awaitingConfirmation: false,
+            deadline: "2026-12-10T09:40:00.000Z",
+            cardHold: IDR("1545000.00"),
+            ...payment,
+          },
+        }),
+      });
+    // As on the design page: the amount on the Yes, the charge through Stripe, the email.
+    expect(await write("booking_request_accept@1", args, request({}))).toEqual({
+      question: "Accept Test Guest's booking request?",
+      doneTitle: "Accepted Test Guest's booking request",
+      yesLabel: "Yes, accept and charge IDR 1,545,000",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Room", value: "Deluxe Double" },
+        { label: "Total", value: "IDR 1,545,000" },
+        { label: "Payment", value: "Card, held when Test Guest asked" },
+      ],
+      effects: [
+        "vayada charges IDR 1,545,000 to Test Guest's card through Stripe: the amount held when they asked.",
+        "Test Guest gets an email that the booking is confirmed.",
+      ],
+    });
+    // A deposit request (VAY-2205): only the deposit is charged; cents are never rounded.
+    const deposit = { ...args, expectedAmount: "463500.50" };
+    expect(
+      await write(
+        "booking_request_accept@1",
+        deposit,
+        request({ cardHold: IDR("463500.50") }),
+      ),
+    ).toMatchObject({
+      yesLabel: "Yes, accept and charge IDR 463,500.50",
+      effects: [
+        "vayada charges IDR 463,500.50 to Test Guest's card through Stripe: the amount held when they asked.",
+        "The rest, IDR 1,081,499.50, is left to pay.",
+        "Test Guest gets an email that the booking is confirmed.",
+      ],
+    });
+    // Pay at the hotel and bank transfer: nothing is charged now.
+    const unpaid = { status: "unpaid", cardHold: null };
+    expect(
+      await write(
+        "booking_request_accept@1",
+        args,
+        request({ ...unpaid, method: "pay_at_property" }),
+      ),
+    ).toMatchObject({
+      yesLabel: "Yes, accept it",
+      details: [expect.anything(), expect.anything(), expect.anything(), { label: "Payment", value: "At the hotel" }],
+      effects: [
+        "Nothing is charged now: Test Guest pays at the hotel.",
+        "Test Guest gets an email that the booking is confirmed.",
+      ],
+    });
+    expect(
+      await write(
+        "booking_request_accept@1",
+        args,
+        request({ ...unpaid, method: "bank_transfer" }),
+      ),
+    ).toMatchObject({
+      yesLabel: "Yes, accept it",
+      effects: ["Test Guest gets your bank details and has 24 hours to pay."],
+    });
+    // Without a guest name the card names the booking.
+    expect(await write("booking_request_accept@1", args, request({}, " "))).toMatchObject({
+      question: "Accept the request for booking VAY-1042?",
+      effects: [
+        "vayada charges IDR 1,545,000 to the guest's card through Stripe: the amount held when they asked.",
+        "The guest gets an email that the booking is confirmed.",
+      ],
+    });
+    // While it waits, it closes as changed once the request was answered or expired, its
+    // deadline passed, or the amount it charges changed.
+    for (const read of [
+      reader({ booking: async () => null }),
+      request({}, "Test Guest", "confirmed"),
+      request({ deadline: "2026-12-09T09:39:00.000Z" }),
+      request({ deadline: null }),
+      request({ status: "unpaid", cardHold: null }),
+      request({ cardHold: IDR("1500000.00") }),
+      request({ cardHold: { amountDecimal: "1545000.00", currency: "EUR" } }),
+      request({ amountUnverified: true }),
+      request({ method: "paypal", status: "unpaid", cardHold: null }),
+      request({ awaitingConfirmation: true }),
+    ])
+      await expect(write("booking_request_accept@1", args, read)).rejects.toBeInstanceOf(
+        CardTargetMissingError,
+      );
+    // Answered: the card still shows what was accepted.
+    expect(
+      await write("booking_request_accept@1", args, request({}, "Test Guest", "confirmed"), false),
+    ).toMatchObject({ doneTitle: "Accepted Test Guest's booking request" });
+  });
+
   it("asks to send the booking confirmation again, to the address on the booking (VAY-2532)", async () => {
     const args = { propertyId: P, guestBookingId: BOOKING };
     const withEmail = (
