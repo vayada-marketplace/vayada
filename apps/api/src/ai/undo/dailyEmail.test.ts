@@ -155,6 +155,14 @@ describe("the daily email's lines (no guest data)", () => {
       }),
     ).toBe("Declined the extras the guest asked for on booking TEST-1038");
     expect(
+      title("booking_request_reject@1", {
+        guestBookingId: BOOKING_38,
+        previewId: "x",
+        reason: "Maria Keller's room is closed",
+        guestMessage: "Dear Maria Keller, we are sorry.",
+      }),
+    ).toBe("Rejected the request for booking TEST-1038");
+    expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,
         body: "Guest Maria Keller is allergic",

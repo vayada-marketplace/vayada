@@ -654,7 +654,12 @@ The action calls the existing route in-process with Fastify `app.inject()` insid
   a read sends neither. Only routes that read the header use that key: a route that takes its key
   from the body, or has none, is made retry-safe by its action (VAY-2524, VAY-2523). The route gate
   still allows only the routes of registered actions, so no write route is reachable until a change
-  action is registered.
+  action is registered. One exception (VAY-2532 D2): a **preview** (`injectAsDelegate`'s
+  `preview: true`) is a POST with a JSON body and no `Idempotency-Key` that may run on a read
+  delegation, but only on a route the gate's `allowsPreview` names. Those are the `PREVIEW_ROUTES`
+  of `defineChangeAction.ts`, each one only storing the person's preview of a change for a while
+  (today the booking actions' Preview impact, kept 10 minutes). The app's write check holds a
+  preview to exactly one change's fixed values and the AI's own fields.
 - **Limits inside the transaction (VAY-2522).** A command that checks the user's rights again inside
   its transaction reads them from the database, which knows nothing of the delegation. So the route
   passes `authorityNarrowing(context)` (`{ access, propertyIds }`, null for a person's request) in
@@ -733,7 +738,14 @@ write can not escape a delegation narrowed to fewer properties). Beside the read
   (`not_found`), unless the change that a retry would join made it go (a block it released): then
   the retry gets that run. One the person can't read is `not_allowed`, and a read that can't answer
   is `unavailable`; nothing is stored. The delegation gate allows these read routes for that, and
-  their answers never reach the model or the log. While the change waits, the card compares the
+  their answers never reach the model or the log. A change may read its precondition from a
+  **preview** instead (VAY-2532 D2, `currentState.preview`): vayada sends the preview route the
+  AI's own fields (kept with the change, never sent with it) and a fixed action, and keeps the
+  preview's id. The change's route then applies exactly that stored preview, and refuses it
+  atomically once the booking or its impact changed or the preview expired (`stale_preview`,
+  shown as `changed`). The card shows the stored preview, and its answer window ends at least a
+  minute before the preview expires (`answerBy`), so a Yes never applies more than the card showed.
+  A retry of the ask makes a new preview, so it closes the old card as `changed` and asks anew. While the change waits, the card compares the
   record's version again, so one a person changed before the Yes closes as `changed`; between the
   Yes and the run the route itself refuses it (`*_conflict`, also `changed`);
 - `authoritySites`: every rights check inside the transaction, from

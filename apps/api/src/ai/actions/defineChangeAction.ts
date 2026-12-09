@@ -110,11 +110,29 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
  */
 export type ChangeCurrentState = {
   /**
-   * "GET /api/...": its path parameters are the change's own, the property among them (as
-   * :propertyId or :hotelId, whatever the change's route calls it), never a precondition.
+   * "GET /api/...", or with `preview` a "POST" from PREVIEW_ROUTES: its path parameters are the
+   * change's own, the property among them (as :propertyId or :hotelId, whatever the change's route
+   * calls it), never a precondition.
    */
   route: RouteKey;
   query?: Readonly<Record<string, string | number>>;
+  /**
+   * A preview read only (VAY-2532 D2, VAY-2560): what vayada sends the preview route. `fields` are
+   * the AI's own: it sends them with the change, and the change keeps them, but only the preview
+   * takes them (the change's route applies the stored preview, which checks at the Yes that the
+   * booking still is what the card shows). `fixed` is what vayada always sends, e.g. the action.
+   */
+  preview?: { fields: z.ZodObject; fixed: Readonly<Record<string, string>> };
+  /**
+   * Until when what the read found holds (a preview's expiry, an ISO time); null if it says none.
+   * The card closes a minute before (proposeChange.ts).
+   */
+  answerBy?(answer: unknown): string | null;
+  /**
+   * vayada's no in its words when the read itself refuses (a preview of a booking that can't be
+   * changed so), from its status and answer; null when vayada just can't check now.
+   */
+  refused?(statusCode: number, answer: unknown): ChangeRefusal | null;
   /**
    * The preconditions' values in the route's answer, for the record the change names; null when
    * the record is not in it. Every precondition, and nothing else.
@@ -161,8 +179,22 @@ export type ChangeAction<Output extends z.ZodType = z.ZodType> = Readonly<
     input: z.ZodType<Record<string, unknown>>;
     /** The AI's input with the preconditions vayada filled in: what the change keeps and sends. */
     requestInput: z.ZodType<Record<string, unknown>>;
+    /** The preview's fields (currentState.preview): the AI's, kept, sent only to the preview. */
+    previewFields: readonly string[];
+    /** What the change's own request carries: requestInput without the preview's fields. */
+    routeInput: z.ZodType<Record<string, unknown>>;
   }
 >;
+
+/**
+ * POST routes vayada may run as a change's read when the AI asks (VAY-2532 D2, VAY-2560): each one
+ * only stores the person's preview of a change for a while and changes nothing else. A read
+ * delegation may send them, and no other write (the auth gate's allowsPreview).
+ */
+export const PREVIEW_ROUTES: ReadonlySet<string> = new Set<RouteKey>([
+  // Preview impact of the booking actions: kept 10 minutes for its Apply (bookingHostActions.ts).
+  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+]);
 
 type ZodObjectDef = {
   type: string;
@@ -236,6 +268,30 @@ export function defineChangeAction<Output extends z.ZodType>(
     fail("unknown retry key place");
   }
 
+  // The AI's fields only the preview takes (VAY-2532 D2): kept with the change, never sent with it.
+  const preview = definition.currentState?.preview;
+  const previewShape: Record<string, z.ZodType> = {};
+  if (preview) {
+    const fields = defOf(preview.fields);
+    if (fields.type !== "object") fail("the preview's fields must be an object");
+    if (fields.checks?.length) fail("the preview's fields may have no rule across them");
+    assertAllowList(preview.fields, key, "preview");
+    for (const [field, schema] of Object.entries(fields.shape ?? {})) {
+      if (RESERVED_FIELDS.has(field)) fail(`the AI may not send ${field}`);
+      if (Object.hasOwn(shape, field) || bodyFields.includes(field)) {
+        fail(`preview field ${field} clashes with the change's own`);
+      }
+      if (Object.hasOwn(preview.fixed, field)) fail(`preview field ${field} is fixed`);
+      previewShape[field] = schema;
+    }
+    for (const [field, value] of Object.entries(preview.fixed)) {
+      if (RESERVED_FIELDS.has(field) || typeof value !== "string") {
+        fail(`the preview's fixed ${field} is not a plain value`);
+      }
+    }
+  }
+  const previewFields = Object.keys(previewShape);
+
   for (const field of definition.preconditions) {
     // The property is always the AI's to name (and the delegation's to allow).
     const recordParam = Object.hasOwn(shape, field) && field !== "propertyId";
@@ -259,7 +315,15 @@ export function defineChangeAction<Output extends z.ZodType>(
   }
   if (current) {
     const [readMethod, readUrl] = splitRouteKey(current.route);
-    if (readMethod !== "GET") fail("vayada reads the preconditions with a GET route");
+    if (current.preview) {
+      if (readMethod !== "POST" || !PREVIEW_ROUTES.has(current.route)) {
+        fail("a preview read is a POST route that only previews (PREVIEW_ROUTES)");
+      }
+      // A preview expires: the card must close before it does.
+      if (typeof current.answerBy !== "function") fail("a preview read says until when it holds");
+    } else if (readMethod !== "GET") {
+      fail("vayada reads the preconditions with a GET route");
+    }
     const readParams = readUrl
       .split("/")
       .filter((segment) => segment.startsWith(":"))
@@ -276,8 +340,10 @@ export function defineChangeAction<Output extends z.ZodType>(
       }
     }
     if (typeof current.pick !== "function") fail("the preconditions' read needs pick");
-    if (current.refusal !== undefined && typeof current.refusal !== "function") {
-      fail("the preconditions' refusal must be a function");
+    for (const hook of ["refusal", "answerBy", "refused"] as const) {
+      if (current[hook] !== undefined && typeof current[hook] !== "function") {
+        fail(`the preconditions' ${hook} must be a function`);
+      }
     }
     const missing = current.missing as Partial<ChangeRefusal> | undefined;
     if (
@@ -298,6 +364,9 @@ export function defineChangeAction<Output extends z.ZodType>(
   for (const field of definition.preconditions) {
     if (!bodyFields.includes(field)) delete shape[field];
   }
+  const routeShape = { ...requestShape };
+  Object.assign(shape, previewShape);
+  Object.assign(requestShape, previewShape);
 
   const sites = new Set<string>();
   for (const site of definition.authoritySites) {
@@ -322,7 +391,8 @@ export function defineChangeAction<Output extends z.ZodType>(
       fail("a text to a guest always asks first");
     if (guestText.fields.length === 0) fail("guestText needs its fields");
     for (const field of guestText.fields) {
-      if (!bodyFields.includes(field) || definition.preconditions.includes(field))
+      const sent = bodyFields.includes(field) || previewFields.includes(field);
+      if (!sent || definition.preconditions.includes(field))
         fail(`guestText field ${field} is not a field the AI sends`);
     }
     // The AI names the conversation: the text is checked before vayada reads any precondition.
@@ -350,6 +420,8 @@ export function defineChangeAction<Output extends z.ZodType>(
     bodyFields,
     input: z.strictObject(shape) as unknown as z.ZodType<Record<string, unknown>>,
     requestInput: z.strictObject(requestShape) as unknown as z.ZodType<Record<string, unknown>>,
+    previewFields,
+    routeInput: z.strictObject(routeShape) as unknown as z.ZodType<Record<string, unknown>>,
   });
   defined.add(action);
   return action;

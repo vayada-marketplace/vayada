@@ -6,6 +6,13 @@ import type { PermissionKey } from "@vayada/backend-auth";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildApp } from "../../app.js";
+import {
+  HostActionError,
+  type BookingHostActions,
+  type HostActionPermissions,
+  type HostActionRequest,
+  type HostActionScope,
+} from "../../domains/bookingHostActions.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
@@ -176,6 +183,27 @@ const changeRequests = {
 const EXTRAS_REQUEST = "aeaeaeae-0000-4000-8000-000000000002";
 let extrasRequests: Record<string, unknown>[] = [];
 
+/** VAY-2532 D2: Preview impact of the booking actions, and what it was asked. */
+const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+let previewAnswer: Record<string, unknown> | Error = {};
+const previews: {
+  scope: HostActionScope;
+  request: HostActionRequest;
+  permissions?: HostActionPermissions;
+}[] = [];
+const hostActions = {
+  async preview(
+    scope: HostActionScope,
+    request: HostActionRequest,
+    permissions?: HostActionPermissions,
+  ) {
+    previews.push({ scope, request, ...(permissions ? { permissions } : {}) });
+    if (previewAnswer instanceof Error) throw previewAnswer;
+    return previewAnswer;
+  },
+  async close() {},
+} as unknown as BookingHostActions;
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -198,6 +226,7 @@ async function read(
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
     bookingChangeRequestRepository: changeRequests,
+    bookingHostActions: hostActions,
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -535,6 +564,85 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         permissions: READS.filter((key) => key !== "pms.reservation.read"),
       }),
     ).toEqual({ ok: false, reason: "not_allowed" });
+  });
+
+  it("previews a booking request's reject as the person, and keeps the preview until it expires (VAY-2532 D2)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      reason: "Room closed for repairs",
+      guestMessage: "We are sorry.",
+    };
+    const permissions: PermissionKey[] = [...READS, "pms.reservation.update"];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW.toUpperCase(), expiresAt: until, impact: {} };
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    // The AI's fields and the action, for this booking, as the person, and only a request that
+    // waits for the hotel's answer (the route's rule for an AI app's ask, as for staff without
+    // the right to cancel bookings).
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "reject",
+        reason: "Room closed for repairs",
+        guestMessage: "We are sorry.",
+      },
+      permissions: { requestsOnly: true, waitingRequestsOnly: true },
+    });
+    const { guestMessage: _none, ...noMessage } = input;
+    await read("booking_request_reject@1", noMessage, { permissions });
+    expect(previews.at(-1)?.request).toEqual({
+      action: "reject",
+      reason: "Room closed for repairs",
+    });
+
+    // A booking that can't be rejected: vayada's words, and no card.
+    previewAnswer = new HostActionError("invalid_lifecycle", "The booking is not eligible.");
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: false,
+      reason: "refused",
+      refusal: {
+        code: "invalid_input",
+        message: "vayada didn't ask: this booking is not a request waiting for the hotel's answer.",
+      },
+    });
+    // Any other refusal, or a preview that says no expiry: vayada can't check it now.
+    previewAnswer = new HostActionError("inventory_unavailable", "No rooms.");
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: false,
+      reason: "unavailable",
+    });
+    for (const answer of [
+      { previewId: PREVIEW, impact: {} },
+      { previewId: PREVIEW, expiresAt: "later", impact: {} },
+    ]) {
+      previewAnswer = answer;
+      expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+        ok: false,
+        reason: "unavailable",
+      });
+    }
+    // Without the right to change reservations the preview is refused: not this person's to ask.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(await read("booking_request_reject@1", input)).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(previews).toHaveLength(before);
+    // Another property than the delegation's: refused before any preview.
+    expect(
+      await read(
+        "booking_request_reject@1",
+        { ...input, propertyId: P2 },
+        { user: MEMBER, permissions },
+      ),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(previews).toHaveLength(before);
   });
 
   it("answers unavailable when the read fails or answers another shape", async () => {

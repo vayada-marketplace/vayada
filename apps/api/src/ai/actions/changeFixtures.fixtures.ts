@@ -9,6 +9,7 @@ import type {
 } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
+import type { BookingHostActions } from "../../domains/bookingHostActions.js";
 import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingHotelChangeRequestRepository } from "../../routes/bookingChangeRequests.js";
@@ -395,6 +396,34 @@ function extrasRequestAnswer(status: "pending" | "accepted" | "declined") {
   };
 }
 
+/** VAY-2532 D2: a booking request's reject preview and its Apply. */
+const PREVIEW = "eeeeeeee-0000-4000-8000-00000000000f";
+const hostActionApplies: unknown[] = [];
+const hostActions: BookingHostActions = {
+  async preview() {
+    return {
+      previewId: PREVIEW,
+      expiresAt: "2026-12-01T09:10:00.000Z",
+      impact: FORBIDDEN as never,
+    };
+  },
+  async findAction(_scope, previewId) {
+    return previewId === PREVIEW ? "reject" : null;
+  },
+  async findPreview() {
+    return null;
+  },
+  // The domain checks that a person said Yes to this preview (its own test proves the refusals).
+  async apply(scope, previewId, idempotencyKey, permissions, aiChange) {
+    hostActionApplies.push({ scope, previewId, idempotencyKey, permissions, aiChange });
+    return { bookingId: scope.bookingId, lifecycleStatus: FORBIDDEN };
+  },
+  async retryCardRefund() {
+    throw new Error("not used");
+  },
+  async close() {},
+};
+
 /** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
@@ -702,6 +731,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       reason: "No driver is free on Sat 12 Dec.",
     }),
     commands: () => changeDecisions,
+  },
+  {
+    action: "booking_request_reject@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: PREVIEW,
+      reason: "The room is closed for repairs.",
+      guestMessage: "We are sorry: the room is closed for repairs on these dates.",
+    }),
+    commands: () => hostActionApplies,
   },
   {
     action: "inbox_reply_draft_discard@1",

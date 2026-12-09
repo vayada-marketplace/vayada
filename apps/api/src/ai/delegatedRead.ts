@@ -45,6 +45,26 @@ export async function runDelegatedRead(
   app: FastifyInstance,
   request: DelegatedReadRequest,
 ): Promise<DelegatedReadResult> {
+  return runDelegated(app, request);
+}
+
+/**
+ * Runs `POST routeUrl` as a preview, as the delegated user (VAY-2532 D2): the route stores the
+ * person's preview of a change for a while and changes nothing else. The auth gate lets it reach
+ * only a route a change reads its preview from (allowsPreview). Otherwise as runDelegatedRead.
+ */
+export async function runDelegatedPreview(
+  app: FastifyInstance,
+  request: Omit<DelegatedReadRequest, "query"> & { body: Readonly<Record<string, unknown>> },
+): Promise<DelegatedReadResult> {
+  return runDelegated(app, request, request.body);
+}
+
+async function runDelegated(
+  app: FastifyInstance,
+  request: DelegatedReadRequest,
+  previewBody?: Readonly<Record<string, unknown>>,
+): Promise<DelegatedReadResult> {
   const params = request.params ?? {};
   const path = fillRouteTemplate(request.routeUrl, params);
 
@@ -61,9 +81,11 @@ export async function runDelegatedRead(
 
   const response = await injectAsDelegate(app, {
     context: request.context,
-    method: "GET",
     routeUrl: request.routeUrl,
     url: path + queryString(request.query),
+    ...(previewBody
+      ? { method: "POST", body: { ...previewBody }, preview: true }
+      : { method: "GET" }),
     ...(request.requestId ? { requestId: request.requestId } : {}),
   });
   const isJson = /^application\/json\b/i.test(String(response.headers["content-type"] ?? ""));

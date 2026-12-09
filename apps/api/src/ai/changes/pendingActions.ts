@@ -39,9 +39,10 @@ const SHA256 = /^[0-9a-f]{64}$/;
  * answer `stale` when the prices published moved past what the change was planned from (VAY-2526).
  */
 // VAY-2527: a reply draft sent or discarded meanwhile, or another one waiting, changed since.
-// A review answered meanwhile (VAY-2527) changed since too.
+// A review answered meanwhile (VAY-2527) changed since too, and so did a booking action's
+// preview that no longer holds (VAY-2532 D2: the booking or what the action does changed).
 const CHANGED =
-  /(^|_)conflict$|_changed$|^stale$|^reply_draft_(not_found|exists)$|^review_replied$/;
+  /(^|_)conflict$|_changed$|^stale$|^stale_preview$|^reply_draft_(not_found|exists)$|^review_replied$/;
 
 export type PendingActionState =
   /** Waiting for the person's Yes or No. */

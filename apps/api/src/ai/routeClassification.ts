@@ -571,10 +571,11 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "side_effect_read",
     "writes guest profiles",
   ),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/card-refund-retry":
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview": later(),
+  "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview/:previewId":
+    later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/no-show": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/notes": later(),

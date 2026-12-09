@@ -153,6 +153,21 @@ const pricesChangeBasis = z.unknown().transform((value, context) => {
   return basis;
 });
 
+/** A booking action's stored preview (VAY-2532 D2): what was asked and what applying it does. */
+const hostActionPreview = z.object({
+  expiresAt: z.string(),
+  request: z.object({
+    action: z.string(),
+    reason: z.string(),
+    guestMessage: z.string().nullish(),
+  }),
+  impact: z.object({
+    payment: z.string(),
+    inventory: z.string(),
+    cardRefund: z.object({ refundMinor: z.string(), currency: z.string() }).nullish(),
+  }),
+});
+
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
 
 /** A reader for one card, as the person whose bearer token this is. */
@@ -346,6 +361,24 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
         totalMinor: request.totalMinor,
         currency: request.currency,
       }));
+    },
+    async hostActionPreview(propertyId, guestBookingId, previewId) {
+      const value = await get(
+        `${property(propertyId)}/reservations/${encodeURIComponent(guestBookingId)}` +
+          `/host-actions/preview/${encodeURIComponent(previewId)}`,
+        hostActionPreview,
+      );
+      return (
+        value && {
+          action: value.request.action,
+          reason: value.request.reason,
+          guestMessage: value.request.guestMessage ?? null,
+          payment: value.impact.payment,
+          inventory: value.impact.inventory,
+          cardRefund: value.impact.cardRefund ?? null,
+          expiresAt: value.expiresAt,
+        }
+      );
     },
     async booking(propertyId, guestBookingId) {
       const value = await get(

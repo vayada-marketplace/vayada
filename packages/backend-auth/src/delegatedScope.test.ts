@@ -672,6 +672,97 @@ describe("write delegation (VAY-2522)", () => {
     expect(other.statusCode).toBe(403);
   });
 
+  describe("previews (VAY-2532)", () => {
+    const preview = async (
+      instance: FastifyInstance,
+      options: {
+        access?: "read" | "change";
+        method?: DelegatedMethod;
+        routeUrl?: string;
+        body?: unknown;
+        idempotencyKey?: string;
+        preview?: unknown;
+      } = {},
+    ) =>
+      injectAsDelegate(instance, {
+        context: await mint("u_1", { access: options.access ?? "read" }),
+        method: options.method ?? "POST",
+        routeUrl: options.routeUrl ?? "/api/test/echo",
+        url: options.routeUrl ?? "/api/test/echo",
+        ...(options.body === undefined ? { body: { action: "reject" } } : { body: options.body }),
+        ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
+        preview: (options.preview === undefined ? true : options.preview) as true,
+      });
+    const previewGate: DelegatedRouteGate = {
+      allowsRoute: () => true,
+      allowsPreview: (method, url) => method === "POST" && url === "/api/test/echo",
+    };
+
+    it("runs a preview POST on a read delegation, on a route the gate names as a preview", async () => {
+      const instance = await buildTestApp({ gate: previewGate });
+      const res = await preview(instance);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({
+        userId: uid("u_1"),
+        access: "read",
+        method: "POST",
+        body: { action: "reject" },
+        contentType: "application/json",
+        idempotencyKey: null,
+        nonce: null,
+      });
+    });
+
+    it("refuses a preview on any other route, on a read and a change delegation alike", async () => {
+      const instance = await buildTestApp({
+        gate: { allowsRoute: () => true, allowsPreview: () => false },
+      });
+      for (const access of ["read", "change"] as const) {
+        const res = await preview(instance, { access });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().message).toContain("not a preview route");
+      }
+      // A gate without previews allows none.
+      const none = await buildTestApp({ gate: allowAll });
+      expect((await preview(none)).statusCode).toBe(403);
+    });
+
+    it("still needs the gate's allowsRoute", async () => {
+      const instance = await buildTestApp({
+        gate: { allowsRoute: () => false, allowsPreview: () => true },
+      });
+      const res = await preview(instance);
+      expect(res.statusCode).toBe(403);
+      expect(res.json().message).toContain("not delegable");
+    });
+
+    it("is a POST with a JSON body and no Idempotency-Key, marked with true", async () => {
+      const instance = await buildTestApp({ gate: previewGate });
+      for (const method of ["GET", "PUT", "PATCH", "DELETE"] as const) {
+        await expect(preview(instance, { method })).rejects.toThrow(/a preview is a POST/);
+      }
+      await expect(preview(instance, { idempotencyKey: "op_2532-0001:1" })).rejects.toThrow(
+        /no Idempotency-Key/,
+      );
+      await expect(preview(instance, { body: "reject" })).rejects.toThrow(/JSON object/);
+      await expect(preview(instance, { preview: "yes" })).rejects.toThrow(/marked with true/);
+    });
+
+    it("leaves a read delegation's other writes refused", async () => {
+      const instance = await buildTestApp({ gate: previewGate });
+      await expect(
+        injectAsDelegate(instance, {
+          context: await mint("u_1", { access: "read" }),
+          method: "POST",
+          routeUrl: "/api/test/echo",
+          url: "/api/test/echo",
+          body: { action: "reject" },
+          idempotencyKey: KEY,
+        }),
+      ).rejects.toThrow(/may only read/);
+    });
+  });
+
   it("is one-shot for writes too: a raw write from inside the handler gets no user", async () => {
     const instance = Fastify({ logger: false });
     await instance.register(backendAuthPlugin, {

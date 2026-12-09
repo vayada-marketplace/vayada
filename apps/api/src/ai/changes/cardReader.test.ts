@@ -260,6 +260,31 @@ const changeRequests: Record<string, unknown> = {
   },
 };
 
+/** VAY-2532 D2: the person's stored booking action previews, and who asked for one. */
+const PREVIEW_BOOKING = "adadadad-0000-4000-8000-0000000000d2";
+const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+const previewScopes: unknown[] = [];
+const hostActions = {
+  async findPreview(scope: { propertyId: string }, previewId: string) {
+    previewScopes.push(scope);
+    return previewId === PREVIEW && scope.propertyId === P1
+      ? {
+          previewId,
+          expiresAt: "2026-12-09T10:10:00.000Z",
+          request: { action: "reject", reason: "Room closed", guestMessage: "We are sorry." },
+          impact: {
+            action: "reject",
+            payment: "authorization_void",
+            inventory: "release",
+            totalAmount: "1545000",
+            currency: "IDR",
+          },
+        }
+      : null;
+  },
+  async close() {},
+} as unknown as NonNullable<Parameters<typeof buildApp>[0]>["bookingHostActions"];
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -283,6 +308,7 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
       },
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsInboxReplyDraftPort"],
     pmsReviewRepository: reviews,
+    bookingHostActions: hostActions,
     bookingChangeRequestRepository: {
       findLatestChangeRequest: async (_propertyId: string, bookingId: string) =>
         changeRequests[bookingId] ?? null,
@@ -579,6 +605,34 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     expect(await reader.extrasRequests!(P1, "b-none")).toEqual([]);
     const member = await readerAs(MEMBER);
     await expect(member.changeRequest!(P2, "b-asked")).rejects.toMatchObject({
+      reason: "not_allowed",
+    });
+  });
+
+  it("reads the person's own booking action preview until it expires (VAY-2532 D2)", async () => {
+    const reader = await readerAs(OWNER, [...READS, "pms.reservation.update"]);
+    expect(await reader.hostActionPreview!(P1, PREVIEW_BOOKING, PREVIEW)).toEqual({
+      action: "reject",
+      reason: "Room closed",
+      guestMessage: "We are sorry.",
+      payment: "authorization_void",
+      inventory: "release",
+      cardRefund: null,
+      expiresAt: "2026-12-09T10:10:00.000Z",
+    });
+    // Only the person's own preview of this booking.
+    expect(previewScopes.at(-1)).toEqual({
+      propertyId: P1,
+      bookingId: PREVIEW_BOOKING,
+      actorUserId: expect.any(String),
+    });
+    // Expired, someone else's or never made: none.
+    expect(
+      await reader.hostActionPreview!(P1, PREVIEW_BOOKING, "a0a0a0a0-0000-4000-8000-000000000002"),
+    ).toBeNull();
+    // A person who may not change reservations can't read one.
+    const reading = await readerAs(OWNER);
+    await expect(reading.hostActionPreview!(P1, PREVIEW_BOOKING, PREVIEW)).rejects.toMatchObject({
       reason: "not_allowed",
     });
   });

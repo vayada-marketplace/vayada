@@ -1,6 +1,11 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { hasPermission, type PropertyAccessRepository } from "@vayada/backend-authorization";
-import type { BookingHostActions, HostActionRequest } from "../domains/bookingHostActions.js";
+import type {
+  BookingHostActions,
+  HostActionAiChange,
+  HostActionRequest,
+} from "../domains/bookingHostActions.js";
+import { aiChangeOperationId } from "./aiChangeRequest.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { writePmsOperationsCorsHeaders } from "./pmsOperations.js";
 
@@ -100,6 +105,12 @@ export async function registerBookingHostActionRoutes(
         reason: body.reason.trim(),
         guestMessage: body.guestMessage?.replace(/\r\n?/g, "\n").trim() || undefined,
       };
+      // VAY-2532 D2: vayada's read when an AI app asks previews only what the AI may apply.
+      if (request.authContext?.delegation)
+        return options.actions.preview(scope, action, {
+          requestsOnly: rejectRequestOnly,
+          waitingRequestsOnly: true,
+        });
       return rejectRequestOnly
         ? options.actions.preview(scope, action, { requestsOnly: true })
         : options.actions.preview(scope, action);
@@ -144,12 +155,73 @@ export async function registerBookingHostActionRoutes(
           },
           options.propertyAccessRepository,
         );
+      // VAY-2532 D2: an AI change applies only through the executor, for a person's Yes on its
+      // card (the domain checks which), and the card showed the booking, so the person must
+      // still be able to read it. No other delegated request applies anything.
+      let aiChange: HostActionAiChange | undefined;
+      const context = request.authContext;
+      if (context?.delegation) {
+        const operationId = aiChangeOperationId(context);
+        if (!operationId)
+          return reply.code(403).send({
+            code: "delegation_refused",
+            message: "Only a person's Yes on vayada's card applies this.",
+          });
+        await enforcePmsPropertyRoutePolicy(
+          request,
+          {
+            propertyId: scope.propertyId,
+            permission: "pms.reservation.read",
+            allowedRelationships: ["owner", "operator", "front_desk"],
+          },
+          options.propertyAccessRepository,
+        );
+        aiChange = { operationId, organizationId: context.selectedOrganization.organizationId };
+      }
       const previewId = request.body.previewId.toLowerCase();
-      return rejectRequestOnly
-        ? options.actions.apply(scope, previewId, request.body.idempotencyKey, {
-            requestsOnly: true,
-          })
-        : options.actions.apply(scope, previewId, request.body.idempotencyKey);
+      const permissions = rejectRequestOnly ? { requestsOnly: true } : undefined;
+      return aiChange
+        ? options.actions.apply(
+            scope,
+            previewId,
+            request.body.idempotencyKey,
+            permissions,
+            aiChange,
+          )
+        : permissions
+          ? options.actions.apply(scope, previewId, request.body.idempotencyKey, permissions)
+          : options.actions.apply(scope, previewId, request.body.idempotencyKey);
+    },
+  );
+  // VAY-2532 D2 / VAY-2560: the person's own preview again until it expires, as an AI change's
+  // card shows it. Read only: it needs what the preview needed (update), nothing more.
+  app.options(`${path}/preview/:previewId`, async (_, reply) => reply.code(204).send());
+  app.get<{ Params: Params & { previewId: string } }>(
+    `${path}/preview/:previewId`,
+    {
+      schema: {
+        params: {
+          type: "object",
+          required: ["propertyId", "guestBookingId", "previewId"],
+          properties: { propertyId: uuid, guestBookingId: uuid, previewId: uuid },
+        },
+      },
+    },
+    async (request, reply) => {
+      const preview = await options.actions.findPreview(
+        {
+          propertyId: request.params.propertyId,
+          bookingId: request.params.guestBookingId,
+          actorUserId: actors.get(request)!,
+        },
+        request.params.previewId.toLowerCase(),
+      );
+      if (!preview)
+        return reply.code(404).send({
+          code: "stale_preview",
+          message: "Preview unavailable. Preview this action again.",
+        });
+      return preview;
     },
   );
   // VAY-2205: a cancelled stay's card refund failed at Stripe; staff ask again, same amount.
