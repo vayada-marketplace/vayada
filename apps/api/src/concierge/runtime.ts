@@ -22,7 +22,8 @@ import { createPgConciergeOffers } from "./offers.js";
 import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
-import { createTemplateResponder } from "./templates.js";
+import { createRulesResponder } from "./rulesResponder.js";
+import { createPgRulesSources } from "./rulesSources.js";
 import {
   CONCIERGE_HOTEL_ALERT_INTERVAL_MS,
   createHotelAlerts,
@@ -120,11 +121,12 @@ export function createConciergeRuntime(options: {
     allowedKeyArns: config.kms.allowedKeyArns,
   });
   const pool = new pg.Pool({ connectionString: options.connectionString, max: 4 });
-  // VAY-2543: offer pages check their rooms on a read-only pool of their own.
+  // VAY-2543: offer pages check their rooms on a read-only pool of their own; since VAY-2544 the
+  // replies search on it too.
   const liveStaySearch = createPgLiveStaySearch({
     connectionString: options.connectionString,
     payments: options.payments,
-    max: 1,
+    max: 2,
   });
   const connections = createPgConciergeConnections(pool, tokens);
   const graph = createMetaGraph(config, options.fetcher);
@@ -139,6 +141,8 @@ export function createConciergeRuntime(options: {
     },
   };
   const hotelName = (propertyId: string) => readHotelName(pool, propertyId);
+  const offers = createPgConciergeOffers(pool);
+  const search = (input: LiveStaySearch) => liveStaySearch.search(input);
   const inbox = createPgConciergeInbox(pool);
   const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
   const openToken = (
@@ -156,8 +160,9 @@ export function createConciergeRuntime(options: {
     store,
     channels: [instagram],
     openToken,
-    // Fixed texts until Concierge understands requests (VAY-2542); only while the hotel is live.
-    responder: createTemplateResponder({ hotelName }),
+    // VAY-2544, rules first: strict reading, the live stay search and offer links; no AI.
+    // Only while the hotel is live.
+    responder: createRulesResponder({ hotelName, search, offers, ...createPgRulesSources(pool) }),
     async connectionLost(connection) {
       try {
         if (await connections.lose(connection, new Date()))
@@ -273,10 +278,7 @@ export function createConciergeRuntime(options: {
     } satisfies Omit<ConciergeConnectRoutesOptions, "propertyAccessRepository">,
     deauthorize: { appSecret: config.appSecret, connections },
     webhooks: { appSecret: config.appSecret, adapter: instagram, intake },
-    offers: {
-      offers: createPgConciergeOffers(pool),
-      search: (search: LiveStaySearch) => liveStaySearch.search(search),
-    },
+    offers: { offers, search },
     tokens,
     pool,
     async close() {

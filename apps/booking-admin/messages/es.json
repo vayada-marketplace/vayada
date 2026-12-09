@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "Ahora mismo no hay respuestas automáticas.",
   "concierge.preview.title": "Lo que reciben los huéspedes",
   "concierge.preview.guest": "¡Hola! ¿Está libre la villa del 12 al 15 de dic.?",
-  "concierge.preview.note": "Una respuesta por chat nuevo. Después, responde tu equipo.",
+  "concierge.preview.note": "Concierge pregunta las fechas y los huéspedes y luego envía una oferta. Todo lo demás pasa a tu equipo.",
   "concierge.settings.account": "Cuenta de Instagram",
   "concierge.settings.connectedSince": "Conectada desde el {date} · con el inicio de sesión de Facebook",
   "concierge.settings.reconnect": "Volver a conectar",

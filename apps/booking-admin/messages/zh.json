@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "目前没有自动回复。",
   "concierge.preview.title": "客人收到的回复",
   "concierge.preview.guest": "您好！12 月 12 日至 15 日别墅还能订吗？",
-  "concierge.preview.note": "每个新对话只回复一次。之后由您的团队回复。",
+  "concierge.preview.note": "Concierge 会询问日期和人数，然后发送报价。其他问题会转交给您的团队。",
   "concierge.settings.account": "Instagram 账户",
   "concierge.settings.connectedSince": "自 {date} 起已连接 · 通过 Facebook 登录",
   "concierge.settings.reconnect": "重新连接",

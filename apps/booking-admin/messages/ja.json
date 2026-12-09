@@ -2558,7 +2558,7 @@
   "concierge.settings.pausedText": "現在、自動返信は行われていません。",
   "concierge.preview.title": "ゲストに届く返信",
   "concierge.preview.guest": "こんにちは！12月12日〜15日にヴィラは空いていますか？",
-  "concierge.preview.note": "新しいチャットごとに返信は1回。その後はチームが対応します。",
+  "concierge.preview.note": "Conciergeは日程と人数を確認してから、オファーを送ります。それ以外はチームに引き継がれます。",
   "concierge.settings.account": "Instagramアカウント",
   "concierge.settings.connectedSince": "{date}から接続 · Facebookログイン経由",
   "concierge.settings.reconnect": "再接続",
