@@ -612,6 +612,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
    */
   aiLimits?: AiCallLimits;
   identityPrivacyAllowedOrigins?: string[];
+  /** VAY-2430: keys the stored hash of a privacy request's address; without it none is stored. */
+  identityPrivacyClientAddressKey?: string;
   bookingWebCheckoutAdapter?: BookingWebCheckoutAdapter;
   bookingWebAttributionSink?: BookingWebAttributionSink;
   bookingWebPublicNow?: BookingWebPublicRoutesOptions["now"];
@@ -1104,6 +1106,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       prefix: "/api/identity",
       repository: options.identityPrivacyRepository,
       allowedOrigins: options.identityPrivacyAllowedOrigins,
+      clientAddressKey: options.identityPrivacyClientAddressKey,
     });
   }
   if (options.identityLifecycleCommandBus) {
