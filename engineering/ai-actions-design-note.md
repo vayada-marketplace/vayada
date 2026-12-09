@@ -766,6 +766,9 @@ has at most one change, except changes that each apply a stored preview (VAY-256
 Apply serves `booking_request_reject`, `booking_cancel` and `booking_dates_change`). The retry key's `:<change name>` then
 picks the change, and the route checks in its transaction that the preview's action is the one that
 change applies (`AI_HOST_ACTIONS`), so a Yes to one card never applies another kind of preview.
+Such an Apply also writes `madeByAi: { operationId, approvedByUserId }` on the booking's status
+event (cancelled, declined, dates changed), and Booking Detail reads it as "Made by AI · <name> said
+yes", in Booking Admin's words for AI promo codes. A person's own Booking actions write no mark.
 
 The first batch (plan row 50): `booking_note_add`, `room_block_create`, `room_block_release`,
 `room_status_set`, `thread_mark_done`, `thread_follow_up`, `thread_reopen`. No surface offers them

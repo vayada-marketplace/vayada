@@ -459,6 +459,8 @@ export async function applyPricingStayDateChange(
     correlationId: string;
     /** Today at the property. */
     recognizedOn: string;
+    /** An AI's date change a person said Yes to (VAY-2560): kept on the status event. */
+    madeByAi?: { operationId: string; approvedByUserId: string };
   },
 ) {
   const { current, quote } = change;
@@ -568,6 +570,7 @@ export async function applyPricingStayDateChange(
           oldTotal: change.oldTotal,
           newTotal: change.newTotal,
           currency: quote.stay.currency,
+          ...(move.madeByAi ? { madeByAi: move.madeByAi } : {}),
         },
       ],
     )

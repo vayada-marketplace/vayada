@@ -250,6 +250,21 @@ describe("PMS target booking projection", () => {
     });
   });
 
+  it("keeps a booking's AI-made changes and who said yes, only when there are any (VAY-2560)", async () => {
+    const madeByAi = [
+      { change: "dates_changed", approvedBy: "Test Owner", at: "2026-12-08T06:31:00.000Z" },
+      { change: "cancelled", approvedBy: null, at: "2026-12-08T07:12:00.000Z" },
+    ];
+    mocks.get.mockImplementation(async (endpoint: string) =>
+      endpoint.endsWith("/room-types") ? { items: [] } : { item: { ...reservation, madeByAi } },
+    );
+    expect((await bookingsService.get("booking-1"))?.madeByAi).toEqual(madeByAi);
+    mocks.get.mockImplementation(async (endpoint: string) =>
+      endpoint.endsWith("/room-types") ? { items: [] } : { item: reservation },
+    );
+    expect(await bookingsService.get("booking-1")).not.toHaveProperty("madeByAi");
+  });
+
   it("lists a per-night extra once, with its nights (VAY-2391)", async () => {
     const detailed = {
       ...reservation,

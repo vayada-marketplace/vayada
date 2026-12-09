@@ -221,6 +221,12 @@ export type PmsOperationalReservation = {
    * day, it was never free to cancel (VAY-2392). Right for PMS manual bookings, the only ones the
    * reservation's cancellation panel shows; a booking-page stay's row predates its acceptance. */
   bookedAt?: PmsUtcDateTime;
+  /**
+   * VAY-2560: the booking's cancellation, decline and date changes that an AI asked for and a
+   * person said Yes to, oldest first (Booking Detail only): "Made by AI · <name> said yes".
+   * `approvedBy` is null when that person's name isn't known. Present only when there are any.
+   */
+  madeByAi?: PmsMadeByAiChange[];
   mealDescription?: string | null;
   bookedOffer?: { roomTypeId: string; roomName: string };
   roomLines?: ReturnType<typeof projectBookingRoomSelection>["roomLines"];
@@ -248,6 +254,12 @@ export type PmsOperationalReservation = {
   /** VAY-2545: booked from a Concierge offer: the chat's channel and the offer's perk, which the
    * hotel gives free (decision 272, 4A). Present only for such bookings. */
   conciergeOffer?: { channel: "instagram"; perk: string | null };
+};
+
+export type PmsMadeByAiChange = {
+  change: "cancelled" | "declined" | "dates_changed";
+  approvedBy: string | null;
+  at: PmsUtcDateTime;
 };
 
 export type PmsReservationListFilters = {
@@ -968,6 +980,7 @@ type TargetPmsOperationalReservationRow = {
   cancellationOutcome?: unknown;
   cardRefund?: unknown;
   bookedAt?: Date | string | null;
+  madeByAi?: unknown;
   bookedRoomTypeId: string;
   selectedRoomOffer?: unknown;
   bookedRoomName: string;
@@ -1060,6 +1073,21 @@ export const CARD_REFUND_SQL = `(
   LIMIT 1
 )`;
 
+// VAY-2560: the status events an AI change a person said Yes to wrote (bookingHostActions.ts).
+const MADE_BY_AI_SQL = `(
+  SELECT jsonb_agg(jsonb_build_object(
+           'eventType', event.event_type,
+           'approvedBy', (SELECT users.name FROM identity.users users
+                          WHERE users.id::text = event.event_payload #>> '{madeByAi,approvedByUserId}'),
+           'at', event.occurred_at
+         ) ORDER BY event.occurred_at, event.id)
+  FROM booking.booking_status_events event
+  WHERE event.guest_booking_id = booking.id
+    AND event.event_payload ? 'madeByAi'
+    AND event.event_type IN ('guest_booking.canceled', 'guest_booking.declined',
+                             'guest_booking.host_dates_updated')
+)`;
+
 const CANCELLATION_OUTCOME_SQL = `(
   SELECT event.event_payload->'cancellationOutcome'
   FROM booking.booking_status_events event
@@ -1140,7 +1168,8 @@ function pmsOperationalReservationSelectSql(
   COALESCE(additional_guests.guest_count, 0) AS "additionalGuestCount",
   ${bookedCancellation ? CANCELLATION_OUTCOME_SQL : "NULL::jsonb"} AS "cancellationOutcome",
   ${bookedCancellation ? CARD_REFUND_SQL : "NULL::jsonb"} AS "cardRefund",
-  ${bookedCancellation ? "booking.created_at" : "NULL::timestamptz"} AS "bookedAt"
+  ${bookedCancellation ? "booking.created_at" : "NULL::timestamptz"} AS "bookedAt",
+  ${bookedCancellation ? MADE_BY_AI_SQL : "NULL::jsonb"} AS "madeByAi"
 FROM booking.guest_bookings booking
 LEFT JOIN booking.quote_sessions quote
   ON quote.id = booking.quote_session_id
@@ -1639,6 +1668,7 @@ function toPmsOperationalReservation(
     ...(toIsoDateTimeOrNull(row.bookedAt ?? null)
       ? { bookedAt: toIsoDateTimeOrNull(row.bookedAt ?? null)! }
       : {}),
+    ...madeByAiChanges(row.madeByAi),
     ...(bookedRoomTypeId && bookedRoomName
       ? { bookedOffer: { roomTypeId: bookedRoomTypeId, roomName: bookedRoomName } }
       : {}),
@@ -1668,6 +1698,24 @@ function toPmsOperationalReservation(
       : {}),
     ...conciergeOfferMark(row.conciergeOffer),
   };
+}
+
+const MADE_BY_AI_EVENTS: Readonly<Record<string, PmsMadeByAiChange["change"]>> = {
+  "guest_booking.canceled": "cancelled",
+  "guest_booking.declined": "declined",
+  "guest_booking.host_dates_updated": "dates_changed",
+};
+
+/** VAY-2560: the AI changes a person said Yes to, as their status events record them. */
+function madeByAiChanges(value: unknown): Pick<PmsOperationalReservation, "madeByAi"> {
+  const changes = toRecordArray(value).flatMap((item): PmsMadeByAiChange[] => {
+    const change = MADE_BY_AI_EVENTS[String(item.eventType)];
+    const at = toIsoDateTimeOrNull(typeof item.at === "string" ? item.at : null);
+    if (!change || !at) return [];
+    const name = typeof item.approvedBy === "string" ? item.approvedBy.trim() : "";
+    return [{ change, approvedBy: name || null, at }];
+  });
+  return changes.length > 0 ? { madeByAi: changes } : {};
 }
 
 /** VAY-2545: what booking_metadata.conciergeOffer says, for the hotel. */

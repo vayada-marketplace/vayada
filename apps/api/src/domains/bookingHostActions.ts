@@ -96,6 +96,11 @@ export type HostActionPermissions = {
 };
 /** VAY-2532 D2: the AI change an Apply runs for (the executor's), checked in its transaction. */
 export type HostActionAiChange = { operationId: string; organizationId: string };
+/**
+ * VAY-2560: on the status event of a change an AI asked for and a person said Yes to, so the
+ * booking can say "Made by AI · <name> said yes" (as Booking Admin does for AI promo codes).
+ */
+export type MadeByAiMark = { operationId: string; approvedByUserId: string };
 /** The AI change that may apply a preview of each action (VAY-2532 D2, VAY-2560). */
 const AI_HOST_ACTIONS: Partial<Record<HostBookingAction, string>> = {
   reject: "booking_request_reject",
@@ -532,6 +537,10 @@ export function createBookingHostActions(config: {
         // VAY-2532 D2: an AI change applies only the preview a person said Yes to on its card,
         // and its message to the guest is checked again; a refusal rolls everything back.
         if (aiChange) await checkAiApply(client, scope, previewId, preview.request, aiChange);
+        // The person who said Yes is the one the AI change runs as (checkAiApply bound it).
+        const madeByAi: MadeByAiMark | undefined = aiChange
+          ? { operationId: aiChange.operationId, approvedByUserId: scope.actorUserId }
+          : undefined;
         const state = await inspect(
           client,
           scope,
@@ -597,6 +606,7 @@ export function createBookingHostActions(config: {
               requestId: context.requestId,
               correlationId: context.correlationId,
               recognizedOn: bookingOwner.propertyDate(state.property.timezone, at),
+              ...(madeByAi ? { madeByAi } : {}),
             }),
           );
           updated = { ...state.booking, lifecycleStatus: moved.lifecycleStatus };
@@ -655,11 +665,12 @@ export function createBookingHostActions(config: {
               `guest_booking.${status}`,
               state.booking.lifecycleStatus,
               scope.actorUserId,
-              JSON.stringify(
-                state.impact.cancellationOutcome
+              JSON.stringify({
+                ...(state.impact.cancellationOutcome
                   ? { cancellationOutcome: state.impact.cancellationOutcome }
-                  : {},
-              ),
+                  : {}),
+                ...(madeByAi ? { madeByAi } : {}),
+              }),
               state.impact.cancellationOutcome ? "guest_request" : "property_cancellation",
             ],
           );

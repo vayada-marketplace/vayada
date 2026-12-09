@@ -5,6 +5,7 @@ import { createBookingHostActions, type HostActionScope } from "./bookingHostAct
 import { targetBookingHostActionGuards } from "./bookingHostActionGuards.js";
 import { captureDirectNightlyRevenueEvidence } from "./stripeBookingSettlement.js";
 import { loadPricingBookingCancellation } from "./pricingBookingCancellation.js";
+import { createTargetPmsOperationsReadRepository } from "./pmsOperationsReadModel.js";
 
 // The booked-terms read has its own PostgreSQL proof (pricingInventoryAdoption); here it is fixed.
 // The rest stays real: the booking emails read the terms through it too (VAY-2392).
@@ -211,6 +212,16 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     expect(await count("booking.booking_status_events", "guest_booking_id", scope.bookingId)).toBe(
       1,
     );
+    // A person's own cancel says nothing of AI (VAY-2560).
+    expect(
+      (
+        await pool.query(
+          `SELECT event_payload ? 'madeByAi' AS ai FROM booking.booking_status_events
+            WHERE guest_booking_id=$1`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([{ ai: false }]);
     expect(await count("booking.booking_notes_public", "guest_booking_id", scope.bookingId)).toBe(
       1,
     );
@@ -608,6 +619,38 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
         )
       ).rows,
     ).toEqual([{ job_type: "email.booking-canceled" }]);
+    // The cancellation records who said Yes to the AI's change, and Booking Detail reads it as
+    // "Made by AI · <name> said yes".
+    expect(
+      (
+        await pool.query(
+          `SELECT event_type, event_payload->'madeByAi' AS mark FROM booking.booking_status_events
+            WHERE guest_booking_id=$1`,
+          [scope.bookingId],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        event_type: "guest_booking.canceled",
+        mark: { operationId: op, approvedByUserId: scope.actorUserId },
+      },
+    ]);
+    const detail = createTargetPmsOperationsReadRepository({ connectionString: url! });
+    const madeByAi = async () =>
+      (await detail.findReservationByGuestBookingId(scope.propertyId, scope.bookingId))?.madeByAi;
+    try {
+      expect(await madeByAi()).toEqual([
+        { change: "cancelled", approvedBy: null, at: expect.any(String) },
+      ]);
+      await pool.query(`UPDATE identity.users SET name='Test Owner' WHERE id=$1`, [
+        scope.actorUserId,
+      ]);
+      expect(await madeByAi()).toEqual([
+        { change: "cancelled", approvedBy: "Test Owner", at: expect.any(String) },
+      ]);
+    } finally {
+      await detail.close?.();
+    }
   });
   it("applies a date change's preview only for the date change's own Yes (VAY-2560)", async () => {
     const org = randomUUID();

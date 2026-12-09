@@ -2220,6 +2220,33 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           {otaStartError}
         </p>
       )}
+      {/* VAY-2560: a cancellation, decline or date change an AI asked for and a person said yes
+          to, in Booking Admin's words for AI promo codes. */}
+      {booking.madeByAi && booking.madeByAi.length > 0 && (
+        <ul className="-mt-3 mb-6 space-y-1 text-sm" aria-label="Made by AI">
+          {booking.madeByAi.map((made) => (
+            <li key={`${made.change}-${made.at}`} className="flex flex-wrap items-center gap-x-2">
+              <span
+                className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                  made.change === "dates_changed"
+                    ? "bg-blue-50 text-blue-700"
+                    : BOOKING_STATUS_STYLES[made.change] || "bg-gray-100 text-gray-600"
+                }`}
+              >
+                {made.change === "dates_changed"
+                  ? t("bookings.detail.datesChanged")
+                  : bookingStatusLabel(made.change, t)}
+              </span>
+              <span className="text-gray-900">
+                {made.approvedBy
+                  ? t("bookings.detail.madeByAi", { name: made.approvedBy })
+                  : t("bookings.detail.madeByAiNoName")}
+              </span>
+              <span className="text-gray-500">{formatDateTime(made.at, locale)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {/* VAY-2348: waiting for the guest's bank transfer (or PayPal): the deadline in hotel time. */}
       {hasDeadline && booking.awaitingPaymentConfirmation && (
