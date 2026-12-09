@@ -214,6 +214,7 @@
   "notifications.concierge.why.searchFailed": "Verfügbarkeitsprüfung fehlgeschlagen",
   "notifications.concierge.why.nothingPriced": "keine Preise für diese Daten",
   "notifications.concierge.why.fullNoQuestionsLeft": "Daten belegt, keine Fragen mehr übrig",
+  "notifications.concierge.why.askedForPerson": "Gast möchte mit einer Person sprechen",
   "notifications.concierge.since": "seit {date}",
   "notifications.concierge.every90Days": "Meta verlangt alle 90 Tage eine neue Facebook-Anmeldung",
   "notifications.guest": "Gast",

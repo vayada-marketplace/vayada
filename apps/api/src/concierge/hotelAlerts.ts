@@ -76,6 +76,7 @@ const HANDOVER_REASONS: Readonly<Record<string, string>> = {
   nothing_priced: "No room had a price for these dates.",
   full_no_questions_left:
     "Those dates are full and Concierge had no questions left to offer the nearest free ones.",
+  asked_for_person: "The guest asked for a person.",
 };
 
 /**

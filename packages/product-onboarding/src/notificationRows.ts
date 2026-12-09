@@ -214,6 +214,8 @@ function handoverReason(reason: string | null, t: Translate): string | null {
       return t("notifications.concierge.why.nothingPriced");
     case "full_no_questions_left":
       return t("notifications.concierge.why.fullNoQuestionsLeft");
+    case "asked_for_person":
+      return t("notifications.concierge.why.askedForPerson");
     default:
       return null;
   }

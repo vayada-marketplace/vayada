@@ -214,6 +214,7 @@
   "notifications.concierge.why.searchFailed": "не удалось проверить наличие номеров",
   "notifications.concierge.why.nothingPriced": "нет цен на эти даты",
   "notifications.concierge.why.fullNoQuestionsLeft": "даты заняты, вопросы закончились",
+  "notifications.concierge.why.askedForPerson": "гость попросил связаться с сотрудником",
   "notifications.concierge.since": "с {date}",
   "notifications.concierge.every90Days": "Meta просит заново входить через Facebook каждые 90 дней",
   "notifications.guest": "Гость",
