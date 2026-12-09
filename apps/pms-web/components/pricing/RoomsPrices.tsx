@@ -30,13 +30,15 @@ export type PropertyPrices = {
 };
 
 /** The selected property's published prices for the Rooms list, with the rates guests can't book now (VAY-2304; none
- * when that read fails, as on the Prices tab). A failed read leaves the list usable. */
-export function usePropertyPrices(): PropertyPrices {
+ * when that read fails, as on the Prices tab). A failed read leaves the list usable. With `enabled: false` (a user who
+ * may not read prices, VAY-2618) nothing is asked and `prices` stays null. */
+export function usePropertyPrices({ enabled = true }: { enabled?: boolean } = {}): PropertyPrices {
   const [prices, setPrices] = useState<PropertyPrices["prices"]>(null),
     [error, setError] = useState<unknown>(null);
   const alive = useRef(true);
   const reload = useCallback(async () => {
     setError(null);
+    if (!enabled) return;
     try {
       const client = createReplacementPricingClient(
         await resolveSelectedPmsPropertyId("loading prices"),
@@ -49,7 +51,7 @@ export function usePropertyPrices(): PropertyPrices {
     } catch (e) {
       if (alive.current) setError(e);
     }
-  }, []);
+  }, [enabled]);
   useEffect(() => {
     alive.current = true;
     void reload();

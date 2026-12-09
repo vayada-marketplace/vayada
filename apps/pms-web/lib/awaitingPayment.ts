@@ -48,10 +48,13 @@ export function knownTimeZone(zone: string | null | undefined): string | null {
   }
 }
 
-/** The current hotel's IANA time zone, or null until (or unless) it is known. */
-export function useHotelTimeZone(): string | null {
+/** The current hotel's IANA time zone, or null until (or unless) it is known. With `enabled: false` (a user who may
+ * not read the property profile, VAY-2618) nothing is asked and times show in the browser's zone, as after a failed
+ * read. */
+export function useHotelTimeZone({ enabled = true }: { enabled?: boolean } = {}): string | null {
   const [zone, setZone] = useState<string | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     pmsSettingsService
       .getHotelDetails()
@@ -62,6 +65,6 @@ export function useHotelTimeZone(): string | null {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [enabled]);
   return zone;
 }
