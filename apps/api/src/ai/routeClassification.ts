@@ -143,6 +143,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Concierge's on/off switch",
   ),
+  // VAY-2552: "Email me when a chat is handed over".
+  "PUT /api/booking/hotels/:hotelId/concierge/settings": later(),
   "DELETE /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "PUT /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
@@ -560,7 +562,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/checkout-charges/:chargeId/waive":
     later(),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email/:jobId":
     notForAi("data_deny_list", "platform job rows"),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/correct-prices":
@@ -576,7 +577,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview/:previewId":
     later(),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/no-show": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/notes": later(),
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/notes/:noteId": later(),

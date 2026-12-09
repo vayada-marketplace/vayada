@@ -424,6 +424,11 @@ VAY-2373/2374 add the step-by-step check-in's data, outside `pmsOperations.ts`:
   `missing_permission` before anything is written. Pay-at-hotel bookings and a card deposit's
   remainder stay on `pms.reservation.update` with any method. Only the account owner role holds
   `pms.operations.manage`; staff roles, the Agency manager included, can't be given it.
+- Since VAY-2532 (B2), `mark-paid` also takes `expectedBalanceAmount` (a decimal amount) and
+  `expectedCurrency` (a 3-letter code), both or neither: the balance as the reservation read showed
+  it. Once either changed, the command answers 409 `version_conflict` and records nothing. An AI
+  change must send both and also needs `pms.reservation.read`, since its card shows the booking.
+  Staff requests may leave both out and are otherwise unchanged.
 
 VAY-2420 adds guest profiles (`routes/pmsGuestProfiles.ts`, `booking.guest_profiles` and
 `booking.guest_notes`, migration 0527). A background job links every booking guest to one profile

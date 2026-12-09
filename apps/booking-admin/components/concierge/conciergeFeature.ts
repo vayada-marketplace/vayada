@@ -14,8 +14,8 @@ import {
 /**
  * VAY-2547: what the Feature Hub card and the menu show of Concierge, for the selected hotel.
  * "setup": no Instagram, or the hotel disconnected it; "off": connected, switched off; "live":
- * answering guests; "attention": Meta ended the connection (Concierge is paused until the hotel
- * reconnects).
+ * answering guests; "attention": Meta ended the connection, or a reconnect didn't finish
+ * (VAY-2552): Concierge is paused until the hotel reconnects.
  */
 export type ConciergeFeature =
   | { kind: "setup" }
@@ -27,6 +27,7 @@ const CONCIERGE_CHANGED_EVENT = "booking-admin:concierge-changed";
 
 export function conciergeFeature(state: ConciergeState): ConciergeFeature {
   const connection = state.connection;
+  if (connection?.reconnectFailed) return { kind: "attention", since: connection.endedAt };
   if (!connection || connection.status === "disconnected") return { kind: "setup" };
   if (connection.status === "revoked") return { kind: "attention", since: connection.endedAt };
   return { kind: state.live ? "live" : "off", username: connection.username };

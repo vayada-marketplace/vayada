@@ -100,6 +100,12 @@ const repository = {
       bookingReference: "VAY-1042",
       status: "confirmed",
       source: "pms",
+      pricing: {
+        amountStatus: "recorded",
+        totalAmount: { amountDecimal: "3090000.00", currency: "IDR" },
+        balanceAmount: { amountDecimal: "1545000.00", currency: "IDR" },
+      },
+      payment: { method: "card", expectedMethod: "card", status: "partially_paid" },
       stay: { checkIn: "2026-12-12", checkOut: "2026-12-15", adults: 2, children: 0 },
       primaryGuest: {
         displayName: "Anna Keller",
@@ -457,6 +463,8 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     });
     expect(await reader.booking(P1, BOOKING)).toEqual({
       guestName: "Anna Keller",
+      guestEmail: null,
+      guestEmailHidden: true,
       reference: "VAY-1042",
       status: "confirmed",
       checkIn: "2026-12-12",
@@ -496,6 +504,15 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           name: "Breakfast",
         },
       ],
+      // VAY-2532 B2: the amounts and payment a mark-paid card shows.
+      payment: {
+        total: { amountDecimal: "3090000.00", currency: "IDR" },
+        balance: { amountDecimal: "1545000.00", currency: "IDR" },
+        method: "card",
+        status: "partially_paid",
+        amountUnverified: false,
+        awaitingConfirmation: false,
+      },
       guestHasEmail: true,
     });
     // Gone: the card closes the question as "changed".
@@ -610,6 +627,15 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     }
     answer = { status: 200, body: { grandTotal: null } };
     await expect(reader.bookingTotal!(P1, stay)).rejects.toMatchObject({ reason: "unavailable" });
+  });
+
+  // The route hides it as "Hidden until you accept" from a person who may not read contacts.
+  it("reads the booking's email only for a person who may read guest contacts (VAY-2532)", async () => {
+    const reader = await readerAs(OWNER, [...READS, "pms.guest_contact.read"]);
+    expect(await reader.booking(P1, BOOKING)).toMatchObject({
+      guestEmail: "anna@example.test",
+      guestEmailHidden: false,
+    });
   });
 
   it("reads a review's text, and whether a response is there or on its way (VAY-2532)", async () => {

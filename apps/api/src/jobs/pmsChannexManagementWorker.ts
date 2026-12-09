@@ -57,8 +57,9 @@ export type ChannexManagementProviderProgress =
   | { ok: false; code: "offer_creation_retained"; attemptId: string }
   | { ok: false; code: "initial_upload_retained"; attemptId: string }
   | { ok: false; code: "availability_upload_retained"; attemptId: string }
-  /** VAY-2565: the turn's last send was a batch (attemptId is its delivery). */
-  | { ok: false; code: "availability_batch_retained"; attemptId: string }
+  /** VAY-2565: the turn's last send was a batch (attemptId is its delivery); after a 429 the job
+   * waits retryAfterMs (Channex's Retry-After) instead of a second. */
+  | { ok: false; code: "availability_batch_retained"; attemptId: string; retryAfterMs?: number }
   | { ok: false; code: "offer_delivery_retained"; attemptId: string };
 
 export type ChannexManagementProvider = {

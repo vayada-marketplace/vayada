@@ -552,6 +552,156 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
     ).toBe(false);
   });
 
+  it("lists Concierge's alerts under Needs action, each for whom may act on it (VAY-2552)", () => {
+    const handedOverAt = new Date("2026-10-25T11:00:00Z");
+    const endedAt = new Date("2026-10-25T08:00:00Z");
+    const accessEndsAt = new Date("2026-11-05T09:00:00Z");
+    const all = sources({
+      conciergeHandovers: [
+        {
+          conversationId: "d0000000-0000-4000-8000-000000000001",
+          handedOverAt,
+          reason: "templates_only",
+          guestUsername: "lukas.travels",
+          // A name that tries to turn the line around keeps to one plain line.
+          guestName: "Lukas\u202eBerger\n",
+          // What Concierge read (VAY-2544).
+          request: { stay: { checkIn: "2027-01-02", checkOut: "2027-01-06" }, adults: 2 },
+        },
+      ],
+      conciergeConnections: [
+        {
+          connectionId: "c0000000-0000-4000-8000-000000000009",
+          kind: "lost",
+          occurredAt: endedAt,
+          username: "kalanivillas",
+          reason: "data_access_expired",
+          accessEndsAt: null,
+        },
+        {
+          connectionId: "c0000000-0000-4000-8000-000000000008",
+          kind: "reconnect",
+          occurredAt: new Date("2026-10-22T09:00:00Z"),
+          username: "kalanivillas",
+          reason: null,
+          accessEndsAt,
+        },
+      ],
+    });
+    const concierge = { ...viewer, conciergeHandovers: true, conciergeConnection: true };
+    const feed = buildHostNotificationFeed(all, concierge);
+    expect(feed.items.map((item) => [item.key, item.kind, item.category, item.read])).toEqual([
+      [
+        `concierge-handover:d0000000-0000-4000-8000-000000000001:${handedOverAt.getTime()}`,
+        "concierge_handover",
+        "needs_action",
+        false,
+      ],
+      [
+        `concierge-lost:c0000000-0000-4000-8000-000000000009:${endedAt.getTime()}`,
+        "concierge_connection_lost",
+        "needs_action",
+        false,
+      ],
+      [
+        `concierge-reconnect:c0000000-0000-4000-8000-000000000008:${accessEndsAt.getTime()}`,
+        "concierge_reconnect",
+        "needs_action",
+        false,
+      ],
+    ]);
+    for (const item of feed.items) expect(isHostNotificationKey(item.key)).toBe(true);
+    expect(feed.items.map((item) => item.concierge)).toEqual([
+      {
+        username: "lukas.travels",
+        guestName: "Lukas Berger",
+        reason: "templates_only",
+        accessEndsAt: null,
+        askedAbout: {
+          checkIn: "2027-01-02",
+          checkOut: "2027-01-06",
+          month: null,
+          nights: null,
+          adults: 2,
+          children: null,
+          guests: null,
+        },
+      },
+      {
+        username: "kalanivillas",
+        guestName: null,
+        reason: "data_access_expired",
+        accessEndsAt: null,
+        askedAbout: null,
+      },
+      {
+        username: "kalanivillas",
+        guestName: null,
+        reason: null,
+        accessEndsAt: accessEndsAt.toISOString(),
+        askedAbout: null,
+      },
+    ]);
+    expect(feed.unread).toEqual({ all: 3, bookings: 0, needsAction: 3, updates: 0 });
+    expect(feed.badge).toBe("blue");
+
+    // Done for the team; each needs action, so each can be marked done.
+    const keys = feed.items.map((item) => item.key);
+    expect(doneableKeys(all, concierge, keys)).toEqual(keys);
+    const done = buildHostNotificationFeed({ ...all, doneKeys: new Set(keys) }, concierge);
+    expect(done.items.every((item) => item.done && item.read)).toBe(true);
+
+    // Without guest contact access the guest's username stays hidden, as in the PMS Inbox; the hotel's
+    // own account still shows.
+    const noContact = buildHostNotificationFeed(all, { ...concierge, canReadGuestContact: false });
+    expect(noContact.items.map((item) => item.concierge?.username)).toEqual([
+      null,
+      "kalanivillas",
+      "kalanivillas",
+    ]);
+    expect(noContact.items[0]?.concierge?.guestName).toBe("Lukas Berger");
+
+    // Without the permissions they need, they aren't listed.
+    expect(buildHostNotificationFeed(all, viewer).items).toEqual([]);
+    expect(
+      buildHostNotificationFeed(all, { ...viewer, conciergeHandovers: true }).items.map(
+        (item) => item.kind,
+      ),
+    ).toEqual(["concierge_handover"]);
+    expect(
+      buildHostNotificationFeed(all, { ...viewer, conciergeConnection: true }).items.map(
+        (item) => item.kind,
+      ),
+    ).toEqual(["concierge_connection_lost", "concierge_reconnect"]);
+  });
+
+  it("never lets Concierge's handovers push a missed payment out of Needs action (VAY-2552)", () => {
+    const missed = event({
+      eventType: "guest_booking.expired",
+      actorType: "system",
+      lifecycleStatus: "expired",
+      cancellationReason: "accepted_payment_expired",
+      paymentMethod: "bank_transfer",
+      occurredAt: new Date("2026-10-15T09:00:00Z"),
+    });
+    const conciergeHandovers = Array.from({ length: 60 }, (_, index) => ({
+      conversationId: `d0000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      handedOverAt: new Date(Date.UTC(2026, 9, 20, index)),
+      reason: "templates_only",
+      guestUsername: null,
+      guestName: null,
+      request: null,
+    }));
+    const feed = buildHostNotificationFeed(
+      sources({ bookingEvents: [missed], conciergeHandovers }),
+      { ...viewer, conciergeHandovers: true },
+    );
+    expect(feed.items.filter((item) => item.kind === "concierge_handover")).toHaveLength(50);
+    expect(feed.items.at(-1)?.kind).toBe("payment_not_received");
+    expect(feed.unread.needsAction).toBe(61);
+    expect(feed.badge).toBe("red");
+  });
+
   it("accepts only well-formed keys", () => {
     for (const key of [
       "booking-event:e0000001-0000-4000-8000-000000000000",

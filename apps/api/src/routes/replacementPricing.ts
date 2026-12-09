@@ -1,13 +1,8 @@
 import { parseBookingPricingOfferTerms } from "../domains/bookingPricingOfferTerms.js";
-import {
-  parsePricingBulkChangeRequest,
-  type PricingBulkChangeCell,
-  type PricingBulkChangeMinStay,
-} from "../domains/pricingBulkChange.js";
+import { parsePricingBulkChangeRequest } from "../domains/pricingBulkChange.js";
 import { UnauthorizedError, type RequestContext } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
-  isMinorAmount,
   parsePricingConfiguration,
   pricingCurrencyScale,
   pricingDate,
@@ -73,24 +68,6 @@ const snapshot = (v: unknown): v is PricingStorageSnapshot =>
   v.rooms.length > 0 &&
   v.rooms.every((r) => parsePricingConfiguration(r) !== null) &&
   owners(v.ownerReferences);
-const offerId = (v: unknown): v is string =>
-  typeof v === "string" && v.length > 0 && v.length <= 200 && v.trim() === v;
-/** The prices and minimum stays a bulk change shows (VAY-2526); the change compares them exactly. */
-const cells = <T>(
-  v: unknown,
-  keys: string[],
-  fields: (cell: Record<string, unknown>) => boolean,
-): v is T[] =>
-  Array.isArray(v) &&
-  v.length <= 5000 &&
-  v.every(
-    (cell) =>
-      exact(cell, keys) &&
-      uuid(cell.roomTypeId) &&
-      offerId(cell.offerId) &&
-      pricingDate(cell.date) &&
-      fields(cell),
-  );
 const BULK_REQUEST_KEYS = [
   "roomTypeIds",
   "from",
@@ -462,14 +439,21 @@ export async function registerReplacementPricingRoutes(
   });
   // VAY-2526: a change across many prices. GET: the published prices it is planned from, today on
   // the property's calendar and whether the change needs the charges statement. POST: the change,
-  // published only if it still gives exactly the prices sent (the ones the person saw).
+  // published only if it still gives exactly the prices the person saw: planned again from the
+  // same revision, with the plan's fingerprint and counts (VAY-2641).
   route("GET", "/bulk-change", (commands, id) => commands.bulkChangeBasis(id));
   route("POST", "/bulk-change", (commands, id, request) => {
     const requestId = key(request),
       body = request.body;
     if (!pricingObject(body)) return invalid();
     const fields = Object.keys(body);
-    const preconditions = ["expectedRevision", "prices", "minStay", "chargesStatement"];
+    const preconditions = [
+      "expectedRevision",
+      "planSha256",
+      "priceCount",
+      "minStayCount",
+      "chargesStatement",
+    ];
     if (
       fields.some(
         (field) => !BULK_REQUEST_KEYS.includes(field) && !preconditions.includes(field),
@@ -478,16 +462,12 @@ export async function registerReplacementPricingRoutes(
       !revision(body.expectedRevision) ||
       body.expectedRevision === 0 ||
       typeof body.chargesStatement !== "boolean" ||
-      !cells<PricingBulkChangeCell>(
-        body.prices,
-        ["roomTypeId", "offerId", "date", "fromMinor", "toMinor"],
-        (cell) => isMinorAmount(cell.fromMinor) && isMinorAmount(cell.toMinor),
-      ) ||
-      !cells<PricingBulkChangeMinStay>(
-        body.minStay,
-        ["roomTypeId", "offerId", "date", "fromNights", "toNights"],
-        (cell) => pricingInteger(cell.fromNights, 1) && pricingInteger(cell.toNights, 1),
-      )
+      typeof body.planSha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(body.planSha256) ||
+      !pricingInteger(body.priceCount) ||
+      (body.priceCount as number) > 5000 ||
+      !pricingInteger(body.minStayCount) ||
+      (body.minStayCount as number) > 5000
     )
       return invalid();
     const bulk = parsePricingBulkChangeRequest(
@@ -500,8 +480,30 @@ export async function registerReplacementPricingRoutes(
       requestId,
       expectedRevision: body.expectedRevision as number,
       request: bulk,
-      prices: body.prices,
-      minStay: body.minStay,
+      planSha256: body.planSha256,
+      priceCount: body.priceCount as number,
+      minStayCount: body.minStayCount as number,
+      chargesStatement: body.chargesStatement,
+    });
+  });
+  // VAY-2641: the Undo of an AI bulk price change, run by Undo only (prices_change_undo@1): puts
+  // back the prices still as the change (from baseRevision to changeRevision) left them.
+  route("POST", "/bulk-change/undo", (commands, id, request) => {
+    const requestId = key(request),
+      body = request.body;
+    if (
+      !exact(body, ["baseRevision", "changeRevision", "chargesStatement"]) ||
+      !revision(body.baseRevision) ||
+      body.baseRevision === 0 ||
+      !revision(body.changeRevision) ||
+      (body.changeRevision as number) <= (body.baseRevision as number) ||
+      typeof body.chargesStatement !== "boolean"
+    )
+      return invalid();
+    return commands.bulkChangeUndo(id, {
+      requestId,
+      baseRevision: body.baseRevision as number,
+      changeRevision: body.changeRevision as number,
       chargesStatement: body.chargesStatement,
     });
   });

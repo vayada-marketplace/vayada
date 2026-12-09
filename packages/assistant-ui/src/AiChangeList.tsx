@@ -14,7 +14,7 @@ import {
 } from "./assistantApi";
 import { aiChangesMessagesFor, type AiChangesMessages } from "./aiChangesMessages";
 import { fromOf, personOf, statusOf, undoShortNote, whenOf, type Tone } from "./aiChangesText";
-import { useUndo } from "./UndoRow";
+import { UndoPricesLines, useUndo } from "./UndoRow";
 import { canPressUndo, undoProblemText, undoUntilText, type UndoKind } from "./undoText";
 
 export { aiChangesMessagesFor, type AiChangesMessages } from "./aiChangesMessages";
@@ -390,6 +390,10 @@ function RowUndo({
             {until && <span className="text-xs text-gray-500">{until}</span>}
           </div>
         )
+      )}
+      {/* Prices that need the charges statement (VAY-2641): the press gives it. */}
+      {!redo && mayUndo && canPressUndo(undo) && (
+        <UndoPricesLines undo={undo} m={m.change} compact />
       )}
       {problem && problemKind === kind && (
         <p role="alert" className="text-xs text-red-700">
