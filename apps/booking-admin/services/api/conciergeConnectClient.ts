@@ -14,6 +14,8 @@ export type ConciergeConnection = {
   endedAt: string | null;
   /** When Meta's data access ends (VAY-2552); absent from an older API. */
   dataAccessExpiresAt?: string | null;
+  /** The hotel's time zone, for the page's dates (VAY-2552). */
+  timeZone?: string | null;
 };
 
 /**

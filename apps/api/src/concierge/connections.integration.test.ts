@@ -402,6 +402,8 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     await connections.connect(first);
     await connections.setLive(property, true, null);
     await connections.lose((await connections.activeForProperty(property))!, new Date());
+    // Saving the setting keeps the note to turn Concierge back on.
+    await connections.setHandoverEmail(property, false, null);
     const back = await connections.connect(first);
     if (back.status !== "connected") throw new Error(back.status);
     expect(await connections.resumeAfterReconnect(back.connection)).toBe(true);
@@ -417,6 +419,12 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     expect(await connections.summary(property)).toMatchObject({
       status: "active",
       dataAccessExpiresAt: ends,
+      timeZone: null,
     });
+    await admin.query(
+      "INSERT INTO hotel_catalog.property_locations (property_id, timezone) VALUES ($1, 'Asia/Makassar')",
+      [property],
+    );
+    expect((await connections.summary(property))?.timeZone).toBe("Asia/Makassar");
   });
 });

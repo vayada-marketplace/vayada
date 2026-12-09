@@ -19,6 +19,8 @@ export type ConnectionSummary = {
   endedAt: Date | null;
   /** When Meta's data access ends, as Meta last said (VAY-2552): the page asks to reconnect before. */
   dataAccessExpiresAt: Date | null;
+  /** The hotel's time zone, so the page's dates match the emails and the bell (null: none set). */
+  timeZone: string | null;
 };
 
 export type ConnectInput = {
@@ -165,7 +167,9 @@ export function createPgConciergeConnections(
       const { rows } = await pool.query<ConnectionSummary>(
         `SELECT status, status_reason AS "statusReason", username, display_name AS "displayName",
                 connected_at AS "connectedAt", ended_at AS "endedAt",
-                data_access_expires_at AS "dataAccessExpiresAt"
+                data_access_expires_at AS "dataAccessExpiresAt",
+                (SELECT l.timezone FROM hotel_catalog.property_locations l
+                  WHERE l.property_id = $1 LIMIT 1) AS "timeZone"
            FROM booking.concierge_connections
           WHERE property_id = $1 AND channel = 'instagram'
           ORDER BY (status = 'active') DESC, updated_at DESC

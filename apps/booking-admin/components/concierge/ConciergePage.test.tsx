@@ -76,14 +76,16 @@ describe("Concierge page: alerts for hotels (VAY-2552)", () => {
       status: "revoked" as const,
       statusReason: "data_access_expired",
       endedAt: "2026-11-24T10:02:00.000Z",
+      // 18:02 in Bali, as the email says.
+      timeZone: "Asia/Makassar",
     };
     const view = await render({ connection: lost, live: false, firstReply: null });
     const page = text(view);
     expect(page).toContain("ConciergePaused · not connected");
     expect(page).toContain("Answers booking requests in your Instagram DMs · @kalanivillas");
     expect(page).toContain("Instagram is not connected, so Concierge is paused");
-    expect(page).toMatch(
-      /Since 24 Nov, \d\d:\d\d Instagram no longer gives Concierge access to your messages, because Meta asks for a new Facebook login every 90 days\./,
+    expect(page).toContain(
+      "Since 24 Nov, 18:02 Instagram no longer gives Concierge access to your messages, because Meta asks for a new Facebook login every 90 days.",
     );
     // The banner's button starts the reconnect; the connect card stays below it.
     expect(page).toContain("Connect your Instagram");
@@ -126,6 +128,15 @@ describe("Concierge page: alerts for hotels (VAY-2552)", () => {
     );
     expect(button(soon, "Reconnect")!.props.className).toContain("bg-primary-600");
     soon.unmount();
+
+    // Past the date, until the token check ends the connection: still asked.
+    const past = await render({
+      connection: { ...connection, dataAccessExpiresAt: new Date(Date.now() - DAY).toISOString() },
+      live: true,
+      firstReply: null,
+    });
+    expect(text(past)).toContain("Reconnect by");
+    past.unmount();
 
     for (const later of [new Date(Date.now() + 20 * DAY).toISOString(), null]) {
       const view = await render({

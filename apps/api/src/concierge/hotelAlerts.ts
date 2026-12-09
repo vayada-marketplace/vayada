@@ -61,12 +61,12 @@ const HANDOVER_REASONS: Readonly<Record<string, string>> = {
 };
 
 /**
- * One line of stored text, at most `max`: no control or format characters (a forged line, text
- * turned around) and no line or paragraph separators.
+ * One line of stored text, at most `max`: no control characters (a forged line), direction marks
+ * (text turned around), or line and paragraph separators. Joiners stay, for emoji and names.
  */
 const clean = (value: string | null, max = 80) =>
   value
-    ?.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ")
+    ?.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/gu, " ")
     .trim()
     .slice(0, max) || null;
 
@@ -95,9 +95,10 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
     "",
     `Concierge handed an Instagram chat to your team at ${clean(alert.hotelName) ?? "your hotel"}.`,
     "",
-    ...(guest ? [`Guest: ${guest}`] : []),
+    // The approved text for a guest Instagram gave neither a name nor a username.
+    `Guest: ${guest ?? "a guest on Instagram"}`,
     ...(why ? [`Why: ${why}`] : []),
-    ...(guest || why ? [""] : []),
+    "",
     // The guest's chat in the hotel's Instagram.
     ...(username
       ? ["Please answer the guest in Instagram:", `https://ig.me/m/${encodeURIComponent(username)}`]

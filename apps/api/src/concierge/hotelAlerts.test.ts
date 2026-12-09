@@ -72,6 +72,10 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       "Guest: Anna Bcc: someone\n\nPlease answer the guest in Instagram.\n",
     );
     expect(bare.text).not.toContain("Why:");
+    // Neither a name nor a username: the design's words for the guest.
+    const nobody = handoverEmail({ ...handover, guestUsername: null, guestName: null });
+    expect(nobody.subject).toBe("Instagram chat for your team");
+    expect(nobody.text).toContain("Guest: a guest on Instagram\nWhy: ");
     expect(bare.text).not.toContain("ig.me");
   });
 

@@ -139,18 +139,29 @@ function Concierge() {
   const account = shown ? (shown.username ?? shown.displayName ?? "") : "";
   const handle = shown?.username ? `@${shown.username}` : account;
   const live = Boolean(connection && state?.live);
-  // "24 Nov, 18:02" and "12 Feb" as on the design page, in the admin's language.
+  // "24 Nov, 18:02" and "12 Feb" as on the design page, in the admin's language and the hotel's time
+  // zone, as in the emails and the bell (the browser's when it has none, or one the browser doesn't know).
   const dateLocale = locale === "en" ? "en-GB" : locale;
-  const shortDate = (iso: string, withTime = false) =>
-    new Date(iso).toLocaleString(dateLocale, {
+  const shortDate = (iso: string, withTime = false) => {
+    const options: Intl.DateTimeFormatOptions = {
       day: "numeric",
       month: "short",
       ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
-    });
+    };
+    try {
+      return new Date(iso).toLocaleString(dateLocale, {
+        ...options,
+        timeZone: shown?.timeZone ?? undefined,
+      });
+    } catch {
+      return new Date(iso).toLocaleString(dateLocale, options);
+    }
+  };
   const accessEnds = connection?.dataAccessExpiresAt
     ? Date.parse(connection.dataAccessExpiresAt)
     : NaN;
-  const reconnectSoon = accessEnds > Date.now() && accessEnds - Date.now() <= RECONNECT_REMINDER_MS;
+  // Also past the date, until the daily token check ends the connection (as the bell does).
+  const reconnectSoon = accessEnds - Date.now() <= RECONNECT_REMINDER_MS;
 
   const header = (
     <PageHeader
