@@ -62,7 +62,7 @@ export const publicationToPublish: ChangeCurrentState = {
     const parsed = review.safeParse(answer);
     if (!parsed.success) return null;
     const { readiness, latestOperation } = parsed.data;
-    if (latestOperation?.status === "pending")
+    if (latestOperation?.status === "pending" || latestOperation?.status === "unknown")
       return {
         code: "invalid_input",
         message:

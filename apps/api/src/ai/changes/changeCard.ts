@@ -47,7 +47,15 @@ export type ChangeCard = {
   effects: readonly string[];
   /** A bulk price change's every price, while it waits for the answer (VAY-2526). */
   priceTable?: ChangeCardPriceTable;
+  /**
+   * After it ran, what it started is still finishing (a booking page publish going live, VAY-2532
+   * F): the card reads differently soon, so whoever shows it reads it again.
+   */
+  settling?: true;
 };
+
+/** Cards written from what their run left (`CardInput.result`): rewritten after the Yes runs. */
+export const CARDS_FROM_RESULT: ReadonlySet<string> = new Set(["booking_page_publish@1"]);
 
 /** One price of a bulk price change: before and after, or why it stays as it is (and its price). */
 export type ChangeCardPriceCell =
@@ -1481,9 +1489,10 @@ const bookingPagePublish: CardWriter = async (input) => {
   if (!read) throw new CardReadError("unavailable");
   const page = await read.call(input.reader, input.propertyId);
   const hotel = page.propertyName?.trim() || "this hotel";
+  // Never "published" unless the publication says so: only after the run is that known.
   const base = {
     question: `Publish the booking page of ${hotel}?`,
-    doneTitle: `Published the booking page of ${hotel}`,
+    doneTitle: `Asked vayada to publish the booking page of ${hotel}`,
     yesLabel: "Yes, publish it",
   };
   const hotelRow = { label: "Hotel", value: hotel };
@@ -1493,16 +1502,11 @@ const bookingPagePublish: CardWriter = async (input) => {
     const ran =
       operationId && status ? await status.call(input.reader, input.propertyId, operationId) : null;
     // Not known whether it is live: say only what vayada did.
-    if (!ran)
-      return {
-        ...base,
-        doneTitle: `Asked vayada to publish the booking page of ${hotel}`,
-        details: [hotelRow],
-        effects: [],
-      };
+    if (!ran) return { ...base, details: [hotelRow], effects: [] };
     if (ran.status === "succeeded")
       return {
         ...base,
+        doneTitle: `Published the booking page of ${hotel}`,
         details: [
           hotelRow,
           {
@@ -1525,11 +1529,24 @@ const bookingPagePublish: CardWriter = async (input) => {
         ],
         effects: ["Nothing changed for guests. Publish it again in vayada."],
       };
+    if (ran.status === "unknown")
+      return {
+        ...base,
+        details: [
+          hotelRow,
+          {
+            label: "Status",
+            value: "vayada can't confirm yet whether it is live. Check it in vayada.",
+          },
+        ],
+        effects: [],
+      };
     return {
       ...base,
       doneTitle: `Publishing the booking page of ${hotel}`,
       details: [hotelRow, { label: "Status", value: "Publishing: live within a minute" }],
       effects: [],
+      settling: true,
     };
   }
   // The Publish binds to what vayada checked when the AI asked: anything else is "changed since".
@@ -1549,10 +1566,8 @@ const bookingPagePublish: CardWriter = async (input) => {
     ...base,
     details: [
       hotelRow,
-      {
-        label: "Checks",
-        value: `Ready: every setup check passed at ${dateTimeText(readiness.evaluatedAt, input.now)}`,
-      },
+      // No time: the checks run on every read, and the card must read the same at the Yes.
+      { label: "Checks", value: "Ready: every setup check passed" },
       {
         label: "Live now",
         value: !live

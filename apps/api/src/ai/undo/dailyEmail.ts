@@ -216,7 +216,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
     case "booking_request_reject@1":
       return `Rejected the request for ${booking}`;
     case "booking_page_publish@1":
-      return "Published the booking page";
+      // Whether it went live is the card's and change_status's to say.
+      return "Asked to publish the booking page";
     case "booking_note_add@1":
       return `Added a private note to ${booking}`;
     case "booking_note_delete@1":

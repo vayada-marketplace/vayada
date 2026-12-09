@@ -237,6 +237,8 @@ type PublicationOperation = Awaited<
   ReturnType<BookingPublicationRoutesOptions["repository"]["getPublicationStatus"]>
 >;
 let latestPublication: PublicationOperation = null;
+/** The setup's checks can't run (the review answers a provider failure). */
+let checksDown = false;
 const publicationOf = (
   status: "pending" | "succeeded" | "failed",
   result: string | null = null,
@@ -256,6 +258,7 @@ const bookingPublication = (): BookingPublicationRoutesOptions => ({
   publicSiteServesPublications: true,
   readinessProvider: {
     async getBookingReadiness({ propertyId }) {
+      if (checksDown) throw new Error("readiness down");
       return {
         outcome: "evaluated",
         contractVersion: "onboarding-product-readiness.v1",
@@ -480,6 +483,16 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     expect(
       await reader.publicationOperation!(P1, "ffffffff-0000-4000-8000-000000000001"),
     ).toBeNull();
+    // An unknown publication is still open, as the repository treats it.
+    latestPublication = { ...publicationOf("pending"), status: "unknown" } as PublicationOperation;
+    reader = await readerAs(OWNER, permissions);
+    expect(await reader.bookingPublication!(P1)).toMatchObject({ inProgress: true });
+    // The setup can't be checked now: the card can't be shown, it isn't "changed".
+    latestPublication = null;
+    checksDown = true;
+    reader = await readerAs(OWNER, permissions);
+    await expect(reader.bookingPublication!(P1)).rejects.toMatchObject({ reason: "unavailable" });
+    checksDown = false;
     // Without the right to publish: not allowed.
     reader = await readerAs(OWNER);
     await expect(reader.bookingPublication!(P1)).rejects.toMatchObject({ reason: "not_allowed" });

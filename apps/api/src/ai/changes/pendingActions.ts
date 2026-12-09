@@ -24,6 +24,7 @@ import type {
 } from "../executor/operationStore.js";
 import { createCardReader } from "./cardReader.js";
 import {
+  CARDS_FROM_RESULT,
   CardReadError,
   CardTargetMissingError,
   cardSha256,
@@ -41,8 +42,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 // VAY-2527: a reply draft sent or discarded meanwhile, or another one waiting, changed since.
 // A review answered meanwhile (VAY-2527) changed since too, and so did a booking action's
 // preview that no longer holds (VAY-2532 D2: the booking or what the action does changed).
+// The booking page's setup or publication moved since vayada checked it (VAY-2532 F) too.
 const CHANGED =
-  /(^|_)conflict$|_changed$|^stale$|^stale_preview$|^reply_draft_(not_found|exists)$|^review_replied$/;
+  /(^|_)conflict$|_changed$|^stale$|^stale_preview$|^reply_draft_(not_found|exists)$|^review_replied$|^invalid_readiness_evidence$|^publication_in_progress$/;
 
 export type PendingActionState =
   /** Waiting for the person's Yes or No. */
@@ -500,9 +502,16 @@ export async function registerPendingActionRoutes(
           );
         }
         // One winner runs it; a second tab or a double click gets the same run. The card stays the
-        // one the person said yes to.
+        // one the person said yes to, unless it is written from what the run left (a publish says
+        // whether the page is live yet, VAY-2532 F).
         const after = (await options.startAndRun(operation.id)) ?? operation;
-        return pendingActionView(after, settled.card, now());
+        const fromResult =
+          after.status === "done" &&
+          CARDS_FROM_RESULT.has(`${after.action}@${after.actionVersion}`);
+        const card = fromResult
+          ? ((await cardOrNull(after, authorization)) ?? settled.card)
+          : settled.card;
+        return pendingActionView(after, card, now());
       };
       try {
         return await answer(loaded.context, loaded.operation, given, body.cardSha256);

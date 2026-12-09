@@ -426,8 +426,10 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
         `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking`,
         publicationReview,
       );
-      // The hotel's name only names it on the card: without it the card says "this hotel".
-      const setup = await get("/api/hotel-setup/status", setupStatus).catch(() => null);
+      // The setup can't be checked now: the card can't be shown, it isn't "changed" (a 404 here
+      // is no hotel name: the card says "this hotel", the same on every read).
+      if (value.readiness.outcome !== "evaluated") throw new CardReadError("unavailable");
+      const setup = await get("/api/hotel-setup/status", setupStatus);
       const latest = value.latestOperation;
       const name = setup?.propertySelection.availableProperties.find(
         (item) => item.propertyId.toLowerCase() === propertyId.toLowerCase(),
@@ -443,7 +445,9 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           latest.resultContentRevisionId === value.activeContentRevisionId
             ? latest.completedAt
             : null,
-        inProgress: latest?.status === "pending",
+        // "unknown" is a publication the publisher can't confirm: still open, as the repository
+        // treats it.
+        inProgress: latest?.status === "pending" || latest?.status === "unknown",
         readiness: {
           ready,
           evaluatedAt: value.readiness.evaluatedAt,

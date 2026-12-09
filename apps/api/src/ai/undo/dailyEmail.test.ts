@@ -169,7 +169,7 @@ describe("the daily email's lines (no guest data)", () => {
         expectedSourceManifestHash: "sha256:x",
         expectedReadinessHash: "sha256:y",
       }),
-    ).toBe("Published the booking page");
+    ).toBe("Asked to publish the booking page");
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

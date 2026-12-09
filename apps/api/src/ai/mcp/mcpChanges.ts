@@ -392,7 +392,13 @@ export function createMcpChangeCalls(options: {
       }
       const operation = await options.changes.find(result.pendingActionId);
       if (!operation) throw new Error("A recorded AI change is missing");
-      return { ok: true, data: changeAnswer(operation, options.changes.pmsOrigin, now()) };
+      return {
+        ok: true,
+        data: await withPublication(
+          operation,
+          changeAnswer(operation, options.changes.pmsOrigin, now()),
+        ),
+      };
     },
 
     /**
@@ -470,33 +476,44 @@ export function createMcpChangeCalls(options: {
           undonePrices = undoneCounts(latest);
         }
       }
-      const answer = changeAnswer(own, options.changes.pmsOrigin, now(), undo, undonePrices);
-      // VAY-2532 F: a publish is done once vayada took it; the page is live only once it succeeded.
-      const publicationId = (own.result as { operationId?: unknown } | null)?.operationId;
-      if (own.action === PUBLISH_ACTION && answer.state === "done") {
-        const ran =
-          typeof publicationId === "string" && options.changes.publication
-            ? await options.changes.publication(own, publicationId).catch(() => null)
-            : null;
-        const publication: PublicationState =
-          ran?.status === "succeeded"
-            ? { state: "live", at: ran.completedAt, reason: null }
-            : ran?.status === "failed"
-              ? {
-                  state: "failed",
-                  at: ran.completedAt,
-                  reason:
-                    PUBLICATION_FAILURES[ran.failureCode ?? ""] ?? "vayada couldn't publish it",
-                }
-              : ran?.status === "pending"
-                ? { state: "publishing", at: null, reason: null }
-                : { state: "unconfirmed", at: null, reason: null };
-        return {
-          ok: true,
-          data: { ...answer, message: publicationMessage(publication), publication },
-        };
-      }
-      return { ok: true, data: answer };
+      return {
+        ok: true,
+        data: await withPublication(
+          own,
+          changeAnswer(own, options.changes.pmsOrigin, now(), undo, undonePrices),
+        ),
+      };
     },
   };
+
+  /**
+   * VAY-2532 F: a publish is done once vayada took it; the page is live only once its publication
+   * succeeded. Every answer about a done publish (change_status, or a change tool's call that joins
+   * it) says which.
+   */
+  async function withPublication(
+    operation: AiOperation,
+    answer: ChangeAnswer,
+  ): Promise<ChangeAnswer> {
+    if (operation.action !== PUBLISH_ACTION || answer.state !== "done") return answer;
+    const publicationId = (operation.result as { operationId?: unknown } | null)?.operationId;
+    const lookUp = options.changes?.publication;
+    const ran =
+      typeof publicationId === "string" && lookUp
+        ? await lookUp(operation, publicationId).catch(() => null)
+        : null;
+    const publication: PublicationState =
+      ran?.status === "succeeded"
+        ? { state: "live", at: ran.completedAt, reason: null }
+        : ran?.status === "failed"
+          ? {
+              state: "failed",
+              at: ran.completedAt,
+              reason: PUBLICATION_FAILURES[ran.failureCode ?? ""] ?? "vayada couldn't publish it",
+            }
+          : ran?.status === "pending"
+            ? { state: "publishing", at: null, reason: null }
+            : { state: "unconfirmed", at: null, reason: null };
+    return { ...answer, message: publicationMessage(publication), publication };
+  }
 }

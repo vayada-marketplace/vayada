@@ -330,6 +330,60 @@ describe("answering AI changes (VAY-2524)", () => {
     expect(rows.get(op.id)!.status).toBe("done");
   });
 
+  it("answers a publish's Yes with whether the page is live yet, not the card it asked with (VAY-2532 F)", async () => {
+    const MANIFEST = `sha256:${"a".repeat(64)}`;
+    const CHECKS = `sha256:${"b".repeat(64)}`;
+    const op = operation({
+      action: "booking_page_publish",
+      arguments: {
+        propertyId: P1,
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: MANIFEST,
+        expectedReadinessHash: CHECKS,
+      },
+    });
+    const statuses: string[] = [];
+    const reader = readerOf({
+      bookingPublication: async () => ({
+        propertyName: "TEST ONLY Agent",
+        activeContentRevisionId: null,
+        liveSince: null,
+        inProgress: false,
+        readiness: {
+          ready: true,
+          evaluatedAt: NOW.toISOString(),
+          sourceManifestHash: MANIFEST,
+          readinessHash: CHECKS,
+        },
+      }),
+      publicationOperation: async (_propertyId, operationId) => {
+        statuses.push(operationId);
+        return { status: "pending", completedAt: null, failureCode: null };
+      },
+    });
+    const { get, answer } = await setUp([op], {
+      permissions: ["booking.settings.manage"],
+      reader,
+      afterRun: (row) => ({
+        ...row,
+        status: "done",
+        result: { operationId: "f1f1f1f1-0000-4000-8000-000000000001", status: "pending" },
+      }),
+    });
+    const { cardSha256: sha, card } = (await get(op.id)).json<PendingActionView>();
+    expect(card!.doneTitle).toBe("Asked vayada to publish the booking page of TEST ONLY Agent");
+    const response = await answer(op.id, { answer: "yes", cardSha256: sha });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      state: "done",
+      card: {
+        doneTitle: "Publishing the booking page of TEST ONLY Agent",
+        settling: true,
+      },
+    });
+    expect(statuses).toEqual(["f1f1f1f1-0000-4000-8000-000000000001"]);
+  });
+
   it("needs the card's digest with a Yes, and refuses a card that reads differently now", async () => {
     const op = operation();
     const { answer, starts, rows } = await setUp([op]);

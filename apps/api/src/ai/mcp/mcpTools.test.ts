@@ -889,6 +889,19 @@ describe("MCP change tools (VAY-2528)", () => {
       expect(unconfirmed.answer.message).toMatch(/can't confirm whether the page is live/);
       expect(unconfirmed.answer.message).not.toMatch(/is live \(/);
     }
+    // A change tool's call that joins the done publish (a retry) hears the same, never "Done".
+    const joined = vi.fn(async () => ({ status: "pending", completedAt: null, failureCode: null }));
+    const retry = mcpApp({
+      permissions: [...blocks, "booking.settings.manage"],
+      changes: { ...changesFor("on", publish), publication: joined },
+    });
+    const ask = modern(5, "tools/call", {
+      name: "booking_page_publish",
+      arguments: { propertyId: WORLD.P1 },
+    });
+    const asked = (await retry.post(ask.body, ask.headers)).json().result.structuredContent;
+    expect(asked).toMatchObject({ state: "done", publication: { state: "publishing" } });
+    expect(asked.message).toMatch(/it is not live yet/);
     // Still waiting, or another change: no publication field.
     expect(
       (await statusOf(null, operation({ action: "booking_page_publish" }))).answer,

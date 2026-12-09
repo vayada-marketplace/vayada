@@ -935,11 +935,13 @@ describe("the Yes/No card (VAY-2524)", () => {
     // A first publish.
     expect(await write("booking_page_publish@1", args, publishing())).toEqual({
       question: "Publish the booking page of TEST ONLY Agent?",
-      doneTitle: "Published the booking page of TEST ONLY Agent",
+      // Never "published" before the publication says so.
+      doneTitle: "Asked vayada to publish the booking page of TEST ONLY Agent",
       yesLabel: "Yes, publish it",
       details: [
         { label: "Hotel", value: "TEST ONLY Agent" },
-        { label: "Checks", value: "Ready: every setup check passed at Wed 9 Dec, 14:02 UTC" },
+        // No time: the checks run on every read, and the card must read the same at the Yes.
+        { label: "Checks", value: "Ready: every setup check passed" },
         { label: "Live now", value: "Not published yet" },
       ],
       effects: [
@@ -948,6 +950,14 @@ describe("the Yes/No card (VAY-2524)", () => {
       ],
     });
     expect(reads).toEqual([[P]]);
+    // The checks run again on every read: the card reads the same, so a Yes minutes later holds.
+    expect(
+      await write(
+        "booking_page_publish@1",
+        args,
+        publishing({ readiness: { ...page.readiness, evaluatedAt: "2026-12-09T14:09:30.000Z" } }),
+      ),
+    ).toEqual(await write("booking_page_publish@1", args, publishing()));
     // A page live now: its version is replaced; when it went live, when vayada knows.
     const live = { ...args, expectedActiveContentRevisionId: LIVE };
     const replaced = await write(
@@ -1011,8 +1021,23 @@ describe("the Yes/No card (VAY-2524)", () => {
     ).toMatchObject({
       doneTitle: "Publishing the booking page of TEST ONLY Agent",
       details: [hotel, { label: "Status", value: "Publishing: live within a minute" }],
+      // Still finishing: whoever shows the card reads it again.
+      settling: true,
     });
     expect(reads.at(-1)).toEqual([P, "op-1"]);
+    // The publisher can't confirm it: never "published", and not "publishing" either.
+    const unconfirmed = await answered({ status: "unknown", completedAt: null, failureCode: null });
+    expect(unconfirmed).toMatchObject({
+      doneTitle: "Asked vayada to publish the booking page of TEST ONLY Agent",
+      details: [
+        hotel,
+        {
+          label: "Status",
+          value: "vayada can't confirm yet whether it is live. Check it in vayada.",
+        },
+      ],
+    });
+    expect(unconfirmed).not.toHaveProperty("settling");
     expect(
       await answered({
         status: "succeeded",
