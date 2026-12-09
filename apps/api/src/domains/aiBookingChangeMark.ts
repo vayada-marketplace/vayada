@@ -1,8 +1,9 @@
-// VAY-2560: one rule for "Made by AI · <name> said yes" on a booking. An AI change that alters a
-// booking and writes no status event of its own (answers to a guest's change or extras request, a
-// payment recorded) records a guest-hidden `guest_booking.ai_change` event, in the same transaction
-// as the change; Booking Detail lists it with the person who said Yes. Changes that write their own
-// status event (Booking actions' cancel, decline and date change) put the same mark in its payload.
+// VAY-2560: one rule for "Made by AI · <name> said yes" on a booking. The AI changes that answer a
+// guest's change or extras request or record a payment record a guest-hidden
+// `guest_booking.ai_change` event, in the same transaction as the change; Booking Detail lists it
+// with the person who said Yes. (An accepted change request also writes its own public
+// `change_accepted` event; the mark sits beside it.) Booking actions' cancel, decline and date
+// change put the same mark in the payload of the status event they write.
 //
 // Nothing reads this event to decide anything: it has no from or to status, is not public, and is
 // in no notification list. Every reader of booking.booking_status_events was checked for that

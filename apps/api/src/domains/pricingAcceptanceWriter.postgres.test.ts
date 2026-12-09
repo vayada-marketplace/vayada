@@ -2350,6 +2350,15 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
       expect(emails.some((text) => text.includes(`Due at the hotel: ${rest} EUR`))).toBe(true);
       // The balance is only the rest: the card deposit isn't taken off it a second time.
       await expect(pms.markBookingPaid(command())).resolves.toMatchObject({ ok: true });
+      // A person's own mark-paid (here the system's) says nothing of AI (VAY-2560).
+      expect(
+        (
+          await stay.fixture.observer.query(
+            "SELECT count(*)::int AS n FROM booking.booking_status_events WHERE guest_booking_id=$1 AND event_type='guest_booking.ai_change'",
+            [stay.scope.bookingId],
+          )
+        ).rows[0].n,
+      ).toBe(0);
       const state = (
         await stay.fixture.observer.query(
           `SELECT b.lifecycle_status,b.payment_status,b.balance_amount::text AS balance,
@@ -5280,22 +5289,27 @@ describe.skipIf(!url)("pricing acceptance writer bank transfer and PayPal (Postg
         [approver, `${approver}@example.test`],
       );
       const operationId = randomUUID();
-      await expect(
-        pms.markBookingPaid({
-          propertyId: fixture.propertyId,
-          guestBookingId: pending.bookingId,
-          commandId: randomUUID(),
-          idempotencyKey: randomUUID(),
-          allowRemoteConfirmation: true,
-          aiOperationId: operationId,
-          audit: {
-            actor: { kind: "user", userId: approver, organizationId: fixture.organizationId },
-            requestId: randomUUID(),
-            reason: "Bank transfer received",
-            requestedAt: new Date().toISOString(),
+      const aiMarkPaid = {
+        propertyId: fixture.propertyId,
+        guestBookingId: pending.bookingId,
+        commandId: randomUUID(),
+        idempotencyKey: randomUUID(),
+        allowRemoteConfirmation: true,
+        aiOperationId: operationId,
+        audit: {
+          actor: {
+            kind: "user" as const,
+            userId: approver,
+            organizationId: fixture.organizationId,
           },
-        }),
-      ).resolves.toMatchObject({ ok: true });
+          requestId: randomUUID(),
+          reason: "Bank transfer received",
+          requestedAt: new Date().toISOString(),
+        },
+      };
+      await expect(pms.markBookingPaid(aiMarkPaid)).resolves.toMatchObject({ ok: true });
+      // The executor's retry with the same key is answered from the first run: still one mark.
+      await expect(pms.markBookingPaid(aiMarkPaid)).resolves.toMatchObject({ ok: true });
       // Beside the payment's own status events, one guest-hidden mark of who said Yes, no status.
       const events = (
         await fixture.observer.query(

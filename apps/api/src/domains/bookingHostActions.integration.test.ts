@@ -738,7 +738,7 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     expect(await status()).toBe("confirmed");
     expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
   });
-  it("leaves the booking's status, its jobs and the channel manager's queue alone with an AI change's mark (VAY-2560)", async () => {
+  it("an AI change's mark itself leaves the booking's status, its jobs and the channel manager's queue alone (VAY-2560)", async () => {
     const state = async () => ({
       ...(
         await pool.query(
