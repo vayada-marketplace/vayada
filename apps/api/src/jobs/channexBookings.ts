@@ -229,7 +229,11 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     const importedGuest=mappings[0]?.importedGuest??null,sentGuest:Record<string,string>={};
     for(const [key,value] of Object.entries({firstName:revision.firstName,lastName:revision.lastName,email:revision.email,phone:revision.phone}))if(value!==null)sentGuest[key]=createHash("sha256").update(`${job.channelBookingId}:${value}`).digest("hex");
     const guestChanged=(key:string)=>key in sentGuest&&importedGuest?.[key]!==sentGuest[key];
-    const replayed=mappings.some(row=>row.revisionId===revision.id),metadata=JSON.stringify({providerSource:mappings.length?mappings[0]!.providerSource:revision.providerSource,latestProviderSource:revision.providerSource,providerPropertyId:job.providerPropertyId,providerInsertedAt:revision.insertedAt,providerRevision:revision.semanticRevision,importedGuest:{...importedGuest,...sentGuest}});
+    // VAY-2644: the OTA's own reservation number (Booking.com, Airbnb), so an AI message may name the
+    // conversation's own booking. Read from the raw revision, never the parsed one: that one is
+    // fingerprinted. A revision without it keeps the number stored before.
+    const otaReservationCode=text(record(record(rawRevision).attributes).ota_reservation_code)??text(record(rawRevision).ota_reservation_code);
+    const replayed=mappings.some(row=>row.revisionId===revision.id),metadata=JSON.stringify({providerSource:mappings.length?mappings[0]!.providerSource:revision.providerSource,latestProviderSource:revision.providerSource,providerPropertyId:job.providerPropertyId,providerInsertedAt:revision.insertedAt,providerRevision:revision.semanticRevision,importedGuest:{...importedGuest,...sentGuest},...(otaReservationCode?{otaReservationCode}:{})});
     if(scope?.alertRecovery){
       if(await assertStagingAlertApproval(client,scope,scope.alertRecovery,job.id)!==revision.roomCount)throw new Failure("staging_alert_mapping_changed",false);
       if(!replayed || mappings.some(m=>m.revisionId!==revision.id || m.guestBookingId!==scope.alertRecovery!.canonicalBookingId))throw new Failure("staging_alert_mapping_changed",false);
