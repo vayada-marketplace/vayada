@@ -61,6 +61,7 @@ import {
   formatPaymentDeadline,
   useHotelTimeZone,
 } from "@/lib/awaitingPayment";
+import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 
 const VIEW_DAYS = 21;
 const VIEW_MODE_STORAGE_KEY = "pms.calendar.viewMode";
@@ -137,6 +138,10 @@ export default function CalendarPage() {
   const [selectedBooking, setSelectedBooking] = useState<CalendarBooking | null>(null);
   // VAY-2348: a booking waiting for its bank transfer opens its deadline card, not the room tools.
   const [awaitingBooking, setAwaitingBooking] = useState<CalendarBooking | null>(null);
+  // VAY-2618: Block Room and New Booking show only to a role that may do them: blocking a room is
+  // Calendar edit, a booking is Reservations edit (the keys their routes check).
+  const canBlockRooms = useHasPmsPermission("pms.calendar.manage");
+  const canMakeBookings = useHasPmsPermission("pms.reservation.update");
   const hotelTimeZone = useHotelTimeZone();
   // VAY-2411: free nights show their cheapest rate from the published prices, unless this user turned it off.
   const [showPrices, setShowPrices] = useShowPrices();
@@ -832,8 +837,8 @@ export default function CalendarPage() {
             rateNames={rateNames}
             currency={pricesShown && publication ? publication.currency : null}
             onSelectBooking={openMobileBooking}
-            onNewBooking={handleMobileNewBooking}
-            onBlockRoom={handleMobileBlockRoom}
+            onNewBooking={canMakeBookings ? handleMobileNewBooking : undefined}
+            onBlockRoom={canBlockRooms ? handleMobileBlockRoom : undefined}
             onSelectBlock={openMobileBlock}
             onSelectRoom={openMobileRoom}
             manualBookingAvailable={MANUAL_BOOKINGS_AVAILABLE}
@@ -928,30 +933,36 @@ export default function CalendarPage() {
                 >
                   &rarr;
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrefill(null);
-                    setShowBlockModal(true);
-                  }}
-                  className="px-4 py-1.5 text-sm font-medium text-gray-700 border border-gray-300 hover:bg-gray-50 rounded-lg transition-colors disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
-                >
-                  {t("calendar.blockRoom")}
-                </button>
-                <button
-                  type="button"
-                  disabled={!MANUAL_BOOKINGS_AVAILABLE}
-                  title={
-                    !MANUAL_BOOKINGS_AVAILABLE ? t("calendar.manualBookingUnavailable") : undefined
-                  }
-                  onClick={() => {
-                    setPrefill(null);
-                    setShowNewBookingModal(true);
-                  }}
-                  className="px-4 py-1.5 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-colors disabled:cursor-not-allowed disabled:bg-gray-300"
-                >
-                  {t("calendar.newBooking")}
-                </button>
+                {canBlockRooms && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrefill(null);
+                      setShowBlockModal(true);
+                    }}
+                    className="px-4 py-1.5 text-sm font-medium text-gray-700 border border-gray-300 hover:bg-gray-50 rounded-lg transition-colors disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
+                  >
+                    {t("calendar.blockRoom")}
+                  </button>
+                )}
+                {canMakeBookings && (
+                  <button
+                    type="button"
+                    disabled={!MANUAL_BOOKINGS_AVAILABLE}
+                    title={
+                      !MANUAL_BOOKINGS_AVAILABLE
+                        ? t("calendar.manualBookingUnavailable")
+                        : undefined
+                    }
+                    onClick={() => {
+                      setPrefill(null);
+                      setShowNewBookingModal(true);
+                    }}
+                    className="px-4 py-1.5 text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 rounded-lg transition-colors disabled:cursor-not-allowed disabled:bg-gray-300"
+                  >
+                    {t("calendar.newBooking")}
+                  </button>
+                )}
                 {data && (
                   <div className="relative" ref={roomViewMenuRef}>
                     <button
@@ -1530,9 +1541,11 @@ export default function CalendarPage() {
               blocks={blocksForRoom(room)}
               lastDay={priceDays[priceDays.length - 1]!}
               onNewBooking={
-                MANUAL_BOOKINGS_AVAILABLE ? () => setShowNewBookingModal(true) : undefined
+                MANUAL_BOOKINGS_AVAILABLE && canMakeBookings
+                  ? () => setShowNewBookingModal(true)
+                  : undefined
               }
-              onBlockRoom={() => setShowBlockModal(true)}
+              onBlockRoom={canBlockRooms ? () => setShowBlockModal(true) : undefined}
               onClose={() => setPrefill(null)}
             />
           );
