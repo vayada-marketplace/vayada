@@ -5,6 +5,7 @@ import { routing } from "@/i18n/routing";
 import { resolvePublicHotelUrls } from "@/lib/server/publicUrls";
 import { fallbackHotelMetadata } from "@/lib/server/publicHotelMetadata";
 import { readAgencyPage, type AgencyPage } from "@/services/api/agencyPage";
+import { fetchApi } from "@/services/api/client";
 
 const REVALIDATE_SECONDS = 60;
 
@@ -15,9 +16,12 @@ export const fetchPublicAgencyPage = cache(async (slug: string): Promise<AgencyP
     process.env.NEXT_PUBLIC_BOOKING_WEB_API_URL ||
     "https://api.localhost";
   try {
-    const res = await fetch(`${apiUrl}/api/booking-web/agency-pages/${encodeURIComponent(slug)}`, {
-      next: { revalidate: REVALIDATE_SECONDS },
-    });
+    const res = await fetchApi(
+      `${apiUrl}/api/booking-web/agency-pages/${encodeURIComponent(slug)}`,
+      {
+        next: { revalidate: REVALIDATE_SECONDS },
+      },
+    );
     if (!res.ok) return null;
     return readAgencyPage(await res.json());
   } catch {
