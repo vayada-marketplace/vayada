@@ -1339,6 +1339,8 @@
   "notifications.adults.other": "大人 {count} 名",
   "notifications.children.one": "子ども {count} 名",
   "notifications.children.other": "子ども {count} 名",
+  "notifications.guests.one": "ゲスト {count} 名",
+  "notifications.guests.other": "ゲスト {count} 名",
   "notifications.rooms.one": "{count} 室",
   "notifications.rooms.other": "{count} 室",
   "notifications.awaitingPayment": "支払い待ち",

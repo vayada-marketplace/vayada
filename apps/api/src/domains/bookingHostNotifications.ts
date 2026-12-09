@@ -542,7 +542,7 @@ function conciergeNotifications(
           guestName: oneLine(row.guestName),
           reason: row.reason,
           accessEndsAt: null,
-          askedAbout: askedAbout(row.request),
+          askedAbout: askedAbout(row.request, row.reason),
         },
       ),
     ),

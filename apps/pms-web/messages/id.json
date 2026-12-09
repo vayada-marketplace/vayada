@@ -1343,6 +1343,8 @@
   "notifications.adults.other": "{count} dewasa",
   "notifications.children.one": "{count} anak",
   "notifications.children.other": "{count} anak",
+  "notifications.guests.one": "{count} tamu",
+  "notifications.guests.other": "{count} tamu",
   "notifications.rooms.one": "{count} kamar",
   "notifications.rooms.other": "{count} kamar",
   "notifications.awaitingPayment": "menunggu pembayaran",

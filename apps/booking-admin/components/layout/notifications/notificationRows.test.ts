@@ -242,6 +242,37 @@ describe("notification rows (VAY-2349)", () => {
     expect(handover({ reason: "limit_hotel_day" }).detail).toBe(
       "Lukas Berger (@lukas.travels) · hotel's daily limit reached",
     );
+    // Every reason VAY-2544's replies hand over with has its words.
+    for (const reason of [
+      "not_a_request",
+      "unclear",
+      "declined_nearest",
+      "after_offer",
+      "group",
+      "nothing_free",
+      "no_fit",
+      "not_bookable",
+      "no_booking_page",
+      "search_failed",
+      "nothing_priced",
+    ])
+      expect(handover({ reason }).detail, reason).toMatch(
+        /^Lukas Berger \(@lukas\.travels\) · [a-z]/,
+      );
+    // Everyone together while the children aren't known.
+    expect(
+      handover({
+        askedAbout: {
+          checkIn: null,
+          checkOut: null,
+          month: null,
+          nights: null,
+          adults: null,
+          children: null,
+          guests: 5,
+        },
+      }).meta,
+    ).toBe("5 guests · 5 min ago");
     // VAY-2544's reasons, and what the guest asked about in the meta (the design page's line).
     expect(handover({ reason: "nothing_free" }).detail).toBe(
       "Lukas Berger (@lukas.travels) · nothing free in 60 days",
@@ -352,6 +383,22 @@ describe("notification rows (VAY-2349)", () => {
           kind: "concierge_handover",
           booking: undefined,
           concierge: { ...concierge, askedAbout: { checkIn: "soon" } as never },
+        }),
+        item({
+          key: "f:1",
+          kind: "concierge_handover",
+          booking: undefined,
+          concierge: {
+            ...concierge,
+            askedAbout: {
+              checkIn: "2027-01-32",
+              checkOut: "2027-02-02",
+              month: null,
+              nights: null,
+              adults: 2,
+              children: null,
+            },
+          },
         }),
       ],
     });

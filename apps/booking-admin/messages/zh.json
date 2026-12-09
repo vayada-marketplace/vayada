@@ -222,6 +222,8 @@
   "notifications.adults.other": "{count} 位成人",
   "notifications.children.one": "{count} 位儿童",
   "notifications.children.other": "{count} 位儿童",
+  "notifications.guests.one": "{count} 位客人",
+  "notifications.guests.other": "{count} 位客人",
   "notifications.rooms.one": "{count} 间客房",
   "notifications.rooms.other": "{count} 间客房",
   "notifications.awaitingPayment": "等待付款",

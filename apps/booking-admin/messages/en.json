@@ -220,6 +220,8 @@
   "notifications.adults.other": "{count} adults",
   "notifications.children.one": "{count} child",
   "notifications.children.other": "{count} children",
+  "notifications.guests.one": "{count} guest",
+  "notifications.guests.other": "{count} guests",
   "notifications.rooms.one": "{count} room",
   "notifications.rooms.other": "{count} rooms",
   "notifications.awaitingPayment": "waiting for payment",

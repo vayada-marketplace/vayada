@@ -60,6 +60,29 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
     expect(handoverEmail({ ...handover, reason: "limit_offers" }).text).toContain(
       "Why: Concierge sent 3 offers in this chat, the most per chat.",
     );
+    // Every reason VAY-2544's replies hand over with has its line.
+    for (const reason of [
+      "not_a_request",
+      "unclear",
+      "declined_nearest",
+      "after_offer",
+      "group",
+      "nothing_free",
+      "no_fit",
+      "not_bookable",
+      "no_booking_page",
+      "search_failed",
+      "nothing_priced",
+    ])
+      expect(handoverEmail({ ...handover, reason }).text, reason).toMatch(/\nWhy: \S/);
+    // A limit's handover doesn't show the request before the guest's last message.
+    expect(
+      handoverEmail({
+        ...handover,
+        reason: "limit_offers",
+        request: { stay: { checkIn: "2027-01-02", checkOut: "2027-01-06" }, adults: 2 },
+      }).text,
+    ).not.toContain("Asked about");
     // VAY-2544's reasons, and what the guest asked about (the design page's line).
     expect(
       handoverEmail({

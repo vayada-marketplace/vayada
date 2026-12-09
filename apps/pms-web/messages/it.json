@@ -1339,6 +1339,8 @@
   "notifications.adults.other": "{count} adulti",
   "notifications.children.one": "{count} bambino",
   "notifications.children.other": "{count} bambini",
+  "notifications.guests.one": "{count} ospite",
+  "notifications.guests.other": "{count} ospiti",
   "notifications.rooms.one": "{count} camera",
   "notifications.rooms.other": "{count} camere",
   "notifications.awaitingPayment": "in attesa di pagamento",

@@ -17,8 +17,13 @@ describe("what the guest asked about", () => {
       nights: null,
       adults: 2,
       children: null,
+      guests: null,
     });
     expect(askedAboutText(exact!)).toBe("2–6 Jan · 2 adults");
+    // Everyone together while the children aren't known: guests, not adults.
+    expect(askedAboutText(askedAbout({ stay: { month: "2027-03", nights: 5 }, total: 5 })!)).toBe(
+      "5 nights in March · 5 guests",
+    );
     // Everyone together less the children; over a month's end; one child.
     expect(
       askedAboutText(
@@ -50,7 +55,15 @@ describe("what the guest asked about", () => {
       { stay: { checkIn: "soon", checkOut: "later" }, adults: "2" },
       { total: 2, children: 2 },
       { adults: 99 },
+      // Days and months that don't exist.
+      { stay: { checkIn: "2027-02-30", checkOut: "2027-03-02" } },
+      { stay: { checkIn: "2027-01-32", checkOut: "2027-02-02" } },
+      { stay: { month: "2027-13", nights: 3 } },
     ])
       expect(askedAbout(request), JSON.stringify(request)).toBeNull();
+    // A limit ends the chat on the request before the guest's last message: not shown.
+    const request = { stay: { checkIn: "2027-01-02", checkOut: "2027-01-06" }, adults: 2 };
+    expect(askedAbout(request, "limit_offers")).toBeNull();
+    expect(askedAbout(request, "nothing_free")).not.toBeNull();
   });
 });

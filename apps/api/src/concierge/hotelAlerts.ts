@@ -106,7 +106,7 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
   const name = clean(alert.guestName);
   const guest = name && handle ? `${name} (${handle})` : (name ?? handle);
   const why = alert.reason ? HANDOVER_REASONS[alert.reason] : undefined;
-  const asked = askedAbout(alert.request);
+  const asked = askedAbout(alert.request, alert.reason);
   const lines = [
     "Hello,",
     "",

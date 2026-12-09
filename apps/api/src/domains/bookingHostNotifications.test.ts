@@ -624,6 +624,7 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
           nights: null,
           adults: 2,
           children: null,
+          guests: null,
         },
       },
       {

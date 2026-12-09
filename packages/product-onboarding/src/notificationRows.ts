@@ -240,7 +240,7 @@ function askedAboutParts(
     const guests = [plural(t, "notifications.adults", asked.adults)];
     if (asked.children) guests.push(plural(t, "notifications.children", asked.children));
     parts.push(guests.join(" · "));
-  }
+  } else if (asked.guests) parts.push(plural(t, "notifications.guests", asked.guests));
   return parts;
 }
 
