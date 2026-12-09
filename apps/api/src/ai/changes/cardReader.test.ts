@@ -294,6 +294,34 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
         changeRequests[bookingId] ?? null,
       acceptChangeRequest: async () => ({}),
       declineChangeRequest: async () => ({}),
+      // VAY-2532 E3/E4: the booking's extras requests.
+      findExtrasRequests: async (_propertyId: string, bookingId: string) =>
+        bookingId === "b-asked"
+          ? [
+              {
+                id: "aeaeaeae-0000-4000-8000-0000000000e1",
+                status: "pending",
+                items: [
+                  {
+                    addonId: "transfer",
+                    name: "Airport transfer",
+                    pricingModel: "per_stay",
+                    unitMinor: "35000000",
+                    amountMinor: "35000000",
+                    currency: "IDR",
+                    guests: 2,
+                    nights: 3,
+                  },
+                ],
+                totalMinor: "35000000",
+                currency: "IDR",
+                createdAt: "2026-12-01T09:00:00.000Z",
+                decidedAt: null,
+                note: null,
+              },
+            ]
+          : [],
+      decideExtrasRequest: async () => ({}),
     },
     pmsRoomAssignmentSettings: {
       async find() {
@@ -397,6 +425,7 @@ describe("the card's reads, as the person (VAY-2524)", () => {
         amountUnverified: false,
         awaitingConfirmation: false,
       },
+      guestHasEmail: true,
     });
     // Gone: the card closes the question as "changed".
     expect(await reader.booking(P1, "adadadad-0000-4000-8000-000000000099")).toBeNull();
@@ -554,6 +583,26 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     });
     expect((await reader.changeRequest!(P1, "b-airbnb"))?.fromChannel).toBe(true);
     expect(await reader.changeRequest!(P1, "b-none")).toBeNull();
+    // VAY-2532 E3/E4: the extras requests, answered or not; none is an empty list.
+    expect(await reader.extrasRequests!(P1, "b-asked")).toEqual([
+      {
+        id: "aeaeaeae-0000-4000-8000-0000000000e1",
+        status: "pending",
+        extras: [
+          {
+            name: "Airport transfer",
+            pricingModel: "per_stay",
+            unitMinor: "35000000",
+            currency: "IDR",
+            guests: 2,
+            nights: 3,
+          },
+        ],
+        totalMinor: "35000000",
+        currency: "IDR",
+      },
+    ]);
+    expect(await reader.extrasRequests!(P1, "b-none")).toEqual([]);
     const member = await readerAs(MEMBER);
     await expect(member.changeRequest!(P2, "b-asked")).rejects.toMatchObject({
       reason: "not_allowed",

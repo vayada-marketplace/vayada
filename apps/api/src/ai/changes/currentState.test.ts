@@ -203,7 +203,14 @@ const changeRequests = {
   },
   acceptChangeRequest: async () => ({}),
   declineChangeRequest: async () => ({}),
+  // VAY-2532 E3/E4: the booking's extras requests, answered or not.
+  async findExtrasRequests() {
+    return extrasRequests;
+  },
+  decideExtrasRequest: async () => ({}),
 };
+const EXTRAS_REQUEST = "aeaeaeae-0000-4000-8000-000000000002";
+let extrasRequests: Record<string, unknown>[] = [];
 
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
@@ -552,6 +559,51 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       }),
     ).toEqual({ ok: false, reason: "not_allowed" });
     expect(changeRequestReads.length).toBe(reads);
+  });
+
+  it("reads the extras request a guest's answer is for (VAY-2532 E3/E4)", async () => {
+    const input = { propertyId: P1, bookingId: BOOKING, reason: "No driver is free that day." };
+    const none = {
+      ok: false,
+      reason: "refused",
+      refusal: {
+        code: "invalid_input",
+        message: "vayada didn't ask: this booking has no extras request waiting for an answer.",
+      },
+    };
+    const extras = (id: string, status: string) => ({ id, status, items: [], totalMinor: "0" });
+    extrasRequests = [
+      extras("aeaeaeae-0000-4000-8000-0000000000e1", "declined"),
+      extras(EXTRAS_REQUEST.toUpperCase(), "pending"),
+    ];
+    for (const key of ["booking_extras_accept@1", "booking_extras_decline@1"]) {
+      expect(await read(key, input), key).toEqual({
+        ok: true,
+        values: { requestId: EXTRAS_REQUEST },
+      });
+    }
+    // None waiting (only answered ones), or two at once (a guest can't ask twice): nothing to answer.
+    for (const answered of [
+      [],
+      [
+        extras(EXTRAS_REQUEST, "accepted"),
+        extras("aeaeaeae-0000-4000-8000-0000000000e1", "canceled"),
+      ],
+      [
+        extras(EXTRAS_REQUEST, "pending"),
+        extras("aeaeaeae-0000-4000-8000-0000000000e1", "pending"),
+      ],
+    ]) {
+      extrasRequests = answered;
+      expect(await read("booking_extras_accept@1", input)).toEqual(none);
+    }
+    // No right to read reservations: not this person's to ask.
+    extrasRequests = [extras(EXTRAS_REQUEST, "pending")];
+    expect(
+      await read("booking_extras_decline@1", input, {
+        permissions: READS.filter((key) => key !== "pms.reservation.read"),
+      }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
   });
 
   it("answers unavailable when the read fails or answers another shape", async () => {

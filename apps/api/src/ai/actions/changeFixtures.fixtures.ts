@@ -381,7 +381,6 @@ const replyPort: PmsInboxReplyPort = {
   },
 };
 
-/** VAY-2527: a guest review's response draft. */
 // VAY-2532 E: a guest's date change request, answered on the PMS booking.
 const CHANGE_REQUEST = "eeeeeeee-0000-4000-8000-00000000000d";
 const changeDecisions: unknown[] = [];
@@ -405,8 +404,30 @@ const changeRequestRepository: BookingHotelChangeRequestRepository = {
     changeDecisions.push({ propertyId, bookingId, changeRequestId, note, context });
     return changeRequestAnswer("declined");
   },
+  // VAY-2532 E3/E4: the extras a guest asked for after booking.
+  async findExtrasRequests() {
+    return [extrasRequestAnswer("pending")];
+  },
+  async decideExtrasRequest(propertyId, bookingId, requestId, decision, note, context) {
+    changeDecisions.push({ propertyId, bookingId, requestId, decision, note, context });
+    return extrasRequestAnswer(decision === "accept" ? "accepted" : "declined");
+  },
 };
+const EXTRAS_REQUEST = "eeeeeeee-0000-4000-8000-00000000000e";
+function extrasRequestAnswer(status: "pending" | "accepted" | "declined") {
+  return {
+    id: EXTRAS_REQUEST,
+    status,
+    items: [],
+    totalMinor: "35000000",
+    currency: "IDR",
+    createdAt: "2026-12-01T09:00:00.000Z",
+    decidedAt: null,
+    note: FORBIDDEN,
+  };
+}
 
+/** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
 const reviewPublishCommands: unknown[] = [];
@@ -719,6 +740,23 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       bookingId: BOOKING,
       changeRequestId: CHANGE_REQUEST,
       reason: "We are fully booked on Mon 15 Dec.",
+    }),
+    commands: () => changeDecisions,
+  },
+  {
+    action: "booking_extras_accept@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({ propertyId, bookingId: BOOKING, requestId: EXTRAS_REQUEST }),
+    commands: () => changeDecisions,
+  },
+  {
+    action: "booking_extras_decline@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      bookingId: BOOKING,
+      requestId: EXTRAS_REQUEST,
+      reason: "No driver is free on Sat 12 Dec.",
     }),
     commands: () => changeDecisions,
   },

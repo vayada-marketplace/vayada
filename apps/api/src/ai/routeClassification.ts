@@ -372,10 +372,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/pms/properties": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request": later(),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request": later(),
-  "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept":
-    later(),
-  "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline":
-    later(),
   "GET /api/pms/properties/:propertyId/booking-acceptance": notForAi(
     "duplicate",
     "second writer; Booking Admin settings/booking-acceptance owns it",

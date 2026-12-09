@@ -27,7 +27,12 @@ import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
 import { inboxMessageSend } from "./inboxMessageSend.js";
-import { bookingChangeAccept, bookingChangeDecline } from "./bookingChangeDecisions.js";
+import {
+  bookingChangeAccept,
+  bookingChangeDecline,
+  bookingExtrasAccept,
+  bookingExtrasDecline,
+} from "./bookingChangeDecisions.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
@@ -114,6 +119,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2532 E: answering a guest's change request always asks first (no Undo).
     bookingChangeAccept,
     bookingChangeDecline,
+    bookingExtrasAccept,
+    bookingExtrasDecline,
   ],
   AI_ACTIONS,
 );

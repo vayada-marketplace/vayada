@@ -1651,22 +1651,26 @@ export function createTargetBookingWebCheckoutAdapter(
     );
 
   /**
-   * VAY-2532 E: an AI change answers a request only as the ask-first change of this request that a
-   * person said Yes to, now running, for this hotel account, property and person.
+   * VAY-2532 E: an AI change answers a guest's request (a date change, or extras) only as the
+   * ask-first change of this request that a person said Yes to, now running, for this hotel
+   * account, property and person.
    */
   async function assertAskedFirst(
     propertyId: string,
-    changeRequestId: string,
+    request: { kind: "change"; changeRequestId: string } | { kind: "extras"; requestId: string },
     action: "accept" | "decline",
     context: BookingHotelChangeDecisionContext,
   ) {
     if (!context.aiChange) return;
     const asked = await isAskedFirstAiChange(pool, context.aiChange.operationId, {
-      action: `booking_change_${action}`,
+      action: `booking_${request.kind}_${action}`,
       organizationId: context.aiChange.organizationId,
       propertyId,
       userId: context.actorUserId,
-      argument: { name: "changeRequestId", value: changeRequestId },
+      argument:
+        request.kind === "change"
+          ? { name: "changeRequestId", value: request.changeRequestId }
+          : { name: "requestId", value: request.requestId },
     });
     if (!asked)
       throw createHttpError(
@@ -1676,6 +1680,23 @@ export function createTargetBookingWebCheckoutAdapter(
       );
   }
 
+  /** Whether the extras answer stored is this person's, with this reason (VAY-2532 E3/E4). */
+  async function sameExtrasDecision(
+    client: Pick<pg.PoolClient, "query">,
+    requestId: string,
+    actorUserId: string,
+    note: string | null,
+  ): Promise<boolean> {
+    const result = await client.query<{ same: boolean }>(
+      `SELECT decision_actor_user_id = $2::uuid AND decision_note IS NOT DISTINCT FROM $3::text
+                AS same
+         FROM booking.booking_change_requests
+        WHERE id = $1::uuid AND request_type = 'addon_change'`,
+      [requestId, actorUserId, note],
+    );
+    return result.rows[0]?.same === true;
+  }
+
   async function providerDecision(
     propertyId: string,
     bookingId: string,
@@ -1683,7 +1704,7 @@ export function createTargetBookingWebCheckoutAdapter(
     action: "accept" | "decline",
     context: BookingHotelChangeDecisionContext,
   ) {
-    await assertAskedFirst(propertyId, changeRequestId, action, context);
+    await assertAskedFirst(propertyId, { kind: "change", changeRequestId }, action, context);
     if (
       !config.airbnbAlterations ||
       (config.airbnbAlterations.propertyIds &&
@@ -2803,13 +2824,15 @@ export function createTargetBookingWebCheckoutAdapter(
         throw createHttpError(404, "Extras request not found.");
       const status = decision === "accept" ? "accepted" : "declined";
       const ids = { propertyId, guestBookingId: bookingId };
+      await assertAskedFirst(propertyId, { kind: "extras", requestId }, decision, context);
+      const decidedNote = decision === "decline" ? note : null;
       return withTargetCheckoutTransaction(pool, async (client) => {
         const decided = await decideExtrasRequest(client, {
           ...ids,
           requestId,
           decision: status,
           actorUserId: context.actorUserId,
-          note: decision === "decline" ? note : null,
+          note: decidedNote,
           at: context.occurredAt,
         });
         if (!decided) {
@@ -2819,13 +2842,33 @@ export function createTargetBookingWebCheckoutAdapter(
             (item) => item.id === requestId,
           );
           if (!current) throw createHttpError(404, "Extras request not found.");
-          if (current.status === status) return current;
+          if (
+            current.status === status &&
+            // VAY-2532 E3/E4: an AI change's retry gets back only its own answer, not one a person
+            // gave meanwhile (that person's reason reached the guest, not the card's).
+            (!context.aiChange ||
+              (await sameExtrasDecision(client, requestId, context.actorUserId, decidedNote)))
+          )
+            return current;
+          if (current.status === status)
+            throw createHttpError(409, "This extras request has been answered already.");
           throw createHttpError(
             409,
             current.status === "pending"
               ? "This booking isn't confirmed any more."
               : "This extras request has been answered already.",
           );
+        }
+        // VAY-2532 E3/E4: an AI app's reason reaches the guest by email, so it is checked again
+        // here, before the email; a refusal rolls the answer back.
+        if (context.aiChange && decidedNote) {
+          const refusal = await guestSendTextRefusal(client, {
+            propertyId,
+            threadId: null,
+            texts: [decidedNote],
+            public: false,
+          });
+          if (refusal) throw createHttpError(422, GUEST_SEND_TEXT_REFUSALS[refusal], refusal);
         }
         await enqueueExtrasEmail(
           client,

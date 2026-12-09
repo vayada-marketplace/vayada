@@ -524,8 +524,9 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
     // bulk change's read). VAY-2532 B1 adds the booking confirmation again, and B2 marking a
     // booking paid (its version read is the reservation, read already). VAY-2532 E adds approving
-    // and declining a guest's change request and the request's read.
-    expect(reachable).toHaveLength(46);
+    // and declining a guest's change request and the request's read. VAY-2532 E3/E4 adds
+    // accepting and declining the extras a guest asked for and their read.
+    expect(reachable).toHaveLength(49);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -539,6 +540,9 @@ describe("the change registry (VAY-2522)", () => {
         "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
+        "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline",
       ]),
     );
   });
@@ -603,6 +607,8 @@ describe("the change registry (VAY-2522)", () => {
       ["inbox_message_send", ["mcp"], "ask"],
       ["booking_change_accept", ["mcp"], "ask"],
       ["booking_change_decline", ["mcp"], "ask"],
+      ["booking_extras_accept", ["mcp"], "ask"],
+      ["booking_extras_decline", ["mcp"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(

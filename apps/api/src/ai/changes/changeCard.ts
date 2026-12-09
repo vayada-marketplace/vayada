@@ -96,6 +96,11 @@ export type CardReader = {
    */
   changeRequest?(propertyId: string, bookingId: string): Promise<CardChangeRequest | null>;
   /**
+   * The booking's extras requests, answered or not (VAY-2532 E3/E4); a reader without it can't
+   * write the extras cards.
+   */
+  extrasRequests?(propertyId: string, bookingId: string): Promise<readonly CardExtrasRequest[]>;
+  /**
    * The booking card's reads (VAY-2525); a reader without them can't write that card. The name of
    * an active published rate plan of the room type, null when it is none.
    */
@@ -177,6 +182,8 @@ export type CardBooking = {
   rooms: readonly CardBookingRoom[];
   /** The booking's add-on lines: an add-on on several days has one selection per day. */
   addOns: readonly CardBookingAddOn[];
+  /** Whether the booking has the guest's email address, though hidden from the person (E3/E4). */
+  guestHasEmail?: boolean;
   /** Its amounts and payment (VAY-2532 B2), when the read gives them. */
   payment?: CardBookingPayment;
 };
@@ -207,6 +214,24 @@ export type CardChangeRequest = {
   requestedAddonNames: readonly string[];
   /** What the stay costs more at the new dates (less when negative), in currency units. */
   priceDifference: number;
+  currency: string;
+};
+/** A guest's extras request from their booking page (VAY-2360 part 3; VAY-2532 E3/E4). */
+export type CardExtrasRequest = {
+  id: string;
+  /** "pending" while it waits for an answer, then "accepted", "declined", "canceled" or "expired". */
+  status: string;
+  extras: readonly {
+    name: string;
+    pricingModel: string;
+    unitMinor: string;
+    currency: string;
+    /** What a per guest and a per night price counts, as the PMS booking shows it. */
+    guests: number;
+    nights: number;
+  }[];
+  /** What the hotel charges at check-in for all of them, in minor units. */
+  totalMinor: string;
   currency: string;
 };
 /** One add-on line of a booking. */
@@ -1225,6 +1250,99 @@ const bookingChangeDecline: CardWriter = async (input) => {
   };
 };
 
+/** An extra's price as the PMS booking shows it: per stay, night, guest, or guest and night. */
+const EXTRA_PRICING: Readonly<Record<string, string>> = {
+  per_stay: "per stay",
+  per_night: "per night",
+  per_guest: "per guest",
+  per_guest_night: "per guest per night",
+};
+
+/** The booking and the extras request the change answers. */
+async function extrasRequestOf(input: CardInput) {
+  const read = input.reader.extrasRequests;
+  if (!read) throw new CardTargetMissingError();
+  const bookingId = str(input.arguments.bookingId);
+  const [booking, requests] = await Promise.all([
+    input.reader.booking(input.propertyId, bookingId),
+    read(input.propertyId, bookingId),
+  ]);
+  const request = requests.find((item) => sameId(item.id, str(input.arguments.requestId)));
+  if (!booking || !request) throw new CardTargetMissingError();
+  // A cancelled stay's request lapses: the route answers it no more.
+  if (
+    input.waiting &&
+    (request.status !== "pending" || !LIVE_BOOKING_STATUSES.includes(booking.status))
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const name = booking.guestName.trim();
+  const lines = request.extras.map((extra) => {
+    const price = minorMoneyText(BigInt(extra.unitMinor), extra.currency);
+    const per = Object.hasOwn(EXTRA_PRICING, extra.pricingModel)
+      ? ` ${EXTRA_PRICING[extra.pricingModel]}`
+      : "";
+    // The counts the price is for, as on the PMS booking: "· 2 guests · 3 nights".
+    const guests = /guest/.test(extra.pricingModel) ? [plural(extra.guests, "guest")] : [];
+    const nights = /night/.test(extra.pricingModel) ? [plural(extra.nights, "night")] : [];
+    return [
+      `${extra.name.replace(/\s+/g, " ").trim()} · ${price}${per}`,
+      ...guests,
+      ...nights,
+    ].join(" · ");
+  });
+  return {
+    booking,
+    request,
+    extras: { label: "Extras", value: lines.join("\n") },
+    guest: name || "the guest",
+    Guest: name || "The guest",
+  };
+}
+
+/** Accept extras on the PMS booking: the booking's total stays, the hotel charges at check-in. */
+const bookingExtrasAccept: CardWriter = async (input) => {
+  const { booking, request, extras, guest, Guest } = await extrasRequestOf(input);
+  const total = minorMoneyText(BigInt(request.totalMinor), request.currency);
+  return {
+    question: `Accept the extras ${guest} asked for?`,
+    doneTitle: `Accepted the extras ${guest} asked for`,
+    yesLabel: "Yes, accept the extras",
+    details: [
+      { label: "Booking", value: bookingText(booking, input.now).value },
+      extras,
+      { label: "To charge", value: `${total} at check-in` },
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email.`,
+      "The booking total doesn't change: charge the extras at check-in.",
+    ],
+  };
+};
+
+/** Decline extras on the PMS booking: the guest gets an email, with the reason. */
+const bookingExtrasDecline: CardWriter = async (input) => {
+  const { booking, extras, guest, Guest } = await extrasRequestOf(input);
+  const reason = str(input.arguments.reason).trim();
+  return {
+    question: `Decline the extras ${guest} asked for?`,
+    doneTitle: `Declined the extras ${guest} asked for`,
+    yesLabel: "Yes, decline them",
+    details: [
+      { label: "Booking", value: bookingText(booking, input.now).value },
+      extras,
+      ...(reason ? [{ label: "Reason", value: reason }] : []),
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email${reason ? " with the reason" : ""}.`,
+    ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1797,6 +1915,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "inbox_message_send@1": inboxMessageSend,
   "booking_change_accept@1": bookingChangeAccept,
   "booking_change_decline@1": bookingChangeDecline,
+  "booking_extras_accept@1": bookingExtrasAccept,
+  "booking_extras_decline@1": bookingExtrasDecline,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,
