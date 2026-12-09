@@ -20,12 +20,8 @@ export async function watchCspViolations(page: Page): Promise<() => Promise<stri
         // "inline", "eval" and other keywords have no host.
       }
       if (/(^|\.)example(\.com)?$|\.test$/.test(host)) return;
-      // Next's browser polyfill for Node's util tries `Function("return function*() {}")` once to see
-      // whether generators exist, and copes when it's blocked. It comes with node:crypto imports in the
-      // browser bundles; VAY-2595 removes them before the policy is enforced.
-      const sample = event.sample.replace(/\s+/g, " ");
-      if (event.blockedURI === "eval" && sample === "(function anonymous( ) { return function")
-        return;
+      // VAY-2595: no exceptions. The util polyfill's generator probe came with node:crypto imports in
+      // the browser bundles, which are gone.
       seen.push(
         `${event.effectiveDirective} blocked ${event.blockedURI} (${event.disposition}) at ${event.sourceFile}:${event.lineNumber}:${event.columnNumber} ${event.sample}`,
       );
