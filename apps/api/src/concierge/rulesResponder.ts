@@ -384,6 +384,19 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
               },
             );
 
+      // The guest asked for a person (the privacy page's promise): the team has the chat at once,
+      // with what the guest asked about (after an offer, what was offered; right after "Shall I
+      // send you an offer?", the guest's own dates).
+      if (parsed.wantsPerson)
+        return handover(
+          RULES_TEXTS.handover,
+          "asked_for_person",
+          afterOffer
+            ? before()
+            : prior.asked === "offer" && prior.wanted && !stayChanged
+              ? { ...next, stay: prior.wanted }
+              : next,
+        );
       // Not a booking request: the holding reply, and the team has the chat (decision 248).
       if (first && !parsed.bookingIntent) return handover(RULES_TEXTS.holding, "not_a_request");
       if (yes) next.stay = prior.nearest!;

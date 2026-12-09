@@ -256,6 +256,7 @@ describe("notification rows (VAY-2349)", () => {
       "search_failed",
       "nothing_priced",
       "full_no_questions_left",
+      "asked_for_person",
     ])
       expect(handover({ reason }).detail, reason).toMatch(
         /^Lukas Berger \(@lukas\.travels\) · [a-z]/,
@@ -280,6 +281,9 @@ describe("notification rows (VAY-2349)", () => {
     );
     expect(handover({ reason: "after_offer" }).detail).toBe(
       "Lukas Berger (@lukas.travels) · message after the offer",
+    );
+    expect(handover({ reason: "asked_for_person" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · guest asked for a person",
     );
     expect(
       handover({

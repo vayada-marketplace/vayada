@@ -214,6 +214,7 @@
   "notifications.concierge.why.searchFailed": "vérification des disponibilités échouée",
   "notifications.concierge.why.nothingPriced": "pas de prix pour ces dates",
   "notifications.concierge.why.fullNoQuestionsLeft": "dates complètes, plus de questions possibles",
+  "notifications.concierge.why.askedForPerson": "le client a demandé à parler à une personne",
   "notifications.concierge.since": "depuis le {date}",
   "notifications.concierge.every90Days": "Meta demande une nouvelle connexion Facebook tous les 90 jours",
   "notifications.guest": "Client",

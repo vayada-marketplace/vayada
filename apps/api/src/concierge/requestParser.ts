@@ -32,6 +32,8 @@ export type ParsedRequest = {
   bookingIntent: boolean;
   /** The whole message is a plain yes. */
   yes: boolean;
+  /** The guest asks for a person ("Can I talk to someone?", "Please call me back"). */
+  wantsPerson: boolean;
   /** Two different stays, or numbers that don't add up: ask instead of guessing. */
   unclear: boolean;
 };
@@ -384,6 +386,34 @@ const INTENT =
 const YES =
   /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|sounds\s+good|go\s+ahead|send\s+it|send\s+the\s+offer)(?:[\s,]+(?:please|send\s+it|send\s+the\s+offer|thanks|thank\s+you))*[\s.!]*[\p{Extended_Pictographic}\u{FE0F}\s]*$/iu;
 
+// Who a guest may ask to talk to. No "you" (that's Concierge) and no "our" ("talk to our kids").
+const WHO = String.raw`(?:(?:a|an|the|your|some|any|one\s+of\s+your)\s+)?(?:real\s+|actual\s+|live\s+)?(?:person|human(?:\s+being)?|someone|somebody|anyone|staff(?:\s+member)?|member\s+of\s+(?:staff|the\s+team|your\s+team)|team|manager|owner|receptionist|reception|front\s+desk|hotel|employee|representative|operator|agent)`;
+// A guest asking for a person (the privacy page: "You can ask for a person at any time"). Narrow on
+// purpose: "someone" or "person" counts only after talk, speak, chat, connect or contact, so "a room
+// for someone else" and "price per person" stay booking requests. A missed ask still reaches the
+// team after Concierge's third question.
+const PERSON = new RegExp(
+  [
+    // "Can I talk to someone?", "I'd like to speak with a real person", "chatting with the manager"
+    String.raw`\b(?:talk(?:ing)?|speak(?:ing)?|chat(?:ting)?)\s+(?:to|with)\s+${WHO}\b`,
+    // "Connect me with reception", "put me through to the manager", "How can I contact someone?"
+    String.raw`\b(?:connect|transfer|put)\s+(?:me|us)\s+(?:through\s+)?(?:to|with)\s+${WHO}\b`,
+    String.raw`\bcontact\s+${WHO}\b`,
+    // "Is this a real person?", "a human please", "any human here?"
+    String.raw`\b(?:real|actual|live)\s+(?:person|people|humans?|agent)\b`,
+    String.raw`\b(?:a|any)\s+human\b`,
+    String.raw`^\s*(?:human|agent|operator|representative)(?:\s+(?:please|pls))?[\s.!?]*$`,
+    // "Can someone call me?", "Please call me back" (not "You can call me Anna")
+    String.raw`\b(?:can|could|would|will)\s+(?:you|someone|somebody|anyone|the\s+team|your\s+team|the\s+hotel)\s+(?:please\s+)?(?:call|phone|ring)\s+(?:me|us)\b`,
+    String.raw`\b(?:please|pls)\s+(?:call|phone|ring)\s+(?:me|us)\b`,
+    String.raw`\bcall\s+(?:me|us)\s+(?:back|please|pls|asap)\b`,
+    // "No bot please", "I don't want to talk to a bot"
+    String.raw`\bno\s+(?:bots?|robots?)\b`,
+    String.raw`\b(?:don'?t|do\s+not)\s+want\s+(?:to\s+(?:talk|speak|chat)\s+(?:to|with)\s+)?(?:a|the|this)\s+(?:bot|robot)\b`,
+  ].join("|"),
+  "i",
+);
+
 /** What a guest's message says about their stay; `today` is the hotel's (YYYY-MM-DD). */
 export function parseGuestText(text: string, today: string): ParsedRequest {
   const clean = text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").slice(0, 2000);
@@ -464,6 +494,7 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
       children !== null ||
       INTENT.test(clean),
     yes: YES.test(clean),
+    wantsPerson: PERSON.test(clean.replace(/[\u2018\u2019]/g, "'")),
     unclear,
   };
 }

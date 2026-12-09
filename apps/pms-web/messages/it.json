@@ -1331,6 +1331,7 @@
   "notifications.concierge.why.searchFailed": "verifica disponibilità non riuscita",
   "notifications.concierge.why.nothingPriced": "nessun prezzo per queste date",
   "notifications.concierge.why.fullNoQuestionsLeft": "date al completo, nessuna domanda rimasta",
+  "notifications.concierge.why.askedForPerson": "l'ospite ha chiesto di parlare con una persona",
   "notifications.concierge.since": "dal {date}",
   "notifications.concierge.every90Days": "Meta chiede un nuovo accesso con Facebook ogni 90 giorni",
   "notifications.guest": "Ospite",
