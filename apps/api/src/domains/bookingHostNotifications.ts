@@ -833,8 +833,10 @@ FROM (
 ) k
 WHERE ${CONCIERGE_WENT_LIVE}
   AND (
-    (k.status = 'revoked'
-      AND k.status_reason IN ('token_invalid', 'data_access_expired', 'app_removed')
+    (((k.status = 'revoked'
+        AND k.status_reason IN ('token_invalid', 'data_access_expired', 'app_removed'))
+      -- A reconnect that didn't finish (Meta didn't subscribe the Page): still not connected.
+      OR (k.status = 'disconnected' AND k.status_reason = 'reconnect_failed'))
       AND k.ended_at >= now() - make_interval(days => $3))
     -- Also past the date, until the next token check ends the connection.
     OR (k.status = 'active' AND k.data_access_expires_at <= now() + make_interval(days => $2))

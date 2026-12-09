@@ -159,7 +159,7 @@ export async function registerConciergeConnectRoutes(
       try {
         await options.graph.subscribePage(page.id, page.accessToken);
       } catch (error) {
-        await options.connections.end(outcome.connection, "disconnected", "subscribe_failed");
+        await options.connections.abandon(outcome.connection);
         throw error;
       }
       request.log.info({ propertyId: scope.propertyId }, "Concierge Instagram account connected");

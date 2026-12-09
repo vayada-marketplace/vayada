@@ -591,6 +591,24 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
     );
     expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
 
+    // A reconnect that didn't finish just now: still not connected. A connect that wasn't one
+    // (Concierge wasn't live) is just not connected.
+    await admin.query(
+      `UPDATE booking.concierge_connections
+          SET status='disconnected',status_reason='reconnect_failed',ended_at=now(),updated_at=now()
+        WHERE id=$1`,
+      [connection],
+    );
+    expect((await kinds()).map(([kind]) => kind)).toEqual([
+      "concierge_connection_lost",
+      "concierge_handover",
+    ]);
+    await admin.query(
+      "UPDATE booking.concierge_connections SET status_reason='subscribe_failed' WHERE id=$1",
+      [connection],
+    );
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
+
     // The hotel disconnected it itself: nothing to reconnect.
     await admin.query(
       `UPDATE booking.concierge_connections

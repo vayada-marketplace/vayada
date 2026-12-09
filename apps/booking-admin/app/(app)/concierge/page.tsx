@@ -130,8 +130,12 @@ function Concierge() {
   const connect = () => run(() => beginConciergeConnect(hotelId!));
 
   const connection = state?.connection?.status === "active" ? state.connection : null;
+  // Not connected after Meta ended it, or after a reconnect that didn't finish (the API says so
+  // only for a hotel that went live): Concierge is paused until the hotel reconnects.
   const lost =
-    state?.connection?.status === "revoked" && LOST_REASONS.has(state.connection.statusReason ?? "")
+    (state?.connection?.status === "revoked" &&
+      LOST_REASONS.has(state.connection.statusReason ?? "")) ||
+    state?.connection?.reconnectFailed
       ? state.connection
       : null;
   // The account the header names: the connected one, or the one Meta ended.
@@ -236,12 +240,18 @@ function Concierge() {
                   {t("concierge.lost.title")}
                 </h2>
                 <p className="text-[14px] leading-[21px] text-red-800">
-                  {t(
-                    lost.statusReason === "data_access_expired"
-                      ? "concierge.lost.body90"
-                      : "concierge.lost.body",
-                    { date: shortDate(lost.endedAt ?? lost.connectedAt, true) },
-                  )}
+                  {lost.reconnectFailed
+                    ? t("concierge.lost.bodyReconnectFailed")
+                    : t(
+                        lost.statusReason === "data_access_expired"
+                          ? "concierge.lost.body90"
+                          : "concierge.lost.body",
+                        { date: shortDate(lost.endedAt ?? lost.connectedAt, true) },
+                      )}
+                  {/* Only once the email went out (an older API doesn't say: then it isn't claimed). */}
+                  {lost.lostEmailSent &&
+                    // Japanese and Chinese don't put a space between sentences.
+                    `${locale === "ja" || locale === "zh" ? "" : " "}${t("concierge.lost.emailed")}`}
                 </p>
               </div>
               <Button onClick={connect} disabled={busy}>

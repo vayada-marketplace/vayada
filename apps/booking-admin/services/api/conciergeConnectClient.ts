@@ -16,6 +16,10 @@ export type ConciergeConnection = {
   dataAccessExpiresAt?: string | null;
   /** The hotel's time zone, for the page's dates (VAY-2552). */
   timeZone?: string | null;
+  /** An email told the hotel that Meta ended this connection. */
+  lostEmailSent?: boolean;
+  /** A reconnect that didn't finish at a hotel that went live: Concierge is still paused. */
+  reconnectFailed?: boolean;
 };
 
 /**

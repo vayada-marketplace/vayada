@@ -159,6 +159,9 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       async markHandover(alert) {
         marked.push(`handover ${alert.id}`);
       },
+      async markLostEmailSent(alert) {
+        marked.push(`lost email ${alert.id}`);
+      },
       async markConnection(alert) {
         marked.push(`${alert.kind} ${alert.id}`);
       },
@@ -196,7 +199,8 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       },
     ]);
     // No address for c2: nothing to send, done. The lost email waits for the person who connected.
-    expect(marked).toEqual(["handover c1", "handover c2", "handover c3"]);
+    // The hotel's copy went out: the page may say "We also sent you an email."
+    expect(marked).toEqual(["handover c1", "handover c2", "handover c3", "lost email k1"]);
 
     // The next run: the hotel's email again (the provider drops the repeat), now the person's too.
     handovers = [];
@@ -207,7 +211,14 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       `concierge-lost:k1:${lost.at.getTime()}:hotel`,
       `concierge-lost:k1:${lost.at.getTime()}:connector`,
     ]);
-    expect(marked).toEqual(["handover c1", "handover c2", "handover c3", "lost k1"]);
+    expect(marked).toEqual([
+      "handover c1",
+      "handover c2",
+      "handover c3",
+      "lost email k1",
+      "lost email k1",
+      "lost k1",
+    ]);
 
     // Closing: nothing more is sent.
     connections = [lost];
@@ -229,11 +240,20 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
         { ...handover, id: "bad-address", hotelEmail: "b@hotel.test" },
         { ...handover, id: "too-many", hotelEmail: "c@hotel.test" },
       ],
-      connections: async () => [],
+      connections: async () => [
+        { ...lost, id: "lost-sent-before", hotelEmail: "a@hotel.test", connectorEmail: null },
+        { ...lost, id: "lost-bad-address", hotelEmail: "b@hotel.test", connectorEmail: null },
+        { ...lost, id: "lost-unaddressed", hotelEmail: null, connectorEmail: null },
+      ],
       async markHandover(alert) {
         marked.push(alert.id);
       },
-      async markConnection() {},
+      async markLostEmailSent(alert) {
+        marked.push(`email went out: ${alert.id}`);
+      },
+      async markConnection(alert) {
+        marked.push(alert.id);
+      },
     };
     const alerts = createHotelAlerts({
       store,
@@ -248,10 +268,18 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
 
     expect(await alerts.run()).toEqual({
       emailed: 0,
-      failed: 2,
-      unaddressed: 0,
-      failure: "Booking email provider returned HTTP 429.",
+      failed: 3,
+      unaddressed: 1,
+      failure: "Booking email provider returned HTTP 422.",
     });
-    expect(marked).toEqual(["sent-before", "bad-address"]);
+    // A 409 means it went out before; a refusal or nobody to send to means no email went out.
+    expect(marked).toEqual([
+      "sent-before",
+      "bad-address",
+      "email went out: lost-sent-before",
+      "lost-sent-before",
+      "lost-bad-address",
+      "lost-unaddressed",
+    ]);
   });
 });

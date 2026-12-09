@@ -59,6 +59,17 @@ describe("conciergeFeature", () => {
       kind: "attention",
       since: "2026-11-24T12:00:00.000Z",
     });
+    // A reconnect that didn't finish (VAY-2552): still paused.
+    const failed = {
+      ...revoked,
+      status: "disconnected" as const,
+      statusReason: "subscribe_failed",
+      reconnectFailed: true,
+    };
+    expect(conciergeFeature(state({ connection: failed }))).toEqual({
+      kind: "attention",
+      since: "2026-11-24T12:00:00.000Z",
+    });
   });
 });
 

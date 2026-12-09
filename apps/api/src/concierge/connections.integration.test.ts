@@ -346,8 +346,12 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     // Subscribing the Page failed on the first try: the note stays for the next.
     const failed = await connections.connect(first);
     if (failed.status !== "connected") throw new Error(failed.status);
-    await connections.end(failed.connection, "disconnected", "subscribe_failed");
+    await connections.abandon(failed.connection);
     expect(await note()).toBe(first.account.id);
+    expect(await connections.summary(property)).toMatchObject({
+      statusReason: "reconnect_failed",
+      reconnectFailed: true,
+    });
     // A resume for a connection reconnected since changes nothing.
     expect(await connections.resumeAfterReconnect(failed.connection)).toBe(false);
     expect(await reconnect(first)).toBe(true);
@@ -385,6 +389,44 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     expect(await reconnect(shared)).toBe(true);
     expect(await connections.isLive(other)).toBe(true);
     expect(await connections.isLive(property)).toBe(true);
+  });
+
+  it("a reconnect that didn't finish while live keeps Concierge to turn back on; other failed connects are just not connected (VAY-2552)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    const reason = async () => (await connections.summary(property))?.statusReason;
+    const tryAgain = async (connect: ConnectInput) => {
+      const outcome = await connections.connect(connect);
+      if (outcome.status !== "connected") throw new Error(outcome.status);
+      return outcome.connection;
+    };
+
+    // Live, the hotel reconnects early (the 90-day reminder) and Meta doesn't subscribe the Page:
+    // paused and not connected, and the retry turns it back on.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    await connections.abandon(await tryAgain(first));
+    expect(await reason()).toBe("reconnect_failed");
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await connections.resumeAfterReconnect(await tryAgain(first))).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+
+    // Switching to another account that fails: not a reconnect (pick 1A keeps another account off).
+    await connections.abandon(await tryAgain(input(property)));
+    expect(await reason()).toBe("subscribe_failed");
+    expect(await connections.isLive(property)).toBe(false);
+
+    // After the hotel's own disconnect, a failed connect is just not connected.
+    await connections.connect(first);
+    await connections.end(
+      (await connections.activeForProperty(property))!,
+      "disconnected",
+      "hotel_disconnected",
+    );
+    await connections.abandon(await tryAgain(first));
+    expect(await reason()).toBe("subscribe_failed");
+    expect((await connections.summary(property))?.reconnectFailed).toBe(false);
   });
 
   it("keeps the handover email setting beside the switch, on until the hotel turns it off (VAY-2552)", async () => {
