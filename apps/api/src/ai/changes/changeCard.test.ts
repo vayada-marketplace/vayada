@@ -1301,7 +1301,7 @@ describe("the Yes/No card (VAY-2524)", () => {
       "No payment is taken: the guest pays IDR 1,620,000.00 at the hotel.",
     ]);
     // New dates inside the free-cancellation window: the new last free day is already behind the
-    // hotel's today (Thu 10 Dec in Makassar at 01:30 UTC; Wed 9 Dec in UTC).
+    // hotel's today (at 20:00 UTC on Wed 9 Dec, Makassar is on Thu 10 Dec already).
     const late = (timezone: string | null) =>
       write(
         "booking_dates_change@1",
@@ -1319,7 +1319,7 @@ describe("the Yes/No card (VAY-2524)", () => {
           timezone,
         }),
         true,
-        new Date("2026-12-10T01:30:00Z"),
+        new Date("2026-12-09T20:00:00Z"),
       );
     expect((await late("Asia/Makassar")).details).toContainEqual({
       label: "Terms",
