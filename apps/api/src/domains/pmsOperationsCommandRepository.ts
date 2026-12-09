@@ -150,6 +150,7 @@ import {
   settleStripeBookingPayment,
 } from "./stripeBookingSettlement.js";
 import { stripeAmountMinor } from "./stripeMoney.js";
+import { recordAiBookingChange } from "./aiBookingChangeMark.js";
 
 export type PmsOperationsCommandClient = {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -6239,6 +6240,28 @@ async function applyBookingMarkPaidCommandMutation(
   command: PmsBookingLifecycleCommand,
   acceptedAt: string,
 ): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
+  const result = await recordBookingPaidMutation(client, command, acceptedAt);
+  // VAY-2560: an AI's mark-paid a person said Yes to, whichever way it was recorded: the booking
+  // says who ("Made by AI").
+  if (result.ok && command.aiOperationId && command.audit.actor.kind === "user") {
+    const booking = await loadBookingPaymentLifecycle(client, command);
+    if (booking)
+      await recordAiBookingChange(client, {
+        guestBookingId: booking.guestBookingId,
+        action: "booking_mark_paid",
+        operationId: command.aiOperationId,
+        approvedByUserId: command.audit.actor.userId,
+        occurredAt: acceptedAt,
+      });
+  }
+  return result;
+}
+
+async function recordBookingPaidMutation(
+  client: PmsOperationsCommandClient,
+  command: PmsBookingLifecycleCommand,
+  acceptedAt: string,
+): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
   const booking = await loadBookingPaymentLifecycle(client, command);
   if (!booking) return reservationNotFound(command.guestBookingId);
   if (jsonObject(booking.bookingMetadata)["airbnbMoneyStatus"] === "unverified") {
@@ -8311,6 +8334,8 @@ function operationalCommandFingerprint(command: PmsOperationalCommand): unknown 
   // VAY-2575: who may confirm a remote payment is not part of what the request asked for.
   const { audit: _audit, ...fingerprint } = command;
   if ("allowRemoteConfirmation" in fingerprint) delete fingerprint.allowRemoteConfirmation;
+  // VAY-2560: which AI change ran it is kept on the booking, not part of what was asked.
+  if ("aiOperationId" in fingerprint) delete fingerprint.aiOperationId;
   return fingerprint;
 }
 

@@ -91,14 +91,23 @@ export type HostActionPermissions = {
   requestsOnly?: boolean;
   /** VAY-2532 D2: an AI app may reject only what is surely a request waiting for the hotel's answer
    * (as above): a bank transfer or PayPal booking may be one the hotel accepted, waiting for its
-   * payment. Others are not eligible, whatever the person may do. */
+   * payment. Others are not eligible, whatever the person may do. Set for every AI app's preview
+   * and Apply, so VAY-2560 also moves only a pricing-v2 stay's dates for one: the older path
+   * records no "Made by AI" on the booking. */
   waitingRequestsOnly?: boolean;
 };
 /** VAY-2532 D2: the AI change an Apply runs for (the executor's), checked in its transaction. */
 export type HostActionAiChange = { operationId: string; organizationId: string };
-/** The AI change that may apply a preview of each action (VAY-2560 adds cancel and edit_dates). */
+/**
+ * VAY-2560: on the status event of a change an AI asked for and a person said Yes to, so the
+ * booking can say "Made by AI · <name> said yes" (as Booking Admin does for AI promo codes).
+ */
+export type MadeByAiMark = { operationId: string; approvedByUserId: string };
+/** The AI change that may apply a preview of each action (VAY-2532 D2, VAY-2560). */
 const AI_HOST_ACTIONS: Partial<Record<HostBookingAction, string>> = {
   reject: "booking_request_reject",
+  cancel: "booking_cancel",
+  edit_dates: "booking_dates_change",
 };
 /** An AI change's Apply that vayada refuses (VAY-2532 D2). */
 export class HostActionAiRefusal extends Error {
@@ -117,7 +126,10 @@ export type BookingHostActions = {
     permissions?: HostActionPermissions,
   ): Promise<HostActionPreview>;
   findAction(scope: HostActionScope, previewId: string): Promise<HostBookingAction | null>;
-  /** The person's own preview of this booking until it expires; null after, or for anyone else. */
+  /**
+   * The person's own preview of this booking until it expires; null after, for anyone else, or
+   * once the booking changed since (its Apply would refuse it as stale).
+   */
   findPreview(scope: HostActionScope, previewId: string): Promise<StoredHostActionPreview | null>;
   apply(
     scope: HostActionScope,
@@ -254,6 +266,11 @@ export function createBookingHostActions(config: {
       );
     // Pricing-v2 stays reprice from the current publication with their booked terms (VAY-2110).
     const pricingV2 = metadata["targetSource"] === "pricing_quote_draft";
+    if (request.action === "edit_dates" && !pricingV2 && permissions.waitingRequestsOnly)
+      throw new HostActionError(
+        "unsupported_edit",
+        "This booking's dates can't be changed by an AI app. A person can change them in vayada.",
+      );
     const pricingChange =
       request.action === "edit_dates" && pricingV2
         ? await refusedAsHostError(async () => {
@@ -412,22 +429,29 @@ export function createBookingHostActions(config: {
       const row = await config.pool.query<{
         request: HostActionRequest;
         impact: HostActionImpact;
+        revision: string;
         expiresAt: Date;
       }>(
-        `SELECT request,impact,expires_at AS "expiresAt" FROM booking.host_action_previews
+        `SELECT request,impact,booking_revision AS revision,expires_at AS "expiresAt"
+         FROM booking.host_action_previews
          WHERE id=$1::uuid AND property_id=$2::uuid AND guest_booking_id=$3::uuid
            AND actor_user_id=$4::uuid AND expires_at > $5::timestamptz`,
         [previewId, scope.propertyId, scope.bookingId, scope.actorUserId, now().toISOString()],
       );
       const preview = row.rows[0];
-      return preview
-        ? {
-            previewId: previewId.toLowerCase(),
-            expiresAt: new Date(preview.expiresAt).toISOString(),
-            impact: preview.impact,
-            request: preview.request,
-          }
-        : null;
+      if (!preview) return null;
+      // VAY-2560: the booking changed since (another Yes moved it, a person edited it): the
+      // preview no longer says what an Apply would do, so a card showing it closes.
+      const booking = await bookingOwner
+        .loadBooking(config.pool, scope.propertyId, scope.bookingId)
+        .catch(() => null);
+      if (!booking || hash(booking) !== preview.revision) return null;
+      return {
+        previewId: previewId.toLowerCase(),
+        expiresAt: new Date(preview.expiresAt).toISOString(),
+        impact: preview.impact,
+        request: preview.request,
+      };
     },
     async close() {
       await config.pool.end();
@@ -520,6 +544,10 @@ export function createBookingHostActions(config: {
         // VAY-2532 D2: an AI change applies only the preview a person said Yes to on its card,
         // and its message to the guest is checked again; a refusal rolls everything back.
         if (aiChange) await checkAiApply(client, scope, previewId, preview.request, aiChange);
+        // The person who said Yes is the one the AI change runs as (checkAiApply bound it).
+        const madeByAi: MadeByAiMark | undefined = aiChange
+          ? { operationId: aiChange.operationId, approvedByUserId: scope.actorUserId }
+          : undefined;
         const state = await inspect(
           client,
           scope,
@@ -585,6 +613,7 @@ export function createBookingHostActions(config: {
               requestId: context.requestId,
               correlationId: context.correlationId,
               recognizedOn: bookingOwner.propertyDate(state.property.timezone, at),
+              ...(madeByAi ? { madeByAi } : {}),
             }),
           );
           updated = { ...state.booking, lifecycleStatus: moved.lifecycleStatus };
@@ -643,11 +672,12 @@ export function createBookingHostActions(config: {
               `guest_booking.${status}`,
               state.booking.lifecycleStatus,
               scope.actorUserId,
-              JSON.stringify(
-                state.impact.cancellationOutcome
+              JSON.stringify({
+                ...(state.impact.cancellationOutcome
                   ? { cancellationOutcome: state.impact.cancellationOutcome }
-                  : {},
-              ),
+                  : {}),
+                ...(madeByAi ? { madeByAi } : {}),
+              }),
               state.impact.cancellationOutcome ? "guest_request" : "property_cancellation",
             ],
           );

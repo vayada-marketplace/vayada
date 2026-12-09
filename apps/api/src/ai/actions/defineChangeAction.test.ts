@@ -17,7 +17,7 @@ import {
   INTERNAL_ACTIONS,
   ROUTE_ACTIONS,
 } from "./registry.js";
-import { bookingRequestReject } from "./bookingRequests.js";
+import { bookingCancel, bookingRequestReject } from "./bookingRequests.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
 import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { roomStatusSet } from "./roomStatusSet.js";
@@ -687,6 +687,27 @@ describe("the change registry (VAY-2522)", () => {
     expect(() => assertChangeRegistry([roomStatusSet, twin], [])).toThrow(/second on its route/);
   });
 
+  // VAY-2560: the reject and the cancel apply a stored preview each, on Booking actions' Apply.
+  it("lets changes that each apply a stored preview share a route, and no other change", () => {
+    expect(bookingCancel.route).toBe(bookingRequestReject.route);
+    expect(assertChangeRegistry([bookingRequestReject, bookingCancel], [])).toHaveLength(2);
+    const plain = defineChangeAction({
+      ...base,
+      name: "test_apply_without_preview",
+      route: bookingRequestReject.route,
+      pathParams: { guestBookingId: z.uuid() },
+      body: z.strictObject({ previewId: z.uuid() }),
+      idempotency: { in: "body", fields: ["idempotencyKey"] },
+      preconditions: ["previewId"],
+    });
+    for (const order of [
+      [bookingRequestReject, plain],
+      [plain, bookingCancel],
+    ]) {
+      expect(() => assertChangeRegistry(order, [])).toThrow(/second on its route/);
+    }
+  });
+
   it("registers only changes defineChangeAction made", () => {
     expect(() => assertChangeRegistry([{ ...roomStatusSet }], [])).toThrow(/defineChangeAction/);
   });
@@ -729,6 +750,9 @@ describe("the change registry (VAY-2522)", () => {
       ["booking_extras_decline", ["mcp"], "ask"],
       // VAY-2532 D2: rejecting a booking request always asks first.
       ["booking_request_reject", ["mcp"], "ask"],
+      // VAY-2560: cancelling a booking always asks first, in the app too.
+      ["booking_cancel", ["mcp", "in_app"], "ask"],
+      ["booking_dates_change", ["mcp", "in_app"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
@@ -929,5 +953,98 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
     expect(delegatedWriteProblem(apply({}))).toBeNull();
     expect(delegatedWriteProblem(apply({ reason: "Closed" }))).toMatch(NOT_THIS_CHANGE);
     expect(delegatedWriteProblem(apply({ previewId: undefined }))).toMatch(NOT_THIS_CHANGE);
+  });
+
+  it("holds a cancel's preview to who asked, and picks the Apply's change by its retry key (VAY-2560)", () => {
+    const params = { propertyId: PROPERTY, guestBookingId: BLOCK };
+    const preview = (body: Record<string, unknown>) => ({
+      method: "POST",
+      routeUrl: "/api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+      params,
+      query: {},
+      body,
+      idempotencyKey: undefined,
+    });
+    for (const cancellationKind of ["property", "guest_request"]) {
+      expect(
+        delegatedWriteProblem(
+          preview({
+            action: "cancel",
+            cancellationKind,
+            reason: "Flooded",
+            guestMessage: "Sorry.",
+          }),
+        ),
+      ).toBeNull();
+    }
+    // A date change's preview takes the new dates (PR 2).
+    expect(
+      delegatedWriteProblem(
+        preview({
+          action: "edit_dates",
+          checkIn: "2027-02-19",
+          checkOut: "2027-02-22",
+          reason: "Later",
+        }),
+      ),
+    ).toBeNull();
+    const notSent = /not what a change lets vayada send/;
+    for (const body of [
+      // The AI always says who asked.
+      { action: "cancel", reason: "Flooded" },
+      { action: "cancel", cancellationKind: "guest", reason: "Flooded" },
+      // Dates are no cancel's.
+      { action: "cancel", cancellationKind: "property", reason: "Flooded", checkIn: "2027-02-12" },
+      // A date change needs both dates, as dates, and no cancellation kind.
+      { action: "edit_dates", reason: "Later", checkIn: "2027-02-19" },
+      { action: "edit_dates", reason: "Later", checkIn: "19 Feb", checkOut: "2027-02-22" },
+      {
+        action: "edit_dates",
+        reason: "Later",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        cancellationKind: "property",
+      },
+    ])
+      expect(delegatedWriteProblem(preview(body)), JSON.stringify(body)).toMatch(notSent);
+
+    // One Apply route, two changes: the retry key names the one the executor runs.
+    const apply = (key: string | undefined) => ({
+      method: "POST",
+      routeUrl: bookingCancel.routeUrl,
+      params,
+      query: {},
+      body: { previewId: ROOM, idempotencyKey: key },
+      idempotencyKey: key,
+    });
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_cancel`))).toBeNull();
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_request_reject`))).toBeNull();
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_dates_change`))).toBeNull();
+    for (const key of [`${KEY}:room_block_release`, KEY, undefined])
+      expect(delegatedWriteProblem(apply(key)), String(key)).toMatch(/retry key/);
+    // The cancel's request is built as the reject's, with its own name in the key.
+    const built = changeRequest(
+      bookingCancel,
+      {
+        propertyId: PROPERTY,
+        guestBookingId: BLOCK,
+        cancellationKind: "guest_request",
+        reason: "Flight cancelled",
+        previewId: ROOM,
+      },
+      KEY,
+    );
+    expect(built).toMatchObject({
+      ok: true,
+      request: {
+        url: `/api/pms/properties/${PROPERTY}/reservations/${BLOCK}/host-actions/apply`,
+        body: { previewId: ROOM, idempotencyKey: `${KEY}:booking_cancel` },
+      },
+    });
+    expect(bookingCancel).toMatchObject({
+      previewFields: ["cancellationKind", "reason", "guestMessage"],
+      permission: "pms.reservation.cancel",
+      alsoNeeds: ["pms.reservation.update", "pms.reservation.read"],
+    });
   });
 });

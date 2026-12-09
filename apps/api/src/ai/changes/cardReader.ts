@@ -7,7 +7,12 @@ import { z } from "zod";
 import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
-import { CardReadError, type CardReader } from "./changeCard.js";
+import {
+  CardReadError,
+  type CardBookedTerms,
+  type CardHostActionPreview,
+  type CardReader,
+} from "./changeCard.js";
 
 const money = z.object({ amountDecimal: z.string(), currency: z.string() });
 const rooms = z.object({
@@ -107,6 +112,8 @@ const booking = z.object({
         assignmentStatus: z.string(),
         version: z.string().optional(),
         stay: z.object({ checkIn: z.string(), checkOut: z.string() }).optional(),
+        // Read on its own: terms vayada can't word leave the card without them, not unreadable.
+        bookedCancellation: z.unknown().optional(),
       }),
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
@@ -117,6 +124,39 @@ const booking = z.object({
     awaitingHotelPaymentConfirmation: z.literal(true).optional(),
   }),
 });
+
+// A stay's booked cancellation terms (VAY-2560), as the reservation read gives them.
+const days = z.number().int().min(0);
+const bookedCancellation = z.union([
+  z.object({ kind: z.literal("non_refundable") }),
+  z.object({
+    kind: z.literal("flexible"),
+    terms: z.object({
+      freeCancellationDeadlineDays: days,
+      flexibleCancellationType: z.string().optional(),
+      partialRefundTiers: z
+        .array(z.object({ minDaysBeforeCheckIn: days, refundPercent: z.number().min(0).max(100) }))
+        .optional(),
+    }),
+  }),
+]);
+
+/** The terms as a cancel follows them (bookedCancellationOutcome.ts); null when unreadable. */
+function bookedTermsOf(value: unknown): CardBookedTerms | null {
+  const parsed = bookedCancellation.safeParse(value);
+  if (!parsed.success) return null;
+  const terms = parsed.data;
+  if (terms.kind === "non_refundable") return { kind: "non_refundable" };
+  if (terms.terms.flexibleCancellationType !== "partial_refund")
+    return { kind: "free", days: terms.terms.freeCancellationDeadlineDays };
+  return {
+    kind: "partial",
+    tiers: (terms.terms.partialRefundTiers ?? []).map((tier) => ({
+      days: tier.minDaysBeforeCheckIn,
+      percent: tier.refundPercent,
+    })),
+  };
+}
 
 // A booking's latest date change request (VAY-2532 E); null when it has none.
 const changeRequest = z
@@ -173,13 +213,71 @@ const hostActionPreview = z.object({
     action: z.string(),
     reason: z.string(),
     guestMessage: z.string().nullish(),
+    cancellationKind: z.string().nullish(),
   }),
   impact: z.object({
     payment: z.string(),
     inventory: z.string(),
-    cardRefund: z.object({ refundMinor: z.string(), currency: z.string() }).nullish(),
+    currency: z.string(),
+    // The stay after the action, and its total before and after (VAY-2560 date changes).
+    checkIn: z.string(),
+    checkOut: z.string(),
+    totalAmount: z.string(),
+    newTotalAmount: z.string(),
+    cancellationPolicy: z
+      .object({
+        type: z.string(),
+        previousDeadline: z.string().nullish(),
+        newDeadline: z.string().nullish(),
+        timezone: z.string().nullish(),
+        lines: z
+          .array(
+            z.object({
+              roomName: z.string(),
+              roomCount: z.number().int().positive().nullish(),
+              type: z.string(),
+              previousDeadline: z.string().nullish(),
+              newDeadline: z.string().nullish(),
+            }),
+          )
+          .nullish(),
+      })
+      .nullish(),
+    cardRefund: z
+      .object({ paidMinor: z.string(), refundMinor: z.string(), currency: z.string() })
+      .nullish(),
+    cancellationOutcome: z
+      .object({
+        daysBeforeCheckIn: z.number(),
+        totalMinor: z.string(),
+        retainedMinor: z.string(),
+      })
+      .nullish(),
   }),
 });
+
+/** A booking's cancellation deadlines before and after a date change, per room when they differ. */
+function termsOf(
+  policy: z.infer<typeof hostActionPreview>["impact"]["cancellationPolicy"],
+): CardHostActionPreview["terms"] {
+  if (!policy) return null;
+  const line = (each: {
+    type: string;
+    previousDeadline?: string | null;
+    newDeadline?: string | null;
+  }) => ({
+    type: each.type,
+    before: each.previousDeadline ?? null,
+    after: each.newDeadline ?? null,
+  });
+  return policy.lines
+    ? policy.lines.map((each) => ({
+        roomName: each.roomName,
+        roomCount: each.roomCount ?? null,
+        ...line(each),
+      }))
+    : [{ roomName: null, roomCount: null, ...line(policy) }];
+}
 
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
 
@@ -386,9 +484,16 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           action: value.request.action,
           reason: value.request.reason,
           guestMessage: value.request.guestMessage ?? null,
+          cancellationKind: value.request.cancellationKind ?? null,
           payment: value.impact.payment,
           inventory: value.impact.inventory,
+          currency: value.impact.currency,
+          stay: { checkIn: value.impact.checkIn, checkOut: value.impact.checkOut },
+          total: { before: value.impact.totalAmount, after: value.impact.newTotalAmount },
+          terms: termsOf(value.impact.cancellationPolicy),
+          timezone: value.impact.cancellationPolicy?.timezone ?? null,
           cardRefund: value.impact.cardRefund ?? null,
+          cancellationOutcome: value.impact.cancellationOutcome ?? null,
           expiresAt: value.expiresAt,
         }
       );
@@ -416,6 +521,7 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             status: room.assignmentStatus,
             version: room.version ?? null,
             stay: room.stay ? { checkIn: room.stay.checkIn, checkOut: room.stay.checkOut } : null,
+            terms: bookedTermsOf(room.bookedCancellation),
           })),
           addOns: value.item.addOns.map(({ selectionId, addonId, name }) => ({
             selectionId,
