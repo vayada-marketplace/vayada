@@ -21,6 +21,13 @@ export type ConnectionSummary = {
   dataAccessExpiresAt: Date | null;
   /** The hotel's time zone, so the page's dates match the emails and the bell (null: none set). */
   timeZone: string | null;
+  /** An email told the hotel this connection ended (the "lost" email, VAY-2552). */
+  lostEmailSent: boolean;
+  /**
+   * A reconnect that didn't finish (Meta didn't subscribe the Page) while Concierge was live, or
+   * after Meta ended it while live: paused and not connected until a reconnect turns it back on.
+   */
+  reconnectFailed: boolean;
 };
 
 export type ConnectInput = {
@@ -49,6 +56,13 @@ export type ActivePageConnection = {
 /** A connection claimed for its daily token check (VAY-2552). */
 export type TokenCheck = Omit<ActivePageConnection, "pageId">;
 type Held = Pick<ActivePageConnection, "id" | "tokenRevision">;
+
+/**
+ * Which lost connection's email went out (VAY-2552), in the hotel's settings as `lostEmail`: the
+ * connection (`k`) and its end, exactly. A later end doesn't match it.
+ */
+export const LOST_EMAIL_MARK =
+  "jsonb_build_object('connectionId', k.id, 'endedAt', extract(epoch FROM k.ended_at))";
 
 const LOCK_ROWS = `
   SELECT id, property_id AS "propertyId", external_account_id AS "accountId", status,
@@ -103,6 +117,25 @@ const LOSE = `
        SET status = 'revoked',
            status_reason = CASE WHEN data_access_expires_at <= $3::timestamptz
              THEN 'data_access_expired' ELSE 'token_invalid' END,
+           token_ciphertext = NULL, token_key_arn = NULL, ended_at = now(), updated_at = now()
+     WHERE id = $1 AND token_revision = $2 AND status = 'active'
+    RETURNING property_id, external_account_id AS account_id),
+  ${PAUSE_LOST}`;
+
+// A connect whose Page subscribe failed (VAY-2552). When the hotel was live, or holds the note to
+// turn this account back on (Meta ended it while live), it was a reconnect that didn't finish: the
+// hotel is shown "not connected", and the note stays or is written, so a successful retry turns
+// Concierge back on (pick 1A). Otherwise (a first connect, after the hotel's own disconnect, or
+// another account) it just isn't connected.
+const ABANDON = `
+  WITH ended AS (
+    UPDATE booking.concierge_connections k
+       SET status = 'disconnected',
+           status_reason = CASE WHEN EXISTS (
+             SELECT 1 FROM booking.concierge_settings s
+              WHERE s.property_id = k.property_id
+                AND (s.live OR s.settings ->> 'resumeAccountId' = k.external_account_id))
+             THEN 'reconnect_failed' ELSE 'subscribe_failed' END,
            token_ciphertext = NULL, token_key_arn = NULL, ended_at = now(), updated_at = now()
      WHERE id = $1 AND token_revision = $2 AND status = 'active'
     RETURNING property_id, external_account_id AS account_id),
@@ -165,14 +198,18 @@ export function createPgConciergeConnections(
     /** The hotel's active connection, or else its most recent one. */
     async summary(propertyId: string): Promise<ConnectionSummary | null> {
       const { rows } = await pool.query<ConnectionSummary>(
-        `SELECT status, status_reason AS "statusReason", username, display_name AS "displayName",
-                connected_at AS "connectedAt", ended_at AS "endedAt",
-                data_access_expires_at AS "dataAccessExpiresAt",
+        `SELECT k.status, k.status_reason AS "statusReason", k.username,
+                k.display_name AS "displayName", k.connected_at AS "connectedAt",
+                k.ended_at AS "endedAt", k.data_access_expires_at AS "dataAccessExpiresAt",
                 (SELECT l.timezone FROM hotel_catalog.property_locations l
-                  WHERE l.property_id = $1 LIMIT 1) AS "timeZone"
-           FROM booking.concierge_connections
-          WHERE property_id = $1 AND channel = 'instagram'
-          ORDER BY (status = 'active') DESC, updated_at DESC
+                  WHERE l.property_id = $1 LIMIT 1) AS "timeZone",
+                COALESCE(s.settings -> 'lostEmail' = ${LOST_EMAIL_MARK}, false) AS "lostEmailSent",
+                (k.status = 'disconnected' AND k.status_reason = 'reconnect_failed')
+                  AS "reconnectFailed"
+           FROM booking.concierge_connections k
+           LEFT JOIN booking.concierge_settings s ON s.property_id = k.property_id
+          WHERE k.property_id = $1 AND k.channel = 'instagram'
+          ORDER BY (k.status = 'active') DESC, k.updated_at DESC
           LIMIT 1`,
         [propertyId],
       );
@@ -345,6 +382,11 @@ export function createPgConciergeConnections(
       if (!row) return null;
       const { ciphertext, keyArn, ...connection } = row;
       return { ...connection, token: { ciphertext, keyArn } };
+    },
+
+    /** Ends a connect whose Page subscribe failed (see ABANDON). */
+    async abandon(connection: Pick<ActivePageConnection, "id" | "tokenRevision">) {
+      await pool.query(ABANDON, [connection.id, connection.tokenRevision]);
     },
 
     /** False when the connection changed or ended since it was read. */

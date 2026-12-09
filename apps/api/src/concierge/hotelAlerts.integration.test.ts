@@ -179,6 +179,59 @@ describe.skipIf(!url)("Concierge hotel emails (VAY-2552)", () => {
     expect(await store.handovers([live.property], 10)).toEqual([]);
   });
 
+  it("tells the Concierge page when the lost email went out, and of a reconnect that didn't finish", async () => {
+    const store = createPgHotelAlertStore(pool);
+    const live = await hotel();
+    expect(await live.connections.lose(live.connection, new Date())).toBe(true);
+    const [due] = await store.connections([live.property], 10);
+    expect(await live.connections.summary(live.property)).toMatchObject({
+      status: "revoked",
+      lostEmailSent: false,
+      reconnectFailed: false,
+    });
+    // Another end of the connection doesn't count; this one does.
+    await store.markLostEmailSent({ ...due!, at: new Date(due!.at.getTime() - 1) });
+    expect((await live.connections.summary(live.property))?.lostEmailSent).toBe(false);
+    await store.markLostEmailSent(due!);
+    expect((await live.connections.summary(live.property))?.lostEmailSent).toBe(true);
+    // The switch keeps the note to turn Concierge back on next to it.
+    expect(
+      (
+        await admin.query(
+          "SELECT settings ? 'resumeAccountId' AS note FROM booking.concierge_settings WHERE property_id = $1",
+          [live.property],
+        )
+      ).rows[0]?.note,
+    ).toBe(true);
+
+    // The reconnect's Page subscribe failed: still not connected, and no email about that.
+    const retry = await live.connections.connect({
+      propertyId: live.property,
+      account: { id: live.account, username: "kalanivillas", name: "Kalani Villas" },
+      pageId: "100000000000001",
+      externalUserId: "900000000000001",
+      actorUserId: live.user,
+      pageToken: "EAAG-page-token-for-tests-only",
+    });
+    if (retry.status !== "connected") throw new Error(retry.status);
+    await live.connections.abandon(retry.connection);
+    expect(await live.connections.summary(live.property)).toMatchObject({
+      status: "disconnected",
+      statusReason: "reconnect_failed",
+      lostEmailSent: false,
+      reconnectFailed: true,
+    });
+    expect(await store.connections([live.property], 10)).toEqual([]);
+
+    // A first connect that fails at a hotel that never went live is just not connected.
+    const fresh = await hotel({ wentLive: false });
+    await fresh.connections.abandon(fresh.connection);
+    expect(await fresh.connections.summary(fresh.property)).toMatchObject({
+      statusReason: "subscribe_failed",
+      reconnectFailed: false,
+    });
+  });
+
   it("a lost connection is due once, to the hotel and the person who connected while on the team", async () => {
     const store = createPgHotelAlertStore(pool);
     const lost = await hotel();

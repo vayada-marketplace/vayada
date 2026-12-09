@@ -85,24 +85,44 @@ describe("Concierge page: alerts for hotels (VAY-2552)", () => {
     expect(page).toContain("Answers booking requests in your Instagram DMs · @kalanivillas");
     expect(page).toContain("Instagram is not connected, so Concierge is paused");
     expect(page).toContain(
-      "Since 24 Nov, 18:02 Instagram no longer gives Concierge access to your messages, because Meta asks for a new Facebook login every 90 days.",
+      "Since 24 Nov, 18:02 Instagram no longer gives Concierge access to your messages, because Meta asks for a new Facebook login every 90 days. New DMs go unanswered by Concierge until you reconnect.",
     );
+    // No email went out about it (yet): the banner doesn't say so.
+    expect(page).not.toContain("We also sent you an email.");
     // The banner's button starts the reconnect; the connect card stays below it.
     expect(page).toContain("Connect your Instagram");
     await act(async () => button(view, "Reconnect Instagram")!.props.onClick());
     expect(api.beginConciergeConnect).toHaveBeenCalledWith("hotel-1");
     view.unmount();
 
-    // A password change or removed access: the other cause.
+    // A password change or removed access: the other cause. The email went out: it says so.
     const tokenLost = await render({
-      connection: { ...lost, statusReason: "token_invalid" },
+      connection: { ...lost, statusReason: "token_invalid", lostEmailSent: true },
       live: false,
       firstReply: null,
     });
     expect(text(tokenLost)).toContain(
-      "(for example after a password change or when access was removed)",
+      "(for example after a password change or when access was removed). New DMs go unanswered by Concierge until you reconnect. We also sent you an email.",
     );
     tokenLost.unmount();
+
+    // A reconnect that didn't finish: still paused and not connected, with its own line.
+    const failed = await render({
+      connection: {
+        ...lost,
+        status: "disconnected",
+        statusReason: "subscribe_failed",
+        reconnectFailed: true,
+      },
+      live: false,
+      firstReply: null,
+    });
+    expect(text(failed)).toContain("ConciergePaused · not connected");
+    expect(text(failed)).toContain(
+      "Instagram is not connected, so Concierge is paused" +
+        "Reconnecting Instagram didn't finish, so Concierge is paused. New DMs go unanswered by Concierge until you reconnect.Reconnect Instagram",
+    );
+    failed.unmount();
 
     // The hotel disconnected it itself: no banner, no header line.
     const disconnected = await render({

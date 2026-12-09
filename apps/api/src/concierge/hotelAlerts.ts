@@ -5,6 +5,7 @@ import {
   type BookingEmailDelivery,
 } from "../jobs/bookingEmailDelivery.js";
 import { hotelBookingEmailSql } from "../jobs/bookingEmails.js";
+import { LOST_EMAIL_MARK } from "./connections.js";
 import { CONCIERGE_LIMITS } from "./core.js";
 
 /**
@@ -243,6 +244,8 @@ const CONNECTIONS = `
                        WHERE a.property_id = k.property_id AND a.channel = k.channel
                          AND a.status = 'active')
       AND ${WENT_LIVE("k.property_id")}
+    -- Oldest first: the page's note names the latest end the hotel was emailed about.
+    ORDER BY k.ended_at, k.id
     LIMIT $2)
   UNION ALL
   (SELECT 'reconnect', NULL, k.data_access_expires_at, ${CONNECTION_COLUMNS}
@@ -273,6 +276,20 @@ export function createPgHotelAlertStore(pool: Queryable) {
           WHERE id = $1 AND date_trunc('milliseconds', handed_over_at) = $2
             AND handover_emailed_at IS NULL`,
         [alert.id, alert.handedOverAt],
+      );
+    },
+    /**
+     * An email about this lost connection went out (to anyone): the Concierge page says so. Kept
+     * in the hotel's settings for this connection and end; a later end doesn't match it.
+     */
+    async markLostEmailSent(alert: ConnectionAlert): Promise<void> {
+      await pool.query(
+        `UPDATE booking.concierge_settings s
+            SET settings = s.settings || jsonb_build_object('lostEmail', ${LOST_EMAIL_MARK})
+           FROM booking.concierge_connections k
+          WHERE k.id = $1 AND date_trunc('milliseconds', k.ended_at) = $2
+            AND s.property_id = k.property_id`,
+        [alert.id, alert.at],
       );
     },
     /** Only the end or end date it was read for: a reconnect in between starts again. */
@@ -314,6 +331,8 @@ export function createHotelAlerts(deps: {
   /**
    * Sends to each recipient and marks the alert unless one may still go: the provider was down
    * (5xx, 429, no answer). A retry repeats the keys, so the provider drops what already went.
+   * `sent` runs first when the email went out to someone, now or before, so a failure there
+   * leaves the alert due.
    */
   async function deliver(
     run: HotelAlertRun,
@@ -321,8 +340,10 @@ export function createHotelAlerts(deps: {
     to: { key: string; to: string }[],
     email: { subject: string; text: string },
     mark: () => Promise<void>,
-  ) {
+    onSent?: () => Promise<void>,
+  ): Promise<void> {
     let done = true;
+    let sent = false;
     if (to.length === 0) run.unaddressed += 1;
     for (const recipient of to) {
       try {
@@ -333,10 +354,14 @@ export function createHotelAlerts(deps: {
           emailProduct: "platform",
         });
         run.emailed += 1;
+        sent = true;
       } catch (error) {
         const status = error instanceof BookingEmailProviderError ? error.status : 0;
         // The provider has this key already: this email went out before.
-        if (status === 409) continue;
+        if (status === 409) {
+          sent = true;
+          continue;
+        }
         run.failed += 1;
         run.failure = (error as Error).message;
         // shortcut: a down provider is tried again every minute, for the alert's day (14 days for
@@ -345,6 +370,7 @@ export function createHotelAlerts(deps: {
         if (!(status >= 400 && status < 500 && status !== 429)) done = false;
       }
     }
+    if (sent && onSent) await onSent();
     if (done) await mark();
   }
 
@@ -375,6 +401,8 @@ export function createHotelAlerts(deps: {
           recipients(alert.hotelEmail, alert.connectorEmail),
           connectionEmail(alert, deps.bookingAdminOrigin),
           () => deps.store.markConnection(alert),
+          // The banner's "We also sent you an email." only once one did.
+          alert.kind === "lost" ? () => deps.store.markLostEmailSent(alert) : undefined,
         );
       }
       return run;

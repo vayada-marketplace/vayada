@@ -82,6 +82,7 @@ function fakes(pages: MetaPage[] = [page()]) {
     connectedElsewhere: vi.fn(async (): Promise<Set<string>> => new Set()),
     activeForProperty: vi.fn(async () => null),
     end: vi.fn(async () => true),
+    abandon: vi.fn(async () => undefined),
     revokeForUser: vi.fn(async () => 1),
     resumeAfterReconnect: vi.fn(async () => false),
   };
@@ -408,11 +409,12 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
       payload: { code: "meta-code", state: await startState(app) },
     });
     expect(response.statusCode).toBe(502);
-    expect(f.connections.end).toHaveBeenCalledWith(
-      { id: "30000000-0000-4000-8000-000000000001", tokenRevision: 1 },
-      "disconnected",
-      "subscribe_failed",
-    );
+    // Ended as a connect that didn't finish (a reconnect's when Concierge was live, VAY-2552).
+    expect(f.connections.abandon).toHaveBeenCalledWith({
+      id: "30000000-0000-4000-8000-000000000001",
+      tokenRevision: 1,
+    });
+    expect(f.connections.end).not.toHaveBeenCalled();
     // The note to turn Concierge back on stays for the next try (VAY-2552).
     expect(f.connections.resumeAfterReconnect).not.toHaveBeenCalled();
     await app.close();
