@@ -302,6 +302,52 @@ describe("Undo (VAY-2559)", () => {
     await expect(api.undo("p1")).rejects.toMatchObject({ status: 503 });
   });
 
+  it("undoes prices under the charges statement with it, and reads room and rate names (VAY-2641)", async () => {
+    const waiting = { state: "available", until: null, undoneAt: null, chargesStatement: true };
+    const undone = { state: "undone", until: null, undoneAt: "2026-12-09T14:20:00.000Z" };
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "p1", undo: undone })
+      .mockRejectedValueOnce(
+        Object.assign(httpError(422), {
+          data: { code: "charges_statement_needed", undo: waiting },
+        }),
+      )
+      .mockRejectedValueOnce(Object.assign(httpError(422), { data: { code: "invalid_body" } }));
+    const get = vi.fn().mockResolvedValueOnce({
+      items: [
+        {
+          roomTypeId: "AAAA-1",
+          name: "Garden Room",
+          ratePlans: [
+            { ratePlanId: "flex", name: "Flexible" },
+            { ratePlanId: "nonref", name: "Non-refundable" },
+          ],
+        },
+        { roomTypeId: "bbbb-2", name: "Pool Villa", ratePlans: null },
+      ],
+    });
+    const api = createAssistantApi(
+      fakeHttp({ post: post as AssistantHttp["post"], get: get as AssistantHttp["get"] }),
+    );
+    await expect(api.undo("p1", { chargesStatement: true })).resolves.toEqual(undone);
+    expect(post).toHaveBeenCalledWith("/api/ai/pending-actions/p1/undo", {
+      chargesStatement: true,
+    });
+    // Refused for want of the statement: nothing ran, and the Undo is as it was.
+    await expect(api.undo("p1")).resolves.toEqual(waiting);
+    expect(post).toHaveBeenLastCalledWith("/api/ai/pending-actions/p1/undo", {});
+    await expect(api.undo("p1")).rejects.toMatchObject({ status: 422 });
+    const names = await api.priceNames("prop 1");
+    expect(get).toHaveBeenCalledWith("/api/pms/properties/prop%201/room-types");
+    expect(Array.from(names.rooms)).toEqual([
+      ["aaaa-1", "Garden Room"],
+      ["bbbb-2", "Pool Villa"],
+    ]);
+    expect(names.rates.get("aaaa-1|nonref")).toBe("Non-refundable");
+    expect(names.rates.size).toBe(2);
+  });
+
   it("redoes with one empty POST, refusing as Undo does", async () => {
     const redone = {
       state: "undone",

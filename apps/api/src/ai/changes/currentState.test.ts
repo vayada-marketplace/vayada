@@ -260,7 +260,8 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         payment: { expectedMethod: "pay_at_property" },
       }),
     ).toEqual({ ok: true, values: { expectedPricingRevision: 3 } });
-    // A bulk price change keeps the exact prices vayada planned from the published ones.
+    // A bulk price change keeps the fingerprint and counts of the prices vayada planned from the
+    // published ones (VAY-2641).
     expect(
       await read("prices_change@1", {
         propertyId: P1,
@@ -273,13 +274,9 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       ok: true,
       values: {
         expectedRevision: 7,
-        prices: [
-          expect.objectContaining({ offerId: "flex", fromMinor: "14000", toMinor: "15400" }),
-          expect.objectContaining({ offerId: "nr", fromMinor: "12600", toMinor: "13860" }),
-          expect.objectContaining({ offerId: "flex", fromMinor: "26000", toMinor: "28600" }),
-          expect.objectContaining({ offerId: "nr", fromMinor: "23400", toMinor: "25740" }),
-        ],
-        minStay: [],
+        planSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+        priceCount: 4,
+        minStayCount: 0,
         chargesStatement: true,
       },
     });
@@ -288,8 +285,8 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       await read("prices_change@1", {
         propertyId: P1,
         from: "2026-12-20",
-        through: "2026-12-31",
-        change: { kind: "percent", basisPoints: 1000 },
+        through: "2026-12-21",
+        change: { kind: "amount", deltaMinor: "3000" },
         rounding: "none",
       }),
     ).toMatchObject({ ok: false, reason: "refused", refusal: { code: "outside_limits" } });

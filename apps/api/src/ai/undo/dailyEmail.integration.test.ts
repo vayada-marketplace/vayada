@@ -79,6 +79,8 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
     undoes?: string;
     organizationId?: string;
     propertyId?: string;
+    /** A done change's answer (default `{ ok: true }`). */
+    result?: unknown;
   }): Promise<string> {
     const id = randomUUID();
     const surface = input.surface ?? "mcp";
@@ -107,7 +109,7 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
         status,
         status === "closed" ? "declined" : null,
         status === "failed" ? (input.errorCode ?? "gave_up") : null,
-        status === "done" ? JSON.stringify({ ok: true }) : null,
+        status === "done" ? JSON.stringify(input.result ?? { ok: true }) : null,
         status === "closed" ? null : minutes(input.at, -1),
         input.at,
         minutes(input.at, -2),
@@ -223,6 +225,22 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
       by: owner,
       surface: "in_app",
       undoes: status,
+    });
+    // A price change, undone; 2 of its prices a person changed since stayed (VAY-2641).
+    const prices = await change({
+      action: "prices_change",
+      args: { from: "2026-12-12", through: "2026-12-16" },
+      at: berlin("05", "11:00"),
+      result: { revision: 4, replayed: false, prices: 10, minStay: 0 },
+    });
+    await change({
+      action: "prices_change_undo",
+      args: { baseRevision: 3, changeRevision: 4, chargesStatement: false },
+      at: berlin("05", "11:20"),
+      by: owner,
+      surface: "in_app",
+      undoes: prices,
+      result: { revision: 5, replayed: false, restored: 8, kept: 2, keptCells: [] },
     });
     await change({
       action: "room_block_create",
@@ -409,7 +427,7 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
     expect(mine().map((email) => email.to)).toEqual([owner.email]);
     const email = mine()[0]!;
     expect(email).toMatchObject({
-      subject: `5 AI changes in Alpenrose Munich ${tag} on Sat 5 Dec`,
+      subject: `6 AI changes in Alpenrose Munich ${tag} on Sat 5 Dec`,
       idempotencyKey: `ai-change-daily:${org}:${owner.id}:2026-12-05`,
       emailProduct: "platform",
     });
@@ -417,13 +435,14 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
       [
         "Hello,",
         "",
-        `On Sat 5 Dec, AI made 5 changes in Alpenrose Munich ${tag}. 1 was undone since. For 1, vayada can't tell whether it went through.`,
+        `On Sat 5 Dec, AI made 6 changes in Alpenrose Munich ${tag}. 2 were undone since. For 1, vayada can't tell whether it went through.`,
         "",
         "Please check",
         `- 17:30 Checked in booking ${reference}. Sam Staff with Claude. vayada can't tell whether this went through: check it in vayada before anyone tries again.`,
         "",
         "All changes",
         "- 09:12 Set room 7 to available. Sam Staff with ChatGPT. Undone at 09:30.",
+        "- 11:00 Changed 10 prices from Sat 12 Dec to Wed 16 Dec. Sam Staff with Claude. Undone at 11:20. 2 that a person changed since stay as they set them.",
         "- 14:05 Blocked room 12 for 3 nights. Olivia Owner with Ask AI.",
         `- 16:20 Added a private note to booking ${reference}. Sam Staff with Ask AI.`,
         `- 17:30 Checked in booking ${reference}. Sam Staff with Claude. Not sure it went through.`,
@@ -450,7 +469,7 @@ describe.skipIf(!url)("The owner's daily email of AI changes on PostgreSQL (VAY-
     expect(mine()[0]!.text).toContain("All changes\n- 09:12 Set room 7 to available.");
     const settled = await rows();
     expect(settled).toHaveLength(2);
-    expect(settled.every((row) => row.status === "sent" && row.change_count === 5)).toBe(true);
+    expect(settled.every((row) => row.status === "sent" && row.change_count === 6)).toBe(true);
     expect(settled.find((row) => row.user_id === owner2.id)?.attempts).toBe(2);
 
     sent = [];

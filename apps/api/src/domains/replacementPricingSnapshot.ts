@@ -32,7 +32,13 @@ export class PricingStorageError extends Error {
       /** A new deposit while this hotel can't take deposits yet (card off or deposits switched off). */
       | "deposits_unavailable"
       /** A bulk price change an AI asked for goes past the AI's limits (VAY-2526); the reason says which. */
-      | "outside_limits",
+      | "outside_limits"
+      /**
+       * The Undo of an AI bulk price change publishes prices that need the person's charges
+       * statement (no fixed charge policy now), and it came without one (VAY-2641). Not "stale":
+       * nobody changed the prices, so the Undo doesn't say they did.
+       */
+      | "charges_statement_needed",
     /** Owner readiness reason the caller may act on (Finance readiness on prepare). */
     readonly reason?: string,
   ) {

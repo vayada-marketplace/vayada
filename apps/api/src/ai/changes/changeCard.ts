@@ -19,6 +19,7 @@ import {
   planPricingBulkChange,
   PRICING_BULK_CHANGE_MAX_NIGHTS,
   pricingBulkChangeNights,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangeKept,
   type PricingBulkChangeKeptReason,
   type PricingBulkChangePlan,
@@ -422,6 +423,18 @@ const roomBlockRelease: CardWriter = async (input) => {
 };
 
 /** Undo of a block made on several rooms (VAY-2559): their blocks, released together. */
+/**
+ * The Undo of a bulk price change (VAY-2641): only Undo runs it, so its card is never asked; its
+ * words say what it does wherever an undo is named.
+ */
+const pricesChangeUndo: CardWriter = async () => ({
+  question: "Put back the prices an AI price change set?",
+  doneTitle: "Put back the prices an AI price change set",
+  yesLabel: "Yes, put them back",
+  details: [],
+  effects: ["A price someone changed since stays as they set it."],
+});
+
 const roomBlockReleaseMany: CardWriter = async (input) => {
   const ids = Array.isArray(input.arguments.blockIds) ? input.arguments.blockIds.map(str) : [];
   const versions = Array.isArray(input.arguments.expectedVersions)
@@ -1162,8 +1175,12 @@ const pricesChange: CardWriter = async (input) => {
   const args = input.arguments;
   const request = parsePricingBulkChangeRequest(pricesChangeRequest(args));
   if (!request) throw new CardTargetMissingError();
-  const prices = priceCells(args.prices);
-  const minStayCount = Array.isArray(args.minStay) ? args.minStay.length : 0;
+  // VAY-2641: the plan's fingerprint and counts; a change asked before it keeps every price.
+  const kept = Array.isArray(args.prices) ? priceCells(args.prices) : null;
+  const priceCount = kept ? kept.length : Number(args.priceCount ?? 0);
+  const minStayCount = Array.isArray(args.minStay)
+    ? args.minStay.length
+    : Number(args.minStayCount ?? 0);
   const read = input.reader.pricesChangeBasis;
   if (!read) throw new CardReadError("unavailable");
   const basis = await read.call(input.reader, input.propertyId);
@@ -1202,7 +1219,7 @@ const pricesChange: CardWriter = async (input) => {
 
   // Only a minimum stay changes (no price moves, or none of them changes).
   const base =
-    prices.length === 0
+    priceCount === 0
       ? {
           question: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}?`,
           doneTitle: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}`,
@@ -1210,11 +1227,11 @@ const pricesChange: CardWriter = async (input) => {
         }
       : {
           question: `${delta > 0n ? "Raise" : "Lower"} ${oneRoom ?? "prices"} ${change.kind === "amount" ? "by " : ""}${magnitude} for ${range}?`,
-          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${prices.length} ${oneRoom ? `${oneRoom} ` : ""}${prices.length === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
-          yesLabel: `Yes, change ${plural(prices.length, "price")}`,
+          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${priceCount} ${oneRoom ? `${oneRoom} ` : ""}${priceCount === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
+          yesLabel: `Yes, change ${plural(priceCount, "price")}`,
         };
   const changeRow =
-    prices.length === 0
+    priceCount === 0
       ? []
       : [{ label: "Change", value: `${delta > 0n ? "+" : MINUS}${magnitude}${rounding}` }];
   const nightsRow = {
@@ -1228,13 +1245,19 @@ const pricesChange: CardWriter = async (input) => {
   const planned = planPricingBulkChange(basis.rooms, request, basis.today);
   if (
     !planned.ok ||
-    canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
-    canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay) ||
+    planned.plan.prices.length !== priceCount ||
+    planned.plan.minStay.length !== minStayCount ||
+    (kept
+      ? canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
+        canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay)
+      : pricingBulkChangePlanSha256(planned.plan) !== args.planSha256) ||
     (basis.charges === "statement") !== args.chargesStatement
   ) {
     throw new CardTargetMissingError();
   }
   const plan = planned.plan;
+  // Every price, as planned again: the same as the person's Yes publishes.
+  const prices: readonly PriceCell[] = plan.prices;
 
   const names = new Map<string, string>();
   for (const room of basis.rooms) {
@@ -1324,7 +1347,10 @@ const pricesChange: CardWriter = async (input) => {
             "Bookings already made stay as they are.",
           ]),
       ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
-      "vayada can't undo a price change yet.",
+      // VAY-2641: Undo only, for 7 days; prices have no Redo.
+      prices.length > 0
+        ? "Undo puts back the prices this change set, for 7 days. Prices have no Redo."
+        : "Undo puts back the minimum stays this change set, for 7 days. They have no Redo.",
     ],
     ...(prices.length > 0
       ? {
@@ -1482,6 +1508,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
   "room_block_release@1": roomBlockRelease,
   "room_block_release_many@1": roomBlockReleaseMany,
+  "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

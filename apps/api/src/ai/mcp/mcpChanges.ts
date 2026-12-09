@@ -32,6 +32,7 @@ import type { AiOperation } from "../executor/operationStore.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AiSwitchReading } from "../limits/aiSwitches.js";
 import type { McpUndo } from "../undo/mcpUndo.js";
+import { pricesNoun, undoneCounts } from "../undo/undoRoutes.js";
 import type { CheckedConnection } from "./connections.js";
 
 /** What /mcp needs of AI changes; absent while AI_CHANGES_ENABLED is off. */
@@ -64,6 +65,11 @@ export const CHANGE_ANSWER = z.object({
    * ("redone"; VAY-2642). Absent otherwise.
    */
   undo: z.enum(["undone", "redone"]).optional(),
+  /**
+   * A price change a person undid (VAY-2641): how many of its prices (and minimum stays) are back,
+   * and how many stay as a person set them since. Absent otherwise.
+   */
+  prices: z.object({ restored: z.number().int(), kept: z.number().int() }).optional(),
 });
 export type ChangeAnswer = z.infer<typeof CHANGE_ANSWER>;
 
@@ -208,10 +214,13 @@ export function changeAnswer(
   now: Date,
   /** A done change's Undo by a person since (VAY-2642). */
   undo?: "undone" | "redone" | null,
+  /** An undone price change's counts (VAY-2641). */
+  undonePrices?: { restored: number; kept: number } | null,
 ): ChangeAnswer {
   const state = stateOf(operation, now);
   const waiting = state === "needs_answer";
   const undone = state === "done" && undo ? undo : null;
+  const prices = undone === "undone" && undonePrices ? undonePrices : null;
   return {
     pendingActionId: operation.id,
     state,
@@ -219,12 +228,18 @@ export function changeAnswer(
     answerBy: waiting ? operation.expiresAt : null,
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
-      : undone
-        ? UNDO_MESSAGE[undone]
-        : ((operation.group === "do" && !operation.undoesOperationId
-            ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
-            : undefined) ?? MESSAGE[state]),
+      : prices && prices.kept > 0
+        ? `Done, then undone: vayada made the change, and later a person undid it in vayada. ` +
+          `${prices.restored} of the ${prices.restored + prices.kept} ${pricesNoun(operation)} it ` +
+          `set are back to how they were; ${prices.kept} that a person changed since stay as they ` +
+          `set them. Ask again only if the person still wants it.`
+        : undone
+          ? UNDO_MESSAGE[undone]
+          : ((operation.group === "do" && !operation.undoesOperationId
+              ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
+              : undefined) ?? MESSAGE[state]),
     ...(undone ? { undo: undone } : {}),
+    ...(prices ? { prices } : {}),
   };
 }
 
@@ -395,14 +410,19 @@ export function createMcpChangeCalls(options: {
       // VAY-2642: a done change a person undid since (its newest done undo), or undid and made
       // again (that undo's own done undo, the Redo).
       let undo: "undone" | "redone" | null = null;
+      let undonePrices: { restored: number; kept: number } | null = null;
       if (own.status === "done" && options.changes.undo) {
         const undos = options.changes.undo.store;
         const latest = await undos.findUndo(own.id);
         if (latest?.status === "done") {
           undo = (await undos.findUndo(latest.id))?.status === "done" ? "redone" : "undone";
+          undonePrices = undoneCounts(latest);
         }
       }
-      return { ok: true, data: changeAnswer(own, options.changes.pmsOrigin, now(), undo) };
+      return {
+        ok: true,
+        data: changeAnswer(own, options.changes.pmsOrigin, now(), undo, undonePrices),
+      };
     },
   };
 }

@@ -203,6 +203,20 @@ const pricingRoutes = (): Partial<AppOptions> => ({
           priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
           return { revision: 8, replayed: false, prices: 2, minStay: 0, requestHash: FORBIDDEN };
         },
+        // VAY-2641: the Undo of a bulk price change.
+        async bulkChangeUndo(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return {
+            revision: 9,
+            replayed: false,
+            restored: 2,
+            kept: 0,
+            keptCells: [],
+            currency: "EUR",
+            scale: 2,
+            requestHash: FORBIDDEN,
+          };
+        },
       }) as unknown as PricingCommands,
   },
 });
@@ -583,15 +597,22 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       change: { kind: "percent", basisPoints: 1500 },
       rounding: "whole",
       expectedRevision: 7,
-      prices: ["2026-12-20", "2026-12-21"].map((date) => ({
-        roomTypeId: ROOM_TYPE,
-        offerId: "flex",
-        date,
-        fromMinor: "14000",
-        toMinor: "16100",
-      })),
-      minStay: [],
+      planSha256: "a".repeat(64),
+      priceCount: 2,
+      minStayCount: 0,
       chargesStatement: true,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "prices_change_undo@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      baseRevision: 7,
+      changeRevision: 8,
+      chargesStatement: false,
     }),
     commands: () => priceCommands,
     narrowing: () => priceCommands.at(-1)?.narrowing,

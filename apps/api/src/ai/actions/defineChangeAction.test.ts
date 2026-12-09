@@ -446,7 +446,9 @@ describe("the change registry (VAY-2522)", () => {
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
     // a review response and sending a message to a guest (each only after a person's Yes).
-    expect(reachable).toHaveLength(40);
+    // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
+    // bulk change's read).
+    expect(reachable).toHaveLength(41);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -520,6 +522,7 @@ describe("the change registry (VAY-2522)", () => {
       "booking_note_delete",
       "room_block_release_many",
       "booking_check_in_reverse",
+      "prices_change_undo",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

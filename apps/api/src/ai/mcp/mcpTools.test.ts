@@ -873,6 +873,25 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(
       await statusWith([{ ...undone, status: "failed", errorCode: "route_failed" }]),
     ).not.toHaveProperty("undo");
+    // A price change a person undid (VAY-2641): how many prices are back, and how many stayed.
+    const pricesUndone = (kept: number) => ({
+      ...undone,
+      result: { revision: 9, replayed: false, restored: 12 - kept, kept, keptCells: [] },
+    });
+    expect(await statusWith([pricesUndone(0)])).toMatchObject({
+      undo: "undone",
+      prices: { restored: 12, kept: 0 },
+      message: expect.stringMatching(/back to how it was/),
+    });
+    expect(await statusWith([pricesUndone(2)])).toMatchObject({
+      undo: "undone",
+      prices: { restored: 10, kept: 2 },
+      message:
+        "Done, then undone: vayada made the change, and later a person undid it in vayada. 10 of " +
+        "the 12 prices it set are back to how they were; 2 that a person changed since stay as " +
+        "they set them. Ask again only if the person still wants it.",
+    });
+    expect(await statusWith([undone])).not.toHaveProperty("prices");
   });
 
   it("asks an AI app that can open links to open the page, then tells it how the change stands (URL elicitation)", async () => {
