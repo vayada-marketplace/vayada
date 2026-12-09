@@ -19,6 +19,38 @@ export type ApiRequestInit = RequestInit & {
   };
 };
 
+/**
+ * `fetch`, but on the server a failed request names the host it went to: Next.js logs only
+ * "TypeError: fetch failed" (VAY-2515). Host and error code only: no path, query or token.
+ */
+export async function fetchApi(url: string, init?: ApiRequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (typeof window === "undefined") {
+      console.error(`Booking Web API fetch failed: host=${hostOf(url)} code=${errorCode(error)}`);
+    }
+    throw error;
+  }
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "(same origin)";
+  }
+}
+
+/** undici puts the reason on `cause`: ETIMEDOUT, ECONNREFUSED, or an AggregateError of them. */
+function errorCode(error: unknown): string {
+  const cause = (error as { cause?: { code?: unknown; errors?: { code?: unknown }[] } } | null)
+    ?.cause;
+  const code =
+    cause?.code ?? cause?.errors?.[0]?.code ?? (error as { name?: unknown } | null)?.name;
+  return typeof code === "string" && /^[A-Za-z_]{1,40}$/.test(code) ? code : "unknown";
+}
+
 class ApiClient {
   constructor(private baseUrl: string) {}
 
@@ -27,12 +59,12 @@ class ApiClient {
   }
 
   async get<T>(path: string, init?: ApiRequestInit): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, init);
+    const res = await fetchApi(`${this.baseUrl}${path}`, init);
     return parse<T>(res);
   }
 
   async post<T>(path: string, body?: unknown, init?: ApiRequestInit): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await fetchApi(`${this.baseUrl}${path}`, {
       ...init,
       method: "POST",
       headers: { "Content-Type": "application/json", ...init?.headers },
