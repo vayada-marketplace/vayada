@@ -48,6 +48,15 @@ export type HostNotificationConcierge = {
   reason: string | null;
   /** When Meta's data access ends (reconnect only). */
   accessEndsAt: string | null;
+  /** What the guest asked about, as Concierge read it (handover only); absent from an older API. */
+  askedAbout?: {
+    checkIn: string | null;
+    checkOut: string | null;
+    month: string | null;
+    nights: number | null;
+    adults: number | null;
+    children: number | null;
+  } | null;
 };
 
 export type HostNotification = {
@@ -117,6 +126,12 @@ const uuid = (v: unknown): v is string =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const day = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const text = (v: unknown): v is string | null => v === null || typeof v === "string";
+const asked = (v: unknown) =>
+  record(v) &&
+  (v.checkIn === null || day(v.checkIn)) &&
+  (v.checkOut === null || day(v.checkOut)) &&
+  (v.month === null || (typeof v.month === "string" && /^\d{4}-\d{2}$/.test(v.month))) &&
+  [v.nights, v.adults, v.children].every((n) => n === null || count(n));
 
 /** Whether the bell can read a property's notifications: Booking Admin's selected id must be the
  * property's UUID. */
@@ -169,7 +184,10 @@ function item(v: unknown): v is HostNotification {
         text(v.concierge.reason) &&
         (v.concierge.accessEndsAt === null ||
           (typeof v.concierge.accessEndsAt === "string" &&
-            !Number.isNaN(Date.parse(v.concierge.accessEndsAt)))))) &&
+            !Number.isNaN(Date.parse(v.concierge.accessEndsAt)))) &&
+        (v.concierge.askedAbout === undefined ||
+          v.concierge.askedAbout === null ||
+          asked(v.concierge.askedAbout)))) &&
     // Concierge's items come with their details.
     (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined)
   );

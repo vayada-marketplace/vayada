@@ -23,6 +23,7 @@ const handover: HandoverAlert = {
   hotelName: "Kalani Villas",
   hotelEmail: "reservations@kalanivillas.test",
   emailOn: true,
+  request: null,
 };
 const lost: ConnectionAlert = {
   id: "k1",
@@ -58,6 +59,16 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
     });
     expect(handoverEmail({ ...handover, reason: "limit_offers" }).text).toContain(
       "Why: Concierge sent 3 offers in this chat, the most per chat.",
+    );
+    // VAY-2544's reasons, and what the guest asked about (the design page's line).
+    expect(
+      handoverEmail({
+        ...handover,
+        reason: "nothing_free",
+        request: { stay: { checkIn: "2027-01-02", checkOut: "2027-01-06" }, adults: 2 },
+      }).text,
+    ).toContain(
+      "Why: Nothing is free within 60 days of the guest's dates.\nAsked about: 2–6 Jan · 2 adults\n\nPlease answer",
     );
 
     // Only a name, an unknown reason, and a name that tries to add a line.

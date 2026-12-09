@@ -189,6 +189,29 @@ function handoverReason(reason: string | null, t: Translate): string | null {
       return t("notifications.concierge.why.guestDay", { count: CONCIERGE_REPLIES_PER_GUEST_DAY });
     case "limit_hotel_day":
       return t("notifications.concierge.why.hotelDay");
+    // VAY-2544's rules-first replies.
+    case "not_a_request":
+      return t("notifications.concierge.why.notARequest");
+    case "unclear":
+      return t("notifications.concierge.why.unclear");
+    case "declined_nearest":
+      return t("notifications.concierge.why.declinedNearest");
+    case "after_offer":
+      return t("notifications.concierge.why.afterOffer");
+    case "group":
+      return t("notifications.concierge.why.group");
+    case "nothing_free":
+      return t("notifications.concierge.why.nothingFree");
+    case "no_fit":
+      return t("notifications.concierge.why.noFit");
+    case "not_bookable":
+      return t("notifications.concierge.why.notBookable");
+    case "no_booking_page":
+      return t("notifications.concierge.why.noBookingPage");
+    case "search_failed":
+      return t("notifications.concierge.why.searchFailed");
+    case "nothing_priced":
+      return t("notifications.concierge.why.nothingPriced");
     default:
       return null;
   }
@@ -196,6 +219,30 @@ function handoverReason(reason: string | null, t: Translate): string | null {
 
 // What Instagram allows in a username, so it can go into the chat's link.
 const INSTAGRAM_USERNAME = /^[A-Za-z0-9._]{1,64}$/;
+
+/** The dates and guests a guest asked about ("2–6 Jan", "7 nights · March", "2 adults, 1 child"). */
+function askedAboutParts(
+  asked: NonNullable<HostNotification["concierge"]>["askedAbout"] | null,
+  t: Translate,
+  locale: string,
+): string[] {
+  if (!asked) return [];
+  const parts: string[] = [];
+  if (asked.checkIn && asked.checkOut) parts.push(stayDates(asked.checkIn, asked.checkOut, locale));
+  else if (asked.month && asked.nights)
+    parts.push(
+      plural(t, "notifications.nights", asked.nights),
+      new Intl.DateTimeFormat(locale, { timeZone: "UTC", month: "long" }).format(
+        new Date(`${asked.month}-01T00:00:00Z`),
+      ),
+    );
+  if (asked.adults) {
+    const guests = [plural(t, "notifications.adults", asked.adults)];
+    if (asked.children) guests.push(plural(t, "notifications.children", asked.children));
+    parts.push(guests.join(" · "));
+  }
+  return parts;
+}
 
 /** Concierge's rows (VAY-2552): a chat handed to the team, Instagram not connected, reconnect by a date. */
 function conciergeRow(
@@ -220,6 +267,8 @@ function conciergeRow(
       tone: "concierge",
       title: t("notifications.kind.conciergeHandover"),
       detail: [guest, handoverReason(concierge.reason, t)].filter(Boolean).join(" · "),
+      // "2–6 Jan · 2 adults · 5 min ago": what the guest asked about, as the design page shows.
+      meta: [...askedAboutParts(concierge.askedAbout ?? null, t, locale), when].join(" · "),
       action:
         concierge.username && INSTAGRAM_USERNAME.test(concierge.username)
           ? { kind: "open_instagram", username: concierge.username }
