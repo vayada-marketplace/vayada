@@ -33,6 +33,8 @@ export type ChannelEvent =
       text: string | null;
       /** Photos, voice notes, stickers, story replies: Concierge never answers these on its own. */
       hasAttachment: boolean;
+      /** VAY-2544: the payload of a quick reply Concierge offered, when the guest tapped one. */
+      quickReply?: string | null;
     })
   /** A tap on a button Concierge sent; `payload` is what Concierge put on the button. */
   | (EventBase & { kind: "button_tap"; messageId: string; payload: string })
@@ -54,8 +56,11 @@ export type OfferCard = {
   buttonLabel: string;
 };
 
+/** A button under a text that answers with its title (Instagram: up to 13, title up to 20). */
+export type QuickReply = { title: string; payload: string };
+
 export type OutboundMessage =
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; quickReplies?: readonly QuickReply[] }
   /** Up to 10 cards; the first is Concierge's pick. Sent as one carousel after the text. */
   | { kind: "offer_cards"; cards: readonly OfferCard[] }
   | { kind: "typing" };

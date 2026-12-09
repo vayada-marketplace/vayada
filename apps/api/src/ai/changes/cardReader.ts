@@ -9,6 +9,7 @@ import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
+const money = z.object({ amountDecimal: z.string(), currency: z.string() });
 const rooms = z.object({
   items: z.array(
     z.object({
@@ -41,7 +42,7 @@ const roomTypes = z.object({
 });
 const calendarSettings = z.object({ autoRearrangeEnabled: z.boolean() });
 const bookingPreview = z.object({
-  grandTotal: z.object({ amountDecimal: z.string(), currency: z.string() }),
+  grandTotal: money,
   pricingRevision: z.number().nullable(),
 });
 const roomBlocks = z.object({
@@ -84,11 +85,18 @@ const review = z.object({
     replySubmission: z.object({ state: z.string().nullable() }).nullable().optional(),
   }),
 });
+/** An email address as the booking's emails use it, or null for none or a hidden one. */
+const emailAddress = (value: string | null | undefined): string | null => {
+  const address = value?.trim();
+  return address && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? address : null;
+};
+
 const booking = z.object({
   item: z.object({
     bookingReference: z.string(),
     status: z.string(),
     stay: z.object({ checkIn: z.string(), checkOut: z.string() }),
+    // The email only when the person may read guest contacts (VAY-2532 B1's card shows it).
     primaryGuest: z.object({ displayName: z.string(), email: z.string().nullable().optional() }),
     assignments: z.array(
       z.object({
@@ -102,6 +110,11 @@ const booking = z.object({
       }),
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
+    pricing: z
+      .object({ totalAmount: money, balanceAmount: money, amountStatus: z.string().optional() })
+      .optional(),
+    payment: z.object({ method: z.string().nullable(), status: z.string() }).optional(),
+    awaitingHotelPaymentConfirmation: z.literal(true).optional(),
   }),
 });
 
@@ -355,6 +368,9 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
       return (
         value && {
           guestName: value.item.primaryGuest.displayName,
+          // Only an address: a person who may not read contacts gets "Hidden until you accept".
+          guestEmail: emailAddress(value.item.primaryGuest.email),
+          guestEmailHidden: value.item.primaryGuest.email === HIDDEN_GUEST_CONTACT,
           reference: value.item.bookingReference,
           status: value.item.status,
           checkIn: value.item.stay.checkIn,
@@ -373,6 +389,18 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             addonId,
             name,
           })),
+          ...(value.item.pricing && value.item.payment
+            ? {
+                payment: {
+                  total: value.item.pricing.totalAmount,
+                  balance: value.item.pricing.balanceAmount,
+                  method: value.item.payment.method,
+                  status: value.item.payment.status,
+                  amountUnverified: value.item.pricing.amountStatus === "unverified",
+                  awaitingConfirmation: value.item.awaitingHotelPaymentConfirmation === true,
+                },
+              }
+            : {}),
           // An address vayada's emails go to (VAY-2532 E3/E4); hidden from a person who can't read
           // guest contacts, it is still there.
           guestHasEmail:

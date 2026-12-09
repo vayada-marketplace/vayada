@@ -32,6 +32,8 @@ export type AiChangesMessages = {
     running: string;
     done: string;
     undone: string;
+    /** Under "Undone" for a price change some of whose prices stayed (VAY-2641). */
+    pricesStayed: string;
     redone: string;
     declinedMine: string;
     declined: string;
@@ -86,6 +88,7 @@ const english: Words = {
     running: "Being made",
     done: "Done",
     undone: "Undone {time}",
+    pricesStayed: "{count} stayed: changed since",
     redone: "Redone {time}",
     declinedMine: "Not done: you said no",
     declined: "Not done: the answer was no",
@@ -144,6 +147,7 @@ const german: Words = {
     running: "Wird ausgeführt",
     done: "Erledigt",
     undone: "Rückgängig gemacht {time}",
+    pricesStayed: "{count} geblieben: inzwischen geändert",
     redone: "Wiederholt {time}",
     declinedMine: "Nicht ausgeführt: Sie haben Nein gesagt",
     declined: "Nicht ausgeführt: die Antwort war Nein",

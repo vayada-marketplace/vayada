@@ -26,6 +26,8 @@ export type BookingHostNotificationRoutesOptions = {
   /** The PMS syncs whose command runs in this environment, so "Retry sync" isn't offered when it would be
    * refused. */
   syncRetryDomains?: readonly HostSyncDomain[];
+  /** The hotels on Concierge (CONCIERGE_PROPERTY_IDS): only they get its alerts (VAY-2552). */
+  conciergePropertyIds?: ReadonlySet<string>;
 };
 
 const PERMISSION = "booking.reservation.read";
@@ -42,10 +44,19 @@ export async function registerBookingHostNotificationRoutes(
   options: BookingHostNotificationRoutesOptions,
 ) {
   const { repository, propertyAccessRepository, syncRetryDomains = [] } = options;
+  const conciergePropertyIds = new Set(
+    Array.from(options.conciergePropertyIds ?? [], (id) => id.toLowerCase()),
+  );
   app.addHook("onClose", async () => repository.close?.());
   const scopes = new WeakMap<FastifyRequest, Scope>();
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
-    const scope = await authorize(request, reply, propertyAccessRepository, syncRetryDomains);
+    const scope = await authorize(
+      request,
+      reply,
+      propertyAccessRepository,
+      syncRetryDomains,
+      conciergePropertyIds,
+    );
     if (scope) scopes.set(request, scope);
   };
   const scopeOf = (request: FastifyRequest) => {
@@ -164,6 +175,7 @@ async function authorize(
   reply: FastifyReply,
   propertyAccessRepository: PropertyAccessRepository,
   syncRetryDomains: readonly HostSyncDomain[],
+  conciergePropertyIds: ReadonlySet<string>,
 ): Promise<Scope | null> {
   try {
     // VAY-2614: staff who may read this property's bookings in PMS (Hotel Admins, Hotel Members) see the
@@ -200,6 +212,7 @@ async function authorize(
     );
     if (permission !== PERMISSION && !canUsePms(request, propertyId, "pms.reservation.read"))
       throw new AuthorizationError();
+    const concierge = conciergePropertyIds.has(propertyId);
     return {
       propertyId,
       viewer: {
@@ -219,6 +232,13 @@ async function authorize(
           canUsePms(request, propertyId, "pms.operations.read") ||
           canUsePms(request, propertyId, "pms.channel_manager.read"),
         canOpenPmsBookings: canUsePms(request, propertyId, "pms.reservation.read"),
+        // VAY-2552: Concierge's chats are in the PMS Inbox; its connection is managed on the Concierge page,
+        // which needs both permissions below.
+        conciergeHandovers: concierge && canUsePms(request, propertyId, "pms.inbox.read"),
+        conciergeConnection:
+          concierge &&
+          hasPermission(context, "booking.settings.manage") &&
+          canUsePms(request, propertyId, "pms.inbox.reply"),
       },
     };
   } catch (error) {

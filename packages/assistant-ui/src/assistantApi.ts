@@ -214,6 +214,46 @@ export type UndoView = {
    * redone; null when it has none.
    */
   redo?: UndoView | null;
+  /** A bulk price change's Undo (VAY-2641): what the change set, prices, minimum stays or both. */
+  what?: PriceChangeWhat;
+  /** An undone price change (VAY-2641): how many came back, and the ones that stayed. */
+  prices?: UndoPrices;
+  /**
+   * Undo puts back prices that need the person's charges statement (VAY-2641): the app shows it
+   * under Undo, and the press gives it. Only while Undo can be pressed.
+   */
+  chargesStatement?: true;
+};
+
+export type PriceChangeWhat = "prices" | "min_stays" | "prices_and_min_stays";
+
+/** One price or minimum stay an Undo left as someone set it since, and what it is now. */
+export type UndoKeptCell = {
+  roomTypeId: string;
+  offerId: string;
+  date: string;
+  kind: "price" | "min_stay";
+  /** "price": the night's price now (minor units), at the room's full adult count. */
+  nowMinor?: string;
+  /** "min_stay": the night's minimum stay now. */
+  nowNights?: number;
+};
+
+export type UndoPrices = {
+  restored: number;
+  kept: number;
+  /** The first of the kept ones (up to 50). */
+  keptCells: readonly UndoKeptCell[];
+  currency?: string;
+  /** Minor units per currency unit, as 10^scale. */
+  scale?: number;
+};
+
+/** Room type and rate names by id, for the prices an Undo left (VAY-2641). */
+export type PriceNames = {
+  rooms: ReadonlyMap<string, string>;
+  /** By `${roomTypeId}|${rateId}`, room type id in lower case. */
+  rates: ReadonlyMap<string, string>;
 };
 
 /** Undo was refused before it ran: the person's role, or staff signed in as them. */
@@ -271,13 +311,15 @@ export type AssistantApi = ReturnType<typeof createAssistantApi>;
 
 export function createAssistantApi(http: AssistantHttp) {
   /** One Undo or Redo press: the change's Undo as it is after, or the refusal. */
-  async function press(path: string): Promise<UndoView | null> {
+  async function press(path: string, body: Record<string, unknown> = {}): Promise<UndoView | null> {
     try {
-      return (await http.post<{ id: string; undo: UndoView | null }>(path, {})).undo;
+      return (await http.post<{ id: string; undo: UndoView | null }>(path, body)).undo;
     } catch (error) {
       const status = statusOf(error);
       const data = (error as { data?: { code?: unknown; undo?: UndoView | null } } | null)?.data;
-      if (status === 409 && data && "undo" in data) return data.undo ?? null;
+      // Refused as it stands (undone already, too late; or the statement it needs not given):
+      // nothing ran, and the answer says how it stands now.
+      if ((status === 409 || status === 422) && data && "undo" in data) return data.undo ?? null;
       const code = data?.code;
       if (
         status === 403 &&
@@ -370,7 +412,31 @@ export function createAssistantApi(http: AssistantHttp) {
      * a refusal that names it (undone already, too late) resolves with that. A refusal of the
      * person throws UndoRefusedError; anything else throws, and nobody knows yet whether it ran.
      */
-    undo: (id: string) => press(undoPath(id)),
+    undo: (id: string, options: { chargesStatement?: boolean } = {}) =>
+      // VAY-2641: pressed under the charges statement, the press gives it.
+      press(undoPath(id), options.chargesStatement ? { chargesStatement: true } : {}),
+
+    /**
+     * The names of a property's room types and rates (VAY-2641: the prices an Undo left), from
+     * the room types the person may read.
+     */
+    async priceNames(propertyId: string): Promise<PriceNames> {
+      const { items } = await http.get<{
+        items: {
+          roomTypeId: string;
+          name: string;
+          ratePlans?: { ratePlanId: string; name: string }[] | null;
+        }[];
+      }>(`/api/pms/properties/${encodeURIComponent(propertyId)}/room-types`);
+      const rooms = new Map<string, string>();
+      const rates = new Map<string, string>();
+      for (const item of items ?? []) {
+        const room = item.roomTypeId.toLowerCase();
+        rooms.set(room, item.name);
+        for (const plan of item.ratePlans ?? []) rates.set(`${room}|${plan.ratePlanId}`, plan.name);
+      }
+      return { rooms, rates };
+    },
 
     /**
      * Redoes an undone change now: the Undo of its undo, once (one tap). Resolves with the change's
