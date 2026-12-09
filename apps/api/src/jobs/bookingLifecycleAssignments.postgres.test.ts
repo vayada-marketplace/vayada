@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
+import { createTargetPmsOperationsCommandRepository } from "../domains/pmsOperationsCommandRepository.js";
+import { createTargetPmsOperationsReadRepository } from "../domains/pmsOperationsReadModel.js";
 import {
   createPgBookingLifecycleStore,
   runBookingLifecycleSchedulerJobs,
@@ -29,8 +31,12 @@ describe.skipIf(!url)("lifecycle cancellation frees the PMS room (PostgreSQL)", 
         ],
         channexChanges: 0,
       });
+      // The stay holds the room type: Delete waits for it.
+      expect(await hotel.deleteBlockers()).toContain("active_reservations");
       expect(await hotel.sweep()).toHaveLength(1);
-      // Cancelled with its room: free again, the nights count it no more, Channex is told.
+      // Cancelled with its room: free again, the nights count it no more, Channex is told, and
+      // the room type's Delete no longer waits for the stay.
+      expect(await hotel.deleteBlockers()).not.toContain("active_reservations");
       const freed = {
         status: "canceled",
         reason: "accepted_payment_expired",
@@ -80,6 +86,10 @@ async function expiredBankTransfer(options: { preparedNights: boolean }) {
     throw new Error("test database required");
   const pool = new pg.Pool({ connectionString: url, max: 2 });
   const store = createPgBookingLifecycleStore({ connectionString: url!, max: 2 });
+  const rooms = createTargetPmsOperationsCommandRepository({
+    connectionString: url!,
+    readRepository: createTargetPmsOperationsReadRepository({ connectionString: url! }),
+  });
   const propertyId = randomUUID(),
     organizationId = randomUUID(),
     roomTypeId = randomUUID(),
@@ -227,8 +237,14 @@ async function expiredBankTransfer(options: { preparedNights: boolean }) {
         )
       ).rows[0];
     },
+    /** What Delete on the room type waits for (its retirement check), by code. */
+    async deleteBlockers() {
+      const impact = await rooms.inspectRoomTypeRetirement(propertyId, roomTypeId);
+      return impact?.blockers.map((blocker) => blocker.code) ?? [];
+    },
     async close() {
       await store.close?.();
+      await rooms.close();
       await pool.end();
     },
   };
