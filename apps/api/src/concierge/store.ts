@@ -118,7 +118,7 @@ export type ConciergeStore = {
 };
 
 // Concierge's day for its limits (VAY-2546).
-const TODAY = "(now() AT TIME ZONE 'UTC')::date";
+export const TODAY = "(now() AT TIME ZONE 'UTC')::date";
 
 const CONVERSATION_COLUMNS = `
   id, property_id AS "propertyId", connection_id AS "connectionId",

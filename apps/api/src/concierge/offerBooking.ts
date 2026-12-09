@@ -1,6 +1,6 @@
 import type pg from "pg";
 
-import { ENDED_BOOKING_STATES, offerTokenHash } from "./offers.js";
+import { ENDED_BOOKING_STATES, OFFER_LINK_IS, offerTokenHash } from "./offers.js";
 
 /** VAY-2545: what a booking from a Concierge offer records (booking_metadata.conciergeOffer): the
  * offer, its chat's channel and, when it counts, the offer's perk (free, the hotel gives it). */
@@ -15,6 +15,8 @@ export type ConciergeBookingMark = { offerId: string; channel: "instagram"; perk
  * cancelled frees it). The booking is then marked with the result. The perk comes with it when the
  * booking's price was quoted before the perk's deadline: the held price keeps the perk (decision
  * 272, 2A), and the acceptance itself refuses a quote that is no longer held.
+ *
+ * Either of the offer's links counts (VAY-2550: reminder 2 sends a second one).
  *
  * Anything else (no secret, a forged, expired, replaced or used one, other dates or rooms) gives
  * null and the booking goes on as usual. So does an offer another transaction holds right now: the
@@ -58,7 +60,7 @@ export async function claimConciergeOffer(
            FROM booking.concierge_offers o
            JOIN booking.concierge_conversations c ON c.id = o.conversation_id
            JOIN booking.concierge_connections k ON k.id = c.connection_id
-          WHERE o.token_hash = $1 AND c.property_id = $2
+          WHERE ${OFFER_LINK_IS("$1")} AND c.property_id = $2
             AND o.replaced_at IS NULL AND o.expires_at > now()
             FOR NO KEY UPDATE OF o NOWAIT`,
         [hash, booking.propertyId],
