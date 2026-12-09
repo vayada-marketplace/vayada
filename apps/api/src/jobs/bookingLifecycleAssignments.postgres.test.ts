@@ -244,7 +244,7 @@ async function expiredBankTransfer(options: { preparedNights: boolean }) {
     },
     async close() {
       await store.close?.();
-      await rooms.close();
+      await rooms.close?.();
       await pool.end();
     },
   };
