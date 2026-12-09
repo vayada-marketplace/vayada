@@ -106,6 +106,8 @@ it("shows checkout amounts exactly in the guest's currency, with its cents (VAY-
   expect(charged(52.425, "KWD")).toBe("KWD 52.425");
   expect(charged(20000.5, "HUF")).toBe("HUF 20,000.50");
   expect(charged(950000, "IDR")).toBe("IDR 950,000");
+  // Float noise from adding amounts is still a whole amount.
+  expect(charged(120.1 + 10.2 - 0.3, "EUR")).toBe("€130");
   unmount();
 });
 

@@ -205,7 +205,10 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
   const chargedPrice = useCallback((amount: number, currency: string): string => {
     // Cents only when it has them, as many as pricing keeps for the currency (KWD 52.425,
     // HUF 20,000.50), as quoteMoneyAmount reads them.
-    const digits = Number.isInteger(amount) ? 0 : (pricingCurrencyScale(currency) ?? 2);
+    // Rounded to that scale first, so float noise from adding amounts (129.99999999999997) is
+    // still a whole amount, not "130.00".
+    const scale = pricingCurrencyScale(currency) ?? 2;
+    const digits = Number.isInteger(Number(amount.toFixed(scale))) ? 0 : scale;
     return new Intl.NumberFormat("en-GB", {
       style: "currency",
       currency,
