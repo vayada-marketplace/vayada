@@ -24,6 +24,43 @@ function fixture(currency = "EUR") {
   return { quote, charges };
 }
 
+/** VAY-2598: the stay with a hotel fee included in the room price, as the fixed-charge calculation
+ * prices it. An included fee is part of the room price, so the quote's lines and total don't change. */
+function withIncludedFee(rule: {
+  unit: "booking" | "room" | "night" | "room_night" | "person" | "person_night";
+  amountMinor: string;
+  minimumAge?: number | null;
+}) {
+  const { quote } = fixture();
+  const calculated = calculateReplacementFixedCharges(quote.stay, {
+    version: "booking.fixed-charges.v1",
+    currency: "EUR",
+    charges: [
+      {
+        id: "city-tax",
+        name: "City tax",
+        unit: rule.unit,
+        amountMinor: rule.amountMinor,
+        // Only fees per guest count guests by age (replacementFixedCharges.ts).
+        minimumAge:
+          rule.minimumAge !== undefined
+            ? rule.minimumAge
+            : rule.unit === "person" || rule.unit === "person_night"
+              ? 0
+              : null,
+        included: true,
+        collect: "property",
+      },
+    ],
+  })!;
+  const charges = { ...calculated, sourceRevision: "charges:1", policyRevision: "1" };
+  quote.evidence.revisions.charges = charges.sourceRevision;
+  quote.evidence.mandatoryChargeEvidenceId = charges.basisEvidenceId;
+  return { quote, charges };
+}
+const nightAmounts = (quote: unknown, charges: unknown, code?: unknown) =>
+  pricingRoomRevenueProjection(quote, charges, code)?.nights.map((n) => n.grossRoomAmount) ?? null;
+
 /** A discount line as the quote composes it, taken off the total (all of it due later). */
 function discount(quote: Mutable<StoredPricingQuote>, selectionId: string | null, amount: string) {
   quote.evidence.lines.push({
@@ -270,6 +307,63 @@ describe("pricing room revenue projection", () => {
     const elsewhere = fixture();
     discount(elsewhere.quote, "other", "1000");
     expect(pricingRoomRevenueProjection(elsewhere.quote, elsewhere.charges)).toBeNull();
+  });
+  // VAY-2598: a fee included in the room price comes off the nights it is charged for. The fixture
+  // is one room for 2 nights at 150.00, for 2 adults and a child of 8.
+  it.each([
+    ["each room-night", { unit: "room_night", amountMinor: "500" }, ["145.00", "145.00"]],
+    ["each night", { unit: "night", amountMinor: "300" }, ["147.00", "147.00"]],
+    ["the room, over its nights", { unit: "room", amountMinor: "1000" }, ["145.00", "145.00"]],
+    [
+      "the booking, over all nights",
+      { unit: "booking", amountMinor: "1001" },
+      ["144.99", "145.00"],
+    ],
+    [
+      "each guest of 12 or more, each night",
+      { unit: "person_night", amountMinor: "200", minimumAge: 12 },
+      ["146.00", "146.00"],
+    ],
+    [
+      "each guest, once over the stay",
+      { unit: "person", amountMinor: "300", minimumAge: 0 },
+      ["145.50", "145.50"],
+    ],
+  ] as const)("takes an included fee for %s off the room nights", (_label, rule, expected) => {
+    const { quote, charges } = withIncludedFee(rule);
+    expect(BigInt(charges.includedChargeMinor)).toBeGreaterThan(0n);
+    expect(nightAmounts(quote, charges)).toEqual(expected);
+  });
+  it("splits a per-booking included fee by the nights' prices", () => {
+    const { quote, charges } = withIncludedFee({ unit: "booking", amountMinor: "3000" });
+    Object.assign(quote.rooms[0].nights[0], { roomMinor: "10000", totalMinor: "13000" });
+    Object.assign(quote.rooms[0].nights[1], { roomMinor: "20000", totalMinor: "23000" });
+    expect(nightAmounts(quote, charges)).toEqual(["90.00", "180.00"]);
+  });
+  it("takes an included fee off after the discounts, and nothing for guests the fee doesn't count", () => {
+    const { quote, charges } = withIncludedFee({ unit: "room_night", amountMinor: "500" });
+    discount(quote, null, "1000");
+    expect(
+      nightAmounts(quote, charges, { eligibleSelectionIds: [quote.stay.rooms[0].selectionId] }),
+    ).toEqual(["140.00", "140.00"]);
+    const adultsOnly = withIncludedFee({
+      unit: "person_night",
+      amountMinor: "200",
+      minimumAge: 18,
+    });
+    expect(nightAmounts(adultsOnly.quote, adultsOnly.charges)).toEqual(["146.00", "146.00"]);
+  });
+  it("refuses an included fee larger than a night, or without the rule that places it", () => {
+    const large = withIncludedFee({ unit: "room_night", amountMinor: "15001" });
+    expect(nightAmounts(large.quote, large.charges)).toBeNull();
+    const { quote, charges } = withIncludedFee({ unit: "room_night", amountMinor: "500" });
+    const withoutRule = {
+      ...charges,
+      charges: charges.charges.map((charge) => ({ ...charge, rule: undefined })),
+    };
+    expect(nightAmounts(quote, withoutRule)).toBeNull();
+    const wrongTotal = { ...charges, includedChargeMinor: "999" };
+    expect(nightAmounts(quote, wrongTotal)).toBeNull();
   });
   it("rejects an included charge even when its aggregate incorrectly says zero", () => {
     const { quote, charges } = fixture();
