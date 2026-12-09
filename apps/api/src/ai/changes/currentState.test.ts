@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../app.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
+import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
@@ -156,6 +157,39 @@ const inbox = {
   },
 } as unknown as PmsInboxReadPort;
 
+/** VAY-2532 card A: a review with no response, one answered, one being sent, one that failed. */
+const OPEN_REVIEW = "aeaeaeae-0000-4000-8000-000000000001";
+const REPLIED_REVIEW = "aeaeaeae-0000-4000-8000-000000000002";
+const SENDING_REVIEW = "aeaeaeae-0000-4000-8000-000000000003";
+const FAILED_REVIEW = "aeaeaeae-0000-4000-8000-000000000004";
+const reviewRow = (id: string, extra: Partial<PmsReview> = {}): PmsReview => ({
+  reviewId: id,
+  channel: "booking.com",
+  guestDisplayName: "Anna Keller",
+  rating: "9.0",
+  body: "Lovely room.",
+  replyBody: null,
+  hasReply: false,
+  reviewedAt: "2026-12-05T08:00:00.000Z",
+  updatedAt: "2026-12-05T08:00:00.000Z",
+  replySubmission: null,
+  ...extra,
+});
+const REVIEWS: Record<string, PmsReview> = {
+  [OPEN_REVIEW]: reviewRow(OPEN_REVIEW),
+  [REPLIED_REVIEW]: reviewRow(REPLIED_REVIEW, { replyBody: "Thank you.", hasReply: true }),
+  [SENDING_REVIEW]: reviewRow(SENDING_REVIEW, { replySubmission: { state: "uncertain" } }),
+  [FAILED_REVIEW]: reviewRow(FAILED_REVIEW, { replySubmission: { state: "failed" } }),
+};
+const reviews = {
+  async list() {
+    return { items: [], total: 0 };
+  },
+  async get(_context: unknown, _propertyId: string, reviewId: string) {
+    return REVIEWS[reviewId] ?? null;
+  },
+} as unknown as PmsReviewRepository;
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -177,6 +211,7 @@ async function read(
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    pmsReviewRepository: reviews,
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -324,8 +359,43 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         "room_block_release@1",
         "room_status_set@1",
         "thread_mark_done@1",
+        "review_reply_publish@1",
       ]),
     );
+  });
+
+  // VAY-2532 card A: a response is new, so the read only checks the review it is for.
+  it("checks that a response's review is there and open, with no versions", async () => {
+    const ask = (reviewId: string, permissions = READS) =>
+      read(
+        "review_reply_publish@1",
+        { propertyId: P1, reviewId, text: "Thank you!" },
+        { permissions },
+      );
+    expect(await ask(OPEN_REVIEW)).toEqual({ ok: true, values: {} });
+    // A response the channel refused leaves the review open.
+    expect(await ask(FAILED_REVIEW)).toEqual({ ok: true, values: {} });
+    for (const answered of [REPLIED_REVIEW, SENDING_REVIEW]) {
+      expect(await ask(answered), answered).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: {
+          code: "invalid_input",
+          message: "vayada didn't ask: this review already has a response, or one is on its way.",
+        },
+      });
+    }
+    expect(await ask("aeaeaeae-0000-4000-8000-0000000000ff")).toEqual({
+      ok: false,
+      reason: "missing",
+    });
+    // Someone who may not read the property's reviews gets no card either.
+    expect(
+      await ask(
+        OPEN_REVIEW,
+        READS.filter((key) => key !== "pms.inbox.read"),
+      ),
+    ).toEqual({ ok: false, reason: "not_allowed" });
   });
 
   it("finds the record in any letter case", async () => {

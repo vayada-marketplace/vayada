@@ -340,7 +340,8 @@ export function createAiChangeProposer(deps: {
 
     // The record's current version, read now as the person: the change keeps it, and the route
     // and the card compare it, so a record changed before the Yes is refused, not overwritten.
-    if (action.preconditions.length > 0) {
+    // A change that adds something new may read only to check (VAY-2532 card A): no values.
+    if (action.currentState) {
       let current: Awaited<ReturnType<CurrentStateReader>>;
       try {
         current = await deps.readCurrentState(context, action, data!);
@@ -380,7 +381,7 @@ export function createAiChangeProposer(deps: {
       ) {
         return unavailable();
       }
-      asked.versions = current.values;
+      if (action.preconditions.length > 0) asked.versions = current.values;
       // What the record was before, for the change's Undo (VAY-2559): read with the versions.
       if (current.undoState) asked.undoState = current.undoState;
     }

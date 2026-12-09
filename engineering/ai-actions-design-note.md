@@ -721,7 +721,10 @@ write can not escape a delegation narrowed to fewer properties). Beside the read
   (notes and room blocks take `commandId` and `idempotencyKey`); the executor fills it, bound to the
   action (`<key>:<action name>`), and the AI can never send it;
 - `preconditions`: body fields the route compares with the current state (expected versions); only
-  a POST declared `addsNew` (a note, a new block) has none. **vayada fills them, never the AI**
+  a POST declared `addsNew` (a note, a new block) has none. Such a change may still name a read
+  (`currentState`) that only checks what it adds to: its `pick` gives no values, and a record that
+  isn't there, or that its `refusal` names, gets no card (VAY-2532: a review response reads its
+  review, so a review that isn't there or already has a response is refused when the AI asks). **vayada fills them, never the AI**
   (Flamur, 2026-11-24): they are not in the AI's input, and each change names the read route that
   holds them (`currentState`: the rooms list for a room's rooms revision, the room-block list for a
   block's version, the conversation for its version). When the AI asks, `proposeChange` reads them
