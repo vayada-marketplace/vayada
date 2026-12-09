@@ -23,7 +23,8 @@ export const AUTHORITY_SITES = {
     threaded: true,
     where:
       "followRoomChangesInCalendar: impact preview, lockPmsManageScope and the inventory build, " +
-      "on the command's property, only where the narrowing allows a change",
+      "on the command's property, only where the narrowing allows a change (owner key, or the " +
+      "Rooms & Rates edit that allowed the room change, VAY-2617)",
   },
   replacement_pricing: {
     threaded: true,

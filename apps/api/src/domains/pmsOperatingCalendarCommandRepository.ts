@@ -93,7 +93,7 @@ export function createPgPmsOperatingCalendarCommandRepository(
   let closed = false;
 
   return {
-    async upsertOperatingCalendar(command) {
+    async upsertOperatingCalendar(command, access) {
       const acceptedAt = now();
       if (!validDate(acceptedAt))
         throw new Error("PMS operating-calendar command clock is invalid");
@@ -106,6 +106,7 @@ export function createPgPmsOperatingCalendarCommandRepository(
         keyHash,
         fingerprint,
         config.propertyProfileEvidence,
+        access?.staffPermission,
       );
       if (preflight) return preflight;
       return runGuardedCommand(
@@ -117,6 +118,7 @@ export function createPgPmsOperatingCalendarCommandRepository(
         acceptedAt,
         keyHash,
         fingerprint,
+        access?.staffPermission,
       );
     },
 
@@ -135,11 +137,12 @@ async function preflightCommand(
   keyHash: string,
   fingerprint: string,
   registry: PmsOperatingCalendarPropertyProfileEvidencePort,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<PmsOperatingCalendarCommandResult | null> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    if (!(await lockAuthorizedScope(client, command, acceptedAt))) {
+    if (!(await lockAuthorizedScope(client, command, acceptedAt, staffPermission))) {
       await rollbackQuietly(client);
       return failure({ code: "setup_scope_unavailable" });
     }
@@ -163,6 +166,7 @@ async function runGuardedCommand(
   acceptedAt: Date,
   keyHash: string,
   fingerprint: string,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<PmsOperatingCalendarCommandResult> {
   const client = await pool.connect();
   try {
@@ -171,7 +175,7 @@ async function runGuardedCommand(
     // idempotency row below locks the hotel row through its foreign key, and the price paths ask
     // for that row FOR UPDATE while they hold this lock: taken later, the two deadlocked.
     await lockPmsInventoryMutationScope(client, command.propertyId);
-    if (!(await lockAuthorizedScope(client, command, acceptedAt))) {
+    if (!(await lockAuthorizedScope(client, command, acceptedAt, staffPermission))) {
       await rollbackQuietly(client);
       return failure({ code: "setup_scope_unavailable" });
     }
@@ -526,6 +530,7 @@ async function lockAuthorizedScope(
   client: PmsOperatingCalendarCommandClient,
   command: UpsertPmsOperatingCalendarCommand,
   at: Date,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<boolean> {
   return lockPmsManageScope(
     client,
@@ -535,6 +540,7 @@ async function lockAuthorizedScope(
       actorUserId: command.audit.actor.userId,
     },
     at,
+    staffPermission,
   );
 }
 

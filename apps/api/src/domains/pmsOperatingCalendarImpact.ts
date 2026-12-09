@@ -32,6 +32,7 @@ import {
 } from "@vayada/domain-pms";
 import pg, { type QueryResult, type QueryResultRow } from "pg";
 
+import { lockStaffPropertyPermission } from "./memberPermissions.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import { loadPmsOperatingCalendarConfigurationByRevision } from "./pmsOperatingCalendarReadModel.js";
 import { lockPmsPhysicalRoomUnitMutationScope } from "./pmsPhysicalRoomUnitMutationLock.js";
@@ -184,11 +185,11 @@ export function createPgPmsOperatingCalendarImpactService(
   const now = config.now ?? (() => new Date());
 
   return {
-    async previewOperatingCalendarImpact(command) {
+    async previewOperatingCalendarImpact(command, access) {
       const generatedAt = now();
       if (!validDate(generatedAt))
         throw new Error("PMS operating-calendar impact clock is invalid");
-      return previewLocked(pool, config, command, generatedAt);
+      return previewLocked(pool, config, command, generatedAt, access?.staffPermission);
     },
 
     async verifyLockedImpactConfirmation(input) {
@@ -240,6 +241,7 @@ async function previewLocked(
   config: PmsOperatingCalendarImpactServiceConfig,
   command: PreviewPmsOperatingCalendarImpactCommand,
   generatedAt: Date,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<PmsOperatingCalendarImpactPreviewResult> {
   const client = await pool.connect();
   try {
@@ -247,7 +249,7 @@ async function previewLocked(
     // The inventory lock before any row lock, in the order every inventory and price path uses,
     // as the calendar save does (VAY-2469).
     await lockPmsInventoryMutationScope(client, command.propertyId);
-    if (!(await lockAuthorizedScope(client, command, generatedAt))) {
+    if (!(await lockAuthorizedScope(client, command, generatedAt, staffPermission))) {
       await rollbackQuietly(client);
       return previewFailure({ code: "setup_scope_unavailable" });
     }
@@ -1175,6 +1177,7 @@ async function lockAuthorizedScope(
   client: PmsOperatingCalendarImpactClient,
   command: PreviewPmsOperatingCalendarImpactCommand,
   at: Date,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<boolean> {
   const scope = await client.query(
     `SELECT resource.id
@@ -1206,7 +1209,24 @@ async function lockAuthorizedScope(
       PMS_OPERATING_CALENDAR_AUTHORIZATION.permission,
     ],
   );
-  if ((scope.rowCount ?? 0) < 1) return false;
+  // VAY-2617: a room change's follow-up also passes with the staff permission that allowed it.
+  if (
+    (scope.rowCount ?? 0) < 1 &&
+    !(
+      staffPermission &&
+      (await lockStaffPropertyPermission(
+        client,
+        {
+          organizationId: command.organizationId,
+          propertyId: command.propertyId,
+          actorUserId: command.audit.actor.userId,
+          resource: PMS_OPERATING_CALENDAR_AUTHORIZATION.resource,
+        },
+        staffPermission,
+      ))
+    )
+  )
+    return false;
   const entitlements = await client.query<{
     status: string;
     startsAt: Date | string | null;

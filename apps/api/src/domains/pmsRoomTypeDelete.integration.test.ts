@@ -1,8 +1,10 @@
 import {
   parseUpsertPmsOperatingCalendarCommand,
+  type PmsRoomChangeFollowUpAccess,
   type UpsertPmsOperatingCalendarCommand,
 } from "@vayada/domain-pms";
 import { randomUUID } from "node:crypto";
+import { inspect } from "node:util";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -16,6 +18,7 @@ import {
 } from "../jobs/pmsChannexScheduler.js";
 import type { PmsRoomTypeRetireCommand } from "../routes/pmsOperations.js";
 import { createPgHotelCatalogOperatingCalendarPropertyProfileEvidencePort } from "./hotelCatalogOperatingCalendarPropertyProfileEvidence.js";
+import { createPgPmsInventoryMaterializationAuthorizationPort } from "./pmsInventoryMaterializationAuthorization.js";
 import { createPgPmsInventoryMaterializationRepository } from "./pmsInventoryMaterializationRepository.js";
 import { createPgPmsLinkedInventoryGroupCommandRepository } from "./pmsLinkedInventoryGroupRepository.js";
 import { createTargetPmsInventoryReservationPort } from "./pmsInventoryReservation.js";
@@ -575,6 +578,65 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL room type Delete with cleanup", 
     }
   });
 
+  it("follows a Hotel Admin's room change at once, with the permission that allowed it (VAY-2617)", async () => {
+    const autoOpen = await enableAutoOpen();
+    try {
+      await autoOpen.run();
+      expect(await coverage()).toEqual({ through: "2027-08-31", revision: 1, rooms: 3 });
+      const roomTypeD = await seedRoomOutsideCalendar(1);
+      const member = (set: string, values: unknown[] = []) =>
+        admin.query(
+          `UPDATE identity.organization_memberships SET ${set} WHERE organization_id=$1 AND user_id=$2`,
+          [organizationId, actorUserId, ...values],
+        );
+      // A Hotel Admin: the account's own Agency manager role, without the owner key, for every hotel
+      // of the account.
+      const agencyManager = (
+        await admin.query(
+          "SELECT id FROM identity.organization_roles WHERE organization_id=$1 AND preset_key='agency_manager'",
+          [organizationId],
+        )
+      ).rows[0].id as string;
+      const followUp: PmsRoomChangeFollowUpAccess = { staffPermission: "pms.rooms_rates.manage" };
+      // Without Rooms & Rates edit (denied for this member) the follow-up never passes.
+      await member(
+        `role_key='hotel_manager', role_definition_id=$3, property_access_mode='all',
+         permission_overrides='{"grant":[],"deny":["pms.rooms_rates.manage"]}'::jsonb`,
+        [agencyManager],
+      );
+      expect(await refreshCalendar(followUp)).toMatchObject({ outcome: "failed", step: "preview" });
+      // With it, but without the follow-up's permission, as before VAY-2617: the calendar waited
+      // for the hourly repair.
+      await member("permission_overrides=NULL");
+      expect(await refreshCalendar()).toMatchObject({ outcome: "failed", step: "preview" });
+      expect(await coverage()).toEqual({ through: "2027-08-31", revision: 1, rooms: 3 });
+      // With it: the preview, the calendar save and the nights all pass, at once.
+      const followed = await refreshCalendar(followUp);
+      if (followed.outcome !== "refreshed")
+        throw new Error(`refresh: ${inspect(followed, { depth: 4 })}`);
+      expect(followed).toMatchObject({
+        outcome: "refreshed",
+        savedCalendar: true,
+      });
+      expect(await coverage()).toEqual({ through: "2027-08-04", revision: 2, rooms: 4 });
+      expect(await nightsAfterCoverage()).toEqual(
+        Object.fromEntries([roomTypeA, roomTypeB, roomTypeC, roomTypeD].map((id) => [id, 27])),
+      );
+      // Saved as the Hotel Admin.
+      expect(
+        (
+          await admin.query(
+            `SELECT created_by_user_id::text AS "userId" FROM pms.operating_calendar_revisions
+             WHERE property_id=$1 AND calendar_revision=2`,
+            [propertyId],
+          )
+        ).rows,
+      ).toEqual([{ userId: actorUserId }]);
+    } finally {
+      await autoOpen.close();
+    }
+  });
+
   it("still stops the Delete for a booking or a limit after the covered range (VAY-2497)", async () => {
     const autoOpen = await enableAutoOpen();
     try {
@@ -728,8 +790,12 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL room type Delete with cleanup", 
     };
   }
 
-  /** What the room routes run after a room change (VAY-2469). */
-  async function refreshCalendar() {
+  /**
+   * What the room routes run after a room change (VAY-2469). VAY-2617: with `access`, as the
+   * follow-up passes it, and with the real check before the nights are prepared.
+   */
+  async function refreshCalendar(access?: PmsRoomChangeFollowUpAccess) {
+    const authorizationPool = access ? new pg.Pool({ connectionString, max: 1 }) : null;
     const roomPorts = { roomFacts: roomEvidence, roomCapacity: roomEvidence };
     const preview = createPgPmsOperatingCalendarImpactService({
       connectionString,
@@ -741,7 +807,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL room type Delete with cleanup", 
     });
     const materialization = createPgPmsInventoryMaterializationRepository({
       connectionString,
-      authorization: { authorizeInventoryMaterialization: async () => true },
+      authorization: authorizationPool
+        ? createPgPmsInventoryMaterializationAuthorizationPort({ pool: authorizationPool })
+        : { authorizeInventoryMaterialization: async () => true },
       operatingCalendar: calendarRead,
       propertyProfileEvidence: profileEvidence,
       roomCapacity: roomEvidence,
@@ -765,9 +833,10 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL room type Delete with cleanup", 
           requestId: randomUUID(),
           correlationId: null,
         },
+        access ? { access } : {},
       );
     } finally {
-      await Promise.all([preview.close(), materialization.close()]);
+      await Promise.all([preview.close(), materialization.close(), authorizationPool?.end()]);
     }
   }
 
