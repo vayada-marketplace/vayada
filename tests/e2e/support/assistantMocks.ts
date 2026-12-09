@@ -18,6 +18,8 @@ export type PendingActionView = {
     yesLabel: string;
     details: { label: string; value: string }[];
     effects: string[];
+    /** A bulk price change's every price (VAY-2526). */
+    priceTable?: unknown;
   } | null;
   cardSha256: string | null;
 };
@@ -29,6 +31,23 @@ export type UndoView = {
   undoneAt: string | null;
   /** Once undone: its Redo, in the same words ("undone": redone). */
   redo?: UndoView | null;
+  /** A bulk price change (VAY-2641): what it set, its counts once undone, the statement. */
+  what?: "prices" | "min_stays" | "prices_and_min_stays";
+  prices?: {
+    restored: number;
+    kept: number;
+    keptCells: {
+      roomTypeId: string;
+      offerId: string;
+      date: string;
+      kind: "price" | "min_stay";
+      nowMinor?: string;
+      nowNights?: number;
+    }[];
+    currency?: string;
+    scale?: number;
+  };
+  chargesStatement?: true;
 };
 
 /** Board 03's room block, waiting for its answer until `answerBy`. */

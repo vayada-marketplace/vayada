@@ -4370,17 +4370,28 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     >;
 
     // VAY-2623: [2, 2] adds a second calendar revision with the same counts (a room unit renamed).
-    async function heldHotelFixture(startingLimits: readonly number[] = [2]) {
-      const f = await createFixture(admin, repositories, startingLimits);
+    // VAY-2565: `shape` adds rooms and nights (a full pass) and can name the Channex ids.
+    async function heldHotelFixture(
+      startingLimits: readonly number[] = [2],
+      shape: Readonly<{
+        extraRooms?: number;
+        nights?: number;
+        channex?: Readonly<{ propertyId: string; roomTypeIds: readonly string[] }>;
+      }> = {},
+    ) {
+      const extraRoomTypeIds = Array.from({ length: shape.extraRooms ?? 0 }, () => randomUUID());
+      const f = await createFixture(admin, repositories, startingLimits, extraRoomTypeIds);
       // The hotel's today from the database clock, as the availability coordinator reads it.
-      const days = (
+      const window = (
         await admin.query<{ day: string }>(
           `SELECT ((clock_timestamp() AT TIME ZONE 'Europe/Berlin')::date + n)::text AS day
-           FROM generate_series(0,3) n ORDER BY n`,
+           FROM generate_series(0,$1::int-1) n ORDER BY n`,
+          [Math.max(4, shape.nights ?? 4)],
         )
-      ).rows.map(({ day }) => day) as [string, string, string, string];
+      ).rows.map(({ day }) => day);
+      const days = window.slice(0, 4) as [string, string, string, string];
       await f.repository.materializeInventory(
-        materializationCommand(f, "vay-2352", 1, days[0], days[3]),
+        materializationCommand(f, "vay-2352", 1, window[0]!, window.at(-1)!),
       );
       await admin.query(
         `INSERT INTO identity.organization_resource_links(organization_id,product,resource_type,resource_id,relationship)
@@ -4391,24 +4402,31 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         "INSERT INTO identity.product_entitlements(organization_id,product,entitlement_key) VALUES($1,'pms','property-management')",
         [f.organizationId],
       );
+      const externalPropertyId = shape.channex?.propertyId ?? f.propertyId;
       await admin.query(
         `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
         VALUES($1,'channex',$2,'active','enable')`,
-        [f.propertyId, f.propertyId],
+        [f.propertyId, externalPropertyId],
       );
       const connectionId = (
         await admin.query(
           `INSERT INTO pms.channel_connections(property_id,provider,external_property_id,connection_status)
           VALUES($1,'channex',$2,'connected') RETURNING id`,
-          [f.propertyId, f.propertyId],
+          [f.propertyId, externalPropertyId],
         )
       ).rows[0].id;
-      const externalRoomTypeId = randomUUID();
-      await admin.query(
-        `INSERT INTO pms.channel_room_type_mappings(property_id,connection_id,room_type_id,external_room_type_id)
-        VALUES($1,$2,$3,$4)`,
-        [f.propertyId, connectionId, f.roomTypeId, externalRoomTypeId],
+      // One Channex room per PMS room; the first is the hotel's own room.
+      const roomTypeIds = [f.roomTypeId, ...extraRoomTypeIds];
+      const externalRoomTypeIds = roomTypeIds.map(
+        (_, index) => shape.channex?.roomTypeIds[index] ?? randomUUID(),
       );
+      const externalRoomTypeId = externalRoomTypeIds[0]!;
+      for (const [index, roomTypeId] of roomTypeIds.entries())
+        await admin.query(
+          `INSERT INTO pms.channel_room_type_mappings(property_id,connection_id,room_type_id,external_room_type_id)
+          VALUES($1,$2,$3,$4)`,
+          [f.propertyId, connectionId, roomTypeId, externalRoomTypeIds[index]],
+        );
       // The public booking page the hold is taken from.
       await admin.query(
         `INSERT INTO hotel_catalog.property_slugs(property_id,slug,purpose,status)
@@ -4439,11 +4457,23 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         FROM pms.inventory_days WHERE property_id=$1`,
         [f.propertyId],
       );
-      return { ...f, days, externalRoomTypeId };
+      return {
+        ...f,
+        days,
+        window,
+        externalPropertyId,
+        externalRoomTypeId,
+        externalRoomTypeIds,
+      };
     }
 
     /** Channex's availability API: each POST is one task; readback returns the last value sent. */
     function fakeChannex(f: HeldHotel) {
+      // VAY-2565: the extra rooms' nights, by Channex room. `nights` is the hotel's own room, whose
+      // Channex id a test may change (it is read from the fixture each time).
+      const extraRooms = new Map(
+        f.externalRoomTypeIds.slice(1).map((id) => [id, new Map<string, number>()]),
+      );
       const nights = new Map<string, number>(),
         // VAY-2108: the property's cut-off settings, and the nights it has closed. Channex shows a
         // closed night as 0 and ignores updates for it, while the task still reports success.
@@ -4456,12 +4486,19 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         windowReads: [string, string][] = [],
         taskReads: string[] = [],
         foreign: unknown[] = [],
-        // VAY-2565: values per POST; nights Channex keeps its old value for once (a dropped value).
+        // VAY-2565: values and nights per POST; nights Channex keeps its old value for once (a
+        // dropped value).
         postValues: number[] = [],
+        postNights: number[] = [],
         ignoredOnce = new Set<string>(),
         ignoredAlways = new Set<string>(),
         refuseNext = { on: false },
-        rangesAllowed = { on: false };
+        rangesAllowed = { on: false },
+        // VAY-2565: nights the next POST drops with a warning in its 200 answer (partly accepted).
+        warnedNext = new Set<string>(),
+        // VAY-2565: the next POST is answered 429 with this Retry-After (seconds); nothing applied.
+        rateLimitNext: { retryAfter: string | null } = { retryAfter: null },
+        rateLimited: string[] = [];
       const nextNight = (date: string) =>
         new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
       // Channex applies the next POST but its response never arrives (timeout or dropped link).
@@ -4488,28 +4525,56 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
               status: 422,
             });
           }
+          // VAY-2565: Channex's rate limit (10 availability POSTs a minute per property).
+          if (rateLimitNext.retryAfter !== null) {
+            const retryAfter = rateLimitNext.retryAfter;
+            rateLimitNext.retryAfter = null;
+            rateLimited.push(retryAfter);
+            return new Response(JSON.stringify({ errors: { code: "too_many_requests" } }), {
+              status: 429,
+              headers: { "retry-after": retryAfter },
+            });
+          }
+          const warnings: unknown[] = [];
+          let nightCount = 0;
           for (const value of body.values) {
+            // A room the fixture didn't map counts as the hotel's own room (and is foreign).
+            const known =
+              value.room_type_id === f.externalRoomTypeId
+                ? nights
+                : extraRooms.get(value.room_type_id);
+            const room = known ?? nights;
             if (
-              value.property_id !== f.propertyId ||
-              value.room_type_id !== f.externalRoomTypeId ||
+              value.property_id !== f.externalPropertyId ||
+              !known ||
               (value.date_to !== value.date_from && !rangesAllowed.on)
             )
               foreign.push(value);
             // VAY-2565: a batched value covers a date range; Channex sets each night of it.
             for (let date = value.date_from; date <= value.date_to; date = nextNight(date)) {
+              nightCount += 1;
+              if (room === nights) posts.push({ date, availability: value.availability });
+              if (warnedNext.delete(date)) {
+                // Channex drops this night's value and names it in the answer's warnings.
+                warnings.push({ ...value, date_from: date, date_to: date, warning: "dropped" });
+                continue;
+              }
               if (!ignoredOnce.delete(date) && !ignoredAlways.has(date) && !closed.has(date))
-                nights.set(date, value.availability);
-              posts.push({ date, availability: value.availability });
+                room.set(date, value.availability);
             }
           }
           postValues.push(body.values.length);
+          postNights.push(nightCount);
           const id = randomUUID();
           tasks.set(id, body);
           if (loseNextResponse) {
             loseNextResponse = false;
             throw new Error("Channex response lost");
           }
-          return respond({ data: [{ type: "task", id }], meta: { message: "Success" } });
+          return respond({
+            data: [{ type: "task", id }],
+            meta: warnings.length ? { message: "Success", warnings } : { message: "Success" },
+          });
         }
         if (init?.method === "GET" && url.pathname.startsWith("/api/v1/tasks/")) {
           const id = url.pathname.slice("/api/v1/tasks/".length);
@@ -4535,13 +4600,20 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           const date = url.searchParams.get("filter[date][gte]")!;
           const through = url.searchParams.get("filter[date][lte]") ?? date;
           if (through !== date) {
-            // VAY-2623: the drift check reads the whole window in one request.
+            // VAY-2623: the drift check reads the whole window in one request (every room).
             windowReads.push([date, through]);
-            const dates: Record<string, number> = {};
-            for (const [night, count] of nights)
-              if (night >= date && night <= through) dates[night] = count;
-            for (const night of closed) if (night >= date && night <= through) dates[night] = 0;
-            return respond({ data: { [f.externalRoomTypeId]: dates }, meta: { warnings: [] } });
+            const data: Record<string, Record<string, number>> = {};
+            for (const [roomId, roomNights] of [
+              [f.externalRoomTypeId, nights] as const,
+              ...extraRooms,
+            ]) {
+              const dates: Record<string, number> = {};
+              for (const [night, count] of roomNights)
+                if (night >= date && night <= through) dates[night] = count;
+              for (const night of closed) if (night >= date && night <= through) dates[night] = 0;
+              data[roomId] = dates;
+            }
+            return respond({ data, meta: { warnings: [] } });
           }
           readbacks.push(date);
           return respond({
@@ -4549,15 +4621,18 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
             meta: { warnings: [] },
           });
         }
-        if (init?.method === "GET" && url.pathname === `/api/v1/properties/${f.propertyId}`) {
+        if (
+          init?.method === "GET" &&
+          url.pathname === `/api/v1/properties/${f.externalPropertyId}`
+        ) {
           propertyReads.push(url.pathname);
           if (failingPropertyReads.on) return new Response("unavailable", { status: 503 });
           return respond({
             data: {
               type: "property",
-              id: f.propertyId,
+              id: f.externalPropertyId,
               attributes: {
-                id: f.propertyId,
+                id: f.externalPropertyId,
                 timezone: "Europe/Berlin",
                 settings: {
                   min_stay_type: "both",
@@ -4591,6 +4666,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         windowReads,
         taskReads,
         postValues,
+        postNights,
+        /** VAY-2565: the Retry-After of each POST answered 429. */
+        rateLimited,
         /** VAY-2565: the hotel sends batches, whose values cover date ranges. */
         allowRanges: () => {
           rangesAllowed.on = true;
@@ -4603,6 +4681,14 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         refuseNextPost: () => {
           refuseNext.on = true;
         },
+        /** VAY-2565: the next POST is accepted except these nights, dropped with a warning. */
+        warnNextPost: (...dates: string[]) => {
+          for (const date of dates) warnedNext.add(date);
+        },
+        /** VAY-2565: the next POST is answered 429 with this Retry-After, applying nothing. */
+        rateLimitNextPost: (retryAfterSeconds: string) => {
+          rateLimitNext.retryAfter = retryAfterSeconds;
+        },
         loseNextResponse: () => {
           loseNextResponse = true;
         },
@@ -4610,6 +4696,14 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           tasksPending = pending;
         },
         nights: () => Object.fromEntries([...nights].sort(([a], [b]) => a.localeCompare(b))),
+        /** VAY-2565: each Channex room's nights, by room. */
+        roomNights: () =>
+          Object.fromEntries(
+            [[f.externalRoomTypeId, nights] as const, ...extraRooms].map(([room, roomNights]) => [
+              room,
+              Object.fromEntries([...roomNights].sort(([a], [b]) => a.localeCompare(b))),
+            ]),
+          ),
         /** POSTs since the last call, by night (in send order within a night). */
         sent: () => posts.splice(0).sort((a, b) => a.date.localeCompare(b.date)),
       };
@@ -4710,6 +4804,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       return {
         store,
         step,
+        /** VAY-2565: one run that keeps every job's wait (a job not due yet stays queued). */
+        stepAsScheduled: () =>
+          runPmsChannexManagementWorkerOnce({ store, provider, workerId: "vay-2352-worker" }),
         activations,
         setClock: (at: Date) => {
           clock = at;
@@ -5074,9 +5171,12 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
     // requires reconciliation" and leave Channex selling the old count.
     async function ownedHotel(
       startingLimits?: readonly number[],
-      options: Readonly<{ batch?: boolean }> = {},
+      options: Readonly<{ batch?: boolean; extraRooms?: number; nights?: number }> = {},
     ) {
-      const f = await heldHotelFixture(startingLimits);
+      const f = await heldHotelFixture(startingLimits, {
+        extraRooms: options.extraRooms,
+        nights: options.nights,
+      });
       const channex = fakeChannex(f);
       if (options.batch) channex.allowRanges();
       const worker = managementWorker(
@@ -6009,6 +6109,283 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           await hotel.close();
         }
       });
+
+      it("sends a 4-room hotel's first full pass of 366 nights in four POSTs, each night checked", async () => {
+        const hotel = await ownedHotel(undefined, { batch: true, extraRooms: 3, nights: 366 });
+        const { f, channex, worker, schedule } = hotel;
+        try {
+          expect(f.window).toHaveLength(366);
+          expect(await schedule.enqueue()).toBe(1);
+          expect(await worker.drain()).toEqual([
+            "continued",
+            "continued",
+            "continued",
+            "continued",
+            "succeeded",
+          ]);
+          expect(channex.foreign).toEqual([]);
+          // The earliest nights first, 400 a batch (100 days of all four rooms), each room's equal
+          // nights merged into one range: four values a POST.
+          expect(channex.postValues.splice(0)).toEqual([4, 4, 4, 4]);
+          expect(channex.postNights.splice(0)).toEqual([400, 400, 400, 264]);
+          // One read over each batch's dates checks its nights; none is read on its own.
+          const w = f.window;
+          expect(channex.windowReads).toEqual([
+            [w[0], w[99]],
+            [w[100], w[199]],
+            [w[200], w[299]],
+            [w[300], w[365]],
+          ]);
+          expect(channex.readbacks).toEqual([]);
+          expect(await batchDeliveries(f.propertyId)).toEqual(
+            [400, 400, 400, 264].map((nights) => ({
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: nights,
+              values: 4,
+              nights,
+            })),
+          );
+          const checks = await nightChecks(f.propertyId);
+          expect(checks).toHaveLength(4 * 366);
+          expect(
+            checks.filter(({ outcome, observed }) => outcome !== "confirmed" || observed !== 2),
+          ).toEqual([]);
+          const year = Object.fromEntries(w.map((date) => [date, 2]));
+          expect(channex.roomNights()).toEqual(
+            Object.fromEntries(f.externalRoomTypeIds.map((room) => [room, year])),
+          );
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      }, 60_000);
+
+      it("checks a partly accepted batch (a 200 with warnings) and sends the dropped night again", async () => {
+        const hotel = await ownedHotel(undefined, { batch: true });
+        const { f, channex, worker, schedule } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        try {
+          await switchOnBatch(hotel);
+          await hold(channelPool, f, d1, d3);
+          // Channex sets the first night and drops the second, naming it in its warnings.
+          channex.warnNextPost(d2);
+          expect(await schedule.enqueue()).toBe(1);
+          expect(new Set(await worker.drain())).toEqual(new Set(["continued", "succeeded"]));
+          expect(channex.sent()).toEqual([
+            { date: d1, availability: 1 },
+            { date: d2, availability: 1 },
+            { date: d2, availability: 1 },
+          ]);
+          expect(channex.postValues.splice(0)).toEqual([1, 1]);
+          const receipts = (
+            await admin.query(
+              `SELECT r.outcome,r.http_status AS "httpStatus",r.has_warnings AS "hasWarnings",
+                 r.warning_reason AS "warningReason"
+               FROM pms.channex_room_availability_delivery_receipts r
+               JOIN pms.channex_room_availability_deliveries d ON d.id=r.delivery_id
+               WHERE d.property_id=$1 ORDER BY d.created_at`,
+              [f.propertyId],
+            )
+          ).rows;
+          expect(receipts.slice(1)).toEqual([
+            {
+              outcome: "complete_json",
+              httpStatus: 200,
+              hasWarnings: true,
+              warningReason: "provider_warnings",
+            },
+            { outcome: "complete_json", httpStatus: 200, hasWarnings: false, warningReason: null },
+          ]);
+          // The accepted night is confirmed; the dropped one is checked, found unchanged and sent
+          // again in the next batch.
+          expect((await batchDeliveries(f.propertyId)).slice(1)).toEqual([
+            {
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: 1,
+              values: 1,
+              nights: 2,
+            },
+            {
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: 1,
+              values: 1,
+              nights: 1,
+            },
+          ]);
+          expect((await nightChecks(f.propertyId)).slice(4)).toEqual([
+            { date: d1, outcome: "confirmed", observed: 1 },
+            { date: d2, outcome: "mismatched", observed: 2 },
+            { date: d2, outcome: "confirmed", observed: 1 },
+          ]);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 1, [d3]: 2 });
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("waits out Channex's Retry-After when it answers a batch 429, then sends the nights again", async () => {
+        const hotel = await ownedHotel(undefined, { batch: true });
+        const { f, channex, worker, schedule } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        const pendingJobs = async () =>
+          (
+            await admin.query<{ waitSeconds: number; partialUpload: string | null }>(
+              `SELECT extract(epoch FROM run_after-now())::float8 AS "waitSeconds",
+                 job_metadata->>'partialUpload' AS "partialUpload"
+               FROM platform.jobs
+               WHERE property_id=$1 AND queue_name='pms.channex.management' AND status='pending'
+               ORDER BY run_after`,
+              [f.propertyId],
+            )
+          ).rows;
+        try {
+          await switchOnBatch(hotel);
+          await hold(channelPool, f, d1, d2);
+          // Channex's rate limit answers the next POST 429 and asks for two minutes.
+          channex.rateLimitNextPost("120");
+          expect(await schedule.enqueue()).toBe(1);
+          expect(await worker.step()).toMatchObject({ outcome: "continued" });
+          expect(channex.rateLimited).toEqual(["120"]);
+          expect(channex.sent()).toEqual([]);
+          const [open] = (await batchDeliveries(f.propertyId)).slice(1);
+          expect(open).toMatchObject({ state: "unresolved", nights: 1 });
+          // The job that sent it waits Channex's two minutes, not the usual second.
+          const sender = (await pendingJobs()).find(({ partialUpload }) => partialUpload);
+          expect(sender?.waitSeconds).toBeGreaterThan(110);
+          expect(sender?.waitSeconds).toBeLessThanOrEqual(121);
+          // Past the usual settle window, the hotel's other job still sends nothing: it waits too,
+          // and gets its try back (the wait is the sending job's).
+          await ageOpenBatch(f.propertyId);
+          expect(await worker.stepAsScheduled()).toMatchObject({
+            outcome: "retry_scheduled",
+            errorMessage:
+              "Channex availability waits for Channex's rate limit (availability_rate_limited).",
+          });
+          expect(
+            (
+              await admin.query(
+                `SELECT count(*)::int AS n FROM platform.jobs WHERE property_id=$1
+                 AND queue_name='pms.channex.management' AND status='pending'
+                 AND attempts_count>=max_attempts`,
+                [f.propertyId],
+              )
+            ).rows[0].n,
+          ).toBe(0);
+          expect(channex.sent()).toEqual([]);
+          expect(channex.postValues).toEqual([]);
+          for (const job of await pendingJobs()) expect(job.waitSeconds).toBeGreaterThan(110);
+          // Once the wait is over, the batch is settled (Channex applied nothing) and its night
+          // goes out again in a new batch, which is confirmed.
+          expect(new Set(await worker.drain())).toEqual(new Set(["continued", "succeeded"]));
+          expect(channex.sent()).toEqual([{ date: d1, availability: 1 }]);
+          expect(channex.postValues.splice(0)).toEqual([1]);
+          expect((await batchDeliveries(f.propertyId)).slice(1)).toEqual([
+            {
+              state: "reconciled",
+              basis: null,
+              resolution: "answer_lost",
+              confirmed: null,
+              values: 1,
+              nights: 1,
+            },
+            {
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: 1,
+              values: 1,
+              nights: 1,
+            },
+          ]);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 2, [d3]: 2 });
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("sends a night again when a hold lands between its batch's send and its check", async () => {
+        const hotel = await ownedHotel(undefined, { batch: true });
+        const { f, channex, worker } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        try {
+          expect(await hotel.schedule.enqueue()).toBe(1);
+          // The first pass's batch goes out; before the next run checks it, a hold takes a room.
+          expect(await worker.step()).toMatchObject({ outcome: "continued" });
+          expect(channex.postValues.splice(0)).toEqual([1]);
+          await hold(channelPool, f, d1, d2);
+          expect(new Set(await worker.drain())).toEqual(new Set(["continued", "succeeded"]));
+          // The batch is confirmed as sent; the held night then goes out again with its new count.
+          expect(channex.sent()).toEqual([
+            { date: d0, availability: 2 },
+            { date: d1, availability: 2 },
+            { date: d1, availability: 1 },
+            { date: d2, availability: 2 },
+            { date: d3, availability: 2 },
+          ]);
+          expect(channex.postValues.splice(0)).toEqual([1]);
+          expect(await batchDeliveries(f.propertyId)).toEqual([
+            {
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: 4,
+              values: 1,
+              nights: 4,
+            },
+            {
+              state: "reconciled",
+              basis: "finished_task_fifo",
+              resolution: null,
+              confirmed: 1,
+              values: 1,
+              nights: 1,
+            },
+          ]);
+          expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 2, [d3]: 2 });
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      });
+
+      it("leaves tonight out of the batch after Channex's same-day cut-off (VAY-2108)", async () => {
+        const hotel = await ownedHotel(undefined, { batch: true });
+        const { f, channex, worker, schedule } = hotel;
+        const [d0, d1, d2, d3] = f.days;
+        try {
+          channex.setCutOff("16:30:00", 0);
+          channex.closeNight(d0);
+          worker.setClock(await hotelTime(d0, "20:52"));
+          expect(await schedule.enqueue()).toBe(1);
+          expect(await worker.drain()).toEqual(["continued", "succeeded"]);
+          // One batch with the later nights: tonight, which Channex keeps closed, is never sent.
+          expect(channex.sent()).toEqual([d1, d2, d3].map((date) => ({ date, availability: 2 })));
+          expect(channex.postValues.splice(0)).toEqual([1]);
+          expect(channex.windowReads).toEqual([[d1, d3]]);
+          expect(await nightChecks(f.propertyId)).toEqual(
+            [d1, d2, d3].map((date) => ({ date, outcome: "confirmed", observed: 2 })),
+          );
+          // Offer activation rechecks the same nights.
+          expect(worker.activations).toEqual([{ availabilityFrom: d1 }]);
+          // Another full sync that evening finds nothing to send, and does not loop on tonight.
+          await admin.query("SELECT pms.enqueue_inventory_ari($1::uuid,'vay-2565-cut-off-rerun')", [
+            f.propertyId,
+          ]);
+          expect(await worker.drain()).toEqual(["succeeded"]);
+          expect(channex.postValues).toEqual([]);
+          expect(channex.foreign).toEqual([]);
+        } finally {
+          await hotel.close();
+        }
+      });
     });
 
     it("resends a night once when a hold lands between its send and its check", async () => {
@@ -6448,11 +6825,13 @@ async function createFixture(
     [roomTypeId, propertyId],
   );
 
-  for (const id of additionalRoomTypes) {
-    await admin.query(
-      "INSERT INTO pms.room_types(id,property_id,name) VALUES($1,$2,'Additional room')",
-      [id, propertyId],
-    );
+  // Room names are unique per hotel: the first extra room keeps its name, later ones are numbered.
+  for (const [index, id] of additionalRoomTypes.entries()) {
+    await admin.query("INSERT INTO pms.room_types(id,property_id,name) VALUES($1,$2,$3)", [
+      id,
+      propertyId,
+      index === 0 ? "Additional room" : `Additional room ${index + 1}`,
+    ]);
   }
   const configurations = new Map<number, PmsOperatingCalendarConfigurationSnapshot>();
   for (let index = 0; index < startingLimits.length; index += 1) {

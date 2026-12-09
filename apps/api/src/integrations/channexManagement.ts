@@ -611,6 +611,26 @@ export function createChannexManagementProvider(config: {
                   reason === "availability_batch_refused" ||
                   reason === "availability_batch_mismatch_repeated";
                 if (sentAttemptId !== undefined && !batchStop) return continued(sentAttemptId);
+                // VAY-2565: the hotel's batch Channex answered 429 waits until its Retry-After. The
+                // wait is the sending job's, so this job gets its try back (as VAY-2622 does).
+                if (
+                  reason === "availability_rate_limited" &&
+                  "retryAfterMs" in reconciled &&
+                  typeof reconciled.retryAfterMs === "number"
+                )
+                  return {
+                    ...failure(
+                      "provider_unavailable",
+                      new Error(
+                        "Channex availability waits for Channex's rate limit (availability_rate_limited).",
+                      ),
+                    ),
+                    retryAfterMs: Math.min(
+                      CHANNEX_READ_RETRY_MAX_MS,
+                      Math.max(1_000, reconciled.retryAfterMs),
+                    ),
+                    inProgress: true,
+                  };
                 return failure(
                   // VAY-2352: a lost response is resent once it has settled, on a later try.
                   reason === "availability_reconciliation_batch_pending" ||
@@ -773,17 +793,22 @@ export function createChannexManagementProvider(config: {
                 }
                 break;
               } else if (prepared.kind === "prepared") {
+                // VAY-2565: how long Channex asks a hotel to wait after answering 429.
+                const rateLimit: { waitMs: number | null } = { waitMs: null };
                 const result = await prepared.dispatch(async (request, signal) => {
                   if (request.method !== "POST" || request.path !== "/api/v1/availability")
                     throw new Error("Invalid Channex availability scope.");
                   signal.throwIfAborted();
-                  return fetcher(new URL(request.path, apiBaseUrl), {
+                  const response = await fetcher(new URL(request.path, apiBaseUrl), {
                     method: "POST",
                     headers: { "user-api-key": apiKey, "content-type": "application/json" },
                     body: JSON.stringify(request.body),
                     signal,
                     redirect: "error",
                   });
+                  if (response.status === 429)
+                    rateLimit.waitMs = channexRateLimitWaitMs(response.headers.get("retry-after"));
+                  return response;
                 });
                 if (result.kind === "receipt_pending") await result.persist();
                 if (result.kind === "retained" || result.kind === "receipt_pending") {
@@ -791,6 +816,25 @@ export function createChannexManagementProvider(config: {
                   sentAttemptId = result.attemptId;
                   sentBatch = "batch" in prepared && prepared.batch === true;
                   sentAt = pacing.now();
+                  // VAY-2565: Channex's rate limit answered the batch: the turn ends and the job
+                  // waits as long as Retry-After asks (the batch's nights go out again after it).
+                  if (sentBatch && rateLimit.waitMs !== null) {
+                    console.warn(
+                      "Channex rate limit answered an availability batch; the sync waits.",
+                      {
+                        jobId: job.jobId,
+                        attemptNumber: job.attemptNumber,
+                        propertyId: job.propertyId,
+                        retryAfterMs: rateLimit.waitMs,
+                      },
+                    );
+                    return {
+                      ok: false as const,
+                      code: "availability_batch_retained" as const,
+                      attemptId: sentAttemptId,
+                      retryAfterMs: rateLimit.waitMs,
+                    };
+                  }
                   // Unpaced (the default): one send per turn, reconciled by the next attempt.
                   if (pacing.maxSends <= 1) return continued(sentAttemptId);
                   await input.onProgress?.();
@@ -1515,6 +1559,15 @@ export function channexTaskPendingRetry(
  */
 export const CHANNEX_READ_RETRY_MS = 60_000;
 const CHANNEX_READ_RETRY_MAX_MS = 15 * 60_000;
+
+/** VAY-2565: after a 429 on a batch, a hotel waits as a failed read does: at least a minute (the
+ * limit counts per minute), longer when Retry-After asks, at most 15 minutes. */
+export function channexRateLimitWaitMs(retryAfter: string | null) {
+  return Math.min(
+    CHANNEX_READ_RETRY_MAX_MS,
+    Math.max(CHANNEX_READ_RETRY_MS, channexRetryAfterMs(retryAfter) ?? 0),
+  );
+}
 
 export function channexReadRetry(
   error: unknown,

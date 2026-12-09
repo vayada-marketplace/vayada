@@ -2348,8 +2348,20 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
       ).rows.map((row) => row.text as string);
       expect(emails.some((text) => text.includes(`Paid by card: ${deposit} EUR`))).toBe(true);
       expect(emails.some((text) => text.includes(`Due at the hotel: ${rest} EUR`))).toBe(true);
-      // The balance is only the rest: the card deposit isn't taken off it a second time.
-      await expect(pms.markBookingPaid(command())).resolves.toMatchObject({ ok: true });
+      // VAY-2532 B2: a payment read at another balance records nothing (the next one still runs).
+      const otherBalance = (Number(rest) + 1).toFixed(2);
+      await expect(
+        pms.markBookingPaid({
+          ...command(),
+          expectedBalanceAmount: otherBalance,
+          expectedCurrency: "EUR",
+        }),
+      ).resolves.toMatchObject({ ok: false, code: "version_conflict" });
+      // The balance is only the rest: the card deposit isn't taken off it a second time. Marked
+      // paid at the balance it was read with, as an AI change does.
+      await expect(
+        pms.markBookingPaid({ ...command(), expectedBalanceAmount: rest, expectedCurrency: "EUR" }),
+      ).resolves.toMatchObject({ ok: true });
       // A person's own mark-paid (here the system's) says nothing of AI (VAY-2560).
       expect(
         (
@@ -5307,6 +5319,22 @@ describe.skipIf(!url)("pricing acceptance writer bank transfer and PayPal (Postg
           requestedAt: new Date().toISOString(),
         },
       };
+      // Refused at a balance that isn't the booking's (VAY-2532 B2): nothing, and no mark.
+      const read = (
+        await fixture.observer.query(
+          "SELECT balance_amount::text AS balance, currency FROM booking.guest_bookings WHERE id=$1",
+          [pending.bookingId],
+        )
+      ).rows[0];
+      await expect(
+        pms.markBookingPaid({
+          ...aiMarkPaid,
+          commandId: randomUUID(),
+          idempotencyKey: randomUUID(),
+          expectedBalanceAmount: (Number(read.balance) + 1).toFixed(2),
+          expectedCurrency: read.currency,
+        }),
+      ).resolves.toMatchObject({ ok: false, code: "version_conflict" });
       await expect(pms.markBookingPaid(aiMarkPaid)).resolves.toMatchObject({ ok: true });
       // The executor's retry with the same key is answered from the first run: still one mark.
       await expect(pms.markBookingPaid(aiMarkPaid)).resolves.toMatchObject({ ok: true });

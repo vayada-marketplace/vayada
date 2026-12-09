@@ -7,7 +7,10 @@ export type HostNotificationKind =
   | "payment_not_received"
   | "promo_ending"
   | "promo_limit_reached"
-  | "team_member_joined";
+  | "team_member_joined"
+  | "concierge_handover"
+  | "concierge_connection_lost"
+  | "concierge_reconnect";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -35,6 +38,29 @@ export type HostNotificationBooking = {
   } | null;
 };
 
+/** Concierge's alerts (VAY-2552): a chat handed to the team, Instagram no longer connected, or Meta's
+ * 90-day data access ending soon. */
+export type HostNotificationConcierge = {
+  /** The guest's Instagram username (handover), or the hotel's account (connection). */
+  username: string | null;
+  guestName: string | null;
+  /** Why Concierge handed the chat over, or why the connection ended. */
+  reason: string | null;
+  /** When Meta's data access ends (reconnect only). */
+  accessEndsAt: string | null;
+  /** What the guest asked about, as Concierge read it (handover only); absent from an older API. */
+  askedAbout?: {
+    checkIn: string | null;
+    checkOut: string | null;
+    month: string | null;
+    nights: number | null;
+    adults: number | null;
+    children: number | null;
+    /** Everyone together while the children aren't known; absent from an older API. */
+    guests?: number | null;
+  } | null;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -48,6 +74,7 @@ export type HostNotification = {
   promo?: { id: string; code: string; validUntil: string | null; uses: number; maxUses: number };
   /** The new member's name, or null when their account has none. */
   member?: { name: string | null; role: string };
+  concierge?: HostNotificationConcierge;
 };
 
 export type HostNotificationSyncAlert = {
@@ -88,6 +115,9 @@ const KINDS = new Set<string>([
   "promo_ending",
   "promo_limit_reached",
   "team_member_joined",
+  "concierge_handover",
+  "concierge_connection_lost",
+  "concierge_reconnect",
 ]);
 const CATEGORIES = new Set<string>(["bookings", "needs_action", "updates"]);
 const record = (v: unknown): v is Record<string, unknown> =>
@@ -97,6 +127,19 @@ const uuid = (v: unknown): v is string =>
   typeof v === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const day = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const text = (v: unknown): v is string | null => v === null || typeof v === "string";
+// A real calendar day, so formatting it can't throw (not "2027-01-32").
+const realDay = (v: unknown) =>
+  day(v) &&
+  !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
+  new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+const asked = (v: unknown) =>
+  record(v) &&
+  (v.checkIn === null || realDay(v.checkIn)) &&
+  (v.checkOut === null || realDay(v.checkOut)) &&
+  (v.month === null || (typeof v.month === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v.month))) &&
+  [v.nights, v.adults, v.children].every((n) => n === null || count(n)) &&
+  (v.guests === undefined || v.guests === null || count(v.guests));
 
 /** Whether the bell can read a property's notifications: Booking Admin's selected id must be the
  * property's UUID. */
@@ -141,7 +184,20 @@ function item(v: unknown): v is HostNotification {
         typeof v.promo.code === "string" &&
         (v.promo.validUntil === null || day(v.promo.validUntil)))) &&
     (v.member === undefined ||
-      (record(v.member) && (v.member.name === null || typeof v.member.name === "string")))
+      (record(v.member) && (v.member.name === null || typeof v.member.name === "string"))) &&
+    (v.concierge === undefined ||
+      (record(v.concierge) &&
+        text(v.concierge.username) &&
+        text(v.concierge.guestName) &&
+        text(v.concierge.reason) &&
+        (v.concierge.accessEndsAt === null ||
+          (typeof v.concierge.accessEndsAt === "string" &&
+            !Number.isNaN(Date.parse(v.concierge.accessEndsAt)))) &&
+        (v.concierge.askedAbout === undefined ||
+          v.concierge.askedAbout === null ||
+          asked(v.concierge.askedAbout)))) &&
+    // Concierge's items come with their details.
+    (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined)
   );
 }
 

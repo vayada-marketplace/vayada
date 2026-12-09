@@ -1,6 +1,6 @@
 import type pg from "pg";
 
-import { listText } from "../changes/changeCard.js";
+import { listText, undoKeptText } from "../changes/changeCard.js";
 import type { AiConnectionOwnerEmailDelivery } from "../mcp/connectionUpkeep.js";
 import { KNOWN_AI_APPS } from "../mcp/knownAiApps.js";
 import { hotelClock, validTimeZone } from "./hotelDate.js";
@@ -51,6 +51,11 @@ export type DailyChange = {
   client: string;
   undoneAt: Date | null;
   redoneAt: Date | null;
+  /**
+   * An undone price change (VAY-2641): how many of its prices stayed as a person set them since
+   * (its Undo's count); null for every other change.
+   */
+  undoneKept?: number | null;
 };
 
 /** The records the lines name, read by id: never a guest's details. */
@@ -226,6 +231,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       return `Took back the check-in of ${booking}${lineRoom()}`;
     case "booking_check_out@1":
       return `Checked out ${booking}${lineRoom()}`;
+    case "booking_mark_paid@1":
+      return `Marked ${booking} as paid`;
     case "booking_create@1": {
       // The guest's name is in the arguments: never read it.
       const stay = (Array.isArray(args["stays"]) ? args["stays"][0] : null) as Record<
@@ -237,6 +244,8 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       const where = stay ? ` into ${room(str(stay["roomId"]))}` : "";
       return `Booked a guest${where}${nights ? `, ${plural(nights, "night")} from ${dayText(checkIn)}` : ""}`;
     }
+    case "booking_confirmation_email_send@1":
+      return `Sent the booking confirmation again for ${booking}`;
     case "promo_code_create@1": {
       const code = clean(str(args["code"]));
       return code ? `Created the promo code ${code}` : "Created a promo code";
@@ -278,8 +287,11 @@ function sinceText(change: DailyChange, day: string, timeZone: string): string {
     return clock.date === day ? `at ${clock.time}` : `on ${dayText(clock.date)} at ${clock.time}`;
   };
   if (!change.undoneAt) return "";
-  return change.redoneAt
-    ? ` Undone ${at(change.undoneAt)}, redone ${at(change.redoneAt)}.`
+  if (change.redoneAt) return ` Undone ${at(change.undoneAt)}, redone ${at(change.redoneAt)}.`;
+  // A price Undo leaves prices a person changed since as they are (VAY-2641): say how many.
+  const kept = change.undoneKept ?? 0;
+  return kept > 0
+    ? ` Undone ${at(change.undoneAt)}. ${undoKeptText(kept)}.`
     : ` Undone ${at(change.undoneAt)}.`;
 }
 
@@ -464,6 +476,7 @@ export function createAiChangeDailyEmail(config: {
         client: string;
         undone_at: Date | null;
         redone_at: Date | null;
+        undone_kept: unknown;
         total: string;
       }>(
         `SELECT op.id::text AS id, op.property_id::text AS property_id,
@@ -472,12 +485,14 @@ export function createAiChangeDailyEmail(config: {
                 op.status = 'failed' AS unsure, op.finished_at,
                 NULLIF(btrim(u.name), '') AS person_name, u.email AS person_email,
                 op.surface, op.client, undo.finished_at AS undone_at, redo.finished_at AS redone_at,
+                CASE WHEN undo.action = 'prices_change_undo' THEN undo.result -> 'kept' END
+                  AS undone_kept,
                 count(*) OVER () AS total
            FROM platform.ai_operations op
            JOIN identity.users u ON u.id = op.user_id
            JOIN hotel_catalog.properties prop ON prop.id = op.property_id
            LEFT JOIN LATERAL (
-             SELECT x.id, x.finished_at FROM platform.ai_operations x
+             SELECT x.id, x.finished_at, x.action, x.result FROM platform.ai_operations x
               WHERE x.undoes_operation_id = op.id AND x.status = 'done'
               ORDER BY x.created_at DESC LIMIT 1) undo ON true
            LEFT JOIN LATERAL (
@@ -509,6 +524,7 @@ export function createAiChangeDailyEmail(config: {
       client: row.client,
       undoneAt: row.undone_at,
       redoneAt: row.redone_at,
+      undoneKept: typeof row.undone_kept === "number" ? row.undone_kept : null,
     }));
     return { changes, total: rows.length ? Number(rows[0]!.total) : 0 };
   }

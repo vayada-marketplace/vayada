@@ -499,6 +499,12 @@ export type PmsBookingLifecycleCommand = {
    */
   allowRemoteConfirmation?: boolean;
   /**
+   * Mark paid only (VAY-2532 B2): the balance and its currency as the payment was read, both or
+   * neither. Once either changed, nothing is recorded. An AI change always names them.
+   */
+  expectedBalanceAmount?: string;
+  expectedCurrency?: string;
+  /**
    * Mark paid only (VAY-2560): the AI change a person said Yes to, when vayada's executor runs it,
    * so the booking says "Made by AI · <name> said yes". Not part of the retry fingerprint.
    */
@@ -4719,6 +4725,17 @@ export async function registerPmsOperationsRoutes(
         const { propertyId, guestBookingId } = request.params;
         const context = await recordsDeskPayment(request, reply, propertyId);
         if (!context) return reply;
+        // VAY-2532 B2: an AI change's card shows the booking and its amount.
+        if (
+          !(await enforceAiChangeCardReads(
+            request,
+            reply,
+            propertyId,
+            options.propertyAccessRepository,
+            "pms.reservation.read",
+          ))
+        )
+          return reply;
         const command = toBookingLifecycleCommand(
           propertyId,
           guestBookingId,
@@ -4726,6 +4743,11 @@ export async function registerPmsOperationsRoutes(
           "Mark booking paid",
         );
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
+        const expectedBalance = toExpectedBalance(
+          request.body as Record<string, unknown>,
+          context.delegation?.access === "change",
+        );
+        if ("error" in expectedBalance) return sendPmsOperationsError(reply, expectedBalance.error);
         const settlementMethod = (request.body as Record<string, unknown>).settlementMethod;
         if (
           settlementMethod !== undefined &&
@@ -4740,6 +4762,7 @@ export async function registerPmsOperationsRoutes(
         }
         const result = await commandRepository.markBookingPaid({
           ...command.value,
+          ...expectedBalance.value,
           ...(settlementMethod
             ? { settlementMethod: settlementMethod as PmsDeskSettlementMethod }
             : {}),
@@ -5142,24 +5165,21 @@ async function enforcePmsPropertyAccessPolicy(
 
 /**
  * VAY-2525: the AI change card for a check-in, check-out or room move shows room type names, so
- * an AI change (only the change executor mints that delegation) also needs rates read. Staff
- * requests are unchanged.
+ * an AI change (only the change executor mints that delegation) also needs rates read. A mark
+ * paid's card (VAY-2532 B2) shows the booking, so it needs reservation read. Staff requests are
+ * unchanged.
  */
 async function enforceAiChangeCardReads(
   request: FastifyRequest,
   reply: FastifyReply,
   propertyId: string,
   repository: PropertyAccessRepository | undefined,
+  permission: "pms.rooms_rates.read" | "pms.reservation.read" = "pms.rooms_rates.read",
 ): Promise<boolean> {
   if (request.authContext?.delegation?.access !== "change") return true;
   return (
-    (await enforcePmsPropertyAccessPolicy(
-      request,
-      reply,
-      propertyId,
-      "pms.rooms_rates.read",
-      repository,
-    )) !== null
+    (await enforcePmsPropertyAccessPolicy(request, reply, propertyId, permission, repository)) !==
+    null
   );
 }
 
@@ -7982,6 +8002,36 @@ function toBookingLifecycleCommand(
       audit: pmsOperationsCommandAudit(request, metadata.value.commandId, action),
     },
   };
+}
+
+/**
+ * Mark paid (VAY-2532 B2): the balance and currency the payment was read with, both or neither, as
+ * the reservation shows them. An AI change always names them, so its payment is recorded only for
+ * the amount the person said Yes to.
+ */
+function toExpectedBalance(
+  body: Record<string, unknown>,
+  aiChange: boolean,
+):
+  | { value: Pick<PmsBookingLifecycleCommand, "expectedBalanceAmount" | "expectedCurrency"> }
+  | { error: PmsOperationsError } {
+  const amount = body.expectedBalanceAmount;
+  const currency = body.expectedCurrency;
+  if (amount === undefined && currency === undefined && !aiChange) return { value: {} };
+  if (
+    typeof amount !== "string" ||
+    !/^\d{1,13}(?:\.\d{1,2})?$/.test(amount) ||
+    typeof currency !== "string" ||
+    !/^[A-Z]{3}$/.test(currency)
+  ) {
+    return {
+      error: invalidBody(
+        "expectedBalanceAmount (a decimal amount) and expectedCurrency (a 3-letter code) go " +
+          "together, and an AI change needs both.",
+      ),
+    };
+  }
+  return { value: { expectedBalanceAmount: amount, expectedCurrency: currency } };
 }
 
 function toCheckInCommand(

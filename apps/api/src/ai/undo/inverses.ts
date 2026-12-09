@@ -385,6 +385,36 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
+  // VAY-2641: the prices and minimum stays a bulk price change set, put back where they are still
+  // as it left them: from the revision it was planned from to the one it published, both kept
+  // for good. Too late once its last night has passed. Prices have no Redo (coordinator,
+  // 2026-12-08): its undo has no inverse.
+  // Prices without a fixed charge policy need the person's charges statement on every publish:
+  // the undo needs it too when the change did (decision 273). Only the Undo button gives it, by
+  // the person pressing Undo under the statement; undo_change refuses such an undo.
+  "prices_change@1": {
+    inverse(change) {
+      const base = change.arguments.expectedRevision;
+      const published = z.object({ revision: z.number().int() }).safeParse(change.result);
+      if (
+        typeof base !== "number" ||
+        !Number.isSafeInteger(base) ||
+        !published.success ||
+        published.data.revision <= base
+      ) {
+        return NOT_UNDOABLE;
+      }
+      if (typeof change.arguments.through === "string" && change.arguments.through < change.today)
+        return TOO_LATE;
+      return run("prices_change_undo@1", {
+        propertyId: change.arguments.propertyId,
+        baseRevision: base,
+        changeRevision: published.data.revision,
+        chargesStatement: change.arguments.chargesStatement === true,
+      });
+    },
+  },
+
   // The room's status before, set at the rooms revision the change left (another room of the
   // type changed since: refused, as for a person's edit).
   "room_status_set@1": {
