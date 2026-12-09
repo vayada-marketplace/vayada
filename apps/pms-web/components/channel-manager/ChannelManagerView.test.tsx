@@ -396,6 +396,20 @@ describe("Channel manager page (VAY-2606, view only)", () => {
       expect(buttons(viewOnly)).toEqual([]);
     });
 
+    it("says Channex refused the update, with no Sync now on the card (VAY-2432)", () => {
+      const refused: View = {
+        ...pricesFailed,
+        sync: { ...pricesFailed.sync, prices: { ...pricesFailed.sync.prices, refused: true } },
+      };
+      const root = renderSync(refused).root;
+      const problems = text(section(root, "Problems"));
+      expect(problems).toContain("New prices aren't reaching Booking.com and Airbnb");
+      expect(problems).toContain("Channex refused the last update. Contact the vayada team.");
+      expect(problems).not.toContain("Press Sync now");
+      // The Sync card keeps its own button; the problem card offers none.
+      expect(buttons(root)).toEqual(["Sync now"]);
+    });
+
     it("reads in German", () => {
       i18n.lang = "de";
       try {

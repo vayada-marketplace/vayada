@@ -287,6 +287,22 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
     );
     expect((await readChannelManagerView(db, P)).sync.prices.status).toBe("partial");
 
+    // VAY-2432: a sync Channex refused (a 4xx, or an answer with warnings) says so; others don't.
+    for (const [code, refused] of [
+      ["provider_rejected", true],
+      ["invalid_payload", true],
+      ["provider_unavailable", undefined],
+    ] as const) {
+      await db.query(
+        `UPDATE pms.channel_sync_status SET status='failed',retry_after=NULL,last_error_code=$2
+         WHERE property_id=$1 AND sync_domain='ari'`,
+        [P, code],
+      );
+      const { prices } = (await readChannelManagerView(db, P)).sync;
+      expect(prices.status).toBe("failed");
+      expect(prices.refused).toBe(refused);
+    }
+
     // Half an hour without a good pull: the booking check isn't working.
     await db.query(
       "UPDATE platform.jobs SET finished_at=finished_at-interval '1 hour' WHERE property_id=$1",

@@ -637,7 +637,10 @@ export function createChannexManagementProvider(config: {
                     reason === "availability_send_settling" ||
                     reason === "availability_batch_mismatch_repeated"
                     ? "provider_unavailable"
-                    : "invalid_state",
+                    : // VAY-2432: Channex refused the batch (a definite 4xx), as for any refused request.
+                      reason === "availability_batch_refused"
+                      ? "provider_rejected"
+                      : "invalid_state",
                   new Error(
                     batchStop
                       ? `Saved Channex availability still requires reconciliation (${reason}).`

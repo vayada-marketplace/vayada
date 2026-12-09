@@ -71,6 +71,8 @@ export type ChannelManagerSync = Readonly<{
     run?: Readonly<{ status: "queued" | "running"; acceptedAt: string }> | null;
     /** VAY-2625: Sync now runs for this hotel in this environment (the button still needs the person's permission). */
     syncNowAvailable?: boolean;
+    /** VAY-2432: `failed` because Channex refused the update (a 4xx, or an answer with warnings): sending it again won't help. */
+    refused?: boolean;
   }>;
   /**
    * New bookings coming in from Channex. The pull runs every five minutes: `retrying` after a failed run,

@@ -6104,6 +6104,16 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           // sync job then sends the night again, as nothing stays open.
           expect(outcomes).toContain("dead_lettered");
           expect(outcomes.at(-1)).toBe("succeeded");
+          // VAY-2432: it ends with Channex's refusal code, which the Channel manager card reads.
+          expect(
+            (
+              await admin.query(
+                `SELECT job_metadata->>'lastErrorCode' AS code FROM platform.jobs
+                 WHERE property_id=$1 AND job_type='channex.sync_ari' AND status='dead_lettered'`,
+                [f.propertyId],
+              )
+            ).rows,
+          ).toEqual([{ code: "provider_rejected" }]);
           expect((await batchDeliveries(f.propertyId)).slice(1)).toMatchObject([
             { state: "reconciled", resolution: "refused" },
             { state: "reconciled", basis: "finished_task_fifo", confirmed: 1 },

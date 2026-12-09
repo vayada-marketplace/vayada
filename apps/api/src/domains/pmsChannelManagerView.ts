@@ -272,6 +272,9 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
   );
 }
 
+// VAY-2432: the codes a sync ends with when Channex refused the update (a 4xx, or an answer with warnings).
+const CHANNEX_REFUSED_SYNC_CODES = new Set(["provider_rejected", "invalid_payload"]);
+
 function priceSync(
   row:
     | {
@@ -293,8 +296,9 @@ function priceSync(
     return { status: "partial", lastSuccessAt, retryAt: null };
   if (row.status === "failed" || row.status === "degraded") {
     const retryAt = iso(row.retryAfter);
-    return retryAt && retryAt > now
-      ? { status: "retrying", lastSuccessAt, retryAt }
+    if (retryAt && retryAt > now) return { status: "retrying", lastSuccessAt, retryAt };
+    return row.errorCode && CHANNEX_REFUSED_SYNC_CODES.has(row.errorCode)
+      ? { status: "failed", lastSuccessAt, retryAt: null, refused: true }
       : { status: "failed", lastSuccessAt, retryAt: null };
   }
   return { status: lastSuccessAt ? "ok" : "never", lastSuccessAt, retryAt: null };
