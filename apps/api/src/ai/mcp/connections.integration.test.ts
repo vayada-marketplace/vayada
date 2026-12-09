@@ -918,6 +918,84 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     }
   });
 
+  it("caps Ask AI's cancellations and date changes at 5 bookings a day per hotel account (VAY-2560)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const pool = new pg.Pool({ connectionString: url!, max: 1 });
+    const caps = createPgChangeCaps(pool);
+    const change = (
+      organizationId: string,
+      guestBookingId: string = randomUUID(),
+      userId = person,
+    ): ProposedChange => ({
+      organizationId,
+      propertyId: property,
+      userId,
+      surface: "in_app",
+      conversationId: randomUUID(),
+      requestScope: randomUUID(),
+      client: "vayada",
+      action: threadMarkDone,
+      arguments: { propertyId: property, guestBookingId, previewId: randomUUID() },
+    });
+    const askFirst = [...BOOKING_CHANGE_ACTIONS, threadMarkDone.name];
+    const cancel = { name: "booking_cancel", groupAfterUndo: "ask" } as const;
+    const dates = { name: "booking_dates_change", groupAfterUndo: "ask" } as const;
+    const other = { name: threadMarkDone.name, groupAfterUndo: "ask" } as const;
+    const LIMIT =
+      "Ask AI asked for 5 cancellations or date changes on this hotel account in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.";
+    const recordAs = (name: string) =>
+      admin.query(
+        `UPDATE platform.ai_operations
+            SET action = $2, status = 'closed', close_reason = 'changed',
+                finished_at = now() - interval '10 minutes'
+          WHERE property_id = $1 AND status = 'pending'`,
+        [property, name],
+      );
+    try {
+      // Five bookings on one account, asked by two people in their own chats.
+      const again = randomUUID();
+      const someoneElse = colleague;
+      for (const [action, booking, who] of [
+        [cancel, again, person],
+        [dates, randomUUID(), someoneElse],
+        [cancel, randomUUID(), person],
+        [dates, randomUUID(), someoneElse],
+        [cancel, randomUUID(), person],
+      ] as const) {
+        const each = change(hotelA, booking, who);
+        expect(await caps(each, action, askFirst)).toBeNull();
+        await operations.propose(each, new Date());
+        await recordAs(action.name);
+      }
+      expect((await caps(change(hotelA), cancel, askFirst))?.message).toBe(LIMIT);
+      expect(
+        (await caps(change(hotelA, randomUUID(), someoneElse), dates, askFirst))?.message,
+      ).toBe(LIMIT);
+      // Asking again to cancel one already counted is not another; other changes have no cap in
+      // the app, and another hotel account counts on its own.
+      expect(await caps(change(hotelA, again.toUpperCase()), cancel, askFirst)).toBeNull();
+      expect(await caps(change(hotelA), other, askFirst)).toBeNull();
+      expect(await caps(change(hotelB), cancel, askFirst)).toBeNull();
+      // Over 24 hours old, they count no more.
+      await admin.query(
+        `UPDATE platform.ai_operations SET created_at = now() - interval '25 hours'
+          WHERE property_id = $1`,
+        [property],
+      );
+      expect(await caps(change(hotelA), cancel, askFirst)).toBeNull();
+    } finally {
+      await operations.end();
+      await pool.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
+  });
+
   it("keeps the owner's guest data choices, never guest text with contacts, read on every call (VAY-2529)", async () => {
     await connect(hotelA);
     const off = { finance: null, guest_names: null, guest_text: null, contact_details: null };

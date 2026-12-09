@@ -7,7 +7,7 @@ import { z } from "zod";
 import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
 import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
-import { CardReadError, type CardReader } from "./changeCard.js";
+import { CardReadError, type CardBookedTerms, type CardReader } from "./changeCard.js";
 
 const rooms = z.object({
   items: z.array(
@@ -99,11 +99,46 @@ const booking = z.object({
         assignmentStatus: z.string(),
         version: z.string().optional(),
         stay: z.object({ checkIn: z.string(), checkOut: z.string() }).optional(),
+        // Read on its own: terms vayada can't word leave the card without them, not unreadable.
+        bookedCancellation: z.unknown().optional(),
       }),
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
   }),
 });
+
+// A stay's booked cancellation terms (VAY-2560), as the reservation read gives them.
+const days = z.number().int().min(0);
+const bookedCancellation = z.union([
+  z.object({ kind: z.literal("non_refundable") }),
+  z.object({
+    kind: z.literal("flexible"),
+    terms: z.object({
+      freeCancellationDeadlineDays: days,
+      flexibleCancellationType: z.string().optional(),
+      partialRefundTiers: z
+        .array(z.object({ minDaysBeforeCheckIn: days, refundPercent: z.number().min(0).max(100) }))
+        .optional(),
+    }),
+  }),
+]);
+
+/** The terms as a cancel follows them (bookedCancellationOutcome.ts); null when unreadable. */
+function bookedTermsOf(value: unknown): CardBookedTerms | null {
+  const parsed = bookedCancellation.safeParse(value);
+  if (!parsed.success) return null;
+  const terms = parsed.data;
+  if (terms.kind === "non_refundable") return { kind: "non_refundable" };
+  if (terms.terms.flexibleCancellationType !== "partial_refund")
+    return { kind: "free", days: terms.terms.freeCancellationDeadlineDays };
+  return {
+    kind: "partial",
+    tiers: (terms.terms.partialRefundTiers ?? []).map((tier) => ({
+      days: tier.minDaysBeforeCheckIn,
+      percent: tier.refundPercent,
+    })),
+  };
+}
 
 // A booking's latest date change request (VAY-2532 E); null when it has none.
 const changeRequest = z
@@ -414,6 +449,7 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             status: room.assignmentStatus,
             version: room.version ?? null,
             stay: room.stay ? { checkIn: room.stay.checkIn, checkOut: room.stay.checkOut } : null,
+            terms: bookedTermsOf(room.bookedCancellation),
           })),
           addOns: value.item.addOns.map(({ selectionId, addonId, name }) => ({
             selectionId,
