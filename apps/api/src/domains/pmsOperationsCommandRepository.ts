@@ -3540,7 +3540,8 @@ async function retireRoomTypeWithCleanup(
           actorUserId: actor.userId,
         }
       : null;
-  if (!scope || !(await lockPmsManageScope(client, scope, at))) {
+  // Deleting a room type is Rooms & Rates work (VAY-2617): the owner key, or Rooms & Rates edit.
+  if (!scope || !(await lockPmsManageScope(client, scope, at, "pms.rooms_rates.manage"))) {
     await client.query("ROLLBACK");
     return {
       ok: false,

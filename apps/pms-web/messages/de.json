@@ -925,6 +925,8 @@
   "rooms.new.everySeasonRateRequired": "Jede Saison muss einen Preis größer als 0 haben",
   "rooms.new.failedToCreate": "Zimmertyp konnte nicht erstellt werden",
   "rooms.edit.title": "Bearbeiten: {name}",
+  "rooms.edit.readOnly": "Sie können diesen Zimmertyp ansehen. Ändern erfordert „Zimmer & Preise: bearbeiten“.",
+  "rooms.new.notAllowed": "Einen Zimmertyp hinzufügen erfordert „Zimmer & Preise: bearbeiten“.",
   "rooms.edit.submitLabel": "Änderungen speichern",
   "rooms.edit.success": "Zimmertyp erfolgreich aktualisiert",
   "rooms.edit.failedToUpdate": "Aktualisierung fehlgeschlagen",

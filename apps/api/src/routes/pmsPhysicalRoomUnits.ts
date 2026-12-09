@@ -40,8 +40,13 @@ export async function registerPmsPhysicalRoomUnitRoutes(
   options: PmsPhysicalRoomUnitRoutesOptions,
 ): Promise<void> {
   const authorized = new WeakMap<FastifyRequest, AuthorizedScope>();
+  // A room type's room count and room names are Rooms & Rates work (VAY-2617), or the owner key.
   const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
-    const scope = authorizeRequest(request, reply);
+    const scope = authorizeRequest(
+      request,
+      reply,
+      firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+    );
     if (scope) authorized.set(request, scope);
   };
 
@@ -106,8 +111,13 @@ export async function registerPmsPhysicalRoomOperationalLabelRoutes(
 ): Promise<void> {
   type LabelParams = Params & { roomUnitId: string };
   const authorized = new WeakMap<FastifyRequest, AuthorizedScope>();
+  // A room type's room count and room names are Rooms & Rates work (VAY-2617), or the owner key.
   const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
-    const scope = authorizeRequest(request, reply);
+    const scope = authorizeRequest(
+      request,
+      reply,
+      firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+    );
     if (scope) authorized.set(request, scope);
   };
 

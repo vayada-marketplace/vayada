@@ -63,6 +63,11 @@ vi.mock("@/components/pricing/RoomsPrices", () => ({
   }),
 }));
 vi.mock("@/components/ConfirmDialog", () => ({ default: () => null }));
+// VAY-2617: these tests are the owner's; the room-type page reads the permissions.
+const access = vi.hoisted(() => ({ manage: true }));
+vi.mock("@/lib/settings/PmsAccessContext", () => ({
+  useHasPmsPermission: () => access.manage,
+}));
 
 let view: ReactTestRenderer;
 beforeEach(() => {
@@ -76,6 +81,25 @@ afterEach(() => act(() => view?.unmount()));
 const pricesPanel = () =>
   view.root.findAll((node) => node.type === "div" && "hidden" in node.props)[0];
 const strip = () => view.root.findAllByProps({ "aria-label": "strip" });
+
+it("shows the room type read-only, with no Delete, without Rooms & Rates edit (VAY-2617)", async () => {
+  access.manage = false;
+  try {
+    await act(async () => {
+      view = create(createElement(EditRoomPage, { params: resolved({ id: "room-1" }) }));
+    });
+    expect(mocks.form.readOnly).toBe(true);
+    expect(view.root.findAllByProps({ "aria-label": "common.delete" })).toHaveLength(0);
+  } finally {
+    access.manage = true;
+  }
+  await act(async () => view.unmount());
+  await act(async () => {
+    view = create(createElement(EditRoomPage, { params: resolved({ id: "room-1" }) }));
+  });
+  expect(mocks.form.readOnly).toBe(false);
+  expect(view.root.findAllByProps({ "aria-label": "common.delete" }).length).toBeGreaterThan(0);
+});
 
 it("keeps the Prices tab mounted across tab switches and room-details saves, refreshing it after a save (VAY-2093)", async () => {
   await act(async () => {

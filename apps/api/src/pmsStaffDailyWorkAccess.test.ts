@@ -8,6 +8,7 @@ import type { BookingGuestPiiPort } from "@vayada/domain-booking";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { PmsLinkedInventoryGroupCommandRepository } from "./domains/pmsLinkedInventoryGroupRepository.js";
 import {
   registerPmsOperationsRoutes,
   type PmsOperationsCommandRepository,
@@ -22,6 +23,8 @@ const actorId = "84980000-0000-4000-8000-000000000004";
 const itemId = "84980000-0000-4000-8000-000000000005";
 const otherPropertyId = "84980000-0000-4000-8000-000000000007";
 const reservation = `/properties/${propertyId}/reservations/${bookingId}`;
+const roomType = `/properties/${propertyId}/room-types/84980000-0000-4000-8000-000000000008`;
+const linkedGroup = `/properties/${propertyId}/linked-inventory-groups/84980000-0000-4000-8000-000000000009`;
 
 type Actor = { roleKey: string; permissions: readonly PermissionKey[] };
 // The account admin holds the old broad keys and every staff key (0002 and 0109 grants).
@@ -51,7 +54,12 @@ const without = (actor: Actor, key: PermissionKey): Actor => ({
   permissions: actor.permissions.filter((permission) => permission !== key),
 });
 
-type Route = { method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; url: string };
+type Route = {
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  url: string;
+  /** The request body; `{ retainedCharges: [] }` when left out. */
+  body?: Record<string, unknown>;
+};
 const dailyWork: (Route & { key: PermissionKey })[] = [
   { method: "POST", url: `${reservation}/check-in`, key: "pms.reservation.update" },
   { method: "POST", url: `${reservation}/check-out`, key: "pms.reservation.update" },
@@ -140,6 +148,20 @@ const dailyWork: (Route & { key: PermissionKey })[] = [
     url: `/properties/${propertyId}/rooms/reorder`,
     key: "pms.rooms_rates.manage",
   },
+  // VAY-2617: room types (their location, duplicate, delete) and linked inventory too.
+  { method: "PATCH", url: roomType, key: "pms.rooms_rates.manage" },
+  { method: "POST", url: `${roomType}/duplicate`, key: "pms.rooms_rates.manage" },
+  { method: "GET", url: `${roomType}/retirement-impact`, key: "pms.rooms_rates.manage" },
+  { method: "DELETE", url: roomType, key: "pms.rooms_rates.manage" },
+  {
+    method: "POST",
+    url: `/properties/${propertyId}/linked-inventory-groups`,
+    key: "pms.rooms_rates.manage",
+  },
+  { method: "PUT", url: linkedGroup, key: "pms.rooms_rates.manage" },
+  { method: "DELETE", url: linkedGroup, key: "pms.rooms_rates.manage" },
+  // The room-type form's photo limit.
+  { method: "GET", url: `/properties/${propertyId}/plan-limits`, key: "pms.rooms_rates.read" },
 ];
 // Refunds, price corrections and setup stay with the account admin: no staff key opens them.
 const ownerOnly: Route[] = [
@@ -148,6 +170,8 @@ const ownerOnly: Route[] = [
   { method: "PUT", url: `/properties/${propertyId}/check-in-checklist` },
   { method: "PUT", url: `/properties/${propertyId}/check-out-inspection` },
   { method: "PATCH", url: `/properties/${propertyId}/profile` },
+  // VAY-2617: a room type's cancellation terms are money: Rooms & Rates edit doesn't open them.
+  { method: "PATCH", url: roomType, body: { cancellationPolicy: "flexible" } },
 ];
 
 describe("PMS daily work for staff roles (VAY-2498)", () => {
@@ -448,7 +472,9 @@ async function send(app: Awaited<ReturnType<typeof testApp>>, route: Route) {
       authorization: "Bearer valid",
       ...(route.method === "GET" ? {} : { "content-type": "application/json" }),
     },
-    ...(route.method === "GET" ? {} : { payload: JSON.stringify({ retainedCharges: [] }) }),
+    ...(route.method === "GET"
+      ? {}
+      : { payload: JSON.stringify(route.body ?? { retainedCharges: [] }) }),
   });
 }
 
@@ -540,6 +566,10 @@ async function testApp(
         };
       },
     }),
+    // VAY-2617: linked inventory writes are Rooms & Rates work.
+    linkedInventoryGroupCommandRepository: recordingStub<PmsLinkedInventoryGroupCommandRepository>(
+      state.calls,
+    ),
     bookingGuestPiiPort: recordingStub<BookingGuestPiiPort>(state.calls, {
       async listGuestPiiForPmsOperations(input: { canReadGuestContact: boolean }) {
         state.contactReads?.push(input.canReadGuestContact);

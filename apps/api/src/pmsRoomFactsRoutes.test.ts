@@ -458,6 +458,24 @@ describe("PMS room-facts routes", () => {
     expect(ports.createCalls).toHaveLength(1);
   });
 
+  it("lets Rooms & Rates edit create, change and delete room types, not Rooms & Rates read (VAY-2617)", async () => {
+    for (const [permissions, allowed] of [
+      [["pms.rooms_rates.read", "pms.rooms_rates.manage"], true],
+      [["pms.rooms_rates.read"], false],
+    ] as const) {
+      const ports = fakePorts();
+      app = await testApp(ports, { permissions: [...permissions] });
+      const statuses = [
+        (await commandRequest(app, "POST")).statusCode,
+        (await commandRequest(app, "PUT")).statusCode,
+        (await commandRequest(app, "DELETE")).statusCode,
+      ];
+      expect(statuses.map((status) => status === 403)).toEqual([!allowed, !allowed, !allowed]);
+      expect(ports.createCalls).toHaveLength(allowed ? 1 : 0);
+      await app.close();
+    }
+  });
+
   it("requires manage permission for writes and denies a linked different property", async () => {
     const ports = fakePorts();
     app = await testApp(ports, { permissions: ["pms.operations.read"] });
@@ -535,20 +553,32 @@ describe("PMS room-facts routes", () => {
     ]);
   });
 
-  it("opens only the capacity read to Rooms & Rates read, for adding a room (VAY-2612)", async () => {
-    const ports = fakePorts();
-    app = await testApp(ports, { permissions: ["pms.room_status.read", "pms.rooms_rates.read"] });
-    const statuses: number[] = [];
-    for (const path of ["", `/${roomTypeId}`, `/${roomTypeId}/units`, `/${roomTypeId}/capacity`]) {
-      const response = await injectJson(app, {
-        method: "GET",
-        url: `/properties/${propertyId}/room-types${path}`,
-        headers: { authorization: "Bearer valid-token" },
-      });
-      statuses.push(response.statusCode);
-    }
-    expect(statuses).toEqual([403, 403, 403, 200]);
-    expect(ports.reads).toEqual([["capacity", propertyId, roomTypeId]]);
+  it("opens room-type reads to Rooms & Rates read, the room type's form (VAY-2612, VAY-2617)", async () => {
+    const reads = async (permissions: PermissionKey[]) => {
+      const ports = fakePorts();
+      app = await testApp(ports, { permissions });
+      const statuses: number[] = [];
+      for (const path of [
+        "",
+        `/${roomTypeId}`,
+        `/${roomTypeId}/units`,
+        `/${roomTypeId}/capacity`,
+      ]) {
+        const response = await injectJson(app, {
+          method: "GET",
+          url: `/properties/${propertyId}/room-types${path}`,
+          headers: { authorization: "Bearer valid-token" },
+        });
+        statuses.push(response.statusCode);
+      }
+      await app.close();
+      return statuses;
+    };
+    expect(await reads(["pms.room_status.read", "pms.rooms_rates.read"])).toEqual([
+      200, 200, 200, 200,
+    ]);
+    // Room status alone (housekeeping) reads no room type.
+    expect(await reads(["pms.room_status.read"])).toEqual([403, 403, 403, 403]);
   });
 
   it.each(["facts", "binding", "capacity"])("returns 404 for missing %s reads", async (kind) => {

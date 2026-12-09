@@ -196,6 +196,16 @@ it("still asks a new room type for its size (VAY-2561)", async () => {
   expect(roomSizeMarkedRequired()).toBe(true);
 });
 
+it("shows a room type read-only without Rooms & Rates edit: no Save, a note, fields locked (VAY-2617)", async () => {
+  await mount({ mode: "edit", readOnly: true });
+  expect(submit()).toHaveLength(0);
+  expect(JSON.stringify(view.toJSON())).toContain("rooms.edit.readOnly");
+  expect(view.root.findByType("fieldset").props.disabled).toBe(true);
+  await mount({ mode: "edit" });
+  expect(submit()).toHaveLength(1);
+  expect(view.root.findByType("fieldset").props.disabled).toBe(false);
+});
+
 it("shows the page's note beside the buttons and its text while saving (VAY-2147)", async () => {
   await mount({
     mode: "create",

@@ -366,7 +366,8 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
       ),
     ).toMatchObject({ ok: true, response: { outcome: "updated", roomUnitsRevision: 3 } });
 
-    // Room counts on a room type stay with the owner (VAY-2617).
+    // Room counts on a room type are Rooms & Rates work too (VAY-2617): the same count, so the
+    // later steps keep their revisions.
     const { audit, idempotencyKey } = command(3);
     const reconcile = createPgPmsPhysicalRoomUnitReconcileRepository({ connectionString: url });
     try {
@@ -375,12 +376,13 @@ describe.skipIf(!url)("physical-room management PostgreSQL", () => {
         propertyId,
         roomTypeId,
         expectedRevision: 3,
-        targetActiveUnitCount: 2,
+        targetActiveUnitCount: 1,
         audit,
         idempotencyKey,
       });
       if (!input) throw new Error("Invalid reconcile fixture");
-      expect(await reconcile.reconcilePhysicalRoomUnits(input)).toMatchObject(refused);
+      const reconciled = await reconcile.reconcilePhysicalRoomUnits(input);
+      expect(reconciled, JSON.stringify(reconciled)).toMatchObject({ ok: true });
     } finally {
       await reconcile.close();
     }

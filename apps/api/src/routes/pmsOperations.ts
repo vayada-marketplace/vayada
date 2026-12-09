@@ -1488,7 +1488,8 @@ export async function registerPmsOperationsRoutes(
           request,
           reply,
           propertyId,
-          "pms.operations.read",
+          // The room-type form's photo limit (VAY-2617): Rooms & Rates read, or the owner key.
+          firstHeldPermission(request, ["pms.rooms_rates.read", "pms.operations.read"]),
           options.propertyAccessRepository,
         ))
       )
@@ -1522,7 +1523,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Linked inventory is Rooms & Rates work (VAY-2617), or the owner key.
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         const command = toLinkedInventoryGroupPutCommand(propertyId, request);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
         const result = await options.linkedInventoryGroupCommandRepository!.create(command.value);
@@ -1540,7 +1551,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId, groupId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Linked inventory is Rooms & Rates work (VAY-2617), or the owner key.
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         const command = toLinkedInventoryGroupPutCommand(propertyId, request, groupId);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
         const result = await options.linkedInventoryGroupCommandRepository!.replace(command.value);
@@ -1556,7 +1577,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId, groupId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Linked inventory is Rooms & Rates work (VAY-2617), or the owner key.
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         const command = toLinkedInventoryGroupDeleteCommand(propertyId, request, groupId);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
         const result = await options.linkedInventoryGroupCommandRepository!.delete(command.value);
@@ -4028,7 +4059,20 @@ export async function registerPmsOperationsRoutes(
           });
         }
         const { propertyId, roomTypeId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // VAY-2617: a room type's location is Rooms & Rates work; its cancellation terms (money)
+        // stay with the owner key.
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            changesRoomTypeTerms(request.body)
+              ? "pms.operations.manage"
+              : firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
 
         const command = toRoomTypeUpdateCommand(propertyId, roomTypeId, request);
         if ("error" in command) return sendPmsOperationsError(reply, command.error);
@@ -4063,7 +4107,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId, roomTypeId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Duplicating, checking and deleting a room type are Rooms & Rates work (VAY-2617).
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         const command = toRoomTypeLifecycleCommand(
           propertyId,
           roomTypeId,
@@ -4089,7 +4143,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId, roomTypeId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Duplicating, checking and deleting a room type are Rooms & Rates work (VAY-2617).
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         if (!isUuid(roomTypeId))
           return sendPmsOperationsError(reply, invalidBody("roomTypeId must be a UUID."));
         const impact = await commandRepository.inspectRoomTypeRetirement(propertyId, roomTypeId);
@@ -4111,7 +4175,17 @@ export async function registerPmsOperationsRoutes(
           return sendPmsOperationsError(reply, originNotAllowed());
         }
         const { propertyId, roomTypeId } = request.params;
-        if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
+        // Duplicating, checking and deleting a room type are Rooms & Rates work (VAY-2617).
+        if (
+          !enforcePmsOperationsManagePolicy(
+            request,
+            reply,
+            propertyId,
+            undefined,
+            firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
+          )
+        )
+          return reply;
         const command = toRoomTypeLifecycleCommand(
           propertyId,
           roomTypeId,
@@ -5668,6 +5742,23 @@ const ROOM_TYPE_UPDATE_FIELDS = new Set([
   "partialRefundAmountPercent",
   "partialRefundTiers",
 ]);
+
+/** The PATCH's money terms: they rewrite rate plans' cancellation and stay owner-only (VAY-2617). */
+const ROOM_TYPE_TERMS_FIELDS = [
+  "cancellationPolicy",
+  "flexibleCancellationType",
+  "partialRefundCancelWindowDays",
+  "partialRefundAmountPercent",
+  "partialRefundTiers",
+] as const;
+
+function changesRoomTypeTerms(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    ROOM_TYPE_TERMS_FIELDS.some((field) => field in (body as Record<string, unknown>))
+  );
+}
 
 function toRoomTypeUpdateCommand(
   propertyId: string,
