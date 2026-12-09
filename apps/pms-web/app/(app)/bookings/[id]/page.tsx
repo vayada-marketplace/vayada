@@ -2223,7 +2223,10 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
       {/* VAY-2560: a cancellation, decline or date change an AI asked for and a person said yes
           to, in Booking Admin's words for AI promo codes. */}
       {booking.madeByAi && booking.madeByAi.length > 0 && (
-        <ul className="-mt-3 mb-6 space-y-1 text-sm" aria-label="Made by AI">
+        <ul
+          className="-mt-3 mb-6 space-y-1 text-sm"
+          aria-label={t("bookings.detail.madeByAiNoName")}
+        >
           {booking.madeByAi.map((made) => (
             <li key={`${made.change}-${made.at}`} className="flex flex-wrap items-center gap-x-2">
               <span

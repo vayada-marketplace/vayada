@@ -713,13 +713,27 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
         action,
       ).rejects.toMatchObject({ statusCode: 403, code: "delegation_refused" });
     }
-    // The date change's own Yes passes the check; the date change then runs (and refuses here).
+    // The date change's own Yes passes the check. This booking isn't a pricing-v2 stay, whose
+    // older date path records no "Made by AI": an AI's date change of it is refused (VAY-2560).
+    const olderPath = {
+      code: "unsupported_edit",
+      message:
+        "This booking's dates can't be changed by an AI app. A person can change them in vayada.",
+    };
     await expect(
       actions.apply(scope, previewId, "ai-dates", undefined, {
         operationId: await running("booking_dates_change"),
         organizationId: org,
       }),
-    ).rejects.toMatchObject({ code: "inventory_unavailable" });
+    ).rejects.toMatchObject(olderPath);
+    // ... and so is an AI app's preview of it, before any card.
+    await expect(
+      actions.preview(
+        scope,
+        { action: "edit_dates", checkIn: "2026-09-14", checkOut: "2026-09-15", reason: "Later" },
+        { requestsOnly: false, waitingRequestsOnly: true },
+      ),
+    ).rejects.toMatchObject(olderPath);
     expect(await status()).toBe("confirmed");
     expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
   });

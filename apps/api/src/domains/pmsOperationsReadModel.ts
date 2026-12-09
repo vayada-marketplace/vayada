@@ -1078,7 +1078,11 @@ const MADE_BY_AI_SQL = `(
   SELECT jsonb_agg(jsonb_build_object(
            'eventType', event.event_type,
            'approvedBy', (SELECT users.name FROM identity.users users
-                          WHERE users.id::text = event.event_payload #>> '{madeByAi,approvedByUserId}'),
+                          WHERE users.id = CASE
+                            WHEN event.event_payload #>> '{madeByAi,approvedByUserId}'
+                                 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            THEN (event.event_payload #>> '{madeByAi,approvedByUserId}')::uuid
+                          END),
            'at', event.occurred_at
          ) ORDER BY event.occurred_at, event.id)
   FROM booking.booking_status_events event

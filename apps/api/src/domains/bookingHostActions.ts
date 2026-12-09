@@ -91,7 +91,9 @@ export type HostActionPermissions = {
   requestsOnly?: boolean;
   /** VAY-2532 D2: an AI app may reject only what is surely a request waiting for the hotel's answer
    * (as above): a bank transfer or PayPal booking may be one the hotel accepted, waiting for its
-   * payment. Others are not eligible, whatever the person may do. */
+   * payment. Others are not eligible, whatever the person may do. Set for every AI app's preview
+   * and Apply, so VAY-2560 also moves only a pricing-v2 stay's dates for one: the older path
+   * records no "Made by AI" on the booking. */
   waitingRequestsOnly?: boolean;
 };
 /** VAY-2532 D2: the AI change an Apply runs for (the executor's), checked in its transaction. */
@@ -264,6 +266,11 @@ export function createBookingHostActions(config: {
       );
     // Pricing-v2 stays reprice from the current publication with their booked terms (VAY-2110).
     const pricingV2 = metadata["targetSource"] === "pricing_quote_draft";
+    if (request.action === "edit_dates" && !pricingV2 && permissions.waitingRequestsOnly)
+      throw new HostActionError(
+        "unsupported_edit",
+        "This booking's dates can't be changed by an AI app. A person can change them in vayada.",
+      );
     const pricingChange =
       request.action === "edit_dates" && pricingV2
         ? await refusedAsHostError(async () => {
