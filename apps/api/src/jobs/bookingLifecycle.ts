@@ -17,6 +17,9 @@ import {
   type DirectBookingInventoryReservationPort,
 } from "../platform/inventoryReservation.js";
 import { reverseTargetPromoRedemption } from "../domains/currentQuotePromoRedemption.js";
+import { cancelHostBookingAssignments } from "../domains/pmsHostBookingCancellation.js";
+import { lockPmsInventoryMutationScope } from "../domains/pmsInventoryMutationLock.js";
+import { PmsOccupiedInventoryCoverageError } from "../domains/pmsOccupiedInventory.js";
 import { enqueueBookingTransitionNotifications } from "./bookingEmails.js";
 
 export const BOOKING_LIFECYCLE_QUEUE = "booking-lifecycle";
@@ -980,6 +983,7 @@ async function updateBookingLifecycleStatus(
     row.bookingMetadata,
     context.now,
   );
+  await cancelLifecycleAssignments(client, candidate, mutation, context.now);
   if (
     mutation.statusEventType === "guest_booking.expired" ||
     mutation.cancellationReason === "accepted_payment_expired"
@@ -1060,6 +1064,50 @@ async function deleteExpiredDraft(
   return insertLifecycleSideEffects(client, candidate, mutation, context, {
     fromStatus: row.fromStatus,
   });
+}
+
+/**
+ * VAY-2630: a booking the job cancels or lets expire frees its PMS rooms too, as a guest's cancel
+ * does: its pending and assigned room assignments are cancelled, occupancy and linked inventory
+ * follow, and the freed room reaches Channex. Only a booking with such an assignment takes the
+ * inventory lock (after the booking row, the order this job's release already uses). Where the
+ * stay's nights aren't prepared (no inventory to correct), the booking is still cancelled and its
+ * assignments stay as they were, as before: freeing the room never stops the cancellation.
+ */
+async function cancelLifecycleAssignments(
+  client: pg.PoolClient,
+  candidate: BookingLifecycleCandidate,
+  mutation: BookingLifecycleMutation,
+  occurredAt: Date,
+): Promise<void> {
+  const active = await client.query(
+    `SELECT 1 FROM pms.operational_booking_assignments
+     WHERE property_id = $1::uuid AND guest_booking_id = $2::uuid
+       AND assignment_status IN ('pending', 'assigned')
+     LIMIT 1`,
+    [candidate.propertyId, candidate.guestBookingId],
+  );
+  if (!active.rows.length) return;
+  await lockPmsInventoryMutationScope(client, candidate.propertyId);
+  const commandId = buildBookingLifecycleJobKey({
+    guestBookingId: candidate.guestBookingId,
+    action: mutation.action,
+    deadlineOrWindow: mutation.deadlineOrWindow,
+  });
+  await client.query("SAVEPOINT lifecycle_assignments");
+  try {
+    await cancelHostBookingAssignments(client, {
+      propertyId: candidate.propertyId,
+      bookingId: candidate.guestBookingId,
+      previewId: commandId,
+      fingerprint: sha256Key(commandId),
+      occurredAt,
+    });
+    await client.query("RELEASE SAVEPOINT lifecycle_assignments");
+  } catch (error) {
+    if (!(error instanceof PmsOccupiedInventoryCoverageError)) throw error;
+    await client.query("ROLLBACK TO SAVEPOINT lifecycle_assignments");
+  }
 }
 
 async function releaseLifecycleInventory(
