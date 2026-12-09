@@ -1,4 +1,5 @@
 import {
+  PMS_SESSION_FIRST_PROPERTY_ID_KEY,
   SELECTED_PMS_PROPERTY_ID_KEY,
   SELECTED_SHARED_PROPERTY_ID_KEY,
   SELECTED_SHARED_PROPERTY_ORG_ID_KEY,
@@ -264,6 +265,15 @@ function persistPmsResourceSelection(session: AuthKitSessionResponse): void {
     localStorage.removeItem(SELECTED_PMS_PROPERTY_ID_KEY);
     return;
   }
+  // VAY-2628: with several properties and none chosen yet, the PMS still opens one directly
+  // (VAY-2585), but not blindly the session's first: a deleted property keeps its link, so it stays in
+  // this list while its setup status is refused (403). The setup guard opens the first property the
+  // setup status lists, and the session's first only when that lists none.
+  if (!storedPropertyId && propertyIds.length > 1) {
+    localStorage.setItem(PMS_SESSION_FIRST_PROPERTY_ID_KEY, propertyIds[0]!);
+    return;
+  }
+  localStorage.removeItem(PMS_SESSION_FIRST_PROPERTY_ID_KEY);
   const propertyId = storedPropertyId ?? propertyIds[0];
   if (!propertyId) return;
   localStorage.setItem(SELECTED_SHARED_PROPERTY_ID_KEY, propertyId);

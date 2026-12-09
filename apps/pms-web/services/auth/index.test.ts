@@ -415,6 +415,36 @@ describe("PMS AuthKit session refresh", () => {
     expect(localStorage.getItem("selectedWorkosOrganizationId")).toBe("org_workos_hotel_a");
   });
 
+  it("leaves the choice to the setup guard when several properties and none was chosen (VAY-2628)", () => {
+    const storage = memoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("window", { localStorage: storage });
+
+    setAuthKitSession({
+      accessToken: "authkit-token",
+      organizationId: "org_hotel_a",
+      resources: { "pms:pms_property": ["property_deleted", "property_b"] },
+      user: { id: "user_hotel_admin", email: "hotel@example.com", status: "active" },
+    });
+
+    // Not the session's first (it may be a deleted property): the guard picks from the setup status.
+    expect(localStorage.getItem("selectedSharedPropertyId")).toBeNull();
+    expect(localStorage.getItem("selectedHotelId")).toBeNull();
+    expect(localStorage.getItem("pmsSessionFirstPropertyId")).toBe("property_deleted");
+
+    // Once a property is remembered, the aside goes.
+    localStorage.setItem("selectedSharedPropertyId", "property_b");
+    localStorage.setItem("selectedHotelId", "property_b");
+    setAuthKitSession({
+      accessToken: "authkit-token",
+      organizationId: "org_hotel_a",
+      resources: { "pms:pms_property": ["property_deleted", "property_b"] },
+      user: { id: "user_hotel_admin", email: "hotel@example.com", status: "active" },
+    });
+    expect(localStorage.getItem("selectedHotelId")).toBe("property_b");
+    expect(localStorage.getItem("pmsSessionFirstPropertyId")).toBeNull();
+  });
+
   it("preserves a valid non-first PMS property selection", () => {
     const storage = memoryStorage();
     vi.stubGlobal("localStorage", storage);
