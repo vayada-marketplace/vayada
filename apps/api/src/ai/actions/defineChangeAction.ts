@@ -57,7 +57,9 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * what it is for.
    */
   preconditions: readonly string[];
-  /** Where vayada reads the preconditions when the AI asks: needed with them, and only then. */
+  /** Where vayada reads the preconditions when the AI asks: needed with them. A change that adds
+   * something new may have one too, only to check what it adds to is there and may take it
+   * (`pick` gives no values): vayada refuses before any card otherwise (VAY-2532 card A). */
   currentState?: ChangeCurrentState;
   /** The change only adds something new (a note, a block), so it has no state to compare. */
   addsNew?: true;
@@ -308,10 +310,11 @@ export function defineChangeAction<Output extends z.ZodType>(
     fail("preconditions are needed unless, and only unless, it adds something new");
   }
   if (definition.addsNew && method !== "POST") fail("only a POST adds something new");
-  // vayada reads them; the AI never sends them (VAY-2524).
+  // vayada reads them; the AI never sends them (VAY-2524). Without them (a change that adds
+  // something new), a read only checks: its pick gives no values (proposeChange checks).
   const current = definition.currentState;
-  if (definition.preconditions.length > 0 !== Boolean(current)) {
-    fail("preconditions need the read vayada takes them from, and only they do");
+  if (definition.preconditions.length > 0 && !current) {
+    fail("preconditions need the read vayada takes them from");
   }
   if (current) {
     const [readMethod, readUrl] = splitRouteKey(current.route);

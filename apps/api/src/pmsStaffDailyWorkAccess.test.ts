@@ -306,6 +306,75 @@ describe("PMS daily work for staff roles (VAY-2498)", () => {
     expect(statuses).toEqual(Array(3).fill([403, "authorization"]));
   });
 
+  it.each([
+    ["a person, with neither", undefined, frontDesk, {}, 409],
+    [
+      "a person, with both",
+      undefined,
+      frontDesk,
+      { expectedBalanceAmount: "1545000.00", expectedCurrency: "IDR" },
+      409,
+    ],
+    ["a person, with the amount only", undefined, frontDesk, { expectedBalanceAmount: "10" }, 400],
+    [
+      "a person, with an amount that isn't a decimal",
+      undefined,
+      frontDesk,
+      { expectedBalanceAmount: "1,545,000", expectedCurrency: "IDR" },
+      400,
+    ],
+    [
+      "an AI change, with both",
+      "change",
+      frontDesk,
+      { expectedBalanceAmount: "1545000.00", expectedCurrency: "IDR" },
+      409,
+    ],
+    ["an AI change, with neither", "change", frontDesk, {}, 400],
+    [
+      "an AI change, without the booking read key",
+      "change",
+      without(frontDesk, "pms.reservation.read"),
+      { expectedBalanceAmount: "1545000.00", expectedCurrency: "IDR" },
+      403,
+    ],
+  ] as const)(
+    "VAY-2532 B2: mark paid with the balance it was read with: %s",
+    async (_label, delegation, actor, expected, statusCode) => {
+      const commands: Record<string, unknown>[] = [];
+      app = await testApp(actor, { calls: [] }, delegation ? { delegation } : {}, {
+        async markBookingPaid(command: Record<string, unknown>) {
+          commands.push(command);
+          return {
+            ok: false,
+            statusCode: 409,
+            code: "version_conflict",
+            message: "The booking's balance changed since it was read.",
+          };
+        },
+      });
+      const response = await app.inject({
+        method: "POST",
+        url: `${reservation}/mark-paid`,
+        headers: { authorization: "Bearer valid", "content-type": "application/json" },
+        payload: JSON.stringify({ commandId: "cmd-paid", idempotencyKey: "cmd-paid", ...expected }),
+      });
+      expect(response.statusCode).toBe(statusCode);
+      // Only a request the route takes reaches the command, with the balance as sent.
+      expect(commands).toHaveLength(statusCode === 409 ? 1 : 0);
+      if (commands[0]) {
+        expect({
+          expectedBalanceAmount: commands[0].expectedBalanceAmount,
+          expectedCurrency: commands[0].expectedCurrency,
+        }).toEqual({
+          expectedBalanceAmount: undefined,
+          expectedCurrency: undefined,
+          ...expected,
+        });
+      }
+    },
+  );
+
   it.each(ownerOnly)("$method $url stays with the account admin", async (route) => {
     const allStaffKeys: Actor = {
       roleKey: "hotel_manager",

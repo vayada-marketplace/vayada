@@ -72,13 +72,13 @@ const bulkRequest = {
   change: { kind: "percent", basisPoints: 1500 },
   rounding: "whole",
 };
+// VAY-2641: the plan's fingerprint and counts, not every price.
 const bulk = {
   ...bulkRequest,
   expectedRevision: 3,
-  prices: [
-    { roomTypeId: id, offerId: "flex", date: "2026-12-20", fromMinor: "14000", toMinor: "16100" },
-  ],
-  minStay: [],
+  planSha256: "b".repeat(64),
+  priceCount: 1,
+  minStayCount: 0,
   chargesStatement: true,
 };
 const endpoints = [
@@ -112,8 +112,11 @@ const endpoints = [
   ["GET", `/drafts/${draftId}/rooms/${id}/offers/flex/terms?revision=1`, undefined],
   ["GET", "/bulk-change", undefined],
   ["POST", "/bulk-change", bulk],
+  // VAY-2641: the Undo of a bulk price change.
+  ["POST", "/bulk-change/undo", { baseRevision: 3, changeRevision: 4, chargesStatement: false }],
 ] as const;
-const BULK_POST = endpoints.length - 1;
+const BULK_POST = endpoints.length - 2;
+const UNDO_POST = endpoints.length - 1;
 const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
@@ -155,6 +158,15 @@ async function fixture(
       charges: "statement",
     }),
     bulkChange: vi.fn().mockResolvedValue({ revision: 4, replayed: false, prices: 1, minStay: 0 }),
+    bulkChangeUndo: vi.fn().mockResolvedValue({
+      revision: 5,
+      replayed: false,
+      restored: 1,
+      kept: 0,
+      keptCells: [],
+      currency: "EUR",
+      scale: 2,
+    }),
   };
   const factory = vi.fn(
     () => commands as unknown as ReturnType<ReplacementPricingRoutesOptions["commands"]>,
@@ -483,6 +495,43 @@ describe("replacement pricing HTTP boundary", () => {
       expect((await f.inject(4, { ...endpoints[4][2], declaredVia })).statusCode).toBe(400);
     expect(f.commands.confirmCharges).toHaveBeenCalledTimes(1);
   });
+  it("forwards a bulk price change's Undo with its two revisions, and refuses anything else (VAY-2641)", async () => {
+    const f = await fixture();
+    const done = await f.inject(UNDO_POST);
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toEqual({
+      revision: 5,
+      replayed: false,
+      restored: 1,
+      kept: 0,
+      keptCells: [],
+      currency: "EUR",
+      scale: 2,
+    });
+    expect(f.commands.bulkChangeUndo).toHaveBeenCalledWith(id, {
+      requestId: "request-1",
+      baseRevision: 3,
+      changeRevision: 4,
+      chargesStatement: false,
+    });
+    const undo = endpoints[UNDO_POST][2];
+    for (const body of [
+      { ...undo, extra: true },
+      { ...undo, baseRevision: 0 },
+      { ...undo, changeRevision: 3 },
+      { ...undo, changeRevision: "4" },
+      { ...undo, chargesStatement: undefined },
+    ])
+      expect((await f.inject(UNDO_POST, body)).statusCode, JSON.stringify(body)).toBe(400);
+    expect(f.commands.bulkChangeUndo).toHaveBeenCalledTimes(1);
+    // Reading rates is not enough to undo prices.
+    const reader = await fixture({
+      ...context,
+      membership: { ...context.membership!, permissions: ["pms.rooms_rates.read"] },
+    });
+    expect((await reader.inject(UNDO_POST)).statusCode).toBe(403);
+  });
+
   it("forwards a bulk price change with exactly the prices it shows, and refuses anything else (VAY-2526)", async () => {
     const f = await fixture();
     const basis = await f.inject(BULK_POST - 1);
@@ -496,21 +545,24 @@ describe("replacement pricing HTTP boundary", () => {
       requestId: "request-1",
       expectedRevision: 3,
       request: bulkRequest,
-      prices: bulk.prices,
-      minStay: [],
+      planSha256: "b".repeat(64),
+      priceCount: 1,
+      minStayCount: 0,
       chargesStatement: true,
     });
-    const cell = bulk.prices[0];
     for (const body of [
       { ...bulk, actorUserId: id },
       { ...bulk, chargesStatement: undefined },
       { ...bulk, chargesStatement: "yes" },
       { ...bulk, expectedRevision: 0 },
-      { ...bulk, prices: undefined },
-      { ...bulk, prices: [{ ...cell, extra: true }] },
-      { ...bulk, prices: [{ ...cell, toMinor: "-1" }] },
-      { ...bulk, prices: [{ ...cell, roomTypeId: "room" }] },
-      { ...bulk, minStay: [{ ...cell }] },
+      { ...bulk, planSha256: undefined },
+      { ...bulk, planSha256: "B".repeat(64) },
+      { ...bulk, planSha256: "b".repeat(63) },
+      { ...bulk, priceCount: -1 },
+      { ...bulk, priceCount: 5001 },
+      { ...bulk, minStayCount: 1.5 },
+      // The old form, every price, is no longer taken.
+      { ...bulk, prices: [] },
       { ...bulk, from: "2026-12-22" },
       { ...bulk, change: { kind: "percent", basisPoints: "15" } },
       { ...bulk, weekdays: [8] },

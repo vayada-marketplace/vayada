@@ -6244,6 +6244,17 @@ async function applyBookingMarkPaidCommandMutation(
   if (jsonObject(booking.bookingMetadata)["airbnbMoneyStatus"] === "unverified") {
     return invalidStatusTransition("booking_amount_unverified", "confirmed/paid");
   }
+  // VAY-2532 B2: only for the balance it was read with (the booking row is locked above).
+  if (
+    command.expectedBalanceAmount !== undefined &&
+    (booking.currency !== command.expectedCurrency ||
+      !sameDecimalAmount(booking.balanceAmount, command.expectedBalanceAmount))
+  ) {
+    return operationalConflict(
+      "version_conflict",
+      "The booking's balance changed since it was read. Read it again before marking it paid.",
+    );
+  }
   if (confirmsRemotePayment(booking, command) && command.allowRemoteConfirmation !== true) {
     return remoteConfirmationNeedsOwner(booking.paymentMethod);
   }
@@ -7983,6 +7994,16 @@ function operationalInvalidBody(
   message: string,
 ): Exclude<PmsOperationalCommandResult, { ok: true }> {
   return { ok: false, statusCode: 400, code: "invalid_body", message };
+}
+
+/** Two decimal amounts compared in cents: "1545000" is "1545000.00" (VAY-2532 B2). */
+function sameDecimalAmount(stored: string, expected: string): boolean {
+  const cents = (value: string) => {
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+    return match ? BigInt(match[1]!) * 100n + BigInt((match[2] ?? "").padEnd(2, "0")) : null;
+  };
+  const storedCents = cents(stored);
+  return storedCents !== null && storedCents === cents(expected);
 }
 
 /**

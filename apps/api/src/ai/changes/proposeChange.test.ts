@@ -492,9 +492,9 @@ describe("an AI asking for a change (VAY-2524)", () => {
       },
     });
     // Of the registered changes only a check-out (no Undo, VAY-2559), a manual booking
-    // (VAY-2525), a promo code (VAY-2527), a bulk price change (VAY-2526), a published review
-    // response, a message to a guest and an answer to a guest's change request (VAY-2532)
-    // always ask first.
+    // (VAY-2525), a promo code (VAY-2527), a bulk price change (VAY-2526), the booking
+    // confirmation again, a booking marked paid, a published review response, a message to a
+    // guest and an answer to a guest's change request (VAY-2532) always ask first.
     expect(asked).toEqual([
       [
         CONVERSATION,
@@ -504,6 +504,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "booking_create",
           "promo_code_create",
           "prices_change",
+          "booking_confirmation_email_send",
+          "booking_mark_paid",
           "review_reply_publish",
           "inbox_message_send",
           "booking_change_accept",
@@ -938,14 +940,19 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
     client: "claude.ai",
   });
 
-  function textSetUp(guestTextCheck?: GuestTextCheck) {
+  function textSetUp(
+    guestTextCheck?: GuestTextCheck,
+    current: CurrentState = { ok: true, values: {} },
+    ran: AiOperation | null = null,
+  ) {
     const proposed: ProposedChange[] = [];
     const capped: string[] = [];
+    const reads: string[] = [];
     const log = memoryAiActionLog();
     const propose = createAiChangeProposer({
       store: {
         async findRun() {
-          return null;
+          return ran;
         },
         async propose(change) {
           proposed.push(change);
@@ -957,8 +964,10 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
       },
       log,
       onLogFailure: () => {},
-      async readCurrentState() {
-        throw new Error("a new response reads no current state");
+      // A new response's read only checks its review (VAY-2532 card A).
+      async readCurrentState(_context, action) {
+        reads.push(action.key);
+        return current;
       },
       findAction: (key) => (key === publish.key ? publish : undefined),
       caps: async (_change, action) => {
@@ -968,7 +977,7 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
       now: () => NOW,
       ...(guestTextCheck ? { guestTextCheck } : {}),
     });
-    return { propose, proposed, capped, log };
+    return { propose, proposed, capped, reads, log };
   }
 
   it("refuses in vayada's words before the caps and the card, and logs no text", async () => {
@@ -1011,6 +1020,58 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
       action: { key: "review_reply_publish@1", group: "ask" },
       arguments: { propertyId: P1, reviewId: REVIEW, text: "Thank you, we hope to see you again." },
     });
+    // The review was read to check it; a new response keeps no versions.
+    expect(proposed[0]).not.toHaveProperty("versions");
+  });
+
+  it("makes no card for a review that isn't there, has a response, or can't be read", async () => {
+    const answered = {
+      code: "invalid_input" as const,
+      message: "vayada didn't ask: this review already has a response, or one is on its way.",
+    };
+    for (const [current, error] of [
+      [
+        { ok: false, reason: "missing" },
+        { code: "not_found", message: "What this change is for is not there any more." },
+      ],
+      [{ ok: false, reason: "refused", refusal: answered }, answered],
+      [
+        { ok: false, reason: "not_allowed" },
+        { code: "not_allowed", message: "You can't make this change on this property." },
+      ],
+      // A check read gives no values: anything else isn't this change's answer.
+      [{ ok: true, values: { expectedVersion: "3" } }, { code: "unavailable" }],
+    ] as const) {
+      const { propose, proposed, reads } = textSetUp(async () => null, current as CurrentState);
+      const result = await propose(
+        await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+        ask("Thank you, we hope to see you again."),
+      );
+      expect(result, JSON.stringify(current)).toMatchObject({ ok: false, error });
+      expect(reads).toEqual(["review_reply_publish@1"]);
+      expect(proposed).toEqual([]);
+    }
+  });
+
+  it("answers a retry of an ask whose response was published with that run", async () => {
+    const { propose, proposed } = textSetUp(
+      async () => null,
+      {
+        ok: false,
+        reason: "refused",
+        refusal: {
+          code: "invalid_input",
+          message: "vayada didn't ask: this review already has a response, or one is on its way.",
+        },
+      },
+      { id: OP, status: "done", expiresAt: null } as AiOperation,
+    );
+    const result = await propose(
+      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
+      ask("Thank you, we hope to see you again."),
+    );
+    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "done", created: false });
+    expect(proposed).toEqual([]);
   });
 
   it("asks nothing when no check is wired, and logs a check that broke, then throws", async () => {

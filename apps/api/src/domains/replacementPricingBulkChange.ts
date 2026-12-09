@@ -1,7 +1,8 @@
 // A bulk price change, published as a "Save prices" press would (VAY-2526). The basis read gives
 // the published prices, today on the property's calendar and whether the change needs the
 // person's charges statement; the change re-plans from the prices published now and goes ahead
-// only if that gives exactly the prices the person saw (the card), then prepares, saves a draft,
+// only if that gives exactly the prices the person saw (the card; by the plan's fingerprint and
+// counts since VAY-2641), then prepares, saves a draft,
 // records the statement (or keeps the fixed charge policy), and publishes. Every step has its own
 // retry key, so the same request after a failure resumes where it stopped and never publishes twice.
 import { authorityNarrowing, type RequestContext } from "@vayada/backend-auth";
@@ -12,8 +13,7 @@ import { aiPriceLimitBreaches } from "./aiPriceLimits.js";
 import { lockCurrentFixedChargePolicy } from "./currentFixedCharges.js";
 import {
   planPricingBulkChange,
-  type PricingBulkChangeCell,
-  type PricingBulkChangeMinStay,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangeProblem,
   type PricingBulkChangeRequest,
 } from "./pricingBulkChange.js";
@@ -53,9 +53,11 @@ export type PricingBulkChangeCommand = Readonly<{
   requestId: string;
   expectedRevision: number;
   request: PricingBulkChangeRequest;
-  /** The prices and minimum stays the person saw, as planned from `expectedRevision`. */
-  prices: readonly PricingBulkChangeCell[];
-  minStay: readonly PricingBulkChangeMinStay[];
+  /** The prices and minimum stays the person saw, as planned from `expectedRevision`: the plan's
+   * fingerprint and its counts (pricingBulkChangePlanSha256). */
+  planSha256: string;
+  priceCount: number;
+  minStayCount: number;
   /** The person confirmed the charges statement shown with the change. */
   chargesStatement: boolean;
 }>;
@@ -161,8 +163,9 @@ export async function applyPricingBulkChange(
       if (breaches.length > 0) throw new PricingStorageError("outside_limits", breaches.join(" "));
     }
     if (
-      canonical(planned.plan.prices) !== canonical(command.prices) ||
-      canonical(planned.plan.minStay) !== canonical(command.minStay)
+      pricingBulkChangePlanSha256(planned.plan) !== command.planSha256 ||
+      planned.plan.prices.length !== command.priceCount ||
+      planned.plan.minStay.length !== command.minStayCount
     )
       throw new PricingStorageError("stale", "prices_changed");
     if (!basis.chargesReference && !command.chargesStatement)
@@ -230,7 +233,7 @@ export async function applyPricingBulkChange(
   return {
     revision: published.revision,
     replayed: published.replayed,
-    prices: command.prices.length,
-    minStay: command.minStay.length,
+    prices: command.priceCount,
+    minStay: command.minStayCount,
   };
 }

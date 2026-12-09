@@ -1,7 +1,8 @@
 // Undo of a done AI change (VAY-2559; plan 3.6):
 //
 //   GET  /api/ai/pending-actions/:id/undo   whether the change can be undone now, and until when
-//   POST /api/ai/pending-actions/:id/undo   undo it now (empty body)
+//   POST /api/ai/pending-actions/:id/undo   undo it now (empty body; or {"chargesStatement": true}
+//                                           when its view asks for the charges statement)
 //   POST /api/ai/pending-actions/:id/redo   undo its Undo now (empty body): Redo, once
 //
 // The person the AI asked and the account's owner (decision 254, 3B), in a vayada app, with their
@@ -54,7 +55,93 @@ export type UndoView = {
    * it has none. Only on an undone change's view from the routes.
    */
   redo?: UndoView | null;
+  /** A bulk price change (VAY-2641): what it set, for the app's words about its Undo. */
+  what?: PricesWhat;
+  /**
+   * An undone price change (VAY-2641): how many prices and minimum stays it put back, how many
+   * stayed as someone set them since, and the first of those.
+   */
+  prices?: {
+    restored: number;
+    kept: number;
+    /** The first 50 kept, with what each is now: its price (minor units) or minimum stay. */
+    keptCells: {
+      roomTypeId: string;
+      offerId: string;
+      date: string;
+      kind: "price" | "min_stay";
+      nowMinor?: string;
+      nowNights?: number;
+    }[];
+    /** The prices' currency, and its minor units per unit as 10^scale. */
+    currency?: string;
+    scale?: number;
+  };
+  /**
+   * Undo puts back prices that need the person's charges statement (VAY-2641, decision 273): the
+   * app shows "By undoing, you confirm these prices include all mandatory taxes and fees" under
+   * Undo, and the press sends it. Only while Undo can be pressed.
+   */
+  chargesStatement?: true;
 };
+
+/** What an undo of prices reports (prices_change_undo@1's answer), or nothing. */
+export function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
+  const value = result as {
+    restored?: unknown;
+    kept?: unknown;
+    keptCells?: unknown;
+    currency?: unknown;
+    scale?: unknown;
+  } | null;
+  if (
+    !value ||
+    typeof value.restored !== "number" ||
+    typeof value.kept !== "number" ||
+    !Array.isArray(value.keptCells)
+  )
+    return undefined;
+  return {
+    restored: value.restored,
+    kept: value.kept,
+    keptCells: value.keptCells as NonNullable<UndoView["prices"]>["keptCells"],
+    ...(typeof value.currency === "string" && typeof value.scale === "number"
+      ? { currency: value.currency, scale: value.scale }
+      : {}),
+  };
+}
+
+/**
+ * For an AI app (VAY-2641): how many of a price change's prices (and minimum stays) its done undo
+ * put back, and how many stayed as a person set them since; null for any other undo. Counts only.
+ */
+export function undoneCounts(
+  undo: AiOperation | null | undefined,
+): { restored: number; kept: number } | null {
+  const prices = undo?.status === "done" ? pricesOutcome(undo.result) : undefined;
+  return prices ? { restored: prices.restored, kept: prices.kept } : null;
+}
+
+export type PricesWhat = "prices" | "min_stays" | "prices_and_min_stays";
+
+/** What a bulk price change set (VAY-2641): prices, minimum stays or both; nothing for others. */
+export function pricesWhat(change: Pick<AiOperation, "action" | "arguments">): PricesWhat | null {
+  if (change.action !== "prices_change") return null;
+  const args = (change.arguments ?? {}) as Record<string, unknown>;
+  // Stored changes keep counts; older ones kept every price and minimum stay.
+  const count = (counted: unknown, listed: unknown, otherwise: number) =>
+    typeof counted === "number" ? counted : Array.isArray(listed) ? listed.length : otherwise;
+  const prices = count(args.priceCount, args.prices, 1);
+  const stays = count(args.minStayCount, args.minStay, 0);
+  return prices === 0 ? "min_stays" : stays > 0 ? "prices_and_min_stays" : "prices";
+}
+
+/** What a price change set, in words: its prices, and its minimum stays when it set those too. */
+export function pricesNoun(change: Pick<AiOperation, "arguments">): string {
+  return (change.arguments as { minStayNights?: unknown } | null)?.minStayNights === undefined
+    ? "prices"
+    : "prices and minimum stays";
+}
 
 /** What the routes answer: the change and its Undo (null: it has none). */
 export type UndoAnswer = { id: string; undo: UndoView | null };
@@ -77,12 +164,18 @@ export function undoView(
   } = {},
 ): UndoView | null {
   if (change.status !== "done" || (change.undoesOperationId && !options.undid)) return null;
-  if (latestUndo?.status === "running") return { state: "running", until: null, undoneAt: null };
+  const what = pricesWhat(change);
+  const about = what ? { what } : {};
+  if (latestUndo?.status === "running")
+    return { state: "running", until: null, undoneAt: null, ...about };
   if (latestUndo?.status === "done") {
+    const prices = pricesOutcome(latestUndo.result);
     return {
       state: "undone",
       until: null,
       undoneAt: latestUndo.finishedAt,
+      ...about,
+      ...(prices ? { prices } : {}),
       ...(options.redo !== undefined
         ? {
             redo: undoView(latestUndo, options.redo, now, findAction, {
@@ -109,10 +202,15 @@ export function undoView(
             ? "failed"
             : "available";
   // After an unsure undo, never a second one: the first may have gone through (VAY-2559 review).
+  const until = plan.ok && state !== "unsure" && state !== "too_late" ? plan.until : null;
   return {
     state,
-    until: plan.ok && state !== "unsure" && state !== "too_late" ? plan.until : null,
+    until,
     undoneAt: null,
+    ...about,
+    ...(until && plan.ok && plan.arguments.chargesStatement === true
+      ? { chargesStatement: true as const }
+      : {}),
   };
 }
 
@@ -256,8 +354,19 @@ export async function registerUndoRoutes(
     body !== undefined &&
     body !== null &&
     (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0);
-  const invalidBody = (reply: FastifyReply) =>
-    sendError(reply, { statusCode: 422, code: "invalid_body", message: "Send an empty body." });
+  const invalidBody = (reply: FastifyReply, message = "Send an empty body.") =>
+    sendError(reply, { statusCode: 422, code: "invalid_body", message });
+  /** Undo's body: empty (false), or only the person's charges statement (true); null otherwise. */
+  const statementIn = (body: unknown): boolean | null =>
+    !notEmpty(body)
+      ? false
+      : typeof body === "object" &&
+          body !== null &&
+          !Array.isArray(body) &&
+          Object.keys(body).length === 1 &&
+          (body as { chargesStatement?: unknown }).chargesStatement === true
+        ? true
+        : null;
 
   app.get<{ Params: Params }>("/pending-actions/:id/undo", async (request, reply) => {
     const loaded = await load(request, reply, false);
@@ -276,7 +385,9 @@ export async function registerUndoRoutes(
     async (request, reply) => {
       const loaded = await load(request, reply, true);
       if (!loaded) return reply;
-      if (notEmpty(request.body)) return invalidBody(reply);
+      const statement = statementIn(request.body);
+      if (statement === null)
+        return invalidBody(reply, "Send an empty body, or only chargesStatement: true.");
       const { context, operation } = loaded;
       try {
         const { latest, redo } = await undosOf(operation);
@@ -315,6 +426,20 @@ export async function registerUndoRoutes(
             code: "not_allowed",
             message: "Your access doesn't allow undoing this. Nothing was changed.",
           });
+        }
+        // Prices that need the charges statement: the press gives it, under the line the app
+        // shows (chargesStatement on the view). Without it, nothing runs.
+        if (plan.arguments.chargesStatement === true && !statement) {
+          return sendError(
+            reply,
+            {
+              statusCode: 422,
+              code: "charges_statement_needed",
+              message:
+                "Undoing these prices needs your statement that they include all mandatory taxes and fees. Nothing was changed.",
+            },
+            answerOf(operation, latest, null, zone),
+          );
         }
         // One winner runs it; a second press or tab gets that undo, running or done. A refused
         // undo (a person changed the record since) comes back as its view: "changed".

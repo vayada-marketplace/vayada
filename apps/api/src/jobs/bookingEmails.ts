@@ -353,6 +353,26 @@ export async function enqueueBookingLifecycleEmailJob(
   };
 }
 
+/**
+ * The hotel's address for booking emails: its operations email, else a general one from the
+ * platform or the booking setup. Concierge's hotel emails go there too (VAY-2552).
+ */
+export const hotelBookingEmailSql = (propertyId: string) => `
+       SELECT contact.value
+       FROM hotel_catalog.property_contact_channels contact
+       WHERE contact.property_id = ${propertyId}
+         AND contact.channel_type = 'email'
+         AND (
+           contact.purpose = 'operations'
+           OR (contact.purpose = 'general' AND contact.source_system IN ('platform', 'booking'))
+         )
+         AND trim(contact.value) ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'
+       ORDER BY (contact.purpose = 'operations') DESC,
+                (contact.source_system = 'platform') DESC,
+                contact.updated_at DESC,
+                contact.id
+       LIMIT 1`;
+
 type BookingNotificationSnapshot = QueryResultRow & {
   propertyId: string;
   guestBookingId: string;
@@ -459,25 +479,11 @@ export async function loadBookingNotificationSnapshot(
        FROM booking.booking_guests booking_guest
        WHERE booking_guest.guest_booking_id = booking.id
          AND booking_guest.guest_role IN ('booker', 'primary_guest')
-       ORDER BY (booking_guest.guest_role = 'booker') DESC, booking_guest.created_at
+       -- The id settles a tie, as the reservation read does, so a card shows this same guest.
+       ORDER BY (booking_guest.guest_role = 'booker') DESC, booking_guest.created_at, booking_guest.id
        LIMIT 1
      ) guest ON TRUE
-     LEFT JOIN LATERAL (
-       SELECT contact.value
-       FROM hotel_catalog.property_contact_channels contact
-       WHERE contact.property_id = booking.property_id
-         AND contact.channel_type = 'email'
-         AND (
-           contact.purpose = 'operations'
-           OR (contact.purpose = 'general' AND contact.source_system IN ('platform', 'booking'))
-         )
-         AND trim(contact.value) ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'
-       ORDER BY (contact.purpose = 'operations') DESC,
-                (contact.source_system = 'platform') DESC,
-                contact.updated_at DESC,
-                contact.id
-       LIMIT 1
-     ) host_contact ON TRUE
+     LEFT JOIN LATERAL (${hotelBookingEmailSql("booking.property_id")}) host_contact ON TRUE
      WHERE booking.property_id = $1::uuid
        AND booking.id = $2::uuid
      LIMIT 1`,

@@ -64,10 +64,14 @@ describe("a bulk price change's table of every price (VAY-2526)", () => {
       ["Pool Villa", "2 of 5 change"],
     ]);
     const [garden, villa] = view.rooms;
+    expect(garden!.range).toBe("Flexible €140 → €161");
+    expect(villa!.range).toBe("Flexible €320 → €368");
     expect(garden!.rows).toEqual([
       {
         date: "2026-12-20",
+        through: "2026-12-20",
         night: "Sun 20 Dec",
+        nights: 1,
         kept: null,
         cells: [
           { text: "€140 → €161", kept: false },
@@ -76,7 +80,9 @@ describe("a bulk price change's table of every price (VAY-2526)", () => {
       },
       {
         date: "2026-12-31",
+        through: "2026-12-31",
         night: "Thu 31 Dec",
+        nights: 1,
         kept: "Own price, kept · €220 / €198",
         cells: [],
       },
@@ -86,6 +92,62 @@ describe("a bulk price change's table of every price (VAY-2526)", () => {
       ["€320 → €368", "€288 · unchanged"],
       ["€320 → €368", "–"],
     ]);
+  });
+
+  it("puts nights in a row with the same prices on one row, every price still counted (VAY-2641)", () => {
+    const move = (from: string, to: string) => ({ fromMinor: from, toMinor: to });
+    const weekday = [move("14000", "15100"), move("12600", "13590")];
+    const weekend = [move("17000", "18400"), move("15300", "16560")];
+    const own = [
+      { kept: "own_price" as const, priceMinor: "19900" },
+      { kept: "own_price" as const, priceMinor: "17910" },
+    ];
+    const quarter: ChangeCardPriceTable = {
+      currency: "EUR",
+      scale: 2,
+      rooms: [
+        {
+          name: "Deluxe Double",
+          rates: ["Flexible", "Non-refundable"],
+          rows: [
+            { date: "2027-01-01", cells: weekend },
+            { date: "2027-01-02", cells: weekend },
+            { date: "2027-01-03", cells: weekday },
+            { date: "2027-01-04", cells: weekday },
+            { date: "2027-01-05", cells: weekday },
+            // Not the next night (a weekday change, Mondays only): a row of its own.
+            { date: "2027-01-11", cells: weekday },
+            { date: "2027-02-13", cells: own },
+            { date: "2027-02-14", cells: own },
+            // Across a month's end.
+            { date: "2027-01-31", cells: weekend },
+            { date: "2027-02-01", cells: weekend },
+          ],
+        },
+      ],
+    };
+    const view = priceTableView(quarter, assistantMessagesFor("en").change, "en");
+    expect(view.count).toBe(20);
+    const room = view.rooms[0]!;
+    expect(room.changes).toBe("16 of 20 change");
+    expect(room.range).toBe("Flexible €140–€170 → €151–€184");
+    expect(room.rows.map((row) => [row.night, row.nights, row.kept ?? row.cells[0]!.text])).toEqual(
+      [
+        ["Fri 1 Jan – Sat 2 Jan", 2, "€170 → €184"],
+        ["Sun 3 Jan – Tue 5 Jan", 3, "€140 → €151"],
+        ["Mon 11 Jan", 1, "€140 → €151"],
+        ["Sat 13 Feb – Sun 14 Feb", 2, "Own price, kept · €199 / €179.10"],
+        ["Sun 31 Jan – Mon 1 Feb", 2, "€170 → €184"],
+      ],
+    );
+    expect(room.rows[1]).toMatchObject({ date: "2027-01-03", through: "2027-01-05" });
+    // No changed price in the first rate: no range.
+    const none = priceTableView(
+      { ...quarter, rooms: [{ ...quarter.rooms[0]!, rows: [{ date: "2027-02-13", cells: own }] }] },
+      assistantMessagesFor("en").change,
+      "en",
+    );
+    expect(none.rooms[0]!.range).toBeNull();
   });
 
   it("speaks German on a German page", () => {

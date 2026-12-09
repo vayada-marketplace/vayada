@@ -2348,8 +2348,20 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
       ).rows.map((row) => row.text as string);
       expect(emails.some((text) => text.includes(`Paid by card: ${deposit} EUR`))).toBe(true);
       expect(emails.some((text) => text.includes(`Due at the hotel: ${rest} EUR`))).toBe(true);
-      // The balance is only the rest: the card deposit isn't taken off it a second time.
-      await expect(pms.markBookingPaid(command())).resolves.toMatchObject({ ok: true });
+      // VAY-2532 B2: a payment read at another balance records nothing (the next one still runs).
+      const otherBalance = (Number(rest) + 1).toFixed(2);
+      await expect(
+        pms.markBookingPaid({
+          ...command(),
+          expectedBalanceAmount: otherBalance,
+          expectedCurrency: "EUR",
+        }),
+      ).resolves.toMatchObject({ ok: false, code: "version_conflict" });
+      // The balance is only the rest: the card deposit isn't taken off it a second time. Marked
+      // paid at the balance it was read with, as an AI change does.
+      await expect(
+        pms.markBookingPaid({ ...command(), expectedBalanceAmount: rest, expectedCurrency: "EUR" }),
+      ).resolves.toMatchObject({ ok: true });
       const state = (
         await stay.fixture.observer.query(
           `SELECT b.lifecycle_status,b.payment_status,b.balance_amount::text AS balance,

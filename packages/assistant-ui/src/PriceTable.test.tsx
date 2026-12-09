@@ -53,4 +53,41 @@ describe("the card's table of every price (VAY-2526)", () => {
     expect(markup).toMatch(/text-gray-500">€126 · closed</);
     expect(markup).toMatch(/<td colSpan="2"[^>]*>Own price, kept · €220 \/ €198<\/td>/i);
   });
+
+  it("opens the first room type only, each box saying its range, nights in a row as one (VAY-2641)", () => {
+    const two: ChangeCardPriceTable = {
+      ...table,
+      rooms: [
+        {
+          name: "Garden Room",
+          rates: ["Flexible"],
+          rows: [
+            { date: "2026-12-20", cells: [{ fromMinor: "14000", toMinor: "16100" }] },
+            { date: "2026-12-21", cells: [{ fromMinor: "14000", toMinor: "16100" }] },
+          ],
+        },
+        {
+          name: "Pool Villa",
+          rates: ["Flexible"],
+          rows: [
+            { date: "2026-12-20", cells: [{ fromMinor: "32000", toMinor: "36800" }] },
+            { date: "2026-12-21", cells: [{ fromMinor: "34000", toMinor: "36800" }] },
+          ],
+        },
+      ],
+    };
+    const view = priceTableView(two, m, "en");
+    const markup = renderToStaticMarkup(<PriceTableRooms id="t" view={view} m={m} />);
+    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(1);
+    expect(markup.match(/aria-expanded="false"/g)).toHaveLength(1);
+    expect(markup).toContain("Flexible €140 → €161");
+    // A range never breaks after its dash.
+    expect(markup).toContain('Flexible <span class="whitespace-nowrap">€320–€340</span> → €368');
+    // Only the open room type's prices.
+    expect(markup.match(/<table/g)).toHaveLength(1);
+    expect(markup).toContain(">Nights</th>");
+    expect(markup).toMatch(/Sun 20 Dec – Mon 21 Dec<span[^>]*> \(2\)<\/span>/);
+    // The closed room type's prices are not in the page, only its header's range.
+    expect(markup).not.toContain(">€320 → €368</td>");
+  });
 });

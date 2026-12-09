@@ -13,8 +13,9 @@ import { pmsNotificationsClient } from "@/services/api/pmsNotificationsClient";
 
 /** What the bell's rows do in PMS (VAY-2591). View booking and the channel manager open here (a room page
  * with unsaved prices is left with a full page load, so its warning runs); promo codes live in Booking Admin
- * and open there through the sign-in handoff on the selected property, as does Reservations for people PMS
- * won't show the booking to. */
+ * and open there through the sign-in handoff on the selected property, as do Reservations for people PMS
+ * won't show the booking to and Concierge's page to reconnect Instagram (VAY-2552). The guest's chat opens in
+ * Instagram in a new tab. */
 export function usePmsNotificationActions(
   hotelId: string | undefined,
   notifications: Pick<ReturnType<typeof useHostNotifications>, "feed" | "markRead" | "reload">,
@@ -44,10 +45,22 @@ export function usePmsNotificationActions(
         go(`/bookings/${encodeURIComponent(action.bookingId)}`);
         return;
       }
+      if (action.kind === "open_instagram") {
+        // The guest's chat in the hotel's Instagram (VAY-2552), beside PMS.
+        if (!read) void markRead([key]);
+        window.open(
+          `https://ig.me/m/${encodeURIComponent(action.username)}`,
+          "_blank",
+          "noopener,noreferrer",
+        );
+        return;
+      }
       const targetPath =
         action.kind === "view_booking"
           ? `/reservations?search=${encodeURIComponent(action.reference)}`
-          : `/promo-codes?edit=${encodeURIComponent(action.promoId)}`;
+          : action.kind === "open_concierge"
+            ? "/concierge"
+            : `/promo-codes?edit=${encodeURIComponent(action.promoId)}`;
       void (async () => {
         // A full page change follows: let the mark go out first.
         if (!read) await markRead([key]);
