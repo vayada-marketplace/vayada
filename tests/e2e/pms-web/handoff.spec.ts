@@ -270,6 +270,32 @@ test.describe("pms-web handoff", () => {
     expect(refreshCount).toBe(0);
   });
 
+  // VAY-2181: a hint for a group the login can't open, then an explicit choice: the chosen group
+  // replaces the hint, and /handoff opens PMS instead of "missing hotel-group context".
+  test("opens PMS for a hotel group chosen after a stale hint", async ({ page }) => {
+    await mockPmsWebTargetRoutes(page);
+    await page.route("**/api/hotel-setup/status**", (route) =>
+      route.fulfill({ json: pmsSetupStatus(PMS_WEB_PROPERTY_ID) }),
+    );
+    const refreshRequests = await mockOrganizationSelection(page, PMS_WEB_PROPERTY_ID);
+    const returnTo = `/handoff#organization_id=org_not_available&property_id=${PMS_WEB_PROPERTY_ID}`;
+
+    await page.goto(returnTo);
+
+    await expect(page).toHaveURL(/\/login\?auth=callback/);
+    await expect(page.getByRole("heading", { name: "Choose hotel group" })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("returnTo")).toBe(returnTo);
+    await page.getByRole("button", { name: "Target Hotel Group" }).click();
+
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect(refreshRequests).toEqual([
+      { organizationId: TARGET_WORKOS_ORGANIZATION_ID, surface: "pms-web" },
+    ]);
+    expect(await page.evaluate(() => localStorage.getItem("selectedSharedPropertyId"))).toBe(
+      PMS_WEB_PROPERTY_ID,
+    );
+  });
+
   test("resumes a hinted second property after AuthKit reauthentication", async ({ page }) => {
     await mockPmsWebTargetRoutes(page);
     await page.addInitScript((propertyId) => {

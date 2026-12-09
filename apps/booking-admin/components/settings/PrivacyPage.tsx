@@ -2,15 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  ArrowDownTrayIcon,
-  CheckCircleIcon,
-  DocumentTextIcon,
-  EnvelopeIcon,
-  ShieldCheckIcon,
-  TrashIcon,
-  XCircleIcon,
-} from "@heroicons/react/24/outline";
+import { ArrowDownTrayIcon, EnvelopeIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { SettingsCard } from "@vayada/settings-ui";
 import { PageHeader, PageLayout } from "@/components/layout/PageLayout";
 import { HotelAccountAgreementsCard } from "@/components/settings/HotelAccountAgreementsCard";
@@ -97,13 +89,6 @@ export function PrivacyPage() {
     }
   }
 
-  function acceptance(accepted: boolean, acceptedAt: string | null) {
-    if (!consentStatus) return t("settings.privacy.unavailable");
-    return accepted
-      ? t("settings.privacy.acceptedOn", { date: formatDate(acceptedAt) })
-      : t("settings.privacy.notAccepted");
-  }
-
   return (
     <PageLayout>
       <div className="max-w-3xl">
@@ -135,24 +120,10 @@ export function PrivacyPage() {
             <>
               <SettingsCard title={t("settings.privacy.consentStatus")} contentClassName="p-0">
                 <ul className="divide-y divide-gray-100">
-                  <ConsentRow
-                    icon={<DocumentTextIcon className="h-5 w-5 text-gray-400" />}
-                    title={t("settings.privacy.terms")}
-                    description={acceptance(
-                      consentStatus?.terms_accepted ?? false,
-                      consentStatus?.terms_accepted_at ?? null,
-                    )}
-                    trailing={<AcceptanceIcon accepted={consentStatus?.terms_accepted} />}
-                  />
-                  <ConsentRow
-                    icon={<ShieldCheckIcon className="h-5 w-5 text-gray-400" />}
-                    title={t("settings.privacy.privacyPolicy")}
-                    description={acceptance(
-                      consentStatus?.privacy_accepted ?? false,
-                      consentStatus?.privacy_accepted_at ?? null,
-                    )}
-                    trailing={<AcceptanceIcon accepted={consentStatus?.privacy_accepted} />}
-                  />
+                  {/* VAY-2341: no per-person Terms or Privacy rows. Nothing records them for this
+                      system's users (only the old system's backfill did), so they read "Not
+                      accepted" for people who accepted at sign-up. The account's acceptance is on
+                      the Agreements card above. */}
                   <ConsentRow
                     icon={<EnvelopeIcon className="h-5 w-5 text-gray-400" />}
                     title={t("settings.privacy.marketing")}
@@ -299,14 +270,5 @@ function ConsentRow({
       </span>
       {trailing}
     </li>
-  );
-}
-
-function AcceptanceIcon({ accepted }: { accepted: boolean | undefined }) {
-  if (accepted === undefined) return null;
-  return accepted ? (
-    <CheckCircleIcon className="h-5 w-5 text-green-500" aria-hidden="true" />
-  ) : (
-    <XCircleIcon className="h-5 w-5 text-red-500" aria-hidden="true" />
   );
 }

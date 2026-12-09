@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import SharedHotelLoginForm from "@vayada/product-onboarding/SharedHotelLoginForm";
+import { handoffReturnToForOrganization } from "@vayada/product-onboarding/returnTo";
 import { AuthStateError, authService, isSignInTemporarilyUnavailable } from "@/services/auth";
 import { ApiErrorResponse } from "@/services/api/client";
 import {
@@ -52,28 +53,31 @@ export function LoginContent({
     { id: string; name?: string | null }[]
   >([]);
 
-  const redirectAfterLogin = useCallback(async () => {
-    const returnPath = new URL(returnTo, "https://vayada.local").pathname;
-    if (returnPath === "/handoff") {
-      window.location.replace(returnTo);
-      return;
-    }
-    // The setup alias (VAY-2266) runs its own session check and handoff; the guard would only
-    // nest the alias into another setup path.
-    if (returnPath === "/setup") {
-      router.push(returnTo);
-      return;
-    }
-    // VAY-2099: a link that names its hotel opens it, also for a login with no hotel chosen yet
-    // (which would otherwise land on the hotel picker and lose the link).
-    await chooseLinkedPmsProperty(returnTo);
-    const decision = await resolvePmsSetupGuard(returnTo);
-    if (decision.action === "redirect_to_setup") {
-      window.location.replace(decision.redirectPath);
-      return;
-    }
-    router.push(returnTo);
-  }, [returnTo, router]);
+  const redirectAfterLogin = useCallback(
+    async (target: string = returnTo) => {
+      const returnPath = new URL(target, "https://vayada.local").pathname;
+      if (returnPath === "/handoff") {
+        window.location.replace(target);
+        return;
+      }
+      // The setup alias (VAY-2266) runs its own session check and handoff; the guard would only
+      // nest the alias into another setup path.
+      if (returnPath === "/setup") {
+        router.push(target);
+        return;
+      }
+      // VAY-2099: a link that names its hotel opens it, also for a login with no hotel chosen yet
+      // (which would otherwise land on the hotel picker and lose the link).
+      await chooseLinkedPmsProperty(target);
+      const decision = await resolvePmsSetupGuard(target);
+      if (decision.action === "redirect_to_setup") {
+        window.location.replace(decision.redirectPath);
+        return;
+      }
+      router.push(target);
+    },
+    [returnTo, router],
+  );
 
   const handleOrganizationSelect = useCallback(
     async (workosOrganizationId: string) => {
@@ -89,14 +93,21 @@ export function LoginContent({
           setOrganizationSelection(response);
           return;
         }
-        await redirectAfterLogin();
+        // VAY-2181: a hotel group chosen here replaces the hand-off's hint, which named another
+        // (or none the login can open); /handoff would otherwise refuse the chosen group.
+        await redirectAfterLogin(
+          handoffReturnToForOrganization(returnTo, {
+            organizationId: response.organizationId,
+            workosOrganizationId: response.workosOrganizationId ?? workosOrganizationId,
+          }),
+        );
       } catch (error) {
         setSubmitError(loginErrorMessage(error, t));
       } finally {
         setIsSubmitting(false);
       }
     },
-    [email, password, passwordOrganizations.length, redirectAfterLogin, t],
+    [email, password, passwordOrganizations.length, redirectAfterLogin, returnTo, t],
   );
 
   const handleLogin = useCallback(

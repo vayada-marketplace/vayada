@@ -123,10 +123,8 @@ test.describe("booking-admin AuthKit handoff", () => {
     await expect(page.getByLabel("Email address")).toBeVisible();
   });
 
-  // Known product bug VAY-2181: the choice ends on "This handoff is missing hotel-group context"
-  // since #563 removed handoffReturnToForOrganization from the login pages. Back to `test` with
-  // that fix.
-  test.fixme("uses the existing organization selector and preserves the handoff when no candidate matches", async ({
+  // VAY-2181: the chosen group replaces the stale hint, so /handoff accepts it.
+  test("uses the existing organization selector and preserves the handoff when no candidate matches", async ({
     page,
   }) => {
     await mockBookingAdminShellRoutes(page);
