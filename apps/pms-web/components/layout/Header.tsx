@@ -53,7 +53,13 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
   const [selectedHotel, setSelectedHotel] = useState<HotelSummary | null>(null);
   const currencyEditable = !isPmsOperationsReadModelEnabled();
   // VAY-2493: only the account admin manages (deletes) the account's properties.
-  const isAccountAdmin = usePmsAccess().roleKey === "hotel_owner";
+  const access = usePmsAccess();
+  const isAccountAdmin = access.roleKey === "hotel_owner";
+  // VAY-2618: the hotel's time zone comes from its profile; a role that may not read it counts today in
+  // this browser's zone, as after a failed read, without asking.
+  const canReadProfile = ["hotel_catalog.setup.read", "pms.settings.read"].some((key) =>
+    access.permissions.includes(key),
+  );
 
   const [userName, setUserName] = useState("");
   const [userEmail, setUserEmail] = useState("");
@@ -148,7 +154,10 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
   };
 
   useEffect(() => {
-    Promise.all([bookingsService.listAll(), pmsSettingsService.getHotelDetails().catch(() => null)])
+    Promise.all([
+      bookingsService.listAll(),
+      canReadProfile ? pmsSettingsService.getHotelDetails().catch(() => null) : null,
+    ])
       .then(([bookings, hotel]) => {
         const today = getPropertyToday(hotel?.timezone ?? null);
         const arrivalsToday = getArrivalsToday(bookings, today);
@@ -161,7 +170,7 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
         });
       })
       .catch(console.error);
-  }, []);
+  }, [canReadProfile]);
 
   const initials = userName
     ? userName

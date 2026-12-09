@@ -125,9 +125,46 @@ export type PmsRoomsResponse = {
 export type PmsRoomTypesResponse = {
   contractVersion: PmsOperationsContractVersion;
   propertyId: string;
-  items: PmsRoomType[];
+  /** With Calendar read only, each room type comes as a PmsCalendarRoomType (VAY-2618). */
+  items: PmsRoomType[] | PmsCalendarRoomType[];
   sourceFreshness: PmsSourceFreshness;
 };
+
+/** A room type for a caller who may read the Calendar but not Rooms & Rates (VAY-2618): what the
+ * Calendar draws its rows with, picked field by field so no money or rate terms (base rate, rate
+ * plans, rate rules), nor any field added later, reach that caller. */
+export type PmsCalendarRoomType = Pick<
+  PmsRoomType,
+  | "roomTypeId"
+  | "version"
+  | "name"
+  | "description"
+  | "category"
+  | "occupancyLimits"
+  | "attributes"
+  | "amenities"
+  | "media"
+  | "active"
+  | "sortOrder"
+  | "roomCount"
+>;
+
+function calendarRoomType(roomType: PmsRoomType): PmsCalendarRoomType {
+  return {
+    roomTypeId: roomType.roomTypeId,
+    version: roomType.version,
+    name: roomType.name,
+    description: roomType.description,
+    category: roomType.category,
+    occupancyLimits: roomType.occupancyLimits,
+    attributes: roomType.attributes,
+    amenities: roomType.amenities,
+    media: roomType.media,
+    active: roomType.active,
+    sortOrder: roomType.sortOrder,
+    roomCount: roomType.roomCount,
+  };
+}
 
 export type PmsLinkedInventoryGroupsResponse = {
   contractVersion: PmsOperationsContractVersion;
@@ -1595,12 +1632,17 @@ export async function registerPmsOperationsRoutes(
         });
       }
       const { propertyId } = request.params;
+      // VAY-2618: the Calendar draws a row per room, so Calendar read opens the room list too.
+      const permission = firstHeldPermission(request, [
+        "pms.room_status.read",
+        "pms.calendar.read",
+      ]);
       if (
         !(await enforcePmsPropertyAccessPolicy(
           request,
           reply,
           propertyId,
-          "pms.room_status.read",
+          permission,
           options.propertyAccessRepository,
         ))
       )
@@ -1668,12 +1710,18 @@ export async function registerPmsOperationsRoutes(
         });
       }
       const { propertyId } = request.params;
+      // VAY-2618: the Calendar groups its rows by room type, so Calendar read opens the list too, but
+      // prices stay Rooms & Rates: without it each room type comes without its money and rate terms.
+      const permission = firstHeldPermission(request, [
+        "pms.rooms_rates.read",
+        "pms.calendar.read",
+      ]);
       if (
         !(await enforcePmsPropertyAccessPolicy(
           request,
           reply,
           propertyId,
-          "pms.rooms_rates.read",
+          permission,
           options.propertyAccessRepository,
         ))
       )
@@ -1684,7 +1732,10 @@ export async function registerPmsOperationsRoutes(
         return {
           contractVersion: PMS_OPERATIONS_CONTRACT_VERSION,
           propertyId,
-          items: result.items,
+          items:
+            permission === "pms.rooms_rates.read"
+              ? result.items
+              : result.items.map(calendarRoomType),
           sourceFreshness: result.sourceFreshness ?? {},
         } satisfies PmsRoomTypesResponse;
       } catch {

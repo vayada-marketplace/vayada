@@ -655,11 +655,19 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     await expect(member.rooms(P2)).rejects.toMatchObject({ reason: "not_allowed" });
     await app!.close();
     app = undefined;
+    // The rooms open with Room status read or, since VAY-2618, Calendar read (the Calendar's rows).
     const withoutRooms = await readerAs(
+      OWNER,
+      READS.filter((key) => key !== "pms.room_status.read" && key !== "pms.calendar.read"),
+    );
+    await expect(withoutRooms.rooms(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+    await app!.close();
+    app = undefined;
+    const calendarOnly = await readerAs(
       OWNER,
       READS.filter((key) => key !== "pms.room_status.read"),
     );
-    await expect(withoutRooms.rooms(P1)).rejects.toMatchObject({ reason: "not_allowed" });
+    expect((await calendarOnly.rooms(P1)).length).toBeGreaterThan(0);
   });
 
   it("reads a booking's rate plan name and the Auto-rearrange setting (VAY-2525)", async () => {

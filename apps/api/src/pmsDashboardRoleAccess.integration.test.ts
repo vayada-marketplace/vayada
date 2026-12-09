@@ -91,7 +91,33 @@ const pmsOperationsRepository: PmsOperationsReadRepository = {
     return { items: [] };
   },
   async listRoomTypesByPropertyId() {
-    return { items: [] };
+    return {
+      items: [
+        {
+          roomTypeId: reservation.assignments[0]!.roomTypeId,
+          version: "room-type-v1",
+          name: "Synthetic Double",
+          description: "",
+          category: null,
+          occupancyLimits: { total: 2 },
+          attributes: {},
+          amenities: [],
+          media: [],
+          baseRate: money("100.00"),
+          active: true,
+          sortOrder: 0,
+          ratePlans: [],
+          rateRulesSummary: {
+            minStayNights: 1,
+            maxStayNights: null,
+            closedToArrival: false,
+            closedToDeparture: false,
+            activeRuleCount: 0,
+          },
+          roomCount: 1,
+        },
+      ],
+    };
   },
   async findRoomTypeById() {
     return null;
@@ -339,14 +365,23 @@ describe.skipIf(!url)("PMS dashboard reads and settings writes per role (VAY-215
     await admin.end();
   });
 
-  // Room types: 0203's Front desk role lacked pms.rooms_rates.read. No account has that role any
-  // more (0508), and the PMS bookings list and dashboard load without room types (VAY-2168).
+  // Room types: 0203's Front desk and Housekeeping roles lack pms.rooms_rates.read but hold
+  // pms.calendar.read, so they get the room types the Calendar draws its rows with, without any money
+  // or rate terms (VAY-2618). No account has 0203's Front desk any more (0508).
   it.each([
-    { label: "owner", reservations: 200, roomTypes: 200, paymentSettings: 200, breakdown: true },
+    {
+      label: "owner",
+      reservations: 200,
+      roomTypes: 200,
+      roomTypePrices: true,
+      paymentSettings: 200,
+      breakdown: true,
+    },
     {
       label: "front desk",
       reservations: 200,
-      roomTypes: 403,
+      roomTypes: 200,
+      roomTypePrices: false,
       paymentSettings: 403,
       breakdown: false,
     },
@@ -354,13 +389,15 @@ describe.skipIf(!url)("PMS dashboard reads and settings writes per role (VAY-215
       label: "legacy front desk",
       reservations: 200,
       roomTypes: 200,
+      roomTypePrices: true,
       paymentSettings: 403,
       breakdown: false,
     },
     {
       label: "housekeeping",
       reservations: 403,
-      roomTypes: 403,
+      roomTypes: 200,
+      roomTypePrices: false,
       paymentSettings: 403,
       breakdown: false,
     },
@@ -368,6 +405,7 @@ describe.skipIf(!url)("PMS dashboard reads and settings writes per role (VAY-215
       label: "reservation manager",
       reservations: 200,
       roomTypes: 200,
+      roomTypePrices: true,
       paymentSettings: 200,
       breakdown: true,
     },
@@ -395,6 +433,14 @@ describe.skipIf(!url)("PMS dashboard reads and settings writes per role (VAY-215
       expected.reservations,
     ]);
     expect(roomTypes.statusCode).toBe(expected.roomTypes);
+    const roomTypeItems = (roomTypes.body as { items: Record<string, unknown>[] }).items;
+    expect(roomTypeItems.length).toBeGreaterThan(0);
+    for (const item of roomTypeItems) {
+      expect(["baseRate", "ratePlans", "rateRulesSummary"].map((key) => key in item)).toEqual(
+        Array(3).fill(expected.roomTypePrices),
+      );
+    }
+    if (!expected.roomTypePrices) expect(moneyPaths(roomTypes.body)).toEqual([]);
     expect(paymentSettings.statusCode).toBe(expected.paymentSettings);
     expect(calendar.statusCode).toBe(200);
     if (expected.reservations !== 200) {
