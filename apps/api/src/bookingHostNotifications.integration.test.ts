@@ -436,6 +436,151 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
     expect(await repository.markDone(randomUUID(), viewer, [missedKey])).toEqual([]);
   });
 
+  it("lists Concierge's alerts from its chats and its Instagram connection (VAY-2552)", async () => {
+    const privileges = await admin.query<Record<string, boolean>>(
+      `SELECT
+         has_table_privilege($1, 'booking.concierge_settings', 'SELECT') AS settings,
+         has_table_privilege($1, 'booking.concierge_connections', 'SELECT') AS connections,
+         has_table_privilege($1, 'booking.concierge_conversations', 'SELECT') AS conversations`,
+      [fixture.login],
+    );
+    expect(privileges.rows[0]).toEqual({ settings: true, connections: true, conversations: true });
+
+    // A hotel on Concierge (the other property, so the feeds above stay as they are).
+    const hotel = otherPropertyId;
+    const concierge: HostNotificationViewer = {
+      ...viewer,
+      conciergeHandovers: true,
+      conciergeConnection: true,
+    };
+    // The hotel's other items (from the tests above) aren't this test's.
+    const items = async (person: HostNotificationViewer = concierge) =>
+      (await repository.read(hotel, person))!.items.filter((item) => item.concierge);
+    const kinds = async (person: HostNotificationViewer = concierge) =>
+      (await items(person)).map((item) => [item.kind, item.key]);
+    await admin.query(
+      `INSERT INTO booking.concierge_settings(property_id,live,went_live_at)
+       VALUES($1,false,now() - interval '20 days')`,
+      [hotel],
+    );
+    // Meta ended the hotel's connection two hours ago: its 90-day data access ran out.
+    const connection = (
+      await admin.query<{ id: string }>(
+        `INSERT INTO booking.concierge_connections
+           (property_id,channel,external_account_id,username,status,status_reason,connected_at,ended_at,
+            updated_at)
+         VALUES($1,'instagram',$2,'kalanivillas','revoked','data_access_expired',
+           now() - interval '80 days',now() - interval '2 hours',now() - interval '2 hours')
+         RETURNING id::text`,
+        [hotel, `17${Date.now()}`],
+      )
+    ).rows[0]!.id;
+    const chat = async (seed: { status?: string; ago: string; anonymised?: boolean }) =>
+      (
+        await admin.query<{ id: string; at: Date }>(
+          `INSERT INTO booking.concierge_conversations
+             (property_id,connection_id,guest_external_id,guest_username,guest_display_name,status,
+              status_reason,handed_over_at,anonymised_at)
+           VALUES($1,$2,$3,$4,$5,$6,'templates_only',now() - $7::interval,
+             CASE WHEN $8 THEN now() END)
+           RETURNING id::text, handed_over_at AS at`,
+          [
+            hotel,
+            connection,
+            randomUUID(),
+            seed.anonymised ? null : "lukas.travels",
+            seed.anonymised ? null : "Lukas Berger",
+            seed.status ?? "handed_over",
+            seed.ago,
+            seed.anonymised === true,
+          ],
+        )
+      ).rows[0]!;
+    const handover = await chat({ ago: "1 hour" });
+    // Not listed: handed over before the 30 days, made anonymous, or no longer with the team.
+    await chat({ ago: "31 days" });
+    await chat({ ago: "2 hours", anonymised: true });
+    await chat({ ago: "3 hours", status: "booked" });
+    const handoverKey = `concierge-handover:${handover.id}:${handover.at.getTime()}`;
+    const lost = (await kinds()).find(([kind]) => kind === "concierge_connection_lost");
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey], lost]);
+    const listed = await items();
+    expect(listed.map((item) => item.concierge)).toEqual([
+      {
+        username: "lukas.travels",
+        guestName: "Lukas Berger",
+        reason: "templates_only",
+        accessEndsAt: null,
+      },
+      {
+        username: "kalanivillas",
+        guestName: null,
+        reason: "data_access_expired",
+        accessEndsAt: null,
+      },
+    ]);
+    // Each for whom may act on it; Mark as done counts for the team.
+    expect(await kinds({ ...concierge, conciergeConnection: false })).toEqual([
+      ["concierge_handover", handoverKey],
+    ]);
+    expect(await kinds(viewer)).toEqual([]);
+    expect(await repository.markDone(hotel, concierge, [handoverKey])).toEqual([handoverKey]);
+    expect(listed[0]?.done).toBe(false);
+    expect((await items())[0]).toMatchObject({
+      key: handoverKey,
+      done: true,
+    });
+
+    // Reconnected: the lost item goes. Meta's data access ends in 10 days: reconnect by then.
+    await admin.query(
+      `UPDATE booking.concierge_connections
+          SET status='active',status_reason=NULL,ended_at=NULL,connected_at=now() - interval '80 days',
+              token_ciphertext=$2,token_key_arn='arn:aws:kms:eu-west-1:000000000000:key/test',
+              data_access_expires_at=now() + interval '10 days',updated_at=now()
+        WHERE id=$1`,
+      [connection, Buffer.alloc(64, 1)],
+    );
+    const { at: endsAt, since } = (
+      await admin.query<{ at: Date; since: Date }>(
+        `SELECT data_access_expires_at AS at, data_access_expires_at - interval '14 days' AS since
+           FROM booking.concierge_connections WHERE id=$1`,
+        [connection],
+      )
+    ).rows[0]!;
+    expect(await kinds()).toEqual([
+      ["concierge_handover", handoverKey],
+      ["concierge_reconnect", `concierge-reconnect:${connection}:${endsAt.getTime()}`],
+    ]);
+    const reconnect = (await items())[1]!;
+    expect(reconnect.concierge?.accessEndsAt).toBe(endsAt.toISOString());
+    // Since it came within the 14 days, 4 days ago.
+    expect(reconnect.occurredAt).toBe(since.toISOString());
+
+    // 20 days ahead is too early for the reminder.
+    await admin.query(
+      "UPDATE booking.concierge_connections SET data_access_expires_at=now() + interval '20 days' WHERE id=$1",
+      [connection],
+    );
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
+
+    // The hotel disconnected it itself: nothing to reconnect.
+    await admin.query(
+      `UPDATE booking.concierge_connections
+          SET status='disconnected',status_reason='hotel_disconnected',ended_at=now(),
+              token_ciphertext=NULL,token_key_arn=NULL,updated_at=now()
+        WHERE id=$1`,
+      [connection],
+    );
+    expect(await kinds()).toEqual([["concierge_handover", handoverKey]]);
+
+    // A hotel that never went live with Concierge gets none of it.
+    await admin.query(
+      "UPDATE booking.concierge_settings SET went_live_at=NULL WHERE property_id=$1",
+      [hotel],
+    );
+    expect(await kinds()).toEqual([]);
+  });
+
   // ---------------------------------------------------------------- fixtures
 
   async function seedBooking(seed: {
@@ -585,6 +730,9 @@ async function cleanup(pool: pg.Pool): Promise<void> {
     for (const table of [
       "booking.host_notification_reads",
       "booking.host_notification_done",
+      "booking.concierge_conversations",
+      "booking.concierge_connections",
+      "booking.concierge_settings",
       "booking.guest_bookings",
       "booking.promo_definitions",
       "pms.channel_sync_status",
