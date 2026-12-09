@@ -69,9 +69,15 @@ export function statusOf(
         const value = redone ? item.undo.redo!.undoneAt : item.undo.undoneAt;
         const at = value ? new Date(value) : null;
         const time = at && !Number.isNaN(at.getTime()) ? timeOf(at, locale) : "";
+        // A price change some of whose prices stayed as someone set them since (VAY-2641).
+        const stayed = redone ? 0 : (item.undo.prices?.kept ?? 0);
         return redone
           ? { label: fill(s.redone, { time }).trim(), tone: "green" }
-          : { label: fill(s.undone, { time }).trim(), tone: "grey" };
+          : {
+              label: fill(s.undone, { time }).trim(),
+              tone: "grey",
+              ...(stayed > 0 ? { note: fill(s.pricesStayed, { count: String(stayed) }) } : {}),
+            };
       }
       return { label: s.done, tone: "green" };
     case "declined":

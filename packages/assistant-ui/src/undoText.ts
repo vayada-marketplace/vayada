@@ -1,4 +1,4 @@
-import type { UndoView } from "./assistantApi";
+import type { PriceChangeWhat, UndoPrices, UndoView } from "./assistantApi";
 import { dateLocale, fill, type ChangeMessages } from "./assistantMessages";
 
 /**
@@ -57,13 +57,21 @@ export function undoNote(
   kind: UndoKind = "undo",
 ): { text: string; tone: "warning" | "error" | "quiet" } | null {
   const redo = kind === "redo";
+  // A bulk price change (VAY-2641): about its prices.
+  const prices = !redo && undo.what !== undefined;
   switch (undo.state) {
     case "changed":
-      return { text: redo ? m.redoChanged : m.undoChanged, tone: "warning" };
+      return {
+        text: redo ? m.redoChanged : prices ? m.undoPricesChanged : m.undoChanged,
+        tone: "warning",
+      };
     case "failed":
       return { text: redo ? m.redoFailed : m.undoFailed, tone: "error" };
     case "unsure":
-      return { text: redo ? m.redoUnsure : m.undoUnsure, tone: "warning" };
+      return {
+        text: redo ? m.redoUnsure : prices ? m.undoPricesUnsure : m.undoUnsure,
+        tone: "warning",
+      };
     case "too_late":
       return { text: redo ? m.redoTooLate : m.undoTooLate, tone: "quiet" };
     default:
@@ -92,4 +100,47 @@ export function undoProblemText(
         : redo
           ? m.redoFailed
           : m.undoFailed;
+}
+
+/**
+ * Under a bulk price change's Undo (VAY-2641): what it puts back; prices have no Redo. Null for
+ * any other change.
+ */
+export const undoPricesNote = (undo: UndoView, m: ChangeMessages): string | null =>
+  undo.what === undefined
+    ? null
+    : undo.what === "min_stays"
+      ? m.undoMinStaysNote
+      : m.undoPricesNote;
+
+/** "prices", "minimum stays", "prices and minimum stays". */
+const whatText = (what: PriceChangeWhat | undefined, m: ChangeMessages): string =>
+  what === "min_stays"
+    ? m.minStaysNoun
+    : what === "prices_and_min_stays"
+      ? m.pricesAndMinStaysNoun
+      : m.pricesNoun;
+
+/**
+ * An undone price change's line (VAY-2641): "Undone at 10:40. All 692 prices are back to how they
+ * were before.", or how many came back and how many stayed as someone set them since.
+ */
+export function undonePricesText(
+  prices: UndoPrices,
+  what: PriceChangeWhat | undefined,
+  time: string,
+  m: ChangeMessages,
+): string {
+  const total = prices.restored + prices.kept;
+  if (prices.kept === 0 && total === 1)
+    return fill(what === "min_stays" ? m.undoneMinStayOne : m.undonePriceOne, { time });
+  return prices.kept === 0
+    ? fill(m.undonePricesAll, { time, count: String(total), what: whatText(what, m) })
+    : fill(m.undonePricesSome, {
+        time,
+        restored: String(prices.restored),
+        total: String(total),
+        kept: String(prices.kept),
+        what: whatText(what, m),
+      });
 }
