@@ -44,6 +44,9 @@ export function AdaptiveHotelSetupShell({
   onRefresh,
   refreshing = false,
 }: AdaptiveHotelSetupShellProps) {
+  // VAY-2159: with no route yet (still loading, or its read failed) there is no total to show,
+  // never "Step 1 of 1".
+  const hasSteps = totalSteps > 0;
   const normalizedTotal = Math.max(1, totalSteps);
   const normalizedCurrent = Math.min(normalizedTotal, Math.max(1, currentStep));
 
@@ -66,28 +69,32 @@ export function AdaptiveHotelSetupShell({
 
           <div className="col-span-2 row-start-2 flex min-w-0 flex-col items-center justify-self-center sm:col-span-1 sm:col-start-2 sm:row-start-1">
             <div className="flex min-h-8 items-center justify-center">{brandMark}</div>
-            <p className="mt-1 whitespace-nowrap text-sm font-semibold text-gray-600">
-              Step {normalizedCurrent} of {normalizedTotal}
-            </p>
-            <div
-              className="mt-2 flex w-64 items-center justify-center gap-1.5 sm:w-80"
-              role="progressbar"
-              aria-label="Hotel setup progress"
-              aria-valuemin={1}
-              aria-valuemax={normalizedTotal}
-              aria-valuenow={normalizedCurrent}
-              aria-valuetext={`Step ${normalizedCurrent} of ${normalizedTotal}`}
-            >
-              {Array.from({ length: normalizedTotal }, (_, index) => (
-                <span
-                  key={index}
-                  aria-hidden="true"
-                  className={`h-1.5 flex-1 rounded-full ${
-                    index < normalizedCurrent ? "bg-primary-600" : "bg-primary-100"
-                  }`}
-                />
-              ))}
-            </div>
+            {hasSteps && (
+              <>
+                <p className="mt-1 whitespace-nowrap text-sm font-semibold text-gray-600">
+                  Step {normalizedCurrent} of {normalizedTotal}
+                </p>
+                <div
+                  className="mt-2 flex w-64 items-center justify-center gap-1.5 sm:w-80"
+                  role="progressbar"
+                  aria-label="Hotel setup progress"
+                  aria-valuemin={1}
+                  aria-valuemax={normalizedTotal}
+                  aria-valuenow={normalizedCurrent}
+                  aria-valuetext={`Step ${normalizedCurrent} of ${normalizedTotal}`}
+                >
+                  {Array.from({ length: normalizedTotal }, (_, index) => (
+                    <span
+                      key={index}
+                      aria-hidden="true"
+                      className={`h-1.5 flex-1 rounded-full ${
+                        index < normalizedCurrent ? "bg-primary-600" : "bg-primary-100"
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
           </div>
 
           <button
