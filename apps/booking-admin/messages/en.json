@@ -2593,5 +2593,13 @@
   "concierge.featureHub.step3Text": "On your booking page, no commission",
   "concierge.featureHub.whatsAppName": "Concierge for WhatsApp",
   "concierge.featureHub.whatsAppDescription": "The same personal offers for your WhatsApp Business number.",
-  "concierge.featureHub.inDevelopment": "In development"
+  "concierge.featureHub.inDevelopment": "In development",
+  "concierge.page.pausedNotConnected": "Paused · not connected",
+  "concierge.lost.title": "Instagram is not connected, so Concierge is paused",
+  "concierge.lost.body": "Since {date} Instagram no longer gives Concierge access to your messages (for example after a password change or when access was removed). New DMs go unanswered by Concierge until you reconnect. We also sent you an email.",
+  "concierge.lost.body90": "Since {date} Instagram no longer gives Concierge access to your messages, because Meta asks for a new Facebook login every 90 days. New DMs go unanswered by Concierge until you reconnect. We also sent you an email.",
+  "concierge.lost.reconnect": "Reconnect Instagram",
+  "concierge.settings.reconnectBy": "<b>Reconnect by {date}</b> · Meta asks for a new Facebook login every 90 days.",
+  "concierge.settings.handoverEmailTitle": "Email me when a chat is handed over",
+  "concierge.settings.handoverEmailText": "Sent to the address that gets your booking emails."
 }

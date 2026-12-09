@@ -2593,5 +2593,13 @@
   "concierge.featureHub.step3Text": "Di halaman pemesanan Anda, tanpa komisi",
   "concierge.featureHub.whatsAppName": "Concierge untuk WhatsApp",
   "concierge.featureHub.whatsAppDescription": "Penawaran pribadi yang sama untuk nomor WhatsApp Business Anda.",
-  "concierge.featureHub.inDevelopment": "Sedang dikembangkan"
+  "concierge.featureHub.inDevelopment": "Sedang dikembangkan",
+  "concierge.page.pausedNotConnected": "Dijeda · tidak terhubung",
+  "concierge.lost.title": "Instagram tidak terhubung, jadi Concierge dijeda",
+  "concierge.lost.body": "Sejak {date}, Instagram tidak lagi memberi Concierge akses ke pesan Anda (misalnya setelah kata sandi diubah atau akses dicabut). Concierge tidak membalas DM baru sampai Anda menghubungkan ulang. Kami juga sudah mengirimi Anda email.",
+  "concierge.lost.body90": "Sejak {date}, Instagram tidak lagi memberi Concierge akses ke pesan Anda, karena Meta meminta login Facebook baru setiap 90 hari. Concierge tidak membalas DM baru sampai Anda menghubungkan ulang. Kami juga sudah mengirimi Anda email.",
+  "concierge.lost.reconnect": "Hubungkan ulang Instagram",
+  "concierge.settings.reconnectBy": "<b>Hubungkan ulang paling lambat {date}</b> · Meta meminta login Facebook baru setiap 90 hari.",
+  "concierge.settings.handoverEmailTitle": "Kirimi saya email saat chat diserahkan ke tim saya",
+  "concierge.settings.handoverEmailText": "Dikirim ke alamat yang menerima email pemesanan Anda."
 }

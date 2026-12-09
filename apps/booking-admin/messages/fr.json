@@ -2593,5 +2593,13 @@
   "concierge.featureHub.step3Text": "Sur votre page de réservation, sans commission",
   "concierge.featureHub.whatsAppName": "Concierge pour WhatsApp",
   "concierge.featureHub.whatsAppDescription": "Les mêmes offres personnelles pour votre numéro WhatsApp Business.",
-  "concierge.featureHub.inDevelopment": "En développement"
+  "concierge.featureHub.inDevelopment": "En développement",
+  "concierge.page.pausedNotConnected": "En pause · non connecté",
+  "concierge.lost.title": "Instagram n'est pas connecté, Concierge est donc en pause",
+  "concierge.lost.body": "Depuis le {date}, Instagram ne donne plus à Concierge l'accès à vos messages (par exemple après un changement de mot de passe ou un retrait de l'accès). Concierge ne répond plus aux nouveaux messages privés tant que vous n'avez pas reconnecté Instagram. Nous vous avons aussi envoyé un e-mail.",
+  "concierge.lost.body90": "Depuis le {date}, Instagram ne donne plus à Concierge l'accès à vos messages, car Meta demande une nouvelle connexion Facebook tous les 90 jours. Concierge ne répond plus aux nouveaux messages privés tant que vous n'avez pas reconnecté Instagram. Nous vous avons aussi envoyé un e-mail.",
+  "concierge.lost.reconnect": "Reconnecter Instagram",
+  "concierge.settings.reconnectBy": "<b>Reconnectez d'ici le {date}</b> · Meta demande une nouvelle connexion Facebook tous les 90 jours.",
+  "concierge.settings.handoverEmailTitle": "M'envoyer un e-mail quand une conversation est transmise",
+  "concierge.settings.handoverEmailText": "Envoyé à l'adresse qui reçoit vos e-mails de réservation."
 }

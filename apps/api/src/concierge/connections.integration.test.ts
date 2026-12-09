@@ -386,4 +386,45 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     expect(await connections.isLive(other)).toBe(true);
     expect(await connections.isLive(property)).toBe(true);
   });
+
+  it("keeps the handover email setting beside the switch, on until the hotel turns it off (VAY-2552)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    // No settings yet: on.
+    expect(await connections.handoverEmail(property)).toBe(true);
+    await connections.setHandoverEmail(property, false, null);
+    expect(await connections.handoverEmail(property)).toBe(false);
+    // Setting it doesn't turn Concierge on.
+    expect(await connections.isLive(property)).toBe(false);
+
+    // The switch, a lost connection and a reconnect keep it.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    await connections.lose((await connections.activeForProperty(property))!, new Date());
+    // Saving the setting keeps the note to turn Concierge back on.
+    await connections.setHandoverEmail(property, false, null);
+    const back = await connections.connect(first);
+    if (back.status !== "connected") throw new Error(back.status);
+    expect(await connections.resumeAfterReconnect(back.connection)).toBe(true);
+    expect(await connections.handoverEmail(property)).toBe(false);
+    await connections.setHandoverEmail(property, true, null);
+    expect(await connections.handoverEmail(property)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+
+    // The page reads when Meta's data access ends.
+    const ends = new Date("2027-03-01T00:00:00Z");
+    const [held] = await connections.claimTokenChecks(5, new Date(), [property]);
+    await connections.recordTokenCheck(held!, ends);
+    expect(await connections.summary(property)).toMatchObject({
+      status: "active",
+      dataAccessExpiresAt: ends,
+      timeZone: null,
+    });
+    await admin.query(
+      "INSERT INTO hotel_catalog.property_locations (property_id, timezone) VALUES ($1, 'Asia/Makassar')",
+      [property],
+    );
+    expect((await connections.summary(property))?.timeZone).toBe("Asia/Makassar");
+  });
 });

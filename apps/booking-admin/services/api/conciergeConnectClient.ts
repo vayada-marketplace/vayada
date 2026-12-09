@@ -12,15 +12,21 @@ export type ConciergeConnection = {
   displayName: string | null;
   connectedAt: string;
   endedAt: string | null;
+  /** When Meta's data access ends (VAY-2552); absent from an older API. */
+  dataAccessExpiresAt?: string | null;
+  /** The hotel's time zone, for the page's dates (VAY-2552). */
+  timeZone?: string | null;
 };
 
 /**
  * `live`: the hotel's switch; Concierge answers only while it is on and Instagram is connected.
+ * `handoverEmail`: "Email me when a chat is handed over" (VAY-2552); absent from an older API.
  * `firstReply`: what a new chat gets, with the hotel's name; null when the hotel has no name.
  */
 export type ConciergeState = {
   connection: ConciergeConnection | null;
   live: boolean;
+  handoverEmail?: boolean;
   firstReply: string | null;
 };
 type ConnectionResponse = ConciergeState;
@@ -52,6 +58,18 @@ export function disconnectConcierge(hotelId: string, client: Client = apiClient)
 /** Turning it on needs a connected account (409 instagram_not_connected otherwise). */
 export function setConciergeLive(hotelId: string, live: boolean, client: Client = apiClient) {
   return client.put<ConciergeState>(`${base(hotelId)}/live`, { live }, omitHotelContext);
+}
+
+export function setConciergeHandoverEmail(
+  hotelId: string,
+  handoverEmail: boolean,
+  client: Client = apiClient,
+) {
+  return client.put<ConciergeState>(
+    `${base(hotelId)}/settings`,
+    { handoverEmail },
+    omitHotelContext,
+  );
 }
 
 /** Sends the hotel to Facebook's login; the callback page finishes the connect. */

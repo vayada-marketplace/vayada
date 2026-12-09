@@ -31,6 +31,8 @@ export type HandoverAlert = {
   guestName: string | null;
   hotelName: string;
   hotelEmail: string | null;
+  /** "Email me when a chat is handed over" is on (the hotel's setting, on by default). */
+  emailOn: boolean;
 };
 
 export type ConnectionAlert = {
@@ -59,12 +61,12 @@ const HANDOVER_REASONS: Readonly<Record<string, string>> = {
 };
 
 /**
- * One line of stored text, at most `max`: no control or format characters (a forged line, text
- * turned around) and no line or paragraph separators.
+ * One line of stored text, at most `max`: no control characters (a forged line), direction marks
+ * (text turned around), or line and paragraph separators. Joiners stay, for emoji and names.
  */
 const clean = (value: string | null, max = 80) =>
   value
-    ?.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ")
+    ?.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/gu, " ")
     .trim()
     .slice(0, max) || null;
 
@@ -93,14 +95,16 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
     "",
     `Concierge handed an Instagram chat to your team at ${clean(alert.hotelName) ?? "your hotel"}.`,
     "",
-    ...(guest ? [`Guest: ${guest}`] : []),
+    // The approved text for a guest Instagram gave neither a name nor a username.
+    `Guest: ${guest ?? "a guest on Instagram"}`,
     ...(why ? [`Why: ${why}`] : []),
-    ...(guest || why ? [""] : []),
+    "",
     // The guest's chat in the hotel's Instagram.
     ...(username
       ? ["Please answer the guest in Instagram:", `https://ig.me/m/${encodeURIComponent(username)}`]
       : ["Please answer the guest in Instagram."]),
     "",
+    'You get this email because "Email me when a chat is handed over" is on, on the Concierge page in Booking Admin.',
     "vayada",
   ];
   return {
@@ -189,7 +193,9 @@ const WENT_LIVE = (propertyId: string) => `
 // hotels, CONCIERGE_PROPERTY_IDS), and chats are kept for 12 months.
 const HANDOVERS = `
   SELECT c.id, c.handed_over_at AS "handedOverAt", c.status_reason AS reason,
-         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", ${HOTEL("c.property_id")}
+         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", ${HOTEL("c.property_id")},
+         (SELECT s.settings -> 'handoverEmail' IS DISTINCT FROM 'false'::jsonb
+            FROM booking.concierge_settings s WHERE s.property_id = c.property_id) AS "emailOn"
     FROM booking.concierge_conversations c
     JOIN hotel_catalog.properties p ON p.id = c.property_id
    WHERE c.property_id = ANY($1::uuid[]) AND c.status = 'handed_over' AND c.anonymised_at IS NULL
@@ -347,6 +353,12 @@ export function createHotelAlerts(deps: {
       const run: HotelAlertRun = { emailed: 0, failed: 0, unaddressed: 0 };
       for (const alert of await deps.store.handovers(deps.propertyIds, limit)) {
         if (stopped()) return run;
+        // The hotel turned these emails off: done without one, so turning them on again later
+        // doesn't send the day's old handovers.
+        if (!alert.emailOn) {
+          await deps.store.markHandover(alert);
+          continue;
+        }
         await deliver(
           run,
           `concierge-handover:${alert.id}:${alert.handedOverAt.getTime()}`,

@@ -71,6 +71,8 @@ function fakes(pages: MetaPage[] = [page()]) {
     summary: vi.fn(async () => null),
     isLive: vi.fn(async () => false),
     setLive: vi.fn(async () => true),
+    handoverEmail: vi.fn(async () => true),
+    setHandoverEmail: vi.fn(async () => undefined),
     connect: vi.fn(
       async (): Promise<ConnectOutcome> => ({
         status: "connected",
@@ -454,7 +456,12 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     const f = fakes();
     const app = await routeApp(f);
     const read = await app.inject({ method: "GET", url, headers });
-    expect(read.json()).toEqual({ connection: null, live: false, firstReply: REPLY });
+    expect(read.json()).toEqual({
+      connection: null,
+      live: false,
+      handoverEmail: true,
+      firstReply: REPLY,
+    });
     expect(f.hotelName).toHaveBeenCalledWith(propertyId);
     f.hotelName.mockResolvedValue(" ");
     expect((await app.inject({ method: "GET", url, headers })).json()).toMatchObject({
@@ -465,7 +472,7 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     const down = await app.inject({ method: "GET", url, headers });
     expect([down.statusCode, down.json()]).toEqual([
       200,
-      { connection: null, live: false, firstReply: null },
+      { connection: null, live: false, handoverEmail: true, firstReply: null },
     ]);
     await app.close();
   });
@@ -480,7 +487,12 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     f.connections.isLive.mockResolvedValue(true);
     const on = await put({ live: true });
     expect(on.statusCode).toBe(200);
-    expect(on.json()).toEqual({ connection: null, live: true, firstReply: REPLY });
+    expect(on.json()).toEqual({
+      connection: null,
+      live: true,
+      handoverEmail: true,
+      firstReply: REPLY,
+    });
     expect(f.connections.setLive).toHaveBeenCalledWith(propertyId, true, actorUserId);
 
     f.connections.setLive.mockResolvedValueOnce(false);
@@ -499,6 +511,40 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     });
     expect(unlisted.json()).toEqual({ code: "concierge_not_available" });
     expect(f.connections.setLive).toHaveBeenCalledTimes(2);
+    await app.close();
+  });
+
+  it('keeps "Email me when a chat is handed over", only from Booking Admin (VAY-2552)', async () => {
+    const f = fakes();
+    const app = await routeApp(f);
+    const settings = `/api/booking/hotels/${hotelId}/concierge/settings`;
+    const put = (payload: Record<string, unknown>, extra = {}) =>
+      app.inject({ method: "PUT", url: settings, headers: { ...headers, ...extra }, payload });
+
+    f.connections.handoverEmail.mockResolvedValue(false);
+    const off = await put({ handoverEmail: false });
+    expect(off.statusCode).toBe(200);
+    expect(off.json()).toEqual({
+      connection: null,
+      live: false,
+      handoverEmail: false,
+      firstReply: REPLY,
+    });
+    expect(f.connections.setHandoverEmail).toHaveBeenCalledWith(propertyId, false, actorUserId);
+
+    for (const payload of [{}, { handoverEmail: "no" }, { handoverEmail: true, live: true }])
+      expect((await put(payload)).json()).toEqual({ code: "invalid_settings_request" });
+    expect(
+      (await put({ handoverEmail: true }, { origin: "https://evil.example" })).statusCode,
+    ).toBe(403);
+    const unlisted = await app.inject({
+      method: "PUT",
+      url: `/api/booking/hotels/${unlistedHotelId}/concierge/settings`,
+      headers,
+      payload: { handoverEmail: true },
+    });
+    expect(unlisted.json()).toEqual({ code: "concierge_not_available" });
+    expect(f.connections.setHandoverEmail).toHaveBeenCalledTimes(1);
     await app.close();
   });
 
