@@ -288,10 +288,9 @@ test.describe("pms-web handoff", () => {
     await page.getByRole("button", { name: "Target Hotel Group" }).click();
 
     await expect(page).toHaveURL(/\/dashboard$/);
-    expect(refreshRequests).toContainEqual({
-      organizationId: TARGET_WORKOS_ORGANIZATION_ID,
-      surface: "pms-web",
-    });
+    expect(refreshRequests).toEqual([
+      { organizationId: TARGET_WORKOS_ORGANIZATION_ID, surface: "pms-web" },
+    ]);
     expect(await page.evaluate(() => localStorage.getItem("selectedSharedPropertyId"))).toBe(
       PMS_WEB_PROPERTY_ID,
     );
