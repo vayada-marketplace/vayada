@@ -20,7 +20,7 @@ describe("fetchApi", () => {
   it("names the host and the reason of a failed server request, and nothing else", async () => {
     const failure = connectTimeout();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(failure));
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(
       bookingWebPublic.get(
@@ -42,7 +42,7 @@ describe("fetchApi", () => {
         .fn()
         .mockRejectedValue(new TypeError("fetch failed", { cause: new AggregateError([refused]) })),
     );
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(fetchApi("https://next-api.example.com:8443/api/x")).rejects.toThrow(
       "fetch failed",
@@ -57,7 +57,7 @@ describe("fetchApi", () => {
       "fetch",
       vi.fn().mockRejectedValue(new DOMException("The operation was aborted.", "TimeoutError")),
     );
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(fetchApi("https://next-api.example.com/api/x")).rejects.toThrow();
     expect(log).toHaveBeenCalledWith(
@@ -66,7 +66,7 @@ describe("fetchApi", () => {
   });
 
   it("logs nothing in the browser or when the request is answered", async () => {
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
     await expect(fetchApi("https://next-api.example.com/api/x")).resolves.toHaveProperty(
       "status",

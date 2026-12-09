@@ -27,8 +27,10 @@ export async function fetchApi(url: string, init?: ApiRequestInit): Promise<Resp
   try {
     return await fetch(url, init);
   } catch (error) {
+    // A warning: the caller decides whether it's an error (the page metadata reads fall back), and
+    // Next.js's dev server would replay an error in the browser's console and issue overlay.
     if (typeof window === "undefined") {
-      console.error(`Booking Web API fetch failed: host=${hostOf(url)} code=${errorCode(error)}`);
+      console.warn(`Booking Web API fetch failed: host=${hostOf(url)} code=${errorCode(error)}`);
     }
     throw error;
   }
