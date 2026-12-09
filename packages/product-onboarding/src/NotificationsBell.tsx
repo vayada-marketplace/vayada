@@ -6,6 +6,7 @@ import {
   BanknotesIcon,
   BellIcon,
   CalendarIcon,
+  ChatBubbleLeftRightIcon,
   CheckCircleIcon,
   CheckIcon,
   ExclamationTriangleIcon,
@@ -19,6 +20,7 @@ import {
   badgeLabel,
   groupNotifications,
   itemsForTab,
+  notificationActionLabel,
   notificationRow,
   syncAlertText,
   unreadForTab,
@@ -51,6 +53,10 @@ const TONE: Record<NotificationRow["tone"], { icon: typeof BellIcon; tile: strin
   payment: { icon: BanknotesIcon, tile: "bg-red-50 text-red-600" },
   promo: { icon: TicketIcon, tile: "bg-amber-50 text-amber-600" },
   team: { icon: UserPlusIcon, tile: "bg-primary-50 text-primary-600" },
+  // Concierge (VAY-2552): a chat for the team, Instagram not connected, reconnect soon.
+  concierge: { icon: ChatBubbleLeftRightIcon, tile: "bg-pink-50 text-pink-700" },
+  connection: { icon: ExclamationTriangleIcon, tile: "bg-red-50 text-red-600" },
+  reconnect: { icon: ArrowPathIcon, tile: "bg-amber-50 text-amber-600" },
 };
 const AMOUNT_TONE: Record<NotificationRow["amountTone"], string> = {
   green: "text-green-700",
@@ -452,16 +458,7 @@ function Row({
   const { icon: Icon, tile } = TONE[row.tone];
   const action = row.action;
   const unread = !row.read;
-  const label =
-    action?.kind === "contact_guest"
-      ? t("notifications.action.contactGuest")
-      : action?.kind === "edit_promo"
-        ? t(
-            action.label === "extend"
-              ? "notifications.action.extend"
-              : "notifications.action.raiseLimit",
-          )
-        : t("notifications.action.viewBooking");
+  const label = action ? notificationActionLabel(action, t) : "";
   const status = unread
     ? "notifications.status.new"
     : done

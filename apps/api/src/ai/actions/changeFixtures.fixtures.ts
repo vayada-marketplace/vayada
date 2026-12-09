@@ -338,7 +338,19 @@ const draftPort: PmsInboxReplyDraftPort = {
 /** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
+const reviewPublishCommands: unknown[] = [];
 const reviewRepository = {
+  // VAY-2532: here every executor request runs an operation someone said Yes to (the route's own
+  // test proves the refusals).
+  async askedFirstAiChange(_operationId: string, expected: { action: string }) {
+    return expected.action === "review_reply_publish";
+  },
+  replies: {
+    async submit(_context: unknown, propertyId: string, reviewId: string, text: string) {
+      reviewPublishCommands.push({ propertyId, reviewId, text });
+      return { state: "accepted", draft: text };
+    },
+  },
   async list() {
     return { items: [], total: 0 };
   },
@@ -613,5 +625,15 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
     input: (propertyId) => ({ propertyId, reviewId: REVIEW, draftId: DRAFT }),
     commands: () => reviewDraftCommands,
+  },
+  {
+    action: "review_reply_publish@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsReviewRepository: reviewRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      reviewId: REVIEW,
+      text: "Thank you for staying with us; breakfast now runs until 11.",
+    }),
+    commands: () => reviewPublishCommands,
   },
 ];

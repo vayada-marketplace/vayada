@@ -9,6 +9,7 @@ import {
   badgeLabel,
   groupNotifications,
   itemsForTab,
+  notificationActionLabel,
   notificationRow,
   relativeTime,
   syncAlertText,
@@ -195,6 +196,129 @@ describe("notification rows (VAY-2349)", () => {
         context,
       ).detail,
     ).toBe("A team member joined as Reservations");
+  });
+
+  it("describes Concierge's alerts like the design (VAY-2552)", () => {
+    const concierge: NonNullable<HostNotification["concierge"]> = {
+      username: "lukas.travels",
+      guestName: "Lukas Berger",
+      reason: "templates_only",
+      accessEndsAt: null,
+    };
+    const handover = (details: Partial<typeof concierge> = {}) =>
+      plain(
+        notificationRow(
+          item({
+            key: "concierge-handover:d1:1",
+            kind: "concierge_handover",
+            category: "needs_action",
+            occurredAt: "2026-10-25T11:55:00Z",
+            booking: undefined,
+            concierge: { ...concierge, ...details },
+          }),
+          context,
+        ),
+      );
+    expect(handover()).toEqual({
+      key: "concierge-handover:d1:1",
+      read: false,
+      tone: "concierge",
+      title: "Chat handed to your team",
+      amount: null,
+      amountTone: "default",
+      detail: "Lukas Berger (@lukas.travels) · first reply sent",
+      meta: "5 min ago",
+      action: { kind: "open_instagram", username: "lukas.travels" },
+    });
+    expect(handover().action && notificationActionLabel(handover().action!, t)).toBe(
+      "Open in Instagram",
+    );
+    expect(handover({ reason: "limit_offers" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · 3 offers sent",
+    );
+    expect(handover({ reason: "limit_guest_day" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · 20 replies today",
+    );
+    expect(handover({ reason: "limit_hotel_day" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · hotel's daily limit reached",
+    );
+    // A reason this version doesn't know says nothing; a name alone or a username alone is the guest.
+    expect(handover({ reason: "asked_for_person", guestName: null }).detail).toBe("@lukas.travels");
+    expect(handover({ username: null }).detail).toBe("Lukas Berger · first reply sent");
+    // Without a username there's no chat to open; a username Instagram wouldn't give isn't linked.
+    expect(handover({ username: null, guestName: null })).toMatchObject({
+      detail: "A guest on Instagram · first reply sent",
+      action: null,
+    });
+    expect(handover({ username: "a/b" }).action).toBeNull();
+
+    const lost = plain(
+      notificationRow(
+        item({
+          key: "concierge-lost:c1:1",
+          kind: "concierge_connection_lost",
+          category: "needs_action",
+          occurredAt: "2026-10-25T10:02:00Z",
+          booking: undefined,
+          concierge: {
+            username: "kalanivillas",
+            guestName: null,
+            reason: "token_invalid",
+            accessEndsAt: null,
+          },
+        }),
+        context,
+      ),
+    );
+    expect(lost).toMatchObject({
+      tone: "connection",
+      title: "Concierge paused: Instagram not connected",
+      detail: "@kalanivillas · since Oct 25, 11:02 AM",
+      meta: "1 h ago",
+      action: { kind: "open_concierge", label: "reconnectInstagram" },
+    });
+    expect(notificationActionLabel(lost.action!, t)).toBe("Reconnect Instagram");
+
+    const reconnect = notificationRow(
+      item({
+        key: "concierge-reconnect:c1:2",
+        kind: "concierge_reconnect",
+        category: "needs_action",
+        occurredAt: "2026-10-22T09:00:00Z",
+        booking: undefined,
+        concierge: {
+          username: "kalanivillas",
+          guestName: null,
+          reason: null,
+          accessEndsAt: "2026-11-05T09:00:00Z",
+        },
+      }),
+      context,
+    );
+    expect(reconnect).toMatchObject({
+      tone: "reconnect",
+      title: "Reconnect Instagram by Nov 5",
+      detail: "@kalanivillas · Meta asks for a new Facebook login every 90 days",
+      action: { kind: "open_concierge", label: "reconnect" },
+    });
+    expect(notificationActionLabel(reconnect.action!, t)).toBe("Reconnect");
+
+    // From the API: Concierge's items come with their details, or are skipped.
+    const parsed = parseHostNotificationFeed({
+      ...feed(),
+      items: [
+        item({ key: "a:1", kind: "concierge_handover", booking: undefined, concierge }),
+        item({ key: "b:1", kind: "concierge_handover", booking: undefined }),
+        item({
+          key: "c:1",
+          kind: "concierge_reconnect",
+          booking: undefined,
+          concierge: { ...concierge, accessEndsAt: "soon" },
+        }),
+        { ...item({ key: "d:1", booking: undefined }), kind: "concierge_handover", concierge: [] },
+      ],
+    });
+    expect(parsed?.items.map((entry) => entry.key)).toEqual(["a:1"]);
   });
 
   it("groups by the property's calendar and says when", () => {

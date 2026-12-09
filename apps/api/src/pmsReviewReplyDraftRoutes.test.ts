@@ -7,6 +7,7 @@ import type {
   PmsReviewReplyDraftError,
   PmsReviewReplyDraftPort,
 } from "./domains/pmsReviewReplyDrafts.js";
+import type { ReviewReplyStatus } from "./domains/pmsReviewReplies.js";
 import { IdempotencyKeyConflictError } from "./domains/retrySafeWrite.js";
 import { registerPmsReviewRoutes, type PmsReview } from "./routes/pmsReviews.js";
 
@@ -22,7 +23,13 @@ const base = `/properties/${propertyId}/reviews`;
 const change = { access: "change", toolCallId: `op_${operationId}` } as const;
 
 type Delegation = { access: "read" | "change"; toolCallId: string } | undefined;
-type Calls = { save: unknown[]; discard: unknown[]; submit: unknown[]; findMany: unknown[] };
+type Calls = {
+  save: unknown[];
+  discard: unknown[];
+  submit: unknown[];
+  findMany: unknown[];
+  asked: unknown[];
+};
 
 const review = (id: string): PmsReview => ({
   reviewId: id,
@@ -43,7 +50,7 @@ const waiting: PmsReviewReplyDraft = {
 };
 
 let app: FastifyInstance | null = null;
-let calls: Calls = { save: [], discard: [], submit: [], findMany: [] };
+let calls: Calls = { save: [], discard: [], submit: [], findMany: [], asked: [] };
 afterEach(async () => {
   await app?.close();
   app = null;
@@ -57,9 +64,12 @@ async function testApp(
     findManyFails?: boolean;
     withoutReply?: boolean;
     withoutRead?: boolean;
+    /** VAY-2532: what the AI operations store answers for the executor's request. */
+    askedFirst?: boolean;
+    submitted?: ReviewReplyStatus;
   } = {},
 ) {
-  calls = { save: [], discard: [], submit: [], findMany: [] };
+  calls = { save: [], discard: [], submit: [], findMany: [], asked: [] };
   const replyDrafts: PmsReviewReplyDraftPort = {
     async findMany(property, reviewIds) {
       calls.findMany.push({ property, reviewIds });
@@ -157,13 +167,23 @@ async function testApp(
         async check() {
           return { state: "ready" };
         },
-        async submit(_context, _property, id, text) {
-          calls.submit.push({ id, text });
-          return { state: "uncertain", reason: "confirmation_pending", draft: text };
+        async submit(_context, _property, id, text, submitOptions) {
+          calls.submit.push({ id, text, ...(submitOptions?.aiChange ? { aiChange: true } : {}) });
+          return (
+            options.submitted ?? { state: "uncertain", reason: "confirmation_pending", draft: text }
+          );
         },
         async close() {},
       },
       ...(options.drafts === false ? {} : { replyDrafts }),
+      ...(options.askedFirst === undefined
+        ? {}
+        : {
+            async askedFirstAiChange(id: string, expected: unknown) {
+              calls.asked.push({ id, expected });
+              return options.askedFirst!;
+            },
+          }),
     },
     propertyAccessRepository: {
       async findMembershipPropertyScope() {
@@ -407,5 +427,115 @@ describe("review response drafts (VAY-2527)", () => {
       payload: { text: "Thank you." },
     });
     expect(save.statusCode).toBe(503);
+  });
+});
+
+describe("publishing a response for an AI change a person said Yes to (VAY-2532)", () => {
+  const post = (target: FastifyInstance) =>
+    target.inject({
+      method: "POST",
+      url: `${base}/${reviewId}/reply`,
+      payload: { text: "  Thank you for staying with us.  " },
+    });
+
+  it("lets through only the executor's request for an operation that asked first", async () => {
+    const accepted = { state: "accepted", draft: "Thank you for staying with us." } as const;
+    let target = await testApp(change, undefined, { askedFirst: true, submitted: accepted });
+    let response = await post(target);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ state: "accepted" });
+    expect(calls.asked).toEqual([
+      {
+        id: operationId,
+        expected: {
+          action: "review_reply_publish",
+          organizationId,
+          propertyId,
+          userId: actorId,
+          reviewId,
+        },
+      },
+    ]);
+    expect(calls.submit).toEqual([
+      { id: reviewId, text: "Thank you for staying with us.", aiChange: true },
+    ]);
+    await target.close();
+    app = null;
+
+    // An operation that ran without a Yes, of another action, elsewhere or for someone else.
+    target = await testApp(change, undefined, { askedFirst: false });
+    response = await post(target);
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ code: "delegation_refused" });
+    expect(calls.asked).toHaveLength(1);
+    expect(calls.submit).toEqual([]);
+    await target.close();
+    app = null;
+
+    // An AI read, or a change call that is not the executor's, is never looked up.
+    for (const delegation of [
+      { access: "read", toolCallId: `op_${operationId}` },
+      { access: "change", toolCallId: "call-1" },
+    ] as const) {
+      target = await testApp(delegation, undefined, { askedFirst: true });
+      response = await post(target);
+      expect(response.statusCode).toBe(403);
+      expect(calls.asked).toEqual([]);
+      expect(calls.submit).toEqual([]);
+      await target.close();
+      app = null;
+    }
+  });
+
+  it("refuses an AI change for a member who may reply but not read the Inbox", async () => {
+    const target = await testApp(change, undefined, { askedFirst: true, withoutRead: true });
+    const response = await post(target);
+    expect(response.statusCode).toBe(403);
+    expect(response.json().code).not.toBe("delegation_refused");
+    expect(calls.submit).toEqual([]);
+  });
+
+  it("answers the executor in codes that tell done from refused; nothing else is done", async () => {
+    for (const [submitted, statusCode, body] of [
+      [{ state: "uncertain", reason: "confirmation_pending" }, 200, { state: "uncertain" }],
+      [
+        { state: "failed", reason: "other_booking_details" },
+        422,
+        { code: "other_booking_details" },
+      ],
+      [{ state: "failed", reason: "public_link_or_bank" }, 422, { code: "public_link_or_bank" }],
+      [{ state: "failed", reason: "public_contact" }, 422, { code: "public_contact" }],
+      [{ state: "failed", reason: "review_replied" }, 409, { code: "review_replied" }],
+      [
+        { state: "unavailable", reason: "connection_unavailable" },
+        409,
+        { code: "reply_unavailable" },
+      ],
+      [{ state: "failed", reason: "provider_rejected" }, 409, { code: "reply_failed" }],
+    ] as const) {
+      const target = await testApp(change, undefined, {
+        askedFirst: true,
+        submitted: { ...submitted, draft: "Thank you for staying with us." } as ReviewReplyStatus,
+      });
+      const response = await post(target);
+      expect([submitted.reason, response.statusCode]).toEqual([submitted.reason, statusCode]);
+      expect(response.json()).toMatchObject(body);
+      // The AI app never gets the text back from the route.
+      expect(JSON.stringify(response.json())).not.toContain("Thank you");
+      await target.close();
+      app = null;
+    }
+  });
+
+  it("keeps a person's Submit as it was: the state in a 200, without the AI's checks", async () => {
+    const target = await testApp(undefined, undefined, {
+      askedFirst: true,
+      submitted: { state: "failed", reason: "review_replied" } as ReviewReplyStatus,
+    });
+    const response = await post(target);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ state: "failed", reason: "review_replied" });
+    expect(calls.asked).toEqual([]);
+    expect(calls.submit).toEqual([{ id: reviewId, text: "Thank you for staying with us." }]);
   });
 });

@@ -20,6 +20,7 @@ import type { ChangeListRouteOptions } from "../undo/changeListRoutes.js";
 import type { UndoRouteOptions } from "../undo/undoRoutes.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
 import { createPgGuestDataReads } from "./guestDataReads.js";
+import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "../../domains/guestSendText.js";
 import { createAiChangeProposer } from "./proposeChange.js";
 
 export function createAiChangesRuntime(config: {
@@ -87,6 +88,11 @@ export function createAiChangesRuntime(config: {
       },
       // VAY-2635: after guest data was read, any other change without a Yes asks first.
       guestDataReadSince: createPgGuestDataReads(storePool),
+      // VAY-2532: a text to a guest, checked before any card is made.
+      async guestTextCheck(input) {
+        const refusal = await guestSendTextRefusal(storePool, input);
+        return refusal ? GUEST_SEND_TEXT_REFUSALS[refusal] : null;
+      },
     }),
     /** One change by id: how it stands, for an AI app's change_status (VAY-2528). */
     find: (id: string) => store.find(id),

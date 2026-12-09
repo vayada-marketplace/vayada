@@ -123,6 +123,10 @@ export type CardReview = {
   channel: string | null;
   rating: string | null;
   reviewedAt: string | null;
+  /** The review's text (VAY-2532: the publish card shows it, shortened). */
+  body?: string | null;
+  /** It has a response, or one from vayada is being sent or was sent. */
+  answered?: boolean;
 };
 export type CardRoom = {
   roomId: string;
@@ -1378,16 +1382,24 @@ function reviewWriter(
   write: (
     who: string,
     input: CardInput,
+    review: CardReview,
   ) => Omit<ChangeCard, "details" | "effects"> & {
     details?: ChangeCard["details"];
     effect: string;
+    /** Instead of "The guest is not told." (VAY-2532: a published response is public). */
+    lastEffect?: string;
   },
 ): CardWriter {
   return async (input) => {
     const review = await input.reader.review?.(input.propertyId, str(input.arguments.reviewId));
     if (!review) throw new CardTargetMissingError();
     const who = review.guestName ? `the review by ${review.guestName}` : "a guest review";
-    const { effect, details = [], ...text } = write(who, input);
+    const {
+      effect,
+      lastEffect = GUEST_NOT_TOLD,
+      details = [],
+      ...text
+    } = write(who, input, review);
     return {
       ...text,
       details: [
@@ -1399,10 +1411,43 @@ function reviewWriter(
         ...(review.rating ? [{ label: "Rating", value: review.rating }] : []),
         ...details,
       ],
-      effects: [effect, GUEST_NOT_TOLD],
+      effects: [effect, lastEffect],
     };
   };
 }
+
+/** VAY-2532: the review as the AI app reads it in a list, so the person can check the response fits. */
+const REVIEW_PREVIEW_LENGTH = 300;
+const reviewPreview = (body: string | null | undefined): string | null => {
+  const text = body?.trim();
+  if (!text) return null;
+  return text.length > REVIEW_PREVIEW_LENGTH
+    ? `${text.slice(0, REVIEW_PREVIEW_LENGTH).trimEnd()} …`
+    : text;
+};
+
+/**
+ * VAY-2532 card A: publish a response, only after the Yes. A review that has a response by now,
+ * or one being sent, takes no other: the card is no longer what was asked.
+ */
+const reviewReplyPublish = reviewWriter((who, input, review) => {
+  if (input.waiting && review.answered) throw new CardTargetMissingError();
+  const channel = PROVIDERS[review.channel?.trim().toLowerCase() ?? ""];
+  const preview = reviewPreview(review.body);
+  return {
+    question: `Publish this response to ${who}?`,
+    doneTitle: `Published a response to ${who}`,
+    yesLabel: "Yes, publish it",
+    details: [
+      ...(preview ? [{ label: "Review", value: preview }] : []),
+      { label: "Response", value: str(input.arguments.text).trim() },
+    ],
+    effect: channel
+      ? `Anyone can read it on ${channel}, under the review.`
+      : "Anyone can read it on the channel, under the review.",
+    lastEffect: "vayada can't change or take it back once it is published.",
+  };
+});
 
 /** VAY-2527 (decision 250): saved without a Yes; the card shows in the list of AI changes. */
 const reviewReplyDraftSave = reviewWriter((who, input) => ({
@@ -1435,6 +1480,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
+  "review_reply_publish@1": reviewReplyPublish,
   "booking_note_add@1": bookingNoteAdd,
   "booking_note_delete@1": bookingNoteDelete,
   "booking_room_move@1": bookingRoomMove,
