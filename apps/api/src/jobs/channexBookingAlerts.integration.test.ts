@@ -203,9 +203,28 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     });
     expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
     expect(await bookings("bk-unmapped")).toBe(1);
+    // VAY-2644: the import keeps the OTA's own reservation number with the booking's link.
+    expect(await otaCodes("bk-unmapped")).toEqual([refused.attributes["ota_reservation_code"]]);
     expect((await alerts("bk-unmapped"))[0]).toMatchObject({ resolved: true });
     expect(calls).toContain(`POST ${API}/api/v1/booking_revisions/${refused.id}/ack`);
     feed = [];
+  });
+
+  it("stores the OTA reservation number and keeps it when a later revision has none (VAY-2644)", async () => {
+    await job(revision("bk-ota-code", { reference: "4012345678" }));
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345678"]);
+    // Channex may send the number as a JSON number.
+    const numeric = revision("bk-ota-code", { status: "modified" });
+    numeric.attributes["ota_reservation_code"] = 4012345679;
+    await job(numeric);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345679"]);
+    const without = revision("bk-ota-code", { status: "modified" });
+    delete without.attributes["ota_reservation_code"];
+    await job(without);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345679"]);
   });
 
   // VAY-2622: under the claimed scope the booking worker serves only its owned hotels; Retry
@@ -719,6 +738,17 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
         [`channex:${P}:${bookingId}`],
       )
     ).rows[0]?.unit;
+  }
+
+  async function otaCodes(bookingId: string) {
+    return (
+      await db.query<{ code: string | null }>(
+        `SELECT DISTINCT m.mapping_metadata->>'otaReservationCode' AS code FROM pms.channel_booking_mappings m
+         JOIN booking.guest_bookings b ON b.id=m.guest_booking_id
+         WHERE b.source_booking_id=$1 AND m.sync_status='active'`,
+        [`channex:${P}:${bookingId}`],
+      )
+    ).rows.map((row) => row.code);
   }
 
   async function bookings(bookingId: string) {
