@@ -5273,6 +5273,13 @@ describe.skipIf(!url)("pricing acceptance writer bank transfer and PayPal (Postg
       const pending = await writePricingAcceptance(fixture.pool, fixture.input, undefined, false, {
         bankTransfers: bank,
       });
+      // VAY-2560: this one is an AI's mark-paid that a person said Yes to.
+      const approver = randomUUID();
+      await fixture.observer.query(
+        "INSERT INTO identity.users (id, email, status) VALUES ($1, $2, 'active')",
+        [approver, `${approver}@example.test`],
+      );
+      const operationId = randomUUID();
       await expect(
         pms.markBookingPaid({
           propertyId: fixture.propertyId,
@@ -5280,14 +5287,38 @@ describe.skipIf(!url)("pricing acceptance writer bank transfer and PayPal (Postg
           commandId: randomUUID(),
           idempotencyKey: randomUUID(),
           allowRemoteConfirmation: true,
+          aiOperationId: operationId,
           audit: {
-            actor: { kind: "system", service: "apps/api" },
+            actor: { kind: "user", userId: approver, organizationId: fixture.organizationId },
             requestId: randomUUID(),
             reason: "Bank transfer received",
             requestedAt: new Date().toISOString(),
           },
         }),
       ).resolves.toMatchObject({ ok: true });
+      // Beside the payment's own status events, one guest-hidden mark of who said Yes, no status.
+      const events = (
+        await fixture.observer.query(
+          `SELECT event_type, from_status, to_status, public_visible, actor_user_id::text AS actor,
+             event_payload
+           FROM booking.booking_status_events WHERE guest_booking_id=$1
+           ORDER BY occurred_at, event_type`,
+          [pending.bookingId],
+        )
+      ).rows;
+      expect(events.filter((event) => event.event_type === "guest_booking.ai_change")).toEqual([
+        {
+          event_type: "guest_booking.ai_change",
+          from_status: null,
+          to_status: null,
+          public_visible: false,
+          actor: approver,
+          event_payload: {
+            action: "booking_mark_paid",
+            madeByAi: { operationId, approvedByUserId: approver },
+          },
+        },
+      ]);
       // Keep the shared adoption worker from claiming this fixture's job before cleanup.
       await fixture.observer.query(
         "UPDATE platform.jobs SET run_after=clock_timestamp()+interval '1 day' WHERE queue_name='pms-reservation-handoff' AND property_id=$1",

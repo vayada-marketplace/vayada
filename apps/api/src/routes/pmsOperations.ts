@@ -498,6 +498,11 @@ export type PmsBookingLifecycleCommand = {
    * fingerprint.
    */
   allowRemoteConfirmation?: boolean;
+  /**
+   * Mark paid only (VAY-2560): the AI change a person said Yes to, when vayada's executor runs it,
+   * so the booking says "Made by AI · <name> said yes". Not part of the retry fingerprint.
+   */
+  aiOperationId?: string;
 };
 
 export type PmsCheckOutCommand = {
@@ -4740,6 +4745,7 @@ export async function registerPmsOperationsRoutes(
             : {}),
           // VAY-2575: confirming a booking-page bank transfer or PayPal payment stays with the owner.
           allowRemoteConfirmation: hasPermission(context, "pms.operations.manage"),
+          ...(aiChangeOperationId(context) ? { aiOperationId: aiChangeOperationId(context)! } : {}),
         });
         if (!result.ok) return sendPmsOperationalCommandError(reply, result);
         return {

@@ -254,6 +254,7 @@ describe("PMS target booking projection", () => {
     const madeByAi = [
       { change: "dates_changed", approvedBy: "Test Owner", at: "2026-12-08T06:31:00.000Z" },
       { change: "cancelled", approvedBy: null, at: "2026-12-08T07:12:00.000Z" },
+      { change: "marked_paid", approvedBy: "Test Owner", at: "2026-12-08T07:20:00.000Z" },
     ];
     mocks.get.mockImplementation(async (endpoint: string) =>
       endpoint.endsWith("/room-types") ? { items: [] } : { item: { ...reservation, madeByAi } },

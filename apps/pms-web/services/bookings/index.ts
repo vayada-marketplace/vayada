@@ -85,7 +85,15 @@ export type BookingCardRefund = {
 
 /** VAY-2560: a status change an AI asked for and a person said Yes to. */
 export type BookingMadeByAi = {
-  change: "cancelled" | "declined" | "dates_changed";
+  change:
+    | "cancelled"
+    | "declined"
+    | "dates_changed"
+    | "change_request_approved"
+    | "change_request_declined"
+    | "extras_accepted"
+    | "extras_declined"
+    | "marked_paid";
   /** Who said yes; null when their name isn't known. */
   approvedBy: string | null;
   at: string;

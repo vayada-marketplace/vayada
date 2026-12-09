@@ -12,6 +12,7 @@ import {
   guestContactForPropertyPlan,
   HIDDEN_GUEST_CONTACT,
 } from "./bookingGuestContactAccess.js";
+import { AI_BOOKING_CHANGE_EVENT } from "./aiBookingChangeMark.js";
 import { readPropertyPlan } from "./propertyPlanReadModel.js";
 import { readPublishedRatePlans, type PublishedRatePlan } from "./pmsPricingReadModel.js";
 
@@ -257,7 +258,15 @@ export type PmsOperationalReservation = {
 };
 
 export type PmsMadeByAiChange = {
-  change: "cancelled" | "declined" | "dates_changed";
+  change:
+    | "cancelled"
+    | "declined"
+    | "dates_changed"
+    | "change_request_approved"
+    | "change_request_declined"
+    | "extras_accepted"
+    | "extras_declined"
+    | "marked_paid";
   approvedBy: string | null;
   at: PmsUtcDateTime;
 };
@@ -1077,6 +1086,7 @@ export const CARD_REFUND_SQL = `(
 const MADE_BY_AI_SQL = `(
   SELECT jsonb_agg(jsonb_build_object(
            'eventType', event.event_type,
+           'action', event.event_payload ->> 'action',
            'approvedBy', (SELECT users.name FROM identity.users users
                           WHERE users.id = CASE
                             WHEN event.event_payload #>> '{madeByAi,approvedByUserId}'
@@ -1089,7 +1099,7 @@ const MADE_BY_AI_SQL = `(
   WHERE event.guest_booking_id = booking.id
     AND event.event_payload ? 'madeByAi'
     AND event.event_type IN ('guest_booking.canceled', 'guest_booking.declined',
-                             'guest_booking.host_dates_updated')
+                             'guest_booking.host_dates_updated', '${AI_BOOKING_CHANGE_EVENT}')
 )`;
 
 const CANCELLATION_OUTCOME_SQL = `(
@@ -1710,10 +1720,22 @@ const MADE_BY_AI_EVENTS: Readonly<Record<string, PmsMadeByAiChange["change"]>> =
   "guest_booking.host_dates_updated": "dates_changed",
 };
 
+/** The AI changes that record their own mark on a booking (aiBookingChangeMark.ts). */
+const MADE_BY_AI_ACTIONS: Readonly<Record<string, PmsMadeByAiChange["change"]>> = {
+  booking_change_accept: "change_request_approved",
+  booking_change_decline: "change_request_declined",
+  booking_extras_accept: "extras_accepted",
+  booking_extras_decline: "extras_declined",
+  booking_mark_paid: "marked_paid",
+};
+
 /** VAY-2560: the AI changes a person said Yes to, as their status events record them. */
 function madeByAiChanges(value: unknown): Pick<PmsOperationalReservation, "madeByAi"> {
   const changes = toRecordArray(value).flatMap((item): PmsMadeByAiChange[] => {
-    const change = MADE_BY_AI_EVENTS[String(item.eventType)];
+    const change =
+      item.eventType === AI_BOOKING_CHANGE_EVENT
+        ? MADE_BY_AI_ACTIONS[String(item.action)]
+        : MADE_BY_AI_EVENTS[String(item.eventType)];
     const at = toIsoDateTimeOrNull(typeof item.at === "string" ? item.at : null);
     if (!change || !at) return [];
     const name = typeof item.approvedBy === "string" ? item.approvedBy.trim() : "";

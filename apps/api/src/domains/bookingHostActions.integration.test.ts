@@ -6,6 +6,7 @@ import { targetBookingHostActionGuards } from "./bookingHostActionGuards.js";
 import { captureDirectNightlyRevenueEvidence } from "./stripeBookingSettlement.js";
 import { loadPricingBookingCancellation } from "./pricingBookingCancellation.js";
 import { createTargetPmsOperationsReadRepository } from "./pmsOperationsReadModel.js";
+import { recordAiBookingChange } from "./aiBookingChangeMark.js";
 
 // The booked-terms read has its own PostgreSQL proof (pricingInventoryAdoption); here it is fixed.
 // The rest stays real: the booking emails read the terms through it too (VAY-2392).
@@ -736,6 +737,45 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
     ).rejects.toMatchObject(olderPath);
     expect(await status()).toBe("confirmed");
     expect(await count("platform.jobs", "resource_id", scope.bookingId)).toBe(0);
+  });
+  it("leaves the booking's status, its jobs and the channel manager's queue alone with an AI change's mark (VAY-2560)", async () => {
+    const state = async () => ({
+      ...(
+        await pool.query(
+          `SELECT lifecycle_status, payment_status, updated_at::text AS "updatedAt",
+             (SELECT count(*)::int FROM platform.outbox_events WHERE property_id=$2) AS outbox
+           FROM booking.guest_bookings WHERE id=$1`,
+          [scope.bookingId, scope.propertyId],
+        )
+      ).rows[0],
+      jobs: await count("platform.jobs", "resource_id", scope.bookingId),
+    });
+    const before = await state();
+    const actions = ["booking_mark_paid", "booking_change_accept", "not_a_change_we_name"];
+    for (const [index, action] of actions.entries())
+      await recordAiBookingChange(pool, {
+        guestBookingId: scope.bookingId,
+        action,
+        operationId: randomUUID(),
+        approvedByUserId: scope.actorUserId,
+        occurredAt: new Date(clock.getTime() + index * 1000),
+      });
+    expect(await state()).toEqual(before);
+    // Booking Detail lists the ones it names, oldest first, with who said Yes.
+    await pool.query(`UPDATE identity.users SET name='Test Owner' WHERE id=$1`, [
+      scope.actorUserId,
+    ]);
+    const detail = createTargetPmsOperationsReadRepository({ connectionString: url! });
+    try {
+      const read = await detail.findReservationByGuestBookingId(scope.propertyId, scope.bookingId);
+      expect(read?.status).toBe(before.lifecycle_status);
+      expect(read?.madeByAi?.map(({ change, approvedBy }) => [change, approvedBy])).toEqual([
+        ["marked_paid", "Test Owner"],
+        ["change_request_approved", "Test Owner"],
+      ]);
+    } finally {
+      await detail.close?.();
+    }
   });
   it("shows a stored preview only to its person, for its booking, until it expires", async () => {
     await pool.query(

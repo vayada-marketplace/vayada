@@ -163,6 +163,21 @@ function bookingStatusLabel(status: string, t: Translate): string {
   return key ? t(key) : status;
 }
 
+/** VAY-2560: what an AI change a person said yes to did, for the "Made by AI" lines. */
+const MADE_BY_AI_LABELS: Record<string, string> = {
+  dates_changed: "bookings.detail.datesChanged",
+  change_request_approved: "bookings.detail.madeByAiChangeApproved",
+  change_request_declined: "bookings.detail.madeByAiChangeDeclined",
+  extras_accepted: "bookings.detail.madeByAiExtrasAccepted",
+  extras_declined: "bookings.detail.madeByAiExtrasDeclined",
+  marked_paid: "bookings.detail.madeByAiMarkedPaid",
+};
+
+function madeByAiLabel(change: string, t: Translate): string {
+  const key = MADE_BY_AI_LABELS[change];
+  return key ? t(key) : bookingStatusLabel(change, t);
+}
+
 function paymentStatusDisplayLabel(status: string, t: Translate): string {
   const knownStatuses = new Set([
     "unpaid",
@@ -2220,8 +2235,9 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
           {otaStartError}
         </p>
       )}
-      {/* VAY-2560: a cancellation, decline or date change an AI asked for and a person said yes
-          to, in Booking Admin's words for AI promo codes. */}
+      {/* VAY-2560: each change an AI asked for and a person said yes to (a cancellation, decline,
+          date change, an answer to the guest's change or extras request, a payment recorded), in
+          Booking Admin's words for AI promo codes. */}
       {booking.madeByAi && booking.madeByAi.length > 0 && (
         <ul
           className="-mt-3 mb-6 space-y-1 text-sm"
@@ -2236,9 +2252,7 @@ export default function BookingDetailPage({ params }: { params: Promise<{ id: st
                     : BOOKING_STATUS_STYLES[made.change] || "bg-gray-100 text-gray-600"
                 }`}
               >
-                {made.change === "dates_changed"
-                  ? t("bookings.detail.datesChanged")
-                  : bookingStatusLabel(made.change, t)}
+                {madeByAiLabel(made.change, t)}
               </span>
               <span className="text-gray-900">
                 {made.approvedBy
