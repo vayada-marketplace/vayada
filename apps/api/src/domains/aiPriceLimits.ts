@@ -1,9 +1,9 @@
-// The limits of a bulk price change made by AI (VAY-2526, design page §6). An AI app may change
-// at most 30 prices at once and move a price by at most 15% (half the Ask AI chat's 60 and 30%,
-// as in the AI actions note §4.3). Minimum stays are held the same way: at most 30 at once, and
-// at most 30 nights. vayada checks them when the AI asks (no card is made past a
-// limit), and the pricing route checks them again for every change an AI request makes. Only AI
-// apps (MCP) make price changes in v1, so the route holds every AI request to their numbers.
+// The limits of a bulk price change made by AI (VAY-2526, design page §6; VAY-2641, coordinator
+// 2026-12-08). An AI app may change prices for at most 90 nights still to come, at most 1,000
+// prices and 1,000 minimum stays at once, move a price by at most 15% and set a minimum stay of at
+// most 30 nights. vayada checks them when the AI asks (no card is made past a limit), and the
+// pricing route checks them again for every change an AI request makes. Only AI apps (MCP) make
+// price changes, so the route holds every AI request to these numbers.
 import {
   pricingBulkChangeNights,
   type PricingBulkChangePlan,
@@ -11,9 +11,10 @@ import {
 } from "./pricingBulkChange.js";
 
 export const AI_PRICE_LIMITS = {
-  maxPrices: 30,
+  maxNights: 90,
+  maxPrices: 1000,
   maxMoveBasisPoints: 1500,
-  maxMinStays: 30,
+  maxMinStays: 1000,
   maxMinStayNights: 30,
 } as const;
 
@@ -46,9 +47,8 @@ export function aiPriceLimitBreaches(
 
 /**
  * The limits a request goes past before any price is read: a percentage, a minimum stay, or more
- * nights still to come than prices or minimum stays AI may change (every night asked changes at
- * least one, or is left as it is). The nights keep an AI app from making vayada plan a whole year
- * on every ask. A night counts from yesterday (UTC): the hotel's today may be behind.
+ * nights still to come than AI may change. The nights keep an AI app from making vayada plan a
+ * whole year on every ask. A night counts from yesterday (UTC): the hotel's today may be behind.
  */
 export function aiPriceRequestBreaches(
   request: Readonly<{
@@ -62,15 +62,14 @@ export function aiPriceRequestBreaches(
   limits: AiPriceLimits = AI_PRICE_LIMITS,
 ): string[] {
   const breaches: string[] = [];
-  const most = Math.max(limits.maxPrices, limits.maxMinStays);
   if (typeof request.from === "string" && typeof request.through === "string") {
     const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
     const nights = pricingBulkChangeNights(request as PricingBulkChangeRequest).filter(
       (night) => night >= yesterday,
     ).length;
-    if (nights > most)
+    if (nights > limits.maxNights)
       breaches.push(
-        `This asks for ${nights} nights. AI can change ${most} prices at once, so at most ${most} nights. Ask for fewer nights.`,
+        `This asks for ${nights} nights. AI can change prices for ${limits.maxNights} nights at most. Ask for fewer nights.`,
       );
   }
   const change = request.change as { kind?: unknown; basisPoints?: unknown } | undefined;
@@ -91,10 +90,10 @@ export function aiPriceRefusal(
   limits: AiPriceLimits = AI_PRICE_LIMITS,
 ): string {
   return [
-    `vayada can't make this change. AI can change at most ${limits.maxPrices} prices and ` +
-      `${limits.maxMinStays} minimum stays at once, move a price by at most ` +
-      `${limits.maxMoveBasisPoints / 100}% and set a minimum stay of at most ` +
-      `${limits.maxMinStayNights} nights.`,
+    `vayada can't make this change. AI can change prices for at most ${limits.maxNights} nights ` +
+      `still to come, at most ${limits.maxPrices} prices and ${limits.maxMinStays} minimum stays ` +
+      `at once, move a price by at most ${limits.maxMoveBasisPoints / 100}% and set a minimum ` +
+      `stay of at most ${limits.maxMinStayNights} nights.`,
     ...breaches,
     "The person can change these prices by hand in Rooms & Rates.",
   ].join("\n");

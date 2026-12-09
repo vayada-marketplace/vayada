@@ -6,7 +6,23 @@
 // link, no bank details.
 import { z } from "zod";
 
-import { defineChangeAction } from "./defineChangeAction.js";
+import { defineChangeAction, sameRecordId, type ChangeRefusal } from "./defineChangeAction.js";
+
+const review = z.object({
+  item: z.object({
+    reviewId: z.string(),
+    hasReply: z.boolean().optional(),
+    replySubmission: z.object({ state: z.string().nullable() }).nullable().optional(),
+  }),
+});
+
+/** The review as the read found it: only the one the AI named. */
+const reviewOf = (answer: unknown, input: Readonly<Record<string, unknown>>) => {
+  const parsed = review.safeParse(answer);
+  return parsed.success && sameRecordId(parsed.data.item.reviewId, input.reviewId)
+    ? parsed.data.item
+    : null;
+};
 
 export const reviewReplyPublish = defineChangeAction({
   name: "review_reply_publish",
@@ -37,6 +53,26 @@ export const reviewReplyPublish = defineChangeAction({
   idempotency: { in: "header" },
   preconditions: [],
   addsNew: true,
+  // vayada reads the review as the person when the AI asks, only to check it (the response is
+  // new, so there is nothing to compare at the Yes): one that isn't there, or that has a response
+  // or one on its way, gets no card. The route refuses a second response at the Yes too.
+  currentState: {
+    route: "GET /api/pms/properties/:propertyId/reviews/:reviewId",
+    pick: (answer, input) => (reviewOf(answer, input) ? {} : null),
+    refusal(answer, input): ChangeRefusal | null {
+      const found = reviewOf(answer, input);
+      if (!found) return null;
+      const answered =
+        found.hasReply === true ||
+        ["accepted", "uncertain"].includes(found.replySubmission?.state ?? "");
+      return answered
+        ? {
+            code: "invalid_input",
+            message: "vayada didn't ask: this review already has a response, or one is on its way.",
+          }
+        : null;
+    },
+  },
   authoritySites: [],
   // Published on the channel: no Undo, so always a Yes first.
   group: "ask",

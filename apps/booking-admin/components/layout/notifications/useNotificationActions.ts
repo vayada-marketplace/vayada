@@ -20,7 +20,8 @@ type Client = Parameters<typeof useSyncRetry>[1];
 
 /** What the bell's rows do in Booking Admin (VAY-2349), in one place: links mark the notification read
  * first, Retry sync reruns PMS → Channel manager's own sync and follows it to the end. View booking opens the
- * booking in PMS for people who may open it there (VAY-2480), else Reservations here. */
+ * booking in PMS for people who may open it there (VAY-2480), else Reservations here. Concierge's rows
+ * (VAY-2552) open the guest's chat in Instagram in a new tab, or the Concierge page to reconnect. */
 export function useNotificationActions(
   hotelId: string | undefined,
   notifications: Pick<ReturnType<typeof useHostNotifications>, "feed" | "markRead" | "reload">,
@@ -73,7 +74,17 @@ export function useNotificationActions(
         window.location.href = `mailto:${action.email}`;
         return;
       }
-      if (action.kind === "view_booking") openReservations(action.reference);
+      if (action.kind === "open_instagram") {
+        // The guest's chat in the hotel's Instagram (VAY-2552), beside Booking Admin.
+        window.open(
+          `https://ig.me/m/${encodeURIComponent(action.username)}`,
+          "_blank",
+          "noopener,noreferrer",
+        );
+        return;
+      }
+      if (action.kind === "open_concierge") router.push("/concierge");
+      else if (action.kind === "view_booking") openReservations(action.reference);
       else
         openNotificationLink({ path: "/promo-codes", param: "edit" }, action.promoId, router.push);
     },

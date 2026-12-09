@@ -31,6 +31,7 @@ const messaging = z.object({
       is_echo: z.boolean().optional(),
       is_deleted: z.boolean().optional(),
       is_unsupported: z.boolean().optional(),
+      quick_reply: z.object({ payload: z.string().max(1000) }).optional(),
     })
     .optional(),
   postback: z
@@ -60,7 +61,21 @@ function sendFailure(error: unknown): Extract<SendResult, { ok: false }>["reason
 function body(message: OutboundMessage): Record<string, unknown> {
   if (message.kind === "typing") return { sender_action: "typing_on" };
   if (message.kind === "text")
-    return { messaging_type: "RESPONSE", message: { text: message.text } };
+    return {
+      messaging_type: "RESPONSE",
+      message: {
+        text: message.text,
+        ...(message.quickReplies?.length
+          ? {
+              quick_replies: message.quickReplies.slice(0, 13).map((reply) => ({
+                content_type: "text",
+                title: reply.title.slice(0, 20),
+                payload: reply.payload,
+              })),
+            }
+          : {}),
+      },
+    };
   return {
     messaging_type: "RESPONSE",
     message: {
@@ -147,6 +162,7 @@ export function createInstagramChannel(options: {
               text: clean(message.text),
               hasAttachment:
                 (message.attachments?.length ?? 0) > 0 || message.is_unsupported === true,
+              quickReply: message.quick_reply?.payload ?? null,
             });
           } else if (postback?.payload && recipient.id === entry.id) {
             events.push({

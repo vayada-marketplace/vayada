@@ -13,9 +13,11 @@ import {
   dateTimeText,
   listText,
   nightsText,
+  undoKeptText,
   writeChangeCard,
   type CardBookedTerms,
   type CardBooking,
+  type CardBookingPayment,
   type CardBookingRoom,
   type CardChangeRequest,
   type CardExtrasRequest,
@@ -172,6 +174,9 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect(listText(["1"])).toBe("1");
     expect(listText(["1", "2"])).toBe("1 and 2");
     expect(listText(["1", "2", "3", "4", "5", "6", "7"])).toBe("1, 2, 3, 4 and 3 more");
+    // After a price Undo: one price that stayed is singular.
+    expect(undoKeptText(1)).toBe("1 that a person changed since stays as they set it");
+    expect(undoKeptText(2)).toBe("2 that a person changed since stay as they set them");
     // A last night before the first is no change anyone asked for.
     expect(() => nightsText("2026-12-14", "2026-12-12", NOW)).toThrow(CardTargetMissingError);
   });
@@ -1400,6 +1405,237 @@ describe("the Yes/No card (VAY-2524)", () => {
         doneTitle: expect.any(String),
       });
     }
+  });
+
+  it("asks to mark a booking paid, for the balance it read (VAY-2532)", async () => {
+    const args = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      settlementMethod: "cash",
+      expectedBalanceAmount: "1545000.00",
+      expectedCurrency: "IDR",
+    };
+    const withPayment = (
+      payment: Partial<CardBookingPayment>,
+      guestName = "Anna Keller",
+      status = "confirmed",
+    ) =>
+      reader({
+        booking: async () => ({
+          ...(await reader().booking(P, BOOKING))!,
+          guestName,
+          status,
+          payment: {
+            total: { amountDecimal: "1545000.00", currency: "IDR" },
+            balance: { amountDecimal: "1545000.00", currency: "IDR" },
+            method: "pay_at_property",
+            status: "unpaid",
+            amountUnverified: false,
+            awaitingConfirmation: false,
+            ...payment,
+          },
+        }),
+      });
+    expect(await write("booking_mark_paid@1", args, withPayment({}))).toEqual({
+      question: "Mark Anna Keller's booking as paid?",
+      doneTitle: "Marked Anna Keller's booking as paid",
+      yesLabel: "Yes, mark it paid",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Total", value: "IDR 1,545,000.00" },
+        { label: "Paid by", value: "Cash" },
+      ],
+      effects: ["No money moves: vayada only records the payment.", "No email goes to the guest."],
+    });
+    // A bank transfer or PayPal booking's guest gets the final confirmation; a card deposit's
+    // remainder shows what is left of the total.
+    expect(
+      await write(
+        "booking_mark_paid@1",
+        { ...args, settlementMethod: "bank_transfer" },
+        withPayment({ method: "bank_transfer" }),
+      ),
+    ).toMatchObject({
+      details: [expect.anything(), expect.anything(), { label: "Paid by", value: "Bank transfer" }],
+      effects: [
+        expect.anything(),
+        "Anna Keller gets the final confirmation email.",
+        "Only the account owner can confirm this payment.",
+      ],
+    });
+    // Cash the desk took on a confirmed bank transfer booking is the desk's to record.
+    expect(
+      (await write("booking_mark_paid@1", args, withPayment({ method: "bank_transfer" }))).effects,
+    ).toEqual([
+      "No money moves: vayada only records the payment.",
+      "Anna Keller gets the final confirmation email.",
+    ]);
+    // Without a method the booking's own is recorded, as the PMS's booking page does: a PayPal
+    // payment waiting is the owner's to confirm.
+    const ownMethod = {
+      propertyId: P,
+      guestBookingId: BOOKING,
+      expectedBalanceAmount: "1545000.00",
+      expectedCurrency: "IDR",
+    };
+    expect(
+      await write(
+        "booking_mark_paid@1",
+        ownMethod,
+        withPayment({ method: "paypal" }, "Anna Keller", "pending_payment"),
+      ),
+    ).toMatchObject({
+      details: [expect.anything(), expect.anything(), { label: "Paid by", value: "PayPal" }],
+      effects: [
+        expect.anything(),
+        "Anna Keller gets the final confirmation email.",
+        "Only the account owner can confirm this payment.",
+      ],
+    });
+    expect(await write("booking_mark_paid@1", ownMethod, withPayment({}))).toMatchObject({
+      details: [expect.anything(), expect.anything(), { label: "Paid by", value: "At the hotel" }],
+    });
+    expect(
+      await write(
+        "booking_mark_paid@1",
+        { ...args, settlementMethod: "manual_card" },
+        withPayment(
+          {
+            method: "card",
+            status: "partially_paid",
+            total: { amountDecimal: "3090000.00", currency: "IDR" },
+          },
+          " ",
+        ),
+      ),
+    ).toMatchObject({
+      question: "Mark booking VAY-1042 as paid?",
+      details: [
+        expect.anything(),
+        { label: "Left to pay", value: "IDR 1,545,000.00 of IDR 3,090,000.00" },
+        { label: "Paid by", value: "Card at the desk" },
+      ],
+      effects: [expect.anything(), "No email goes to the guest."],
+    });
+    // While it waits, a balance that changed or was paid closes the card as changed; a card
+    // already answered still shows what was recorded.
+    const paid = withPayment({
+      status: "paid",
+      balance: { amountDecimal: "0.00", currency: "IDR" },
+    });
+    for (const read of [
+      reader({ booking: async () => null }),
+      reader(),
+      paid,
+      withPayment({ balance: { amountDecimal: "1500000.00", currency: "IDR" } }),
+      withPayment({ balance: { amountDecimal: "1545000.00", currency: "EUR" } }),
+      // The route would record nothing: made in the PMS, cancelled, or an unverified amount.
+      withPayment({ method: null }),
+      withPayment({}, "Anna Keller", "cancelled"),
+      withPayment({ amountUnverified: true }),
+    ])
+      await expect(write("booking_mark_paid@1", args, read)).rejects.toBeInstanceOf(
+        CardTargetMissingError,
+      );
+    expect(await write("booking_mark_paid@1", args, paid, false)).toMatchObject({
+      doneTitle: "Marked Anna Keller's booking as paid",
+      details: [
+        expect.anything(),
+        { label: "Total", value: "IDR 1,545,000.00" },
+        expect.anything(),
+      ],
+    });
+    await expect(
+      write("booking_mark_paid@1", { ...args, settlementMethod: "voucher" }, withPayment({})),
+    ).rejects.toBeInstanceOf(CardTargetMissingError);
+  });
+
+  it("asks to send the booking confirmation again, to the address on the booking (VAY-2532)", async () => {
+    const args = { propertyId: P, guestBookingId: BOOKING };
+    const withEmail = (
+      guestEmail: string | null,
+      guestName = "Anna Keller",
+      guestEmailHidden = false,
+      status = "confirmed",
+    ) =>
+      reader({
+        booking: async () => ({
+          guestName,
+          guestEmail,
+          guestEmailHidden,
+          reference: "VAY-1042",
+          status,
+          checkIn: "2026-12-12",
+          checkOut: "2026-12-15",
+          rooms: [],
+          addOns: [],
+        }),
+      });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(" anna@example.test ")),
+    ).toEqual({
+      question: "Send Anna Keller the booking confirmation again?",
+      doneTitle: "Sent Anna Keller the booking confirmation again",
+      yesLabel: "Yes, send it",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "To", value: "anna@example.test" },
+        { label: "Email", value: "The booking confirmation vayada sends. Nothing is added to it." },
+      ],
+      effects: [
+        "It goes only to the email address on the booking.",
+        "Nothing on the booking changes.",
+      ],
+    });
+    // A person who may not read guest contacts sees no address; a booking without a name is named
+    // by its booking number.
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null, " ", true)),
+    ).toMatchObject({
+      question: "Send the guest of booking VAY-1042 the booking confirmation again?",
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
+    // A no-show is the route's to decide, so the card still asks.
+    await expect(
+      write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "no_show"),
+      ),
+    ).resolves.toMatchObject({ yesLabel: "Yes, send it" });
+    // While it waits, a booking the route won't send for, or one the person can see has no
+    // address, closes the card as changed; a card already answered still shows.
+    for (const read of [
+      reader({ booking: async () => null }),
+      withEmail("a@b.test", "Anna", false, "cancelled"),
+      withEmail("a@b.test", "Anna", false, "pending"),
+      withEmail(null),
+      withEmail("  "),
+    ])
+      await expect(write("booking_confirmation_email_send@1", args, read)).rejects.toBeInstanceOf(
+        CardTargetMissingError,
+      );
+    expect(
+      await write(
+        "booking_confirmation_email_send@1",
+        args,
+        withEmail("a@b.test", "Anna", false, "cancelled"),
+        false,
+      ),
+    ).toMatchObject({ doneTitle: "Sent Anna the booking confirmation again" });
+    expect(
+      await write("booking_confirmation_email_send@1", args, withEmail(null), false),
+    ).toMatchObject({
+      details: [
+        expect.anything(),
+        { label: "To", value: "The email address on the booking" },
+        expect.anything(),
+      ],
+    });
   });
 
   it("adds a private note, showing the note itself", async () => {

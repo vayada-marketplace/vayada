@@ -344,13 +344,25 @@ async function continueUpload(
       [job.jobId, job.attemptNumber, input.workerId, input.now.toISOString(), progress.attemptId],
     );
     assertLeaseUpdated(attempt);
+    // VAY-2565: after a 429 the next turn waits as long as Channex asked (at most 15 minutes).
+    const waitMs =
+      "retryAfterMs" in progress && typeof progress.retryAfterMs === "number"
+        ? Math.min(15 * 60_000, Math.max(1_000, Math.round(progress.retryAfterMs)))
+        : 1_000;
     const updated = await client.query(
       `UPDATE platform.jobs SET status = 'pending', max_attempts=max_attempts+1,
-       run_after=$4::timestamptz + interval '1 second', locked_at=NULL, locked_by=NULL,
-       finished_at=NULL, updated_at=$4::timestamptz,
+       run_after=$4::timestamptz + $6::bigint * interval '1 millisecond', locked_at=NULL,
+       locked_by=NULL, finished_at=NULL, updated_at=$4::timestamptz,
        job_metadata=job_metadata || jsonb_build_object('partialUpload', $5::text)
        WHERE id=$1::uuid AND locked_by = $2 AND attempts_count=$3 AND status='running'`,
-      [job.jobId, input.workerId, job.attemptNumber, input.now.toISOString(), progress.attemptId],
+      [
+        job.jobId,
+        input.workerId,
+        job.attemptNumber,
+        input.now.toISOString(),
+        progress.attemptId,
+        waitMs,
+      ],
     );
     assertLeaseUpdated(updated);
   });

@@ -9,7 +9,7 @@ import type { ChannelEvent, ConciergeChannelAdapter } from "../concierge/channel
 import type { ConciergeConnections } from "../concierge/connections.js";
 import type { createConnectStateSigner } from "../concierge/connectState.js";
 import { MetaGraphError, verifyMetaSignedRequest, type MetaGraph } from "../concierge/metaGraph.js";
-import { firstReply } from "../concierge/templates.js";
+import { previewReply } from "../concierge/rulesResponder.js";
 import type { ConciergeTokenCodec } from "../concierge/tokenCodec.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforcePropertyRoutePolicy, enforceRoutePolicy } from "./policy.js";
@@ -94,14 +94,15 @@ export async function registerConciergeConnectRoutes(
 
   const path = "/hotels/:hotelId/concierge/instagram";
   const summary = async (propertyId: string) => {
-    const [connection, live, hotelName] = await Promise.all([
+    const [connection, live, handoverEmail, hotelName] = await Promise.all([
       options.connections.summary(propertyId),
       options.connections.isLive(propertyId),
+      options.connections.handoverEmail(propertyId),
       // Only for the preview: if the name can't be read, the preview is hidden.
       options.hotelName(propertyId).catch(() => null),
     ]);
     // What a new chat gets, shown under the switch (decision 257).
-    return { connection, live, firstReply: firstReply(hotelName) };
+    return { connection, live, handoverEmail, firstReply: previewReply(hotelName) };
   };
 
   app.get(path, async (request) => summary(scopes.get(request)!.propertyId));
@@ -158,10 +159,16 @@ export async function registerConciergeConnectRoutes(
       try {
         await options.graph.subscribePage(page.id, page.accessToken);
       } catch (error) {
-        await options.connections.end(outcome.connection, "disconnected", "subscribe_failed");
+        await options.connections.abandon(outcome.connection);
         throw error;
       }
       request.log.info({ propertyId: scope.propertyId }, "Concierge Instagram account connected");
+      // VAY-2552: the account Meta had ended while Concierge was live is back.
+      if (await options.connections.resumeAfterReconnect(outcome.connection))
+        request.log.info(
+          { propertyId: scope.propertyId },
+          "Concierge is live again after a reconnect",
+        );
       return summary(scope.propertyId);
     } catch (error) {
       if (!(error instanceof MetaGraphError)) throw error;
@@ -190,6 +197,19 @@ export async function registerConciergeConnectRoutes(
     if (!(await options.connections.setLive(propertyId, parsed.data.live, userId)))
       return reply.code(409).send({ code: "instagram_not_connected" });
     request.log.info({ propertyId, live: parsed.data.live }, "Concierge switched");
+    return summary(propertyId);
+  });
+
+  // VAY-2552: "Email me when a chat is handed over".
+  app.put("/hotels/:hotelId/concierge/settings", { bodyLimit: 1024 }, async (request, reply) => {
+    const parsed = z.strictObject({ handoverEmail: z.boolean() }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ code: "invalid_settings_request" });
+    const { propertyId, userId } = scopes.get(request)!;
+    await options.connections.setHandoverEmail(propertyId, parsed.data.handoverEmail, userId);
+    request.log.info(
+      { propertyId, handoverEmail: parsed.data.handoverEmail },
+      "Concierge settings changed",
+    );
     return summary(propertyId);
   });
 

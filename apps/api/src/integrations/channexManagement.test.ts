@@ -7,6 +7,7 @@ import {
   CHANNEX_TASK_PENDING_LIMIT_MS,
   CHANNEX_TASK_PENDING_RETRY_MS,
   ChannexAriMappingMissingError,
+  channexRateLimitWaitMs,
   channexRequests,
   createChannexManagementProvider,
 } from "./channexManagement.js";
@@ -978,6 +979,24 @@ describe("closed upload worker completion", () => {
       // Date.parse would read these as dates in the past.
       for (const unreadable of ["soon", "-5", "1.5", "3600, 10"])
         expect(channexRetryAfterMs(unreadable)).toBeNull();
+    });
+
+    it("waits out a 429 on an availability batch for at least a minute, at most 15 (VAY-2565)", () => {
+      for (const [header, wait] of [
+        ["120", 120_000],
+        ["7200", 15 * 60_000],
+        ["45", CHANNEX_READ_RETRY_MS],
+        ["0", CHANNEX_READ_RETRY_MS],
+        [null, CHANNEX_READ_RETRY_MS],
+        ["soon", CHANNEX_READ_RETRY_MS],
+      ] as const)
+        expect(channexRateLimitWaitMs(header)).toBe(wait);
+      vi.useFakeTimers({ now: Date.parse("2026-12-01T18:00:00Z") });
+      try {
+        expect(channexRateLimitWaitMs("Wed, 01 Dec 2026 18:05:00 GMT")).toBe(300_000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("waits a minute when no answer, no answer in time or no readable answer came", async () => {

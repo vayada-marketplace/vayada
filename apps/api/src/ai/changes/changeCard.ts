@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
 import { aiPriceRefusal, aiPriceRequestBreaches } from "../../domains/aiPriceLimits.js";
+import { CONFIRMATION_RESEND_STATUSES } from "../../domains/pmsConfirmationEmails.js";
 import {
   aiPromoLimitBreaches,
   aiPromoRefusal,
@@ -19,11 +20,17 @@ import {
   planPricingBulkChange,
   PRICING_BULK_CHANGE_MAX_NIGHTS,
   pricingBulkChangeNights,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangeKept,
   type PricingBulkChangeKeptReason,
   type PricingBulkChangePlan,
 } from "../../domains/pricingBulkChange.js";
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
+import {
+  markPaidNeedsOwner,
+  markPaidProblem,
+  type MarkPaidState,
+} from "../actions/bookingMarkPaid.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { pricesChangeRequest, type PricesChangeBasis } from "../actions/pricesChange.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -169,6 +176,13 @@ export type CardRoomBlock = {
 };
 export type CardBooking = {
   guestName: string;
+  /**
+   * The address vayada's booking emails go to (the booker's, else the primary guest's), when the
+   * person may read guest contacts; null when there is none or they may not.
+   */
+  guestEmail?: string | null;
+  /** Whether the read hid the guest's contact from the person ("Hidden until you accept"). */
+  guestEmailHidden?: boolean;
   reference: string;
   /** The booking's own status, e.g. "confirmed" or "expired". */
   status: string;
@@ -179,6 +193,21 @@ export type CardBooking = {
   addOns: readonly CardBookingAddOn[];
   /** Whether the booking has the guest's email address, though hidden from the person (E3/E4). */
   guestHasEmail?: boolean;
+  /** Its amounts and payment (VAY-2532 B2), when the read gives them. */
+  payment?: CardBookingPayment;
+};
+/** A booking's total, what is left to pay, and how and whether it is paid. */
+export type CardBookingPayment = {
+  total: CardMoney;
+  balance: CardMoney;
+  /** The booking's own payment method, e.g. "pay_at_property" or "bank_transfer". */
+  method: string | null;
+  /** e.g. "unpaid", "partially_paid" or "paid". */
+  status: string;
+  /** An Airbnb amount not verified yet: it can't be marked paid. */
+  amountUnverified: boolean;
+  /** A booking-page bank transfer or PayPal payment waits for the hotel to confirm it. */
+  awaitingConfirmation: boolean;
 };
 /** A guest's date change request from vayada's booking page (VAY-2532 E). */
 export type CardChangeRequest = {
@@ -336,6 +365,12 @@ export function listText(items: readonly string[], max = 5): string {
   if (shown.length <= 1) return shown.join("");
   return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
+
+/** After a price Undo (VAY-2641): "2 that a person changed since stay as they set them", or "1 … stays as they set it". */
+export const undoKeptText = (kept: number): string =>
+  kept === 1
+    ? "1 that a person changed since stays as they set it"
+    : `${kept} that a person changed since stay as they set them`;
 
 /** The first and last night and how many, however long the range. */
 function nightSpan(startsOn: string, endsOn: string): { first: Date; last: Date; count: number } {
@@ -512,6 +547,18 @@ const roomBlockRelease: CardWriter = async (input) => {
 };
 
 /** Undo of a block made on several rooms (VAY-2559): their blocks, released together. */
+/**
+ * The Undo of a bulk price change (VAY-2641): only Undo runs it, so its card is never asked; its
+ * words say what it does wherever an undo is named.
+ */
+const pricesChangeUndo: CardWriter = async () => ({
+  question: "Put back the prices an AI price change set?",
+  doneTitle: "Put back the prices an AI price change set",
+  yesLabel: "Yes, put them back",
+  details: [],
+  effects: ["A price someone changed since stays as they set it."],
+});
+
 const roomBlockReleaseMany: CardWriter = async (input) => {
   const ids = Array.isArray(input.arguments.blockIds) ? input.arguments.blockIds.map(str) : [];
   const versions = Array.isArray(input.arguments.expectedVersions)
@@ -819,6 +866,85 @@ const bookingNoteAdd: CardWriter = async (input) => {
   };
 };
 
+/** How the hotel took the money, as the desk's Mark as paid names it. */
+const PAID_BY: Readonly<Record<string, string>> = {
+  cash: "Cash",
+  manual_card: "Card at the desk",
+  bank_transfer: "Bank transfer",
+  other: "Other",
+};
+
+/**
+ * VAY-2532 B2: a payment recorded on a booking, as Mark as paid does, for the balance the change
+ * read when the AI asked (its preconditions): the route records nothing once it changed. Without
+ * a method the booking's own is recorded, as the PMS's booking page does. Only a bank transfer or
+ * PayPal booking's guest gets an email; a pay-at-hotel stay and a card deposit's rest get none.
+ */
+const bookingMarkPaid: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  const payment = booking?.payment;
+  if (!booking || !payment) throw new CardTargetMissingError();
+  const amount: CardMoney = {
+    amountDecimal: str(input.arguments.expectedBalanceAmount),
+    currency: str(input.arguments.expectedCurrency),
+  };
+  const settlement = input.arguments.settlementMethod;
+  const paidBy =
+    settlement === undefined
+      ? payment.method === "paypal"
+        ? "PayPal"
+        : payment.method === "bank_transfer"
+          ? "Bank transfer"
+          : "At the hotel"
+      : PAID_BY[str(settlement)];
+  if (!paidBy) throw new CardTargetMissingError();
+  const state: MarkPaidState = {
+    bookingStatus: booking.status,
+    method: payment.method,
+    paymentStatus: payment.status,
+    balanceDecimal: payment.balance.amountDecimal,
+    amountUnverified: payment.amountUnverified,
+    awaitingConfirmation: payment.awaitingConfirmation,
+  };
+  // While it waits, it asks only while the route would still record that same balance.
+  if (
+    input.waiting &&
+    (markPaidProblem(state) !== null ||
+      payment.balance.amountDecimal !== amount.amountDecimal ||
+      payment.balance.currency !== amount.currency)
+  )
+    throw new CardTargetMissingError();
+  const { whose, value } = bookingText(booking, input.now);
+  const whole =
+    payment.total.amountDecimal === amount.amountDecimal &&
+    payment.total.currency === amount.currency;
+  const guest = booking.guestName.trim() || "The guest";
+  return {
+    question: `Mark ${whose} as paid?`,
+    doneTitle: `Marked ${whose} as paid`,
+    yesLabel: "Yes, mark it paid",
+    details: [
+      { label: "Booking", value },
+      whole
+        ? { label: "Total", value: moneyText(amount) }
+        : {
+            label: "Left to pay",
+            value: `${moneyText(amount)} of ${moneyText(payment.total)}`,
+          },
+      { label: "Paid by", value: paidBy },
+    ],
+    effects: [
+      "No money moves: vayada only records the payment.",
+      payment.method === "bank_transfer" || payment.method === "paypal"
+        ? `${guest} gets the final confirmation email.`
+        : "No email goes to the guest.",
+      ...(input.waiting && markPaidNeedsOwner(state, str(settlement))
+        ? ["Only the account owner can confirm this payment."]
+        : []),
+    ],
+  };
+};
+
 /** Undo of an added note (VAY-2559): no AI asks for it. */
 const bookingNoteDelete: CardWriter = async (input) => {
   const { whose, detail } = await noteBooking(input);
@@ -875,6 +1001,40 @@ const bookingRoomMove: CardWriter = async (input) => {
       "The price and the rate plan stay the same.",
       GUEST_NOT_TOLD,
       ...(linked.length ? [...linked, CHANNELS] : []),
+    ],
+  };
+};
+
+/**
+ * VAY-2532 B1: the booking confirmation again, to the address on the booking, with vayada's own
+ * text. The card names the address when the person may read guest contacts.
+ */
+const bookingConfirmationEmailSend: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  if (!booking) throw new CardTargetMissingError();
+  const address = booking.guestEmail?.trim() || null;
+  // While it waits, a card asks only what the route can do: a booking it sends for (a no-show is
+  // the route's to decide), with an address when the person may see that there is none.
+  if (
+    input.waiting &&
+    ((!CONFIRMATION_RESEND_STATUSES.includes(booking.status) && booking.status !== "no_show") ||
+      (!address && booking.guestEmailHidden !== true))
+  )
+    throw new CardTargetMissingError();
+  const { value } = bookingText(booking, input.now);
+  const guest = booking.guestName.trim() || `the guest of booking ${booking.reference}`;
+  return {
+    question: `Send ${guest} the booking confirmation again?`,
+    doneTitle: `Sent ${guest} the booking confirmation again`,
+    yesLabel: "Yes, send it",
+    details: [
+      { label: "Booking", value },
+      { label: "To", value: address ?? "The email address on the booking" },
+      { label: "Email", value: "The booking confirmation vayada sends. Nothing is added to it." },
+    ],
+    effects: [
+      "It goes only to the email address on the booking.",
+      "Nothing on the booking changes.",
     ],
   };
 };
@@ -1685,8 +1845,12 @@ const pricesChange: CardWriter = async (input) => {
   const args = input.arguments;
   const request = parsePricingBulkChangeRequest(pricesChangeRequest(args));
   if (!request) throw new CardTargetMissingError();
-  const prices = priceCells(args.prices);
-  const minStayCount = Array.isArray(args.minStay) ? args.minStay.length : 0;
+  // VAY-2641: the plan's fingerprint and counts; a change asked before it keeps every price.
+  const kept = Array.isArray(args.prices) ? priceCells(args.prices) : null;
+  const priceCount = kept ? kept.length : Number(args.priceCount ?? 0);
+  const minStayCount = Array.isArray(args.minStay)
+    ? args.minStay.length
+    : Number(args.minStayCount ?? 0);
   const read = input.reader.pricesChangeBasis;
   if (!read) throw new CardReadError("unavailable");
   const basis = await read.call(input.reader, input.propertyId);
@@ -1725,7 +1889,7 @@ const pricesChange: CardWriter = async (input) => {
 
   // Only a minimum stay changes (no price moves, or none of them changes).
   const base =
-    prices.length === 0
+    priceCount === 0
       ? {
           question: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}?`,
           doneTitle: `Set a minimum stay of ${plural(request.minStayNights ?? 0, "night")} for ${range}`,
@@ -1733,11 +1897,11 @@ const pricesChange: CardWriter = async (input) => {
         }
       : {
           question: `${delta > 0n ? "Raise" : "Lower"} ${oneRoom ?? "prices"} ${change.kind === "amount" ? "by " : ""}${magnitude} for ${range}?`,
-          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${prices.length} ${oneRoom ? `${oneRoom} ` : ""}${prices.length === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
-          yesLabel: `Yes, change ${plural(prices.length, "price")}`,
+          doneTitle: `${delta > 0n ? "Raised" : "Lowered"} ${priceCount} ${oneRoom ? `${oneRoom} ` : ""}${priceCount === 1 ? "price" : "prices"} by ${magnitude} for ${range}`,
+          yesLabel: `Yes, change ${plural(priceCount, "price")}`,
         };
   const changeRow =
-    prices.length === 0
+    priceCount === 0
       ? []
       : [{ label: "Change", value: `${delta > 0n ? "+" : MINUS}${magnitude}${rounding}` }];
   const nightsRow = {
@@ -1751,13 +1915,19 @@ const pricesChange: CardWriter = async (input) => {
   const planned = planPricingBulkChange(basis.rooms, request, basis.today);
   if (
     !planned.ok ||
-    canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
-    canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay) ||
+    planned.plan.prices.length !== priceCount ||
+    planned.plan.minStay.length !== minStayCount ||
+    (kept
+      ? canonicalJson(planned.plan.prices) !== canonicalJson(args.prices) ||
+        canonicalJson(planned.plan.minStay) !== canonicalJson(args.minStay)
+      : pricingBulkChangePlanSha256(planned.plan) !== args.planSha256) ||
     (basis.charges === "statement") !== args.chargesStatement
   ) {
     throw new CardTargetMissingError();
   }
   const plan = planned.plan;
+  // Every price, as planned again: the same as the person's Yes publishes.
+  const prices: readonly PriceCell[] = plan.prices;
 
   const names = new Map<string, string>();
   for (const room of basis.rooms) {
@@ -1847,7 +2017,10 @@ const pricesChange: CardWriter = async (input) => {
             "Bookings already made stay as they are.",
           ]),
       ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
-      "vayada can't undo a price change yet.",
+      // VAY-2641: Undo only, for 7 days; prices have no Redo.
+      prices.length > 0
+        ? "Undo puts back the prices this change set, for 7 days. Prices have no Redo."
+        : "Undo puts back the minimum stays this change set, for 7 days. They have no Redo.",
     ],
     ...(prices.length > 0
       ? {
@@ -2005,6 +2178,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_create@1": roomBlockCreate,
   "room_block_release@1": roomBlockRelease,
   "room_block_release_many@1": roomBlockReleaseMany,
+  "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
@@ -2029,7 +2203,9 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_check_out@1": bookingCheckOut,
   "booking_create@1": bookingCreate,
   "promo_code_create@1": promoCodeCreate,
+  "booking_confirmation_email_send@1": bookingConfirmationEmailSend,
   "prices_change@1": pricesChange,
+  "booking_mark_paid@1": bookingMarkPaid,
 };
 
 /**

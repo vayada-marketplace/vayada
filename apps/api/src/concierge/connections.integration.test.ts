@@ -316,4 +316,157 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
       });
     });
   });
+
+  it("reconnecting the account Meta ended turns Concierge back on, unless the hotel chose otherwise (VAY-2552 pick 1A)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    const note = async () =>
+      (
+        await admin.query(
+          "SELECT settings ->> 'resumeAccountId' AS note FROM booking.concierge_settings WHERE property_id = $1",
+          [property],
+        )
+      ).rows[0]?.note ?? null;
+    const lose = async () =>
+      connections.lose((await connections.activeForProperty(property))!, new Date());
+    // As the connect route does: connect, subscribe the Page, then resume.
+    const reconnect = async (connect: ConnectInput) => {
+      const outcome = await connections.connect(connect);
+      if (outcome.status !== "connected") throw new Error(outcome.status);
+      return connections.resumeAfterReconnect(outcome.connection);
+    };
+
+    // Live, Meta ends it, the same account comes back: live again.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    expect(await lose()).toBe(true);
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await note()).toBe(first.account.id);
+    // Subscribing the Page failed on the first try: the note stays for the next.
+    const failed = await connections.connect(first);
+    if (failed.status !== "connected") throw new Error(failed.status);
+    await connections.abandon(failed.connection);
+    expect(await note()).toBe(first.account.id);
+    expect(await connections.summary(property)).toMatchObject({
+      statusReason: "reconnect_failed",
+      reconnectFailed: true,
+    });
+    // A resume for a connection reconnected since changes nothing.
+    expect(await connections.resumeAfterReconnect(failed.connection)).toBe(false);
+    expect(await reconnect(first)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+    expect(await note()).toBeNull();
+
+    // The hotel turned it off meanwhile: it stays off.
+    await lose();
+    await connections.setLive(property, false, null);
+    expect(await note()).toBeNull();
+    expect(await reconnect(first)).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+
+    // Off when Meta ended it: nothing to turn back on.
+    expect(await lose()).toBe(true);
+    expect(await note()).toBeNull();
+    expect(await reconnect(first)).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+
+    // Another account connected instead: off, and the note is gone.
+    await connections.setLive(property, true, null);
+    await lose();
+    expect(await reconnect(input(property))).toBe(false);
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await note()).toBeNull();
+
+    // The app removed in Facebook counts as Meta's end too.
+    await connections.setLive(property, true, null);
+    const other = await newProperty();
+    const shared = { ...input(other), externalUserId: "900000000000777" };
+    await connections.connect(shared);
+    await connections.setLive(other, true, null);
+    expect(await connections.revokeForUser("900000000000777")).toBe(1);
+    expect(await connections.isLive(other)).toBe(false);
+    expect(await reconnect(shared)).toBe(true);
+    expect(await connections.isLive(other)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+  });
+
+  it("a reconnect that didn't finish while live keeps Concierge to turn back on; other failed connects are just not connected (VAY-2552)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    const reason = async () => (await connections.summary(property))?.statusReason;
+    const tryAgain = async (connect: ConnectInput) => {
+      const outcome = await connections.connect(connect);
+      if (outcome.status !== "connected") throw new Error(outcome.status);
+      return outcome.connection;
+    };
+
+    // Live, the hotel reconnects early (the 90-day reminder) and Meta doesn't subscribe the Page:
+    // paused and not connected, and the retry turns it back on.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    await connections.abandon(await tryAgain(first));
+    expect(await reason()).toBe("reconnect_failed");
+    expect(await connections.isLive(property)).toBe(false);
+    expect(await connections.resumeAfterReconnect(await tryAgain(first))).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+
+    // Switching to another account that fails: not a reconnect (pick 1A keeps another account off).
+    await connections.abandon(await tryAgain(input(property)));
+    expect(await reason()).toBe("subscribe_failed");
+    expect(await connections.isLive(property)).toBe(false);
+
+    // After the hotel's own disconnect, a failed connect is just not connected.
+    await connections.connect(first);
+    await connections.end(
+      (await connections.activeForProperty(property))!,
+      "disconnected",
+      "hotel_disconnected",
+    );
+    await connections.abandon(await tryAgain(first));
+    expect(await reason()).toBe("subscribe_failed");
+    expect((await connections.summary(property))?.reconnectFailed).toBe(false);
+  });
+
+  it("keeps the handover email setting beside the switch, on until the hotel turns it off (VAY-2552)", async () => {
+    const connections = createPgConciergeConnections(pool, codec);
+    const property = await newProperty();
+    const first = input(property);
+    // No settings yet: on.
+    expect(await connections.handoverEmail(property)).toBe(true);
+    await connections.setHandoverEmail(property, false, null);
+    expect(await connections.handoverEmail(property)).toBe(false);
+    // Setting it doesn't turn Concierge on.
+    expect(await connections.isLive(property)).toBe(false);
+
+    // The switch, a lost connection and a reconnect keep it.
+    await connections.connect(first);
+    await connections.setLive(property, true, null);
+    await connections.lose((await connections.activeForProperty(property))!, new Date());
+    // Saving the setting keeps the note to turn Concierge back on.
+    await connections.setHandoverEmail(property, false, null);
+    const back = await connections.connect(first);
+    if (back.status !== "connected") throw new Error(back.status);
+    expect(await connections.resumeAfterReconnect(back.connection)).toBe(true);
+    expect(await connections.handoverEmail(property)).toBe(false);
+    await connections.setHandoverEmail(property, true, null);
+    expect(await connections.handoverEmail(property)).toBe(true);
+    expect(await connections.isLive(property)).toBe(true);
+
+    // The page reads when Meta's data access ends.
+    const ends = new Date("2027-03-01T00:00:00Z");
+    const [held] = await connections.claimTokenChecks(5, new Date(), [property]);
+    await connections.recordTokenCheck(held!, ends);
+    expect(await connections.summary(property)).toMatchObject({
+      status: "active",
+      dataAccessExpiresAt: ends,
+      timeZone: null,
+    });
+    await admin.query(
+      "INSERT INTO hotel_catalog.property_locations (property_id, timezone) VALUES ($1, 'Asia/Makassar')",
+      [property],
+    );
+    expect((await connections.summary(property))?.timeZone).toBe("Asia/Makassar");
+  });
 });

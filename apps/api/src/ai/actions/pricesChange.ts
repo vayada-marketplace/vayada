@@ -4,7 +4,8 @@
 // published prices as the person, plans the change (domains/pricingBulkChange.ts) and keeps the
 // exact prices and minimum stays it found; the card shows them, and the route publishes only those
 // (it plans again and refuses anything else). Past the AI's limits, or when nothing would change,
-// vayada says no and makes no card.
+// vayada says no and makes no card. VAY-2641: up to 90 nights across room types, so the change
+// keeps the plan's fingerprint and counts, not every price (its stored request holds 16 KB).
 import {
   parsePricingConfiguration,
   pricingDate,
@@ -15,6 +16,7 @@ import { z } from "zod";
 import { aiPriceLimitBreaches, aiPriceRefusal } from "../../domains/aiPriceLimits.js";
 import {
   planPricingBulkChange,
+  pricingBulkChangePlanSha256,
   type PricingBulkChangePlan,
   type PricingBulkChangeProblem,
   type PricingBulkChangeRequest,
@@ -133,14 +135,6 @@ export function assessPricesChange(
   return value;
 }
 
-const MINOR = /^(0|[1-9][0-9]{0,17})$/;
-const offerId = z
-  .string()
-  .min(1)
-  .max(200)
-  .refine((value) => value === value.trim());
-const nightCell = { roomTypeId: z.uuid(), offerId, date: z.iso.date() };
-
 export const pricesChange = defineChangeAction({
   name: "prices_change",
   version: 1,
@@ -152,8 +146,8 @@ export const pricesChange = defineChangeAction({
     'amount ({kind: "amount", deltaMinor: "4000"} is +40.00, in minor units as in pricing_get). ' +
     'rounding "whole" rounds new prices to whole currency units, "none" keeps them exact. Linked ' +
     "rates follow. minStayNights optionally sets a minimum stay for arrivals on those nights. " +
-    "Passed and closed nights, and nights with their own price, stay as they are. At most 30 " +
-    "nights still to come, 30 prices and 30 minimum stays at once, a move of at most 15%, a " +
+    "Passed and closed nights, and nights with their own price, stay as they are. At most 90 " +
+    "nights still to come, 1000 prices and 1000 minimum stays at once, a move of at most 15%, a " +
     "minimum stay of at most 30 nights. The person confirms it in vayada, with every price, " +
     "before it runs.",
   route: "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change",
@@ -174,30 +168,22 @@ export const pricesChange = defineChangeAction({
     ]),
     rounding: z.enum(["none", "whole"]),
     minStayNights: z.number().int().min(1).max(365).optional(),
-    // The preconditions: what vayada read and planned when the AI asked (the card shows them).
+    // The preconditions: what vayada read and planned when the AI asked (the card shows the
+    // prices, planned again from the same revision; VAY-2641).
     expectedRevision: z.number().int().min(1).max(2_147_483_647),
-    prices: z
-      .array(
-        z.strictObject({
-          ...nightCell,
-          fromMinor: z.string().regex(MINOR),
-          toMinor: z.string().regex(MINOR),
-        }),
-      )
-      .max(5000),
-    minStay: z
-      .array(
-        z.strictObject({
-          ...nightCell,
-          fromNights: z.number().int().min(1).max(2_147_483_647),
-          toNights: z.number().int().min(1).max(365),
-        }),
-      )
-      .max(5000),
+    planSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    priceCount: z.number().int().min(0).max(5000),
+    minStayCount: z.number().int().min(0).max(5000),
     chargesStatement: z.boolean(),
   }),
   idempotency: { in: "header" },
-  preconditions: ["expectedRevision", "prices", "minStay", "chargesStatement"],
+  preconditions: [
+    "expectedRevision",
+    "planSha256",
+    "priceCount",
+    "minStayCount",
+    "chargesStatement",
+  ],
   currentState: {
     route: "GET /api/pms/properties/:propertyId/pricing-v2/bulk-change",
     // The read answers 404 while the property has never published prices.
@@ -219,8 +205,9 @@ export const pricesChange = defineChangeAction({
       if (!planned.ok) return null;
       return {
         expectedRevision: basis.revision,
-        prices: planned.plan.prices,
-        minStay: planned.plan.minStay,
+        planSha256: pricingBulkChangePlanSha256(planned.plan),
+        priceCount: planned.plan.prices.length,
+        minStayCount: planned.plan.minStay.length,
         // The card shows the statement exactly when the change needs it; the Yes gives it.
         chargesStatement: basis.charges === "statement",
       };
@@ -240,4 +227,64 @@ export const pricesChange = defineChangeAction({
   // Offered to AI apps (VAY-2526 part 3); its card shows every price on the one-tap page.
   surfaces: ["mcp"],
   reviewedBy: "VAY-2526",
+});
+
+const undoCell = z.object({
+  roomTypeId: z.string(),
+  offerId: z.string(),
+  date: z.string(),
+  kind: z.enum(["price", "min_stay"]),
+  /** What the kept cell is now: its price (minor units) or its minimum stay. */
+  nowMinor: z.string().optional(),
+  nowNights: z.number().int().optional(),
+});
+
+/**
+ * The Undo of a bulk price change (VAY-2641): puts back the prices and minimum stays the change
+ * set, only where they are still as it left them (from the revision it was planned from to the
+ * one it published); a price someone changed since stays as they set it. Only Undo makes this
+ * change, as the inverse of prices_change@1; no AI is offered it, and it has no Undo of its own
+ * (prices have no Redo).
+ */
+export const pricesChangeUndo = defineChangeAction({
+  name: "prices_change_undo",
+  version: 1,
+  description:
+    "Puts back the prices and minimum stays an AI bulk price change set, where nobody changed " +
+    "them since. Only Undo makes this change.",
+  route: "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change/undo",
+  body: z.strictObject({
+    baseRevision: z.number().int().min(1).max(2_147_483_646),
+    changeRevision: z.number().int().min(2).max(2_147_483_647),
+    chargesStatement: z.boolean(),
+  }),
+  idempotency: { in: "header" },
+  preconditions: ["baseRevision", "changeRevision"],
+  // The change's revision is published, or prices published since: what Undo starts from.
+  currentState: {
+    route: "GET /api/pms/properties/:propertyId/pricing-v2/bulk-change",
+    pick(answer, input) {
+      const basis = parsePricesChangeBasis(answer);
+      const changeRevision = input.changeRevision;
+      if (!basis || typeof changeRevision !== "number" || basis.revision < changeRevision)
+        return null;
+      return { baseRevision: input.baseRevision, changeRevision };
+    },
+  },
+  authoritySites: ["replacement_pricing"],
+  group: "ask",
+  // Undo's own change: it runs at once as part of an Undo, never asked for by an AI.
+  groupAfterUndo: "do",
+  permission: "pms.rooms_rates.manage",
+  output: z.object({
+    revision: z.number(),
+    replayed: z.boolean(),
+    restored: z.number(),
+    kept: z.number(),
+    keptCells: z.array(undoCell),
+    currency: z.string(),
+    scale: z.number().int(),
+  }),
+  surfaces: [],
+  reviewedBy: "VAY-2641",
 });

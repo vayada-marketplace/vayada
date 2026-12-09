@@ -71,6 +71,17 @@ describe("Instagram channel (VAY-2540)", () => {
           timestamp: at + 3,
           message: { mid: "m4", text: "Hi from the team", is_echo: true },
         },
+        // VAY-2544: a tap on a quick reply Concierge offered.
+        {
+          sender: { id: GUEST },
+          recipient: { id: HOTEL },
+          timestamp: at + 3,
+          message: {
+            mid: "m5",
+            text: "Yes, send the offer",
+            quick_reply: { payload: "concierge:send-offer" },
+          },
+        },
         {
           sender: { id: GUEST },
           recipient: { id: HOTEL },
@@ -103,6 +114,7 @@ describe("Instagram channel (VAY-2540)", () => {
         messageId: "m1",
         text: "Free in May?",
         hasAttachment: false,
+        quickReply: null,
       },
       {
         ...base,
@@ -111,6 +123,7 @@ describe("Instagram channel (VAY-2540)", () => {
         messageId: "m2",
         text: null,
         hasAttachment: true,
+        quickReply: null,
       },
       {
         ...base,
@@ -125,6 +138,15 @@ describe("Instagram channel (VAY-2540)", () => {
         occurredAt: new Date(at + 3),
         messageId: "m4",
         text: "Hi from the team",
+      },
+      {
+        ...base,
+        kind: "guest_message",
+        occurredAt: new Date(at + 3),
+        messageId: "m5",
+        text: "Yes, send the offer",
+        hasAttachment: false,
+        quickReply: "concierge:send-offer",
       },
       { ...base, kind: "message_unsent", occurredAt: new Date(at + 4), messageId: "m1" },
     ]);
@@ -160,6 +182,26 @@ describe("Instagram channel (VAY-2540)", () => {
         recipient: { id: GUEST },
         messaging_type: "RESPONSE",
         message: { text: "Which dates?" },
+      },
+    });
+    // VAY-2544: quick replies under a text, titles cut to Instagram's 20 characters.
+    await adapter.send(ACCOUNT, GUEST, {
+      kind: "text",
+      text: "Shall I send you an offer?",
+      quickReplies: [{ title: "Yes, send the offer, please", payload: "concierge:send-offer" }],
+    });
+    expect((call.mock.calls.at(-1) as unknown[])[2]).toMatchObject({
+      json: {
+        message: {
+          text: "Shall I send you an offer?",
+          quick_replies: [
+            {
+              content_type: "text",
+              title: "Yes, send the offer,",
+              payload: "concierge:send-offer",
+            },
+          ],
+        },
       },
     });
     expect((call.mock.calls[1] as unknown[])[2]).toMatchObject({
