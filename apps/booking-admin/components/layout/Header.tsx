@@ -8,7 +8,6 @@ import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDownIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { authService } from "@/services/auth";
-import { settingsService, HotelSummary, SuperAdminHotel } from "@/services/settings";
 import { useTranslation, SUPPORTED_LANGUAGES } from "@/lib/i18n";
 import NavigationSearch from "./NavigationSearch";
 import DailyStatsStrip from "./DailyStatsStrip";
@@ -19,22 +18,23 @@ import { useHostNotifications } from "@vayada/product-onboarding/useHostNotifica
 import { bookingNotificationsClient } from "@/services/api/bookingNotificationsClient";
 import { useNotificationActions } from "./notifications/useNotificationActions";
 import ManagePropertiesModal from "./ManagePropertiesModal";
-import { SELECTED_HOTEL_CHANGED_EVENT } from "@/services/api/bookingHotelScope";
-
-function storeSelectedHotelId(hotelId: string): void {
-  localStorage.setItem("selectedHotelId", hotelId);
-  window.dispatchEvent(new Event(SELECTED_HOTEL_CHANGED_EVENT));
-}
-
-function storeSelectedSharedPropertyId(propertyId: string | undefined): void {
-  if (propertyId) localStorage.setItem("selectedSharedPropertyId", propertyId);
-}
+import {
+  propertySwitcherLabel,
+  storeSelectedHotelId,
+  storeSelectedSharedPropertyId,
+  usePropertySwitcherHotels,
+} from "./usePropertySwitcherHotels";
 
 export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) {
   const router = useRouter();
   const { t, locale, setLocale } = useTranslation();
-  const [hotels, setHotels] = useState<(HotelSummary | SuperAdminHotel)[]>([]);
-  const [selectedHotel, setSelectedHotel] = useState<(HotelSummary | SuperAdminHotel) | null>(null);
+  const {
+    hotels,
+    setHotels,
+    selectedHotel,
+    load: hotelsLoad,
+    reload: reloadHotels,
+  } = usePropertySwitcherHotels();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
@@ -63,27 +63,7 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
   useEffect(() => {
     setUserName(localStorage.getItem("userName") || "");
     setUserEmail(localStorage.getItem("userEmail") || "");
-    const superAdmin = authService.isSuperAdmin();
-    setIsSuperAdmin(superAdmin);
-
-    const fetchHotels = superAdmin ? settingsService.listAllHotels() : settingsService.listHotels();
-
-    fetchHotels
-      .then((list) => {
-        setHotels(list);
-        if (list.length > 0) {
-          const savedId = localStorage.getItem("selectedHotelId");
-          const savedPropertyId = localStorage.getItem("selectedSharedPropertyId");
-          const saved = list.find(
-            (hotel) => hotel.id === savedId || hotel.propertyId === savedPropertyId,
-          );
-          const selected = saved || list[0];
-          setSelectedHotel(selected);
-          storeSelectedSharedPropertyId(selected.propertyId);
-          storeSelectedHotelId(selected.id);
-        }
-      })
-      .catch(() => {});
+    setIsSuperAdmin(authService.isSuperAdmin());
   }, []);
 
   // The bell's feed for the selected property (VAY-2349), by its canonical property id.
@@ -137,7 +117,7 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
             title={selectedHotel?.name || undefined}
           >
             <span className="max-w-[110px] truncate font-medium sm:max-w-[220px]">
-              {selectedHotel?.name || t("layout.header.noProperties")}
+              {propertySwitcherLabel(selectedHotel?.name, hotelsLoad, t)}
             </span>
             <ChevronDownIcon
               className={`w-3.5 h-3.5 text-gray-400 transition-transform ${dropdownOpen ? "rotate-180" : ""}`}
@@ -192,6 +172,18 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
                   );
                 })}
               </div>
+              {hotelsLoad === "failed" && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-gray-500">
+                  <span>{t("layout.header.propertiesUnavailable")}</span>
+                  <button
+                    type="button"
+                    onClick={reloadHotels}
+                    className="shrink-0 font-medium text-primary-600 hover:text-primary-700"
+                  >
+                    {t("layout.header.retryProperties")}
+                  </button>
+                </div>
+              )}
               {/* Add Property opens the adaptive setup hub directly in
                   canonical-property creation mode. */}
               <div className="border-t border-gray-100 mt-1 pt-1 px-1.5">

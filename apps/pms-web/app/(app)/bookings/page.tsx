@@ -20,6 +20,8 @@ const STATUS_STYLES: Record<string, string> = {
   confirmed: "border-emerald-200 text-emerald-700 bg-emerald-50",
   checked_in: "border-sky-200 text-sky-700 bg-sky-50",
   in_house: "border-violet-200 text-violet-700 bg-violet-50",
+  // The stay is over: neutral, not the yellow of a booking still waiting.
+  checked_out: "border-slate-200 text-slate-600 bg-slate-50",
   cancelled: "border-rose-200 text-rose-600 bg-rose-50",
   // VAY-404 — host-rejected request, distinct from guest cancel.
   declined: "border-rose-300 text-rose-700 bg-rose-50",

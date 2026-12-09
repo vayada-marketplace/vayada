@@ -203,6 +203,7 @@
   "bookings.statusPending": "待处理",
   "bookings.statusConfirmed": "已确认",
   "bookings.statusCheckedIn": "已入住",
+  "bookings.statusCheckedOut": "已退房",
   "bookings.statusInHouse": "在住",
   "bookings.statusCancelled": "已取消",
   "bookings.statusDeclined": "已拒绝",

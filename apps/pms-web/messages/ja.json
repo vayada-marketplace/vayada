@@ -203,6 +203,7 @@
   "bookings.statusPending": "保留中",
   "bookings.statusConfirmed": "確認済み",
   "bookings.statusCheckedIn": "チェックイン済み",
+  "bookings.statusCheckedOut": "チェックアウト済み",
   "bookings.statusInHouse": "滞在中",
   "bookings.statusCancelled": "キャンセル済み",
   "bookings.statusDeclined": "拒否されました",

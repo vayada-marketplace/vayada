@@ -132,6 +132,8 @@
   "invite.accept": "Принять и перейти к настройке",
   "invite.accepting": "Подготовка настройки…",
   "layout.header.noProperties": "Нет объектов",
+  "layout.header.propertiesUnavailable": "Не удалось загрузить объекты",
+  "layout.header.retryProperties": "Повторить",
   "layout.header.switchProperty": "Сменить объект",
   "layout.header.viewAllHotels": "Просмотреть все отели...",
   "layout.header.addProperty": "Добавить объект",

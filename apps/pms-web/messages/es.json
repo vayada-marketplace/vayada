@@ -207,6 +207,7 @@
   "bookings.statusPending": "Pendiente",
   "bookings.statusConfirmed": "Confirmada",
   "bookings.statusCheckedIn": "Registrado",
+  "bookings.statusCheckedOut": "Salida registrada",
   "bookings.statusInHouse": "En estancia",
   "bookings.statusCancelled": "Cancelada",
   "bookings.statusDeclined": "Rechazada",

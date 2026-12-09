@@ -132,6 +132,8 @@
   "invite.accept": "Accepteren en doorgaan naar de installatie",
   "invite.accepting": "Je installatie wordt voorbereid…",
   "layout.header.noProperties": "Geen accommodaties",
+  "layout.header.propertiesUnavailable": "Accommodaties konden niet worden geladen",
+  "layout.header.retryProperties": "Opnieuw proberen",
   "layout.header.switchProperty": "Wissel van accommodatie",
   "layout.header.viewAllHotels": "Alle hotels bekijken...",
   "layout.header.addProperty": "Accommodatie toevoegen",

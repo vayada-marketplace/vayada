@@ -299,22 +299,27 @@ function DailyChart({
         {daily.map((day) => (
           <div
             key={day.date}
-            className="flex min-w-9 flex-1 flex-col justify-end gap-1"
+            className="flex h-full min-w-9 flex-1 flex-col gap-1"
             role="listitem"
             aria-label={`${formatDate(day.date, locale)}: ${formatMoney(day.revenue, locale)} revenue, ${formatMoney(day.expenses, locale)} expenses`}
           >
-            <div
-              className="rounded-t bg-blue-600"
-              style={{
-                height: `${Math.max(2, (Math.abs(numeric(day.revenue.amount)) / maximum) * 100)}%`,
-              }}
-            />
-            <div
-              className="rounded-t bg-gray-300"
-              style={{
-                height: `${Math.max(2, (Math.abs(numeric(day.expenses.amount)) / maximum) * 100)}%`,
-              }}
-            />
+            {/* VAY-2158: the bars' area fills the day's column, so their % heights have a height to
+                be a share of (before, the column was as tall as its date and every bar was 0px).
+                Side by side: both are a share of the same largest amount. */}
+            <div className="flex min-h-0 flex-1 items-end justify-center gap-0.5">
+              <div
+                className="w-1/2 max-w-[0.75rem] rounded-t bg-blue-600"
+                style={{
+                  height: `${Math.max(2, (Math.abs(numeric(day.revenue.amount)) / maximum) * 100)}%`,
+                }}
+              />
+              <div
+                className="w-1/2 max-w-[0.75rem] rounded-t bg-gray-300"
+                style={{
+                  height: `${Math.max(2, (Math.abs(numeric(day.expenses.amount)) / maximum) * 100)}%`,
+                }}
+              />
+            </div>
             <span className="mt-1 text-center text-xs text-gray-500">
               {formatDate(day.date, locale)}
             </span>

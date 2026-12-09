@@ -238,7 +238,7 @@ export default function BookingConfirmationPageClient({
   const { slug } = useSlug();
   // VAY-2462: this stay's pages, under the stay on an agency's address.
   const stayPath = useStayPath();
-  const { formatPrice } = useCurrency();
+  const { chargedPrice, formatPrice } = useCurrency();
   const [booking, setBooking] = useState<Booking | null>(null);
   const [status, setStatus] = useState<string>("");
   const [withdrawing, setWithdrawing] = useState(false);
@@ -1090,12 +1090,9 @@ export default function BookingConfirmationPageClient({
                     formatMoney={(minor) =>
                       formatPrice(quoteMoneyAmount(minor, policyCurrency), policyCurrency)
                     }
+                    // As charged, without the approximation: "€382.50", never "€382.5" (VAY-2164).
                     lineMoney={(minor) =>
-                      new Intl.NumberFormat("en-GB", {
-                        style: "currency",
-                        currency: policyCurrency,
-                        minimumFractionDigits: 0,
-                      }).format(quoteMoneyAmount(minor, policyCurrency))
+                      chargedPrice(quoteMoneyAmount(minor, policyCurrency), policyCurrency)
                     }
                     manageHref={manageBookingHref}
                   />

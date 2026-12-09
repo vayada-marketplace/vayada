@@ -2049,7 +2049,7 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
               {financePlanStatus?.plan === "fixed" && (
                 <div className="space-y-2">
                   <p className="text-center text-[11px] text-gray-500">
-                    {t("admin.nextBillingDate")}
+                    {t("admin.nextBillingDate")}{" "}
                     {formatBillingDate(financePlanStatus.nextBillingDate, locale)}
                   </p>
                   <button

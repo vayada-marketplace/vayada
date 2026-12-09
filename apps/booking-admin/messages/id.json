@@ -132,6 +132,8 @@
   "invite.accept": "Terima dan lanjutkan ke penyiapan",
   "invite.accepting": "Menyiapkan penyiapan Anda…",
   "layout.header.noProperties": "Tidak ada properti",
+  "layout.header.propertiesUnavailable": "Properti tidak dapat dimuat",
+  "layout.header.retryProperties": "Coba lagi",
   "layout.header.switchProperty": "Ganti Properti",
   "layout.header.viewAllHotels": "Lihat semua hotel...",
   "layout.header.addProperty": "Tambah Properti",

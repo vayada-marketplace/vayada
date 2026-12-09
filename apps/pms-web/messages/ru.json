@@ -203,6 +203,7 @@
   "bookings.statusPending": "Ожидание",
   "bookings.statusConfirmed": "Подтверждено",
   "bookings.statusCheckedIn": "Заселен",
+  "bookings.statusCheckedOut": "Выехал",
   "bookings.statusInHouse": "В отеле",
   "bookings.statusCancelled": "Отменено",
   "bookings.statusDeclined": "Отклонено",
