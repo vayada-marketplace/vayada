@@ -1,0 +1,175 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  guestSendTextRefusal,
+  holdsLinkOrBankDetails,
+  holdsNonHotelContact,
+  visibleText,
+} from "./guestSendText.js";
+
+describe("public text: links and bank details (VAY-2532)", () => {
+  it.each([
+    "See https://example.com for our offers.",
+    "Book direct at http://hotel.example/rooms",
+    "Find us at www.example.com",
+    "Our offers: example.com/summer",
+    // A bare domain is a link too, in any form a reader can type in.
+    "Book direct next time at ourhotel.com for 10% off.",
+    "Visit ourhotel.de next time.",
+    "Book at OURHOTEL.COM",
+    "Our site hotel.co.id has the offers.",
+    "See example.com?ref=review",
+    "Pay to IBAN DE89 3704 0044 0532 0130 00 please.",
+    "DE89370400440532013000",
+    // An IBAN in a sentence, with no word that names it, and with more words after it.
+    "Please pay the deposit to DE89 3704 0044 0532 0130 00 before arrival.",
+    "Transfer to GB82 WEST 1234 5698 7654 32 and we will confirm.",
+    "Our account number is 1234567890.",
+    "Bank transfer to rekening 123-456-7890.",
+    "Kontonummer: 0532013000",
+    "Send it to 0532013000, our account number.",
+    // Invisible characters hide nothing.
+    "Book at ourhotel​.com/offer",
+    "Pay to DE89​3704​0044​0532​0130​00 please.",
+  ])("refuses %s", (text) => {
+    expect(holdsLinkOrBankDetails(text)).toBe(true);
+  });
+
+  it.each([
+    "Thank you for your Booking.com review, we hope to see you again!",
+    "Thanks for staying with us via Airbnb.com and Expedia.com.",
+    "We fixed the shower in room 12 and added 2 towels.",
+    "Check-in is from 14:00, check-out until 11:00.",
+    "We were open 365 days in 2026 and welcomed 12,345 guests.",
+    "Thank you for staying 3 nights with us. Dear Test Guest, welcome back anytime.",
+    "We loved hosting you.It was a pleasure.",
+    "e.g. breakfast, a.m. and p.m. are all fine.",
+    // An IBAN-looking code that fails the checksum is not bank details.
+    "Your voucher code is GB00 AAAA 1111 2222 3333.",
+    // "account" and "bank" alone name no bank details.
+    "We took your comments into account; call us on 0171 2345678.",
+    "We were full over the bank holiday, 2026-12-05 to 2026-12-07.",
+    // An email address is left to the contact check.
+    "Write to us at info@ourhotel.com.",
+  ])("lets %s through", (text) => {
+    expect(holdsLinkOrBankDetails(text)).toBe(false);
+  });
+
+  it("reads text as a reader sees it", () => {
+    expect(visibleText("our​hotel⁠.ｃｏｍ")).toBe("ourhotel.com");
+  });
+});
+
+/** A database that answers the hotel's own contacts, and the booking check with `found`. */
+const client = (found: boolean, hotel: { email: string | null; phone_digits: string }[] = []) => ({
+  query: vi.fn(async (sql: string) =>
+    sql.includes("guest_bookings")
+      ? { rows: [{ found }], rowCount: 1 }
+      : { rows: hotel, rowCount: hotel.length },
+  ),
+});
+
+describe("public text: no contact details but the hotel's own (VAY-2532)", () => {
+  const hotel = [
+    { email: "info@ourhotel.com", phone_digits: "" },
+    { email: null, phone_digits: "6281234567890" },
+    { email: "inbox@mail.ourhotel.com", phone_digits: "" },
+  ];
+
+  it("refuses an address or a number that isn't the hotel's, reading no booking", async () => {
+    for (const text of [
+      "Write to anna.keller@example.test about it.",
+      "Call our manager on 0171 2345678.",
+    ]) {
+      const db = client(false, hotel);
+      await expect(holdsNonHotelContact(db as never, "p", text)).resolves.toBe(true);
+      expect(db.query).toHaveBeenCalledTimes(1);
+      expect(String(db.query.mock.calls[0]![0])).not.toMatch(/guest_bookings|booking_guests/);
+    }
+  });
+
+  it("lets the hotel's own through, and dates are no phone numbers", async () => {
+    for (const text of [
+      "Write to info@ourhotel.com or INBOX@mail.ourhotel.com.",
+      "Call us on +62 812-3456-7890 any time.",
+      "See you again from 05.12.2026 or 2027-01-15.",
+    ])
+      await expect(holdsNonHotelContact(client(false, hotel) as never, "p", text)).resolves.toBe(
+        false,
+      );
+    const db = client(false, hotel);
+    await expect(holdsNonHotelContact(db as never, "p", "Thank you!")).resolves.toBe(false);
+    expect(db.query).not.toHaveBeenCalled();
+  });
+});
+
+describe("guestSendTextRefusal", () => {
+  it("refuses a public text with a link before reading anything", async () => {
+    const db = client(false);
+    await expect(
+      guestSendTextRefusal(db as never, {
+        propertyId: "p",
+        threadId: null,
+        texts: ["Visit www.example.com"],
+        public: true,
+      }),
+    ).resolves.toBe("public_link_or_bank");
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it("refuses a public text with a guest's address before the booking check, which never runs", async () => {
+    const db = client(true);
+    await expect(
+      guestSendTextRefusal(db as never, {
+        propertyId: "p",
+        threadId: null,
+        texts: ["Thanks! Anna can be reached at anna@example.test."],
+        public: true,
+      }),
+    ).resolves.toBe("public_contact");
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses another booking's reference in a public text", async () => {
+    await expect(
+      guestSendTextRefusal(client(true) as never, {
+        propertyId: "p",
+        threadId: null,
+        texts: ["Your booking PMS-25320000AA01 is noted."],
+        public: true,
+      }),
+    ).resolves.toBe("other_booking_details");
+  });
+
+  it("allows a link in a private message, but not another booking's details", async () => {
+    await expect(
+      guestSendTextRefusal(client(false) as never, {
+        propertyId: "p",
+        threadId: "t",
+        texts: ["Your booking: www.example.com/b/ABC"],
+        public: false,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      guestSendTextRefusal(client(true) as never, {
+        propertyId: "p",
+        threadId: "t",
+        texts: ["Write to other.guest@example.com"],
+        public: false,
+      }),
+    ).resolves.toBe("other_booking_details");
+  });
+
+  it("reads nothing for empty or invisible texts", async () => {
+    const db = client(true);
+    await expect(
+      guestSendTextRefusal(db as never, {
+        propertyId: "p",
+        threadId: null,
+        texts: [" ", "​‍"],
+        public: true,
+      }),
+    ).resolves.toBeNull();
+    expect(db.query).not.toHaveBeenCalled();
+  });
+});

@@ -27,6 +27,7 @@ import { performanceCompare } from "./performanceCompare.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
+import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { reviewGet, reviewsList } from "./reviews.js";
 import { pricesChange } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
@@ -97,6 +98,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2527: a review response draft, saved without a Yes; only Undo discards it.
     reviewReplyDraftSave,
     reviewReplyDraftDiscard,
+    // VAY-2532: publishing a response always asks first (no Undo).
+    reviewReplyPublish,
   ],
   AI_ACTIONS,
 );

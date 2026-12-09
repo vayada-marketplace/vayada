@@ -74,6 +74,9 @@ const review = z.object({
     channel: z.string().nullable(),
     rating: z.string().nullable(),
     reviewedAt: z.string().nullable(),
+    body: z.string().nullable().optional(),
+    hasReply: z.boolean().optional(),
+    replySubmission: z.object({ state: z.string().nullable() }).nullable().optional(),
   }),
 });
 const booking = z.object({
@@ -192,6 +195,11 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           channel: value.item.channel,
           rating: value.item.rating,
           reviewedAt: value.item.reviewedAt,
+          body: value.item.body ?? null,
+          // VAY-2532: a response, or one from vayada being sent or sent.
+          answered:
+            value.item.hasReply === true ||
+            ["uncertain", "accepted"].includes(value.item.replySubmission?.state ?? ""),
         }
       );
     },

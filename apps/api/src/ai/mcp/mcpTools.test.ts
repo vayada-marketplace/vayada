@@ -704,6 +704,8 @@ describe("MCP change tools (VAY-2528)", () => {
       expect.arrayContaining(["review_reply_draft_save", "reviews_list", "review_get"]),
     );
     expect(names).not.toContain("review_reply_draft_discard");
+    // VAY-2532: publishing a response asks the person first, with the same rights.
+    expect(names).toContain("review_reply_publish");
     expect(
       tools.find((tool) => tool.name === "review_reply_draft_save")!.annotations,
     ).toMatchObject({ readOnlyHint: false, destructiveHint: false });
@@ -729,9 +731,9 @@ describe("MCP change tools (VAY-2528)", () => {
     const [, request] = changes.propose.mock.calls[0]! as unknown as [unknown, { action: string }];
     expect(request).toMatchObject({ action: "review_reply_draft_save@1" });
     const readOnly = mcpApp({ permissions: [...granted, "pms.inbox.read"], changes: changesFor() });
-    expect((await listTools(readOnly.post)).map((tool) => tool.name)).not.toContain(
-      "review_reply_draft_save",
-    );
+    const readOnlyNames = (await listTools(readOnly.post)).map((tool) => tool.name);
+    expect(readOnlyNames).not.toContain("review_reply_draft_save");
+    expect(readOnlyNames).not.toContain("review_reply_publish");
   });
 
   it("answers an ask with the one-tap page's link; nothing in the AI app makes it", async () => {

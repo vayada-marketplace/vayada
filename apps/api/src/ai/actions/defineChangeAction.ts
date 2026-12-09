@@ -80,6 +80,15 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
   /** Other keys the route also checks (proven the same way), so nothing offers it to a user the
    * route refuses. */
   alsoNeeds?: readonly PermissionKey[];
+  /**
+   * VAY-2532: body fields whose text reaches a guest (a message, an email, a published review
+   * response). vayada checks them before any card is made, and the route again when the Yes runs
+   * it: no email, phone number or booking reference of another booking at the property, and for
+   * a `public` text no link and no bank details (domains/guestSendText.ts). Only for a change that
+   * asks first. `threadParam` names the path parameter of the conversation a message belongs to
+   * (its bookings are its own); without it every booking at the property counts.
+   */
+  guestText?: { fields: readonly string[]; public?: true; threadParam?: string };
   /** The allow-list of the route's answer the AI gets back. */
   output: Output;
   /** Where an AI may ask for it: MCP since VAY-2528; in the app once the assistant offers changes. */
@@ -286,6 +295,19 @@ export function defineChangeAction<Output extends z.ZodType>(
     fail("only a draft is saved without a Yes (decision 250)");
   if (definition.group === "do" && definition.groupAfterUndo !== "do")
     fail("a change saved without a Yes stays so");
+  const guestText = definition.guestText;
+  if (guestText) {
+    // Nothing reaches a guest without a person's Yes (VAY-2532); a draft has its own check at Send.
+    if (definition.group !== "ask" || definition.groupAfterUndo !== "ask")
+      fail("a text to a guest always asks first");
+    if (guestText.fields.length === 0) fail("guestText needs its fields");
+    for (const field of guestText.fields) {
+      if (!bodyFields.includes(field) || definition.preconditions.includes(field))
+        fail(`guestText field ${field} is not a field the AI sends`);
+    }
+    if (guestText.threadParam !== undefined && !pathParamNames.includes(guestText.threadParam))
+      fail(`guestText's conversation :${guestText.threadParam} is not a path parameter`);
+  }
 
   assertAllowList(definition.output, key);
   if (definition.surfaces.includes("mcp")) {

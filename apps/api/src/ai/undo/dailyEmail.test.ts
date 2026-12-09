@@ -126,6 +126,10 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("review_reply_draft_discard@1", { reviewId: "x" })).toBe(
       "Discarded a response draft for a guest review",
     );
+    // VAY-2532: never the response's text.
+    expect(title("review_reply_publish@1", { reviewId: "x", text: "Thank you, Anna" })).toBe(
+      "Published a response to a guest review",
+    );
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

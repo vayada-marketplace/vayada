@@ -16,6 +16,7 @@ import {
   writeChangeCard,
   type CardBookingRoom,
   type CardReader,
+  type CardReview,
   type CardRoomBlock,
 } from "./changeCard.js";
 
@@ -453,6 +454,72 @@ describe("the Yes/No card (VAY-2524)", () => {
     await expect(
       write("review_reply_draft_save@1", { ...args, reviewId: "gone" }),
     ).rejects.toBeInstanceOf(CardTargetMissingError);
+  });
+
+  it("asks to publish a review response, word for word, saying anyone can read it (VAY-2532)", async () => {
+    const REVIEW_ID = "dddddddd-0000-4000-8000-0000000000e1";
+    const args = {
+      propertyId: P,
+      reviewId: REVIEW_ID,
+      text: "  Thank you for staying with us; breakfast now runs until 11.  ",
+    };
+    const withReview = (review: Partial<CardReview>) => ({
+      ...reader(),
+      async review() {
+        return {
+          guestName: "Anna Keller",
+          channel: "booking.com",
+          rating: "9.0",
+          reviewedAt: "2026-12-05T08:00:00.000Z",
+          body: "Lovely room, but breakfast ended too early.",
+          answered: false,
+          ...review,
+        };
+      },
+    });
+    expect(await write("review_reply_publish@1", args, withReview({}))).toEqual({
+      question: "Publish this response to the review by Anna Keller?",
+      doneTitle: "Published a response to the review by Anna Keller",
+      yesLabel: "Yes, publish it",
+      details: [
+        { label: "Guest", value: "Anna Keller" },
+        { label: "Channel", value: "Booking.com" },
+        { label: "Rating", value: "9.0" },
+        { label: "Review", value: "Lovely room, but breakfast ended too early." },
+        {
+          label: "Response",
+          value: "Thank you for staying with us; breakfast now runs until 11.",
+        },
+      ],
+      effects: [
+        "Anyone can read it on Booking.com, under the review.",
+        "vayada can't change or take it back once it is published.",
+      ],
+    });
+    // A long review shows its first 300 characters; a review without text shows none.
+    const long = `${"Great stay. ".repeat(40)}`;
+    const shown = (await write("review_reply_publish@1", args, withReview({ body: long }))).details;
+    const review = shown.find((detail) => detail.label === "Review")!.value;
+    expect(review.endsWith(" …")).toBe(true);
+    expect(review.length).toBeLessThanOrEqual(302);
+    expect(long.startsWith(review.slice(0, -2))).toBe(true);
+    expect(
+      (await write("review_reply_publish@1", args, withReview({ body: "  " }))).details.map(
+        (detail) => detail.label,
+      ),
+    ).toEqual(["Guest", "Channel", "Rating", "Response"]);
+    // An unknown channel is named in general words.
+    expect(
+      (await write("review_reply_publish@1", args, withReview({ channel: "somewhere" })))
+        .effects[0],
+    ).toBe("Anyone can read it on the channel, under the review.");
+    // A review answered since the AI asked: the card waits for nothing. Once done, it still shows.
+    await expect(
+      write("review_reply_publish@1", args, withReview({ answered: true })),
+    ).rejects.toBeInstanceOf(CardTargetMissingError);
+    await expect(
+      write("review_reply_publish@1", args, withReview({ answered: true }), false),
+    ).resolves.toMatchObject({ doneTitle: "Published a response to the review by Anna Keller" });
   });
 
   it("sorts a guest conversation, telling that the guest is not told", async () => {
