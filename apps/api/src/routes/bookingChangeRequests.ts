@@ -6,6 +6,7 @@ import {
   type BookingHotelChangeDecisionContext,
   type BookingHotelChangeRequestRepository,
 } from "./bookingWebPublic.js";
+import { aiChangeOperationId } from "./aiChangeRequest.js";
 import { enforceRoutePolicy } from "./policy.js";
 import { InvalidIdempotencyKeyError, readIdempotencyKeyHeader } from "../domains/retrySafeWrite.js";
 
@@ -188,11 +189,22 @@ function enforceBookingChangePolicy(
 /** VAY-2523: a decision needs its own Idempotency-Key, so a retry never decides twice. */
 function decisionContext(
   request: FastifyRequest,
-  context: { actor: { internalUserId: string }; audit: { correlationId?: string | null } },
+  context: Awaited<ReturnType<typeof enforceBookingChangePolicy>>,
   decision: BookingHotelChangeDecisionBinding,
 ): BookingHotelChangeDecisionContext {
   const requestId = String(request.id);
   const correlationHeader = request.headers["x-correlation-id"];
+  // VAY-2532 E: an AI decides only as vayada's executor, running the card a person said Yes to.
+  const operationId = aiChangeOperationId(context);
+  if (context.delegation && !operationId) {
+    const error = new Error("Only a person answers a guest's change request.") as Error & {
+      statusCode: number;
+      code: string;
+    };
+    error.statusCode = 403;
+    error.code = "delegation_refused";
+    throw error;
+  }
   return {
     actorUserId: context.actor.internalUserId,
     requestId,
@@ -202,6 +214,9 @@ function decisionContext(
     idempotencyKey: requireIdempotencyKey(request),
     fingerprint: bookingHotelChangeDecisionFingerprint(decision),
     occurredAt: new Date(),
+    aiChange: operationId
+      ? { operationId, organizationId: context.selectedOrganization.organizationId }
+      : null,
   };
 }
 

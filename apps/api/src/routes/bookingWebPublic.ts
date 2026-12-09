@@ -1,4 +1,6 @@
 import { createPublicPricingOfferCatalog } from "../domains/publicPricingOfferCatalog.js";
+import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "../domains/guestSendText.js";
+import { isAskedFirstAiChange } from "./aiChangeRequest.js";
 import {
   activeBookingPublicationGateConfig,
   hotelAddressSql,
@@ -398,6 +400,12 @@ export type BookingHotelChangeDecisionContext = {
   idempotencyKey: string;
   fingerprint: string;
   occurredAt: Date;
+  /**
+   * VAY-2532 E: the AI change a person said Yes to, when vayada's executor runs it. It must be that
+   * card's change for this request, its decline reason is checked again as a text to the guest,
+   * and only a person answers a channel's request.
+   */
+  aiChange?: { operationId: string; organizationId: string } | null;
 };
 
 export type BookingHotelChangeDecisionBinding = {
@@ -1642,6 +1650,32 @@ export function createTargetBookingWebCheckoutAdapter(
       config.airbnbAlterations?.allowUnverifiedAirbnbAlterations === true,
     );
 
+  /**
+   * VAY-2532 E: an AI change answers a request only as the ask-first change of this request that a
+   * person said Yes to, now running, for this hotel account, property and person.
+   */
+  async function assertAskedFirst(
+    propertyId: string,
+    changeRequestId: string,
+    action: "accept" | "decline",
+    context: BookingHotelChangeDecisionContext,
+  ) {
+    if (!context.aiChange) return;
+    const asked = await isAskedFirstAiChange(pool, context.aiChange.operationId, {
+      action: `booking_change_${action}`,
+      organizationId: context.aiChange.organizationId,
+      propertyId,
+      userId: context.actorUserId,
+      argument: { name: "changeRequestId", value: changeRequestId },
+    });
+    if (!asked)
+      throw createHttpError(
+        403,
+        "Only a person answers a guest's change request.",
+        "delegation_refused",
+      );
+  }
+
   async function providerDecision(
     propertyId: string,
     bookingId: string,
@@ -1649,6 +1683,7 @@ export function createTargetBookingWebCheckoutAdapter(
     action: "accept" | "decline",
     context: BookingHotelChangeDecisionContext,
   ) {
+    await assertAskedFirst(propertyId, changeRequestId, action, context);
     if (
       !config.airbnbAlterations ||
       (config.airbnbAlterations.propertyIds &&
@@ -1670,6 +1705,14 @@ export function createTargetBookingWebCheckoutAdapter(
       ).rows[0];
     const request = await load();
     if (!request || !config.externalChanges.isManaged(request.requestedChanges)) return null;
+    // VAY-2532 E: the channel answers later and takes no reason, so only a person answers it.
+    if (context.aiChange) {
+      throw createHttpError(
+        409,
+        "A change request from a booking channel is answered by a person, on the booking in vayada.",
+        "channel_change_request",
+      );
+    }
     try {
       await config.airbnbAlterations.decide({
         propertyId,
@@ -1893,6 +1936,17 @@ export function createTargetBookingWebCheckoutAdapter(
           context,
         });
         if (decision.status === "replay") return decision.body;
+
+        // VAY-2532 E: an AI app's reason reaches the guest, so it is checked again at the Yes.
+        if (context.aiChange && note) {
+          const refusal = await guestSendTextRefusal(client, {
+            propertyId,
+            threadId: null,
+            texts: [note],
+            public: false,
+          });
+          if (refusal) throw createHttpError(422, GUEST_SEND_TEXT_REFUSALS[refusal], refusal);
+        }
 
         const booking = await loadTargetHotelBooking(client, propertyId, bookingId, true);
         const changeRequest = await loadTargetChangeRequestForHotelById(

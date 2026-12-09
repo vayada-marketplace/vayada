@@ -115,6 +115,17 @@ checks current membership property assignments, the canonical PMS resource link,
 and the active `property-management` entitlement. Read-only users receive no
 provider actions. Existing Booking Engine routes retain their own policy.
 
+An AI app may ask to accept or decline a guest's request (VAY-2532,
+`booking_change_accept@1` and `booking_change_decline@1`). Only vayada's change
+executor runs one, after a person's Yes on the card. The decision must be that
+card's running change, for this request, hotel account, property and person;
+any other AI request gets 403 `delegation_refused`. On that path the decision
+also needs `pms.reservation.read` (the card shows the booking). It answers only
+requests from vayada's booking page: a provider request gets 409
+`channel_change_request` before any provider call. A decline reason is checked as
+text to the guest inside the decision's transaction (422 with the refusal's code).
+A person's decision is unchanged.
+
 For activation, first deploy the staff-route fix and repeat owner/front-desk,
 read-only and cross-property verification. Then select a connected Airbnb hotel
 and its canonical property UUID; the shared synthetic hotel has no Airbnb

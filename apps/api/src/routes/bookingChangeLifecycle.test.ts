@@ -59,6 +59,8 @@ class LifecyclePool {
     createdAt: "2026-07-20T10:00:00.000Z",
   };
   changeRequest: Record<string, unknown> | null = null;
+  /** VAY-2532 E: whether the AI change is the running card a person said Yes to. */
+  askedFirst = true;
   decisionIdempotency: {
     requestFingerprintHash: string;
     status: "in_progress" | "completed";
@@ -71,6 +73,13 @@ class LifecyclePool {
   ): Promise<{ rows: T[] }> {
     this.calls.push({ text, values });
     if (["BEGIN", "COMMIT", "ROLLBACK"].includes(text)) return { rows: [] };
+    if (text.includes("FROM platform.ai_operations")) {
+      return { rows: [{ found: this.askedFirst } as unknown as T] };
+    }
+    // The Airbnb alteration path's own read of the request (VAY-2532 E).
+    if (text.includes("FROM booking.booking_change_requests change JOIN")) {
+      return { rows: this.changeRequest ? [this.changeRequest as unknown as T] : [] };
+    }
     if (text.includes("FROM hotel_catalog.property_slugs")) {
       return {
         rows: [
@@ -305,30 +314,180 @@ describe("target booking date-change lifecycle", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it.each(["accept", "decline"] as const)("blocks direct %s of provider alterations", async (decision) => {
-    const pool = new LifecyclePool();
-    const inventory = inventoryPort();
-    pool.changeRequest = {
-      id: changeId, guestBookingId: bookingId, status: "pending",
-      requestedChanges: structuredClone(externallyManagedChangeFixture),
-      decisionNote: null, decidedAt: null, createdAt: "2026-07-22T10:00:00.000Z",
+  it.each(["accept", "decline"] as const)(
+    "blocks direct %s of provider alterations",
+    async (decision) => {
+      const pool = new LifecyclePool();
+      const inventory = inventoryPort();
+      pool.changeRequest = {
+        id: changeId,
+        guestBookingId: bookingId,
+        status: "pending",
+        requestedChanges: structuredClone(externallyManagedChangeFixture),
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: "2026-07-22T10:00:00.000Z",
+      };
+      const adapter = createTargetBookingWebCheckoutAdapter({
+        externalChanges: externalBookingChanges,
+        connectionString: "postgres://unused",
+        pool: pool as never,
+        inventoryReservationPort: inventory.port,
+      });
+      const context = {
+        ...decisionCommand({
+          bookingId,
+          changeRequestId: changeId,
+          decision,
+          note: null,
+          idempotencyKey: `provider-${decision}`,
+          requestId: `provider-${decision}`,
+        }),
+        actorUserId: "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e",
+      };
+      await expect(
+        decision === "accept"
+          ? adapter.acceptChangeRequest(propertyId, bookingId, changeId, context)
+          : adapter.declineChangeRequest(propertyId, bookingId, changeId, null, context),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: "Airbnb change requests require a provider decision.",
+      });
+      expect(pool.changeRequest.status).toBe("pending");
+      expect(inventory.state).toEqual({ releases: 0, reserves: 0 });
+    },
+  );
+  it("checks an AI change's decline reason again at the Yes (VAY-2532 E)", async () => {
+    const ai = {
+      operationId: "aeaeaeae-0000-4000-8000-0000000000aa",
+      organizationId: "aeaeaeae-0000-4000-8000-0000000000bb",
     };
-    const adapter = createTargetBookingWebCheckoutAdapter({
-      externalChanges: externalBookingChanges,
-      connectionString: "postgres://unused", pool: pool as never, inventoryReservationPort: inventory.port,
+    const decline = (note: string, aiChange: typeof ai | null, askedFirst = true) => {
+      const pool = new LifecyclePool();
+      pool.askedFirst = askedFirst;
+      pool.changeRequest = {
+        id: changeId,
+        guestBookingId: bookingId,
+        status: "pending",
+        requestedChanges: {
+          requestedCheckIn: "2026-08-15",
+          requestedCheckOut: "2026-08-17",
+          newTotal: 310,
+          currency: "EUR",
+        },
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: "2026-07-22T10:00:00.000Z",
+      };
+      const adapter = createTargetBookingWebCheckoutAdapter({
+        externalChanges: externalBookingChanges,
+        connectionString: "postgres://unused",
+        pool: pool as never,
+        inventoryReservationPort: inventoryPort().port,
+      });
+      const context = {
+        ...decisionCommand({
+          bookingId,
+          changeRequestId: changeId,
+          decision: "decline",
+          note,
+          idempotencyKey: "ai-decline",
+          requestId: "ai-decline",
+        }),
+        actorUserId: "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e",
+        aiChange,
+      };
+      return {
+        pool,
+        result: adapter.declineChangeRequest(propertyId, bookingId, changeId, note, context),
+      };
+    };
+    const linked = decline("Book other dates at https://example.test/offer", ai);
+    await expect(linked.result).rejects.toMatchObject({
+      statusCode: 422,
+      code: "message_link_or_bank",
     });
-    const context = {
-      ...decisionCommand({ bookingId, changeRequestId: changeId, decision,
-        note: null, idempotencyKey: `provider-${decision}`, requestId: `provider-${decision}` }),
-      actorUserId: "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e",
-    };
-    await expect(decision === "accept"
-      ? adapter.acceptChangeRequest(propertyId, bookingId, changeId, context)
-      : adapter.declineChangeRequest(propertyId, bookingId, changeId, null, context)
-    ).rejects.toMatchObject({ statusCode: 409, message: "Airbnb change requests require a provider decision." });
-    expect(pool.changeRequest.status).toBe("pending");
-    expect(inventory.state).toEqual({ releases: 0, reserves: 0 });
+    expect(linked.pool.changeRequest).toMatchObject({ status: "pending" });
+    const plain = decline("We are fully booked that night.", ai);
+    await expect(plain.result).resolves.toMatchObject({
+      status: "declined",
+      declineReason: "We are fully booked that night.",
+    });
+    // The asked-first check names the card's change, this request, hotel account and person.
+    const asked = plain.pool.calls.find((call) => call.text.includes("platform.ai_operations"));
+    expect(asked?.values).toEqual([
+      ai.operationId,
+      "booking_change_decline",
+      ai.organizationId,
+      propertyId,
+      "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e",
+      "changeRequestId",
+      changeId,
+    ]);
+    // Not the card a person said Yes to: nothing is decided.
+    const unasked = decline("We are fully booked that night.", ai, false);
+    await expect(unasked.result).rejects.toMatchObject({
+      statusCode: 403,
+      code: "delegation_refused",
+    });
+    expect(unasked.pool.changeRequest).toMatchObject({ status: "pending" });
+    // A person's own reason is theirs, as before.
+    const person = decline("Book other dates at https://example.test/offer", null);
+    await expect(person.result).resolves.toMatchObject({ status: "declined" });
   });
+
+  it.each(["accept", "decline"] as const)(
+    "never lets an AI change %s a booking channel's request (VAY-2532 E)",
+    async (decision) => {
+      const pool = new LifecyclePool();
+      pool.changeRequest = {
+        id: changeId,
+        guestBookingId: bookingId,
+        status: "pending",
+        requestedChanges: structuredClone(externallyManagedChangeFixture),
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: "2026-07-22T10:00:00.000Z",
+      };
+      const decide = vi.fn(async () => undefined);
+      const adapter = createTargetBookingWebCheckoutAdapter({
+        externalChanges: externalBookingChanges,
+        airbnbAlterations: { decide },
+        connectionString: "postgres://unused",
+        pool: pool as never,
+        inventoryReservationPort: inventoryPort().port,
+      } as never);
+      const context = {
+        ...decisionCommand({
+          bookingId,
+          changeRequestId: changeId,
+          decision,
+          note: null,
+          idempotencyKey: `ai-provider-${decision}`,
+          requestId: `ai-provider-${decision}`,
+        }),
+        actorUserId: "6fdb0d6a-aafb-44ee-83b0-2b070c33d46e",
+        aiChange: {
+          operationId: "aeaeaeae-0000-4000-8000-0000000000aa",
+          organizationId: "aeaeaeae-0000-4000-8000-0000000000bb",
+        },
+      };
+      await expect(
+        decision === "accept"
+          ? adapter.acceptChangeRequest(propertyId, bookingId, changeId, context)
+          : adapter.declineChangeRequest(propertyId, bookingId, changeId, null, context),
+      ).rejects.toMatchObject({ statusCode: 409, code: "channel_change_request" });
+      expect(decide).not.toHaveBeenCalled();
+      expect(pool.changeRequest).toMatchObject({ status: "pending" });
+      // A person's answer still goes to the channel.
+      await adapter.acceptChangeRequest(propertyId, bookingId, changeId, {
+        ...context,
+        aiChange: null,
+      });
+      expect(decide).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("binds decline replay to the exact request and normalized decision note", async () => {
     const pool = new LifecyclePool();
     const inventory = inventoryPort();
@@ -348,7 +507,8 @@ describe("target booking date-change lifecycle", () => {
       decidedAt: null,
       createdAt: "2026-07-22T10:00:00.000Z",
     };
-    const adapter = createTargetBookingWebCheckoutAdapter({ externalChanges: externalBookingChanges,
+    const adapter = createTargetBookingWebCheckoutAdapter({
+      externalChanges: externalBookingChanges,
       connectionString: "postgres://unused",
       pool: pool as never,
       inventoryReservationPort: inventory.port,
@@ -438,7 +598,8 @@ describe("target booking date-change lifecycle", () => {
       decidedAt: null,
       createdAt: "2026-07-22T10:00:00.000Z",
     };
-    const adapter = createTargetBookingWebCheckoutAdapter({ externalChanges: externalBookingChanges,
+    const adapter = createTargetBookingWebCheckoutAdapter({
+      externalChanges: externalBookingChanges,
       connectionString: "postgres://unused",
       pool: pool as never,
       inventoryReservationPort: inventory.port,

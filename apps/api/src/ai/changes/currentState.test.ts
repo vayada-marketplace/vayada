@@ -156,6 +156,19 @@ const inbox = {
   },
 } as unknown as PmsInboxReadPort;
 
+/** VAY-2532 E: the booking's latest date change request, and the bookings it was read for. */
+const CHANGE_REQUEST = "aeaeaeae-0000-4000-8000-000000000001";
+let latestChangeRequest: Record<string, unknown> | null = null;
+const changeRequestReads: string[][] = [];
+const changeRequests = {
+  async findLatestChangeRequest(propertyId: string, bookingId: string) {
+    changeRequestReads.push([propertyId, bookingId]);
+    return latestChangeRequest;
+  },
+  acceptChangeRequest: async () => ({}),
+  declineChangeRequest: async () => ({}),
+};
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -177,6 +190,7 @@ async function read(
     logger: false,
     pmsOperationsRepository: repository,
     pmsInboxReadPort: inbox,
+    bookingChangeRequestRepository: changeRequests,
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -418,6 +432,57 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
         { permissions: ["pms.calendar.read"] },
       ),
     ).toEqual({ ok: false, reason: "not_allowed" });
+  });
+
+  it("reads the change request a guest's answer is for on its :hotelId read (VAY-2532 E)", async () => {
+    const input = { propertyId: P1, bookingId: BOOKING, reason: "We are full that night." };
+    const none = {
+      ok: false,
+      reason: "refused",
+      refusal: {
+        code: "invalid_input",
+        message: "vayada didn't ask: this booking has no change request waiting for an answer.",
+      },
+    };
+    latestChangeRequest = { id: CHANGE_REQUEST.toUpperCase(), status: "pending" };
+    for (const key of ["booking_change_accept@1", "booking_change_decline@1"]) {
+      expect(await read(key, input), key).toEqual({
+        ok: true,
+        values: { changeRequestId: CHANGE_REQUEST },
+      });
+    }
+    // The AI's propertyId is the read's :hotelId.
+    expect(changeRequestReads.at(-1)).toEqual([P1, BOOKING]);
+    // None, or only one that was answered or withdrawn: nothing to answer.
+    latestChangeRequest = null;
+    expect(await read("booking_change_accept@1", input)).toEqual(none);
+    for (const status of ["approved", "declined", "cancelled"]) {
+      latestChangeRequest = { id: CHANGE_REQUEST, status };
+      expect(await read("booking_change_decline@1", input), status).toEqual(none);
+    }
+    // A booking channel's request (an Airbnb alteration) is a person's to answer.
+    latestChangeRequest = {
+      id: CHANGE_REQUEST,
+      status: "pending",
+      providerRequest: { state: "pending", allowedActions: [] },
+    };
+    expect(await read("booking_change_accept@1", input)).toMatchObject({
+      ok: false,
+      reason: "refused",
+      refusal: { code: "invalid_input", message: expect.stringMatching(/Airbnb/) },
+    });
+    // Another property, or no right to read reservations: not this person's to ask.
+    latestChangeRequest = { id: CHANGE_REQUEST, status: "pending" };
+    const reads = changeRequestReads.length;
+    expect(
+      await read("booking_change_accept@1", { ...input, propertyId: P2 }, { user: MEMBER }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(
+      await read("booking_change_accept@1", input, {
+        permissions: READS.filter((key) => key !== "pms.reservation.read"),
+      }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(changeRequestReads.length).toBe(reads);
   });
 
   it("answers unavailable when the read fails or answers another shape", async () => {

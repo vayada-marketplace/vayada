@@ -489,7 +489,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
     // Of the registered changes only a check-out (no Undo, VAY-2559), a manual booking
     // (VAY-2525), a promo code (VAY-2527), a bulk price change (VAY-2526), a published review
-    // response and a message to a guest (VAY-2532) always ask first.
+    // response, a message to a guest and an answer to a guest's change request (VAY-2532)
+    // always ask first.
     expect(asked).toEqual([
       [
         CONVERSATION,
@@ -501,6 +502,8 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "prices_change",
           "review_reply_publish",
           "inbox_message_send",
+          "booking_change_accept",
+          "booking_change_decline",
         ],
       ],
     ]);

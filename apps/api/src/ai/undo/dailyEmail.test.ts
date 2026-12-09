@@ -133,6 +133,17 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("inbox_message_send@1", { threadId: "x", text: "Hi Anna, see you at 11" })).toBe(
       "Sent a message to a guest",
     );
+    // VAY-2532 E: the booking by its number (these routes call it bookingId), never the reason.
+    expect(title("booking_change_accept@1", { bookingId: BOOKING_38, changeRequestId: "x" })).toBe(
+      "Approved the change the guest asked for on booking TEST-1038",
+    );
+    expect(
+      title("booking_change_decline@1", {
+        bookingId: BOOKING_38,
+        changeRequestId: "x",
+        reason: "Maria Keller can't move",
+      }),
+    ).toBe("Declined the change the guest asked for on booking TEST-1038");
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

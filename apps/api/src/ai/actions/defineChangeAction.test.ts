@@ -227,14 +227,77 @@ describe("defineChangeAction (VAY-2522)", () => {
     expect(promoCodeCreate.input.parse(ask)).toMatchObject({ isActive: false });
   });
 
-  it("refuses a :hotelId change that reads preconditions", () => {
-    expect(() =>
+  it("reads a :hotelId change's preconditions with the property under either name (VAY-2532)", () => {
+    const P = "eeeeeeee-0000-4000-8000-000000000001";
+    const decline = {
+      ...base,
+      route:
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
+      pathParams: { bookingId: z.uuid(), changeRequestId: z.uuid() },
+      body: z.strictObject({ reason: z.string().optional() }),
+      idempotency: { in: "header" },
+      preconditions: ["changeRequestId"],
+      currentState: {
+        route: "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
+        pick: () => ({ changeRequestId: "c" }),
+      },
+    } as const;
+    const action = defineChangeAction(decline);
+    expect(action.propertyParam).toBe("hotelId");
+    // The AI names the booking; vayada reads the request's id, and the change keeps it.
+    const input = { propertyId: P, bookingId: P, reason: "Full that night." };
+    expect(action.input.safeParse(input).success).toBe(true);
+    expect(action.input.safeParse({ ...input, changeRequestId: P }).success).toBe(false);
+    expect(action.requestInput.safeParse({ ...input, changeRequestId: P }).success).toBe(true);
+    expect(action.requestInput.safeParse(input).success).toBe(false);
+    expect(changeRequest(action, { ...input, changeRequestId: P }, "op_1:1")).toMatchObject({
+      ok: true,
+      request: {
+        url: `/api/pms/properties/${P}/reservations/${P}/change-request/${P}/decline`,
+        body: { reason: "Full that night." },
+      },
+    });
+    // A :propertyId read of the same property also works.
+    expect(
       defineChangeAction({
-        ...base,
-        route: "DELETE /api/booking/hotels/:hotelId/promo-codes/:promoCodeId",
-        pathParams: { promoCodeId: z.uuid() },
-      } as never),
-    ).toThrow(/:hotelId/);
+        ...decline,
+        currentState: {
+          route: "GET /api/pms/properties/:propertyId/reservations/:bookingId",
+          pick: () => ({ changeRequestId: "c" }),
+        },
+      } as never).currentState,
+    ).toBeDefined();
+    for (const [overrides, reason] of [
+      // The property is always the AI's to name.
+      [{ preconditions: ["hotelId"] }, /not a body field or a path parameter/],
+      [{ preconditions: ["propertyId"] }, /not a body field or a path parameter/],
+      [{ preconditions: ["requestId"] }, /not a body field or a path parameter/],
+      // The read runs on the AI's input, before vayada knows the preconditions.
+      [
+        {
+          currentState: {
+            route:
+              "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:changeRequestId",
+            pick: () => ({}),
+          },
+        },
+        /read takes :changeRequestId/,
+      ],
+      [
+        { currentState: { route: "GET /api/pms/properties", pick: () => ({}) } },
+        /read is on the property/,
+      ],
+      // The text is checked before vayada reads the preconditions, so the AI names its conversation.
+      [
+        {
+          groupAfterUndo: "ask",
+          guestText: { fields: ["reason"], threadParam: "changeRequestId" },
+        },
+        /conversation :changeRequestId is not a path parameter/,
+      ],
+    ] as const) {
+      expect(() => defineChangeAction({ ...decline, ...overrides } as never)).toThrow(reason);
+    }
   });
 
   it("lets text reach a guest only from a change that asks first, naming fields the AI sends (VAY-2532)", () => {
@@ -445,8 +508,9 @@ describe("the change registry (VAY-2522)", () => {
     // and the read it is planned from. VAY-2527 adds the Inbox list (the conversation was read
     // already), a reply draft's save and its discard (Undo only); then the reviews list and one
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
-    // a review response and sending a message to a guest (each only after a person's Yes).
-    expect(reachable).toHaveLength(40);
+    // a review response and sending a message to a guest (each only after a person's Yes), then
+    // approving and declining a guest's change request and the request's read.
+    expect(reachable).toHaveLength(43);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -455,6 +519,9 @@ describe("the change registry (VAY-2522)", () => {
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply-draft/discard",
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply",
         "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
+        "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
       ]),
     );
   });
@@ -509,9 +576,12 @@ describe("the change registry (VAY-2522)", () => {
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],
-      // VAY-2532: publishing a review response and a message to a guest always ask first.
+      // VAY-2532: publishing a review response, a message to a guest and an answer to a guest's
+      // change request always ask first.
       ["review_reply_publish", ["mcp"], "ask"],
       ["inbox_message_send", ["mcp"], "ask"],
+      ["booking_change_accept", ["mcp"], "ask"],
+      ["booking_change_decline", ["mcp"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(

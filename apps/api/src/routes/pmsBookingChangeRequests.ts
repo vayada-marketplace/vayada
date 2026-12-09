@@ -24,15 +24,22 @@ export async function registerPmsBookingChangeRequestRoutes(
   });
   await registerBookingChangeRequestRoutes(app, options.repository, {
     basePath: "/properties/:hotelId/reservations",
-    authorize: (request, propertyId, access) =>
-      enforcePmsPropertyRoutePolicy(
-        request,
-        {
-          propertyId,
-          permission: access === "read" ? "pms.reservation.read" : "pms.reservation.update",
-          allowedRelationships: ["owner", "operator", "front_desk"],
-        },
-        options.propertyAccessRepository,
-      ),
+    authorize: async (request, propertyId, access) => {
+      const policy = (permission: "pms.reservation.read" | "pms.reservation.update") =>
+        enforcePmsPropertyRoutePolicy(
+          request,
+          { propertyId, permission, allowedRelationships: ["owner", "operator", "front_desk"] },
+          options.propertyAccessRepository,
+        );
+      const context = await policy(
+        access === "read" ? "pms.reservation.read" : "pms.reservation.update",
+      );
+      // VAY-2532 E: an AI change's card shows the booking and its request (only the change
+      // executor mints that delegation). A person's request is unchanged.
+      if (access === "write" && context.delegation?.access === "change") {
+        await policy("pms.reservation.read");
+      }
+      return context;
+    },
   });
 }

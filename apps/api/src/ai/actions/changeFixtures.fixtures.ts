@@ -11,6 +11,7 @@ import type {
 import type { buildApp } from "../../app.js";
 import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
+import type { BookingHotelChangeRequestRepository } from "../../routes/bookingChangeRequests.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
@@ -349,6 +350,31 @@ const replyPort: PmsInboxReplyPort = {
 };
 
 /** VAY-2527: a guest review's response draft. */
+// VAY-2532 E: a guest's date change request, answered on the PMS booking.
+const CHANGE_REQUEST = "eeeeeeee-0000-4000-8000-00000000000d";
+const changeDecisions: unknown[] = [];
+const changeRequestAnswer = (status: string) => ({
+  id: CHANGE_REQUEST,
+  bookingId: BOOKING,
+  status,
+  requestedCheckIn: "2026-12-13",
+  requestedCheckOut: "2026-12-16",
+  declineReason: FORBIDDEN,
+});
+const changeRequestRepository: BookingHotelChangeRequestRepository = {
+  async findLatestChangeRequest() {
+    return changeRequestAnswer("pending");
+  },
+  async acceptChangeRequest(propertyId, bookingId, changeRequestId, context) {
+    changeDecisions.push({ propertyId, bookingId, changeRequestId, context });
+    return changeRequestAnswer("approved");
+  },
+  async declineChangeRequest(propertyId, bookingId, changeRequestId, note, context) {
+    changeDecisions.push({ propertyId, bookingId, changeRequestId, note, context });
+    return changeRequestAnswer("declined");
+  },
+};
+
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
 const reviewPublishCommands: unknown[] = [];
@@ -621,6 +647,23 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => messageCommands,
     narrowing: () => messageCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "booking_change_accept@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({ propertyId, bookingId: BOOKING, changeRequestId: CHANGE_REQUEST }),
+    commands: () => changeDecisions,
+  },
+  {
+    action: "booking_change_decline@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      bookingId: BOOKING,
+      changeRequestId: CHANGE_REQUEST,
+      reason: "We are fully booked on Mon 15 Dec.",
+    }),
+    commands: () => changeDecisions,
   },
   {
     action: "inbox_reply_draft_discard@1",

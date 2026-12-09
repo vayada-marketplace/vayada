@@ -43,10 +43,13 @@ export async function readCurrentState(
   const read = action.currentState;
   if (!read) return { ok: true, values: {} };
   const [, routeUrl] = splitRouteKey(read.route);
-  // Its path parameters are the change's own (defineChangeAction checks).
+  // Its path parameters are the change's own (defineChangeAction checks); the AI's input calls the
+  // property propertyId, whatever the read calls it (VAY-2532: Booking Admin reads say :hotelId).
   const params: Record<string, string> = {};
   for (const segment of routeUrl.split("/")) {
-    if (segment.startsWith(":")) params[segment.slice(1)] = String(input[segment.slice(1)]);
+    if (!segment.startsWith(":")) continue;
+    const name = segment.slice(1);
+    params[name] = String(input[name === "hotelId" ? "propertyId" : name]);
   }
   let answer: Awaited<ReturnType<typeof runDelegatedRead>>;
   try {

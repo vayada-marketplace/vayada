@@ -15,6 +15,7 @@ import {
   nightsText,
   writeChangeCard,
   type CardBookingRoom,
+  type CardChangeRequest,
   type CardReader,
   type CardReview,
   type CardRoomBlock,
@@ -477,6 +478,120 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect((await write("inbox_message_send@1", args, drafted, false)).doneTitle).toBe(
       "Sent a message to Anna Keller",
     );
+  });
+
+  it("answers a guest's change request from vayada's booking page (VAY-2532 E)", async () => {
+    const REQUEST = "aeaeaeae-0000-4000-8000-000000000001";
+    const request: CardChangeRequest = {
+      id: REQUEST,
+      status: "pending",
+      fromChannel: false,
+      requestedCheckIn: "2026-12-13",
+      requestedCheckOut: "2026-12-16",
+      oldAddonIds: [BREAKFAST_ADDON],
+      requestedAddonIds: [BREAKFAST_ADDON],
+      requestedAddonNames: ["Breakfast"],
+      priceDifference: 0,
+      currency: "IDR",
+    };
+    const asking = (change: Partial<CardChangeRequest> = {}) =>
+      reader({ changeRequest: async () => ({ ...request, ...change }) });
+    const accept = { propertyId: P, bookingId: BOOKING, changeRequestId: REQUEST.toUpperCase() };
+    expect(await write("booking_change_accept@1", accept, asking())).toEqual({
+      question: "Move Anna Keller's stay to the dates they asked for?",
+      doneTitle: "Moved Anna Keller's stay to Sun 13 to Wed 16 Dec",
+      yesLabel: "Yes, approve the change",
+      details: [
+        { label: "Booking", value: "VAY-1042" },
+        { label: "Now", value: "3 nights, Sat 12 to Tue 15 Dec" },
+        { label: "New", value: "3 nights, Sun 13 to Wed 16 Dec" },
+        { label: "Price", value: "No change" },
+      ],
+      effects: [
+        "The old nights are free again.",
+        "Anna Keller sees the new dates on their booking page.",
+      ],
+    });
+    // The difference is paid at the property; changed extras are named.
+    const dearer = asking({
+      priceDifference: 515000,
+      requestedAddonIds: [BREAKFAST_ADDON, TRANSFER_ADDON],
+      requestedAddonNames: ["Breakfast", "Airport transfer"],
+    });
+    expect((await write("booking_change_accept@1", accept, dearer)).details.slice(3)).toEqual([
+      { label: "Extras", value: "Breakfast and Airport transfer" },
+      { label: "Price", value: "+IDR 515,000.00, added to the pay-at-property balance" },
+    ]);
+    const cheaper = asking({
+      priceDifference: -42.5,
+      currency: "EUR",
+      requestedAddonIds: [],
+      requestedAddonNames: [],
+    });
+    expect((await write("booking_change_accept@1", accept, cheaper)).details.slice(3)).toEqual([
+      { label: "Extras", value: "None" },
+      { label: "Price", value: "-EUR 42.50, taken off the pay-at-property balance" },
+    ]);
+
+    const decline = { ...accept, reason: "  We are fully booked on Tue 15 Dec.  " };
+    expect(await write("booking_change_decline@1", decline, asking())).toEqual({
+      question: "Decline Anna Keller's change request?",
+      doneTitle: "Declined Anna Keller's change request",
+      yesLabel: "Yes, decline it",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Asked for", value: "3 nights, Sun 13 to Wed 16 Dec" },
+        { label: "Reason", value: "We are fully booked on Tue 15 Dec." },
+      ],
+      effects: [
+        "The booking stays as it is.",
+        "Anna Keller sees the answer and the reason on their booking page.",
+      ],
+    });
+    const unnamed = reader({
+      booking: async () => ({ ...(await reader().booking(P, BOOKING))!, guestName: " " }),
+      changeRequest: async () => request,
+    });
+    expect(await write("booking_change_decline@1", accept, unnamed)).toMatchObject({
+      question: "Decline the guest's change request?",
+      details: [
+        { label: "Booking", value: "VAY-1042 · 3 nights from Sat 12 Dec" },
+        { label: "Asked for", value: "3 nights, Sun 13 to Wed 16 Dec" },
+      ],
+      effects: ["The booking stays as it is.", "The guest sees the answer on their booking page."],
+    });
+
+    // While it waits: a request answered or withdrawn, another one, or one from a channel closes
+    // the card; so does a booking or request that is gone.
+    for (const [read, why] of [
+      [asking({ status: "approved" }), "answered"],
+      [asking({ status: "cancelled" }), "withdrawn"],
+      [asking({ id: "aeaeaeae-0000-4000-8000-000000000002" }), "another request"],
+      [asking({ fromChannel: true }), "a channel's"],
+      [reader({ changeRequest: async () => null }), "none"],
+      [reader({ booking: async () => null, changeRequest: async () => request }), "no booking"],
+      [reader(), "no reader"],
+    ] as const) {
+      for (const key of ["booking_change_accept@1", "booking_change_decline@1"]) {
+        await expect(write(key, decline, read), `${key} ${why}`).rejects.toThrow(
+          CardTargetMissingError,
+        );
+      }
+    }
+    // Once answered, the card still reads.
+    expect(
+      (await write("booking_change_accept@1", accept, asking({ status: "approved" }), false))
+        .doneTitle,
+    ).toBe("Moved Anna Keller's stay to Sun 13 to Wed 16 Dec");
+    // The guest asked again since: the answered card keeps its title, without the new request.
+    const again = asking({ id: "aeaeaeae-0000-4000-8000-000000000002" });
+    expect(await write("booking_change_accept@1", accept, again, false)).toMatchObject({
+      doneTitle: "Moved Anna Keller's stay to the dates they asked for",
+      details: [{ label: "Booking", value: "VAY-1042" }],
+    });
+    const declined = await write("booking_change_decline@1", decline, again, false);
+    expect(declined.doneTitle).toBe("Declined Anna Keller's change request");
+    expect(declined.details.map((detail) => detail.label)).toEqual(["Booking", "Reason"]);
   });
 
   it("shows a review response draft saved without a Yes, and its Undo (VAY-2527)", async () => {
