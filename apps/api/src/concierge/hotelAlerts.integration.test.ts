@@ -161,8 +161,16 @@ describe.skipIf(!url)("Concierge hotel emails (VAY-2552)", () => {
       guestName: "Lukas Berger",
       hotelName: "Kalani Villas Test",
       hotelEmail: "reservations@kalani.test",
+      emailOn: true,
     });
     expect(await store.handovers([notLive.property], 10)).toEqual([]);
+    // "Email me when a chat is handed over" turned off.
+    await live.connections.setHandoverEmail(live.property, false, null);
+    expect((await store.handovers([live.property], 10))[0]).toMatchObject({
+      id: chat,
+      emailOn: false,
+    });
+    await live.connections.setHandoverEmail(live.property, true, null);
 
     // Marked only for the handover it was read at.
     await store.markHandover({ ...due!, handedOverAt: new Date(due!.handedOverAt.getTime() - 1) });

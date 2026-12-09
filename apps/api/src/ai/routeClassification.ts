@@ -143,6 +143,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Concierge's on/off switch",
   ),
+  // VAY-2552: "Email me when a chat is handed over".
+  "PUT /api/booking/hotels/:hotelId/concierge/settings": later(),
   "DELETE /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "GET /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),
   "PUT /api/booking/hotels/:hotelId/custom-domain": askLater("custom_domain"),

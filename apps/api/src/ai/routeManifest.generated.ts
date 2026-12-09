@@ -617,6 +617,7 @@ export const ROUTE_MANIFEST = [
   "PUT /api/ai/settings/guest-data",
   "PUT /api/booking/account-booking-page",
   "PUT /api/booking/hotels/:hotelId/concierge/live",
+  "PUT /api/booking/hotels/:hotelId/concierge/settings",
   "PUT /api/booking/hotels/:hotelId/custom-domain",
   "PUT /api/booking/hotels/:hotelId/settings/addons",
   "PUT /api/booking/hotels/:hotelId/settings/benefits",

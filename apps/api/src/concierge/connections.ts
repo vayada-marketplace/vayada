@@ -17,6 +17,8 @@ export type ConnectionSummary = {
   displayName: string | null;
   connectedAt: Date;
   endedAt: Date | null;
+  /** When Meta's data access ends, as Meta last said (VAY-2552): the page asks to reconnect before. */
+  dataAccessExpiresAt: Date | null;
 };
 
 export type ConnectInput = {
@@ -162,7 +164,8 @@ export function createPgConciergeConnections(
     async summary(propertyId: string): Promise<ConnectionSummary | null> {
       const { rows } = await pool.query<ConnectionSummary>(
         `SELECT status, status_reason AS "statusReason", username, display_name AS "displayName",
-                connected_at AS "connectedAt", ended_at AS "endedAt"
+                connected_at AS "connectedAt", ended_at AS "endedAt",
+                data_access_expires_at AS "dataAccessExpiresAt"
            FROM booking.concierge_connections
           WHERE property_id = $1 AND channel = 'instagram'
           ORDER BY (status = 'active') DESC, updated_at DESC
@@ -170,6 +173,27 @@ export function createPgConciergeConnections(
         [propertyId],
       );
       return rows[0] ?? null;
+    },
+
+    /** "Email me when a chat is handed over" (VAY-2552): on unless the hotel turned it off. */
+    async handoverEmail(propertyId: string): Promise<boolean> {
+      const { rows } = await pool.query<{ on: boolean }>(
+        `SELECT settings -> 'handoverEmail' IS DISTINCT FROM 'false'::jsonb AS "on"
+           FROM booking.concierge_settings WHERE property_id = $1`,
+        [propertyId],
+      );
+      return rows[0]?.on ?? true;
+    },
+
+    async setHandoverEmail(propertyId: string, on: boolean, actorUserId: string | null) {
+      await pool.query(
+        `INSERT INTO booking.concierge_settings AS s (property_id, settings, updated_by_user_id)
+         VALUES ($1, jsonb_build_object('handoverEmail', $2::boolean), $3)
+         ON CONFLICT (property_id) DO UPDATE
+            SET settings = s.settings || EXCLUDED.settings,
+                updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
+        [propertyId, on, actorUserId],
+      );
     },
 
     /** The hotel's switch (VAY-2551). No settings row: off. */

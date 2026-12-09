@@ -2580,5 +2580,13 @@
   "concierge.featureHub.step3Text": "Op je boekingspagina, zonder commissie",
   "concierge.featureHub.whatsAppName": "Concierge voor WhatsApp",
   "concierge.featureHub.whatsAppDescription": "Dezelfde persoonlijke aanbiedingen voor je WhatsApp Business-nummer.",
-  "concierge.featureHub.inDevelopment": "In ontwikkeling"
+  "concierge.featureHub.inDevelopment": "In ontwikkeling",
+  "concierge.page.pausedNotConnected": "Gepauzeerd · niet gekoppeld",
+  "concierge.lost.title": "Instagram is niet gekoppeld, dus Concierge is gepauzeerd",
+  "concierge.lost.body": "Sinds {date} geeft Instagram Concierge geen toegang meer tot je berichten (bijvoorbeeld na een wachtwoordwijziging of als de toegang is ingetrokken). Concierge beantwoordt nieuwe DM's niet tot je opnieuw koppelt. We hebben je ook een e-mail gestuurd.",
+  "concierge.lost.body90": "Sinds {date} geeft Instagram Concierge geen toegang meer tot je berichten, omdat Meta elke 90 dagen vraagt om opnieuw in te loggen met Facebook. Concierge beantwoordt nieuwe DM's niet tot je opnieuw koppelt. We hebben je ook een e-mail gestuurd.",
+  "concierge.lost.reconnect": "Instagram opnieuw koppelen",
+  "concierge.settings.reconnectBy": "<b>Koppel opnieuw vóór {date}</b> · Meta vraagt elke 90 dagen om opnieuw in te loggen met Facebook.",
+  "concierge.settings.handoverEmailTitle": "Mail me als een chat aan mijn team wordt overgedragen",
+  "concierge.settings.handoverEmailText": "Gaat naar het adres dat je boekingsmails ontvangt."
 }

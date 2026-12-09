@@ -31,6 +31,8 @@ export type HandoverAlert = {
   guestName: string | null;
   hotelName: string;
   hotelEmail: string | null;
+  /** "Email me when a chat is handed over" is on (the hotel's setting, on by default). */
+  emailOn: boolean;
 };
 
 export type ConnectionAlert = {
@@ -101,6 +103,7 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
       ? ["Please answer the guest in Instagram:", `https://ig.me/m/${encodeURIComponent(username)}`]
       : ["Please answer the guest in Instagram."]),
     "",
+    'You get this email because "Email me when a chat is handed over" is on, on the Concierge page in Booking Admin.',
     "vayada",
   ];
   return {
@@ -189,7 +192,9 @@ const WENT_LIVE = (propertyId: string) => `
 // hotels, CONCIERGE_PROPERTY_IDS), and chats are kept for 12 months.
 const HANDOVERS = `
   SELECT c.id, c.handed_over_at AS "handedOverAt", c.status_reason AS reason,
-         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", ${HOTEL("c.property_id")}
+         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", ${HOTEL("c.property_id")},
+         (SELECT s.settings -> 'handoverEmail' IS DISTINCT FROM 'false'::jsonb
+            FROM booking.concierge_settings s WHERE s.property_id = c.property_id) AS "emailOn"
     FROM booking.concierge_conversations c
     JOIN hotel_catalog.properties p ON p.id = c.property_id
    WHERE c.property_id = ANY($1::uuid[]) AND c.status = 'handed_over' AND c.anonymised_at IS NULL
@@ -347,6 +352,12 @@ export function createHotelAlerts(deps: {
       const run: HotelAlertRun = { emailed: 0, failed: 0, unaddressed: 0 };
       for (const alert of await deps.store.handovers(deps.propertyIds, limit)) {
         if (stopped()) return run;
+        // The hotel turned these emails off: done without one, so turning them on again later
+        // doesn't send the day's old handovers.
+        if (!alert.emailOn) {
+          await deps.store.markHandover(alert);
+          continue;
+        }
         await deliver(
           run,
           `concierge-handover:${alert.id}:${alert.handedOverAt.getTime()}`,

@@ -22,6 +22,7 @@ const handover: HandoverAlert = {
   guestName: "Lukas Berger",
   hotelName: "Kalani Villas",
   hotelEmail: "reservations@kalanivillas.test",
+  emailOn: true,
 };
 const lost: ConnectionAlert = {
   id: "k1",
@@ -51,6 +52,7 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
         "Please answer the guest in Instagram:",
         "https://ig.me/m/lukas.travels",
         "",
+        'You get this email because "Email me when a chat is handed over" is on, on the Concierge page in Booking Admin.',
         "vayada",
       ].join("\n"),
     });
@@ -135,7 +137,12 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
   it("sends each email once and marks it only when every recipient got it", async () => {
     const marked: string[] = [];
     const sent: { to: string; subject: string; idempotencyKey: string }[] = [];
-    let handovers = [handover, { ...handover, id: "c2", hotelEmail: null }];
+    let handovers = [
+      handover,
+      { ...handover, id: "c2", hotelEmail: null },
+      // The hotel turned these emails off: done without one.
+      { ...handover, id: "c3", emailOn: false },
+    ];
     let connections = [lost];
     const store: HotelAlertStore = {
       async handovers(propertyIds, limit) {
@@ -185,7 +192,7 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       },
     ]);
     // No address for c2: nothing to send, done. The lost email waits for the person who connected.
-    expect(marked).toEqual(["handover c1", "handover c2"]);
+    expect(marked).toEqual(["handover c1", "handover c2", "handover c3"]);
 
     // The next run: the hotel's email again (the provider drops the repeat), now the person's too.
     handovers = [];
@@ -196,7 +203,7 @@ describe("Concierge's hotel emails (VAY-2552)", () => {
       `concierge-lost:k1:${lost.at.getTime()}:hotel`,
       `concierge-lost:k1:${lost.at.getTime()}:connector`,
     ]);
-    expect(marked).toEqual(["handover c1", "handover c2", "lost k1"]);
+    expect(marked).toEqual(["handover c1", "handover c2", "handover c3", "lost k1"]);
 
     // Closing: nothing more is sent.
     connections = [lost];

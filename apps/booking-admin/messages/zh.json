@@ -2580,5 +2580,13 @@
   "concierge.featureHub.step3Text": "在您的预订页面，无需佣金",
   "concierge.featureHub.whatsAppName": "WhatsApp 版 Concierge",
   "concierge.featureHub.whatsAppDescription": "为您的 WhatsApp Business 号码提供同样的专属报价。",
-  "concierge.featureHub.inDevelopment": "开发中"
+  "concierge.featureHub.inDevelopment": "开发中",
+  "concierge.page.pausedNotConnected": "已暂停 · 未连接",
+  "concierge.lost.title": "Instagram 未连接，Concierge 已暂停",
+  "concierge.lost.body": "自 {date} 起，Instagram 不再允许 Concierge 访问您的消息（例如更改密码或移除了访问权限后）。在您重新连接之前，Concierge 不会回复新的私信。我们也已给您发送了电子邮件。",
+  "concierge.lost.body90": "自 {date} 起，Instagram 不再允许 Concierge 访问您的消息，因为 Meta 要求每 90 天重新登录一次 Facebook。在您重新连接之前，Concierge 不会回复新的私信。我们也已给您发送了电子邮件。",
+  "concierge.lost.reconnect": "重新连接 Instagram",
+  "concierge.settings.reconnectBy": "<b>请在 {date} 前重新连接</b> · Meta 要求每 90 天重新登录一次 Facebook。",
+  "concierge.settings.handoverEmailTitle": "聊天转交给团队时给我发邮件",
+  "concierge.settings.handoverEmailText": "发送到接收您预订邮件的地址。"
 }

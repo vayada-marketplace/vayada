@@ -2580,5 +2580,13 @@
   "concierge.featureHub.step3Text": "На вашей странице бронирования, без комиссии",
   "concierge.featureHub.whatsAppName": "Concierge для WhatsApp",
   "concierge.featureHub.whatsAppDescription": "Те же персональные предложения для вашего номера WhatsApp Business.",
-  "concierge.featureHub.inDevelopment": "В разработке"
+  "concierge.featureHub.inDevelopment": "В разработке",
+  "concierge.page.pausedNotConnected": "На паузе · не подключено",
+  "concierge.lost.title": "Instagram не подключён, поэтому Concierge на паузе",
+  "concierge.lost.body": "С {date} Instagram больше не даёт Concierge доступ к вашим сообщениям (например, после смены пароля или если доступ был отозван). Concierge не отвечает на новые сообщения, пока вы не подключите Instagram заново. Мы также отправили вам письмо.",
+  "concierge.lost.body90": "С {date} Instagram больше не даёт Concierge доступ к вашим сообщениям, потому что Meta просит заново входить через Facebook каждые 90 дней. Concierge не отвечает на новые сообщения, пока вы не подключите Instagram заново. Мы также отправили вам письмо.",
+  "concierge.lost.reconnect": "Подключить Instagram заново",
+  "concierge.settings.reconnectBy": "<b>Подключите заново до {date}</b> · Meta просит заново входить через Facebook каждые 90 дней.",
+  "concierge.settings.handoverEmailTitle": "Сообщать мне по почте, когда чат передан команде",
+  "concierge.settings.handoverEmailText": "Отправляется на адрес, который получает письма о бронированиях."
 }
