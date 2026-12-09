@@ -8,6 +8,7 @@ import type { ChangeMessages } from "./assistantMessages";
 import {
   canPressUndo,
   undoNote,
+  undoPricesNote,
   undoProblemText,
   undoUntilText,
   type UndoKind,
@@ -94,7 +95,10 @@ export function useUndo(
       setProblem(null);
       setProblemKind(kind);
       try {
-        const next = await (kind === "redo" ? api.redo(id) : api.undo(id));
+        // Prices that need the charges statement (VAY-2641): the press under it gives it.
+        const next = await (kind === "redo"
+          ? api.redo(id)
+          : api.undo(id, { chargesStatement: undo?.chargesStatement === true }));
         if (mine !== latest.current) return;
         polls.current = 0;
         setUndo(next);
@@ -112,7 +116,7 @@ export function useUndo(
         setBusy(false);
       }
     },
-    [api, busy, id, read],
+    [api, busy, id, read, undo],
   );
   const press = useCallback(() => send("undo"), [send]);
   const pressRedo = useCallback(() => send("redo"), [send]);
@@ -184,6 +188,7 @@ export function UndoRow({
           </div>
         )
       )}
+      {!redo && canPressUndo(undo) && <UndoPricesLines undo={undo} m={m} />}
       {bookingsNote && canPressUndo(undo) && (
         <p className="mt-1.5 text-xs text-gray-500">
           {redo ? m.redoBookingsNote : m.undoBookingsNote}
@@ -191,5 +196,33 @@ export function UndoRow({
       )}
       {problemLine}
     </div>
+  );
+}
+
+/**
+ * Under a bulk price change's Undo (VAY-2641 design page §2): the charges statement the press
+ * gives, where the hotel's prices need it, and what Undo puts back.
+ */
+export function UndoPricesLines({
+  undo,
+  m,
+  compact = false,
+}: {
+  undo: UndoView;
+  m: ChangeMessages;
+  /** In the list: the statement only, smaller. */
+  compact?: boolean;
+}) {
+  const note = compact ? null : undoPricesNote(undo, m);
+  if (!undo.chargesStatement && !note) return null;
+  return (
+    <>
+      {undo.chargesStatement && (
+        <p className={`mt-1.5 text-gray-700 ${compact ? "text-xs" : "text-[13px]"}`}>
+          {m.undoChargesStatement}
+        </p>
+      )}
+      {note && <p className="mt-1.5 text-xs text-gray-500">{note}</p>}
+    </>
   );
 }

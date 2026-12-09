@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { PropertyAccessRepository } from "@vayada/backend-authorization";
+import { hasPermission, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import type { PmsConfirmationEmails } from "../domains/pmsConfirmationEmails.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { writePmsOperationsCorsHeaders } from "./pmsOperations.js";
@@ -36,6 +36,10 @@ export async function registerPmsConfirmationEmailRoutes(
       options.propertyAccessRepository,
     );
     actors.set(request, context.actor.internalUserId);
+    // VAY-2532 B1: an AI change's card showed the booking, so it also needs the booking read key
+    // (only the change executor mints that delegation, after a person's Yes). Staff unchanged.
+    if (context.delegation?.access === "change" && !hasPermission(context, "pms.reservation.read"))
+      return reply.code(403).send({ message: "Missing required PMS reservation read permission." });
     if (![propertyId, guestBookingId, ...(jobId ? [jobId] : [])].every((id) => uuid.test(id)))
       return reply.code(400).send({ message: "Invalid reservation identifier." });
   });

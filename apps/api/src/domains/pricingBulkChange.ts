@@ -12,6 +12,8 @@
 //   its other rules for the night stay as they are.
 // - The prices shown are for the room with as many adults as it takes; the largest move is
 //   measured at every number of adults.
+import { createHash } from "node:crypto";
+
 import {
   parsePricingConfiguration,
   pricingAmountStep,
@@ -98,6 +100,32 @@ export type PricingBulkChangeProblem =
   | "max_stay_shorter";
 
 export const PRICING_BULK_CHANGE_MAX_NIGHTS = 366;
+
+/** JSON with every object's keys sorted: equal plans give equal text. */
+function sortedJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${sortedJson((value as Record<string, unknown>)[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * A plan's fingerprint (VAY-2641): what an AI change keeps of the prices and minimum stays it
+ * planned, instead of every one of them (a change's stored request holds 16 KB, a 90-night change
+ * across rooms is far more). The card and the route plan again from the same published revision
+ * and compare it, so the person's Yes still publishes exactly the prices they saw.
+ */
+export function pricingBulkChangePlanSha256(
+  plan: Pick<PricingBulkChangePlan, "prices" | "minStay">,
+): string {
+  return createHash("sha256")
+    .update(sortedJson({ prices: plan.prices, minStay: plan.minStay }))
+    .digest("hex");
+}
 const DAY_MS = 86_400_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SIGNED_MINOR = /^-?(0|[1-9][0-9]{0,17})$/;
@@ -211,7 +239,8 @@ function sourcePrice(calendar: PricingCalendar, date: string): RoomPrice | null 
   return season?.price ?? month?.price ?? calendar.base;
 }
 
-function rulesOn(
+/** A night's own rules: its date's, else its season's, else the rate's. */
+export function rulesOn(
   restrictions: Extract<PricingOffer["restrictions"], { kind: "own" }>,
   date: string,
 ) {

@@ -10,12 +10,25 @@ export type NotificationGroup = "today" | "yesterday" | "thisWeek" | "earlier" |
 export type NotificationAction =
   | { kind: "view_booking"; reference: string; bookingId: string }
   | { kind: "contact_guest"; email: string }
-  | { kind: "edit_promo"; promoId: string; label: "extend" | "raiseLimit" };
+  | { kind: "edit_promo"; promoId: string; label: "extend" | "raiseLimit" }
+  /** The guest's chat in the hotel's Instagram (VAY-2552). */
+  | { kind: "open_instagram"; username: string }
+  /** Booking Admin's Concierge page, where Instagram is reconnected. */
+  | { kind: "open_concierge"; label: "reconnectInstagram" | "reconnect" };
 
 export type NotificationRow = {
   key: string;
   read: boolean;
-  tone: "new" | "modified" | "cancelled" | "payment" | "promo" | "team";
+  tone:
+    | "new"
+    | "modified"
+    | "cancelled"
+    | "payment"
+    | "promo"
+    | "team"
+    | "concierge"
+    | "connection"
+    | "reconnect";
   title: string;
   amount: string | null;
   amountTone: "green" | "red" | "grey" | "default";
@@ -141,6 +154,163 @@ function plural(t: Translate, key: string, count: number): string {
   return t(count === 1 ? `${key}.one` : `${key}.other`, { count });
 }
 
+/** The label of a row's own button. */
+export function notificationActionLabel(action: NotificationAction, t: Translate): string {
+  switch (action.kind) {
+    case "contact_guest":
+      return t("notifications.action.contactGuest");
+    case "edit_promo":
+      return action.label === "extend"
+        ? t("notifications.action.extend")
+        : t("notifications.action.raiseLimit");
+    case "open_instagram":
+      return t("notifications.action.openInstagram");
+    case "open_concierge":
+      return action.label === "reconnect"
+        ? t("notifications.action.reconnect")
+        : t("notifications.action.reconnectInstagram");
+    default:
+      return t("notifications.action.viewBooking");
+  }
+}
+
+// Concierge's limits (apps/api/src/concierge/core.ts, CONCIERGE_LIMITS), named when one ends a chat.
+const CONCIERGE_OFFERS_PER_CHAT = 3;
+const CONCIERGE_REPLIES_PER_GUEST_DAY = 20;
+
+/** Why Concierge handed a chat to the team, in a few words; null for a reason this version doesn't know. */
+function handoverReason(reason: string | null, t: Translate): string | null {
+  switch (reason) {
+    case "templates_only":
+      return t("notifications.concierge.why.firstReply");
+    case "limit_offers":
+      return t("notifications.concierge.why.offers", { count: CONCIERGE_OFFERS_PER_CHAT });
+    case "limit_guest_day":
+      return t("notifications.concierge.why.guestDay", { count: CONCIERGE_REPLIES_PER_GUEST_DAY });
+    case "limit_hotel_day":
+      return t("notifications.concierge.why.hotelDay");
+    // VAY-2544's rules-first replies.
+    case "not_a_request":
+      return t("notifications.concierge.why.notARequest");
+    case "unclear":
+      return t("notifications.concierge.why.unclear");
+    case "declined_nearest":
+      return t("notifications.concierge.why.declinedNearest");
+    case "after_offer":
+      return t("notifications.concierge.why.afterOffer");
+    case "group":
+      return t("notifications.concierge.why.group");
+    case "nothing_free":
+      return t("notifications.concierge.why.nothingFree");
+    case "no_fit":
+      return t("notifications.concierge.why.noFit");
+    case "not_bookable":
+      return t("notifications.concierge.why.notBookable");
+    case "no_booking_page":
+      return t("notifications.concierge.why.noBookingPage");
+    case "search_failed":
+      return t("notifications.concierge.why.searchFailed");
+    case "nothing_priced":
+      return t("notifications.concierge.why.nothingPriced");
+    case "full_no_questions_left":
+      return t("notifications.concierge.why.fullNoQuestionsLeft");
+    default:
+      return null;
+  }
+}
+
+// What Instagram allows in a username, so it can go into the chat's link.
+const INSTAGRAM_USERNAME = /^[A-Za-z0-9._]{1,64}$/;
+
+/** The dates and guests a guest asked about ("2–6 Jan", "7 nights · March", "2 adults, 1 child"). */
+function askedAboutParts(
+  asked: NonNullable<HostNotification["concierge"]>["askedAbout"] | null,
+  t: Translate,
+  locale: string,
+): string[] {
+  if (!asked) return [];
+  const parts: string[] = [];
+  if (asked.checkIn && asked.checkOut) parts.push(stayDates(asked.checkIn, asked.checkOut, locale));
+  else if (asked.month && asked.nights)
+    parts.push(
+      plural(t, "notifications.nights", asked.nights),
+      new Intl.DateTimeFormat(locale, { timeZone: "UTC", month: "long" }).format(
+        new Date(`${asked.month}-01T00:00:00Z`),
+      ),
+    );
+  if (asked.adults) {
+    const guests = [plural(t, "notifications.adults", asked.adults)];
+    if (asked.children) guests.push(plural(t, "notifications.children", asked.children));
+    parts.push(guests.join(" · "));
+  } else if (asked.guests) parts.push(plural(t, "notifications.guests", asked.guests));
+  return parts;
+}
+
+/** Concierge's rows (VAY-2552): a chat handed to the team, Instagram not connected, reconnect by a date. */
+function conciergeRow(
+  item: HostNotification,
+  base: Pick<NotificationRow, "key" | "read">,
+  when: string,
+  context: { t: Translate; locale: string; timeZone: string },
+): NotificationRow {
+  const { t, locale, timeZone } = context;
+  const concierge = item.concierge!;
+  const handle = concierge.username ? `@${concierge.username}` : null;
+  const plain = { amount: null, amountTone: "default" as const, meta: when };
+  if (item.kind === "concierge_handover") {
+    const name = concierge.guestName;
+    const guest =
+      name && handle
+        ? `${name} (${handle})`
+        : (name ?? handle ?? t("notifications.concierge.guest"));
+    return {
+      ...base,
+      ...plain,
+      tone: "concierge",
+      title: t("notifications.kind.conciergeHandover"),
+      detail: [guest, handoverReason(concierge.reason, t)].filter(Boolean).join(" · "),
+      // "2–6 Jan · 2 adults · 5 min ago": what the guest asked about, as the design page shows.
+      meta: [...askedAboutParts(concierge.askedAbout ?? null, t, locale), when].join(" · "),
+      action:
+        concierge.username && INSTAGRAM_USERNAME.test(concierge.username)
+          ? { kind: "open_instagram", username: concierge.username }
+          : null,
+    };
+  }
+  if (item.kind === "concierge_connection_lost") {
+    const since = new Intl.DateTimeFormat(locale, {
+      timeZone,
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(item.occurredAt));
+    return {
+      ...base,
+      ...plain,
+      tone: "connection",
+      title: t("notifications.kind.conciergeLost"),
+      detail: [handle, t("notifications.concierge.since", { date: since })]
+        .filter(Boolean)
+        .join(" · "),
+      action: { kind: "open_concierge", label: "reconnectInstagram" },
+    };
+  }
+  const ends = concierge.accessEndsAt
+    ? new Intl.DateTimeFormat(locale, { timeZone, day: "numeric", month: "short" }).format(
+        new Date(concierge.accessEndsAt),
+      )
+    : "";
+  return {
+    ...base,
+    ...plain,
+    tone: "reconnect",
+    title: t("notifications.kind.conciergeReconnect", { date: ends }),
+    detail: [handle, t("notifications.concierge.every90Days")].filter(Boolean).join(" · "),
+    action: { kind: "open_concierge", label: "reconnect" },
+  };
+}
+
 const ROLE_KEYS = new Set(["hotel_manager", "front_desk", "housekeeping", "hotel_custom"]);
 
 /** What a notification's row says, in the person's language. */
@@ -151,6 +321,7 @@ export function notificationRow(
   const { t, locale, timeZone, now } = context;
   const when = relativeTime(item.occurredAt, timeZone, now, t, locale);
   const base = { key: item.key, read: item.read };
+  if (item.concierge) return conciergeRow(item, base, when, context);
   const booking = item.booking;
   if (booking) {
     const who = [booking.guestName || t("notifications.guest"), booking.roomName]

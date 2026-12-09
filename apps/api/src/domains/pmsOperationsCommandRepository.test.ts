@@ -1079,6 +1079,55 @@ describe("target PMS operations command repository", () => {
     );
   });
 
+  // VAY-2532 B2: an AI change records the payment only for the balance its card showed.
+  it.each([
+    ["another amount", "1500000.00", "IDR", "version_conflict"],
+    ["another currency", "1545000.00", "EUR", "version_conflict"],
+    // The same balance passes; this expired bank transfer is then refused for its deadline.
+    ["the same balance", "1545000.00", "IDR", "invalid_status_transition"],
+    ["the same balance without its cents", "1545000", "IDR", "invalid_status_transition"],
+  ])(
+    "marks paid only for the balance it was read with: %s",
+    async (_label, expectedBalanceAmount, expectedCurrency, code) => {
+      const { client, repository } = createRepository((text) => {
+        if (text === "BEGIN" || text === "ROLLBACK") return ok();
+        if (text.includes("FROM platform.idempotency_keys")) return ok();
+        if (text.includes("INSERT INTO platform.idempotency_keys")) return ok([{ id: "idem" }], 1);
+        if (text.includes("FROM booking.guest_bookings booking") && text.includes("FOR UPDATE")) {
+          return ok([
+            {
+              guestBookingId,
+              propertyId,
+              publicReference: "BK-MARK-PAID-BALANCE",
+              paymentMethod: "bank_transfer",
+              lifecycleStatus: "confirmed",
+              paymentStatus: "unpaid",
+              totalAmount: "1545000.00",
+              balanceAmount: "1545000.00",
+              currency: "IDR",
+              pendingExpiresAt: null,
+              acceptedPaymentDeadlineAt: "2026-08-15T15:45:00.000Z",
+            },
+          ]);
+        }
+        throw new Error(`Unhandled SQL: ${text}`);
+      });
+
+      await expect(
+        repository.markBookingPaid(
+          baseBookingLifecycleCommand({
+            allowRemoteConfirmation: true,
+            expectedBalanceAmount,
+            expectedCurrency,
+          }),
+        ),
+      ).resolves.toMatchObject({ ok: false, code });
+      expect(client.calls.some(({ text }) => text.includes("INSERT INTO finance.payments"))).toBe(
+        false,
+      );
+    },
+  );
+
   // VAY-2575: confirming a booking-page bank transfer or PayPal payment needs the owner key.
   it.each([
     { paymentMethod: "paypal", lifecycleStatus: "pending_payment", settlementMethod: undefined },

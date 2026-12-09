@@ -17,8 +17,9 @@ const active = {
   endedAt: null,
 };
 
+// VAY-2544: the preview's reply to its sample message (board chat 1).
 const REPLY =
-  "Hi! I'm the automated booking assistant of Test Villas. Thanks for your message! Our team will reply here in this chat as soon as they can.";
+  "Hi! I'm the automated booking assistant of Test Villas.\nHow many guests will be staying?";
 
 const headers = (route: Route) => ({
   "access-control-allow-credentials": "true",
@@ -149,7 +150,9 @@ test("a connected hotel turns Concierge on, and disconnecting asks first and pau
   await expect(preview.getByText(REPLY)).toBeVisible();
   await expect(preview.getByText("Hi! Is the villa free 12–15 Dec?")).toBeVisible();
   await expect(
-    page.getByText("One reply per new chat. After it, your team answers."),
+    page.getByText(
+      "Concierge asks for the dates and guests, then sends an offer. Anything else goes to your team.",
+    ),
   ).toBeVisible();
   // Beside the cards on a laptop; on a phone under the switch, above the account card.
   const account = page.getByText("Instagram account", { exact: true });

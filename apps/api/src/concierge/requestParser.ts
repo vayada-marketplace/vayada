@@ -1,0 +1,469 @@
+/**
+ * VAY-2544, rules first (coordinator, 2026-12-09): reads dates and guests from a guest's message
+ * without AI. It is strict on purpose: anything it can't read for sure stays unknown, and
+ * Concierge asks again (at most 3 questions) or hands the chat to the team. Guest text is data:
+ * nothing in it changes a rule, a price or a limit. English only for now, as Concierge's replies.
+ */
+
+export type ParsedStay =
+  | { checkIn: string; checkOut: string }
+  /** "a week in March": the live stay search finds the month's first bookable arrival. */
+  | { month: string; nights: number };
+
+export type ParsedRequest = {
+  stay: ParsedStay | null;
+  /** "for 3 nights" without a date. */
+  nights: number | null;
+  /** "from 12 December" without an end. */
+  checkIn: string | null;
+  /** Adults the guest named ("2 adults", "a couple"). */
+  adults: number | null;
+  /** Everyone together ("4 people", "for 4", "a family of 5"): adults once the children are known. */
+  total: number | null;
+  children: number | null;
+  /** Only when every child's age is given. */
+  childAges: number[] | null;
+  /** Every age the message names ("They are 5 and 8" too), for an answer to "How old are the
+   * children?". */
+  ages: number[];
+  /** The party is named in words ("2 adults", "4 people", "2 kids"), not only a loose "for 2". */
+  partyNamed: boolean;
+  /** The message looks like a booking request (dates, guests, or words like free or price). */
+  bookingIntent: boolean;
+  /** The whole message is a plain yes. */
+  yes: boolean;
+  /** Two different stays, or numbers that don't add up: ask instead of guessing. */
+  unclear: boolean;
+};
+
+/** The live stay search books at most 30 nights. */
+export const MAX_NIGHTS = 30;
+const MAX_GUESTS = 30;
+
+const MONTHS: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+const MONTH = `(${Object.keys(MONTHS)
+  .sort((a, b) => b.length - a.length)
+  .join("|")})\\.?`;
+const NUMBERS: Record<string, number> = {
+  a: 1,
+  an: 1,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+};
+const COUNT = `(\\d{1,2}|${Object.keys(NUMBERS).join("|")})`;
+const DAY = "(\\d{1,2})(?:st|nd|rd|th)?";
+const TO = "\\s*(?:-|–|—|to|till|until|through|thru)\\s*";
+// Only a year that could be meant (20xx); "2500 per night" after a date isn't one.
+const YEAR = "(?:,?\\s*(20\\d{2}))?(?!\\d)";
+/** A day that passed less than this long ago is the guest's (a typo, or last year's), not next
+ * year's: Concierge says it has passed instead of offering next year (design page pick F). */
+const RECENT_PAST_DAYS = 90;
+
+const count = (word: string) => (/^\d+$/.test(word) ? Number(word) : (NUMBERS[word] ?? NaN));
+const pad = (n: number) => String(n).padStart(2, "0");
+const iso = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
+
+function validDate(y: number, m: number, d: number): boolean {
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
+function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+const nightsBetween = (checkIn: string, checkOut: string) =>
+  Math.round(
+    (Date.parse(`${checkOut}T00:00:00Z`) - Date.parse(`${checkIn}T00:00:00Z`)) / 86_400_000,
+  );
+
+/** The next time a day and month come, from the hotel's today (this year or next), or the given
+ * year. A day that passed recently stays in the past. */
+function upcoming(today: string, month: number, day: number, year?: number): string | null {
+  const thisYear = Number(today.slice(0, 4));
+  if (year !== undefined)
+    return year >= thisYear - 1 && year <= thisYear + 2 && validDate(year, month, day)
+      ? iso(year, month, day)
+      : null;
+  for (const y of [thisYear, thisYear + 1]) {
+    if (!validDate(y, month, day)) continue;
+    const date = iso(y, month, day);
+    if (date >= today || nightsBetween(date, today) <= RECENT_PAST_DAYS) return date;
+  }
+  return null;
+}
+
+/** A stay from its two ends; the end's year follows the start (28 Dec to 2 Jan crosses the year). */
+function stayOf(checkIn: string | null, endMonth: number, endDay: number, endYear?: number) {
+  if (!checkIn) return null;
+  let year = endYear ?? Number(checkIn.slice(0, 4));
+  if (endYear === undefined && !validDate(year, endMonth, endDay)) return null;
+  let checkOut = iso(year, endMonth, endDay);
+  if (endYear === undefined && checkOut <= checkIn) {
+    year += 1;
+    if (!validDate(year, endMonth, endDay)) return null;
+    checkOut = iso(year, endMonth, endDay);
+  }
+  if (!validDate(year, endMonth, endDay)) return null;
+  if (endYear !== undefined && Math.abs(endYear - Number(checkIn.slice(0, 4))) > 1) return null;
+  const nights = nightsBetween(checkIn, checkOut);
+  return nights >= 1 && nights <= MAX_NIGHTS ? { checkIn, checkOut } : null;
+}
+
+type Found = { stay: ParsedStay; at: number; end: number };
+
+/** Every stay the text names, with where it stands, so overlapping patterns count once. */
+function findStays(text: string, today: string): Found[] {
+  const found: Found[] = [];
+  const add = (stay: ParsedStay | null, match: RegExpExecArray) => {
+    if (stay) found.push({ stay, at: match.index, end: match.index + match[0].length });
+  };
+  const month = (word: string) => MONTHS[word.toLowerCase()]!;
+  const year = (word: string | undefined) => (word ? Number(word) : undefined);
+  let m: RegExpExecArray | null;
+
+  // 12 to 15 December, 12th-15th of Dec 2026
+  const dayDayMonth = new RegExp(`\\b${DAY}${TO}${DAY}\\s+(?:of\\s+)?${MONTH}${YEAR}\\b`, "gi");
+  while ((m = dayDayMonth.exec(text))) {
+    const mo = month(m[3]!);
+    add(stayOf(upcoming(today, mo, Number(m[1]), year(m[4])), mo, Number(m[2]), year(m[4])), m);
+  }
+  // December 12-15, Dec 12th to 15th
+  const monthDayDay = new RegExp(`\\b${MONTH}\\s+${DAY}${TO}${DAY}${YEAR}\\b`, "gi");
+  while ((m = monthDayDay.exec(text))) {
+    const mo = month(m[1]!);
+    add(stayOf(upcoming(today, mo, Number(m[2]), year(m[4])), mo, Number(m[3]), year(m[4])), m);
+  }
+  // 28 December to 2 January
+  const dayMonthDayMonth = new RegExp(
+    `\\b${DAY}\\s+(?:of\\s+)?${MONTH}${TO}${DAY}\\s+(?:of\\s+)?${MONTH}${YEAR}\\b`,
+    "gi",
+  );
+  while ((m = dayMonthDayMonth.exec(text))) {
+    // "28 Dec to 2 Jan 2027": the year is the end's; the start is the year before.
+    const y = year(m[5]);
+    const startYear = y !== undefined && month(m[2]!) > month(m[4]!) ? y - 1 : y;
+    add(
+      stayOf(upcoming(today, month(m[2]!), Number(m[1]), startYear), month(m[4]!), Number(m[3]), y),
+      m,
+    );
+  }
+  // Dec 28 to Jan 2
+  const monthDayMonthDay = new RegExp(
+    `\\b${MONTH}\\s+${DAY}${TO}${MONTH}\\s+${DAY}${YEAR}\\b`,
+    "gi",
+  );
+  while ((m = monthDayMonthDay.exec(text))) {
+    const y = year(m[5]);
+    const startYear = y !== undefined && month(m[1]!) > month(m[3]!) ? y - 1 : y;
+    add(
+      stayOf(upcoming(today, month(m[1]!), Number(m[2]), startYear), month(m[3]!), Number(m[4]), y),
+      m,
+    );
+  }
+  // 2026-12-12 to 2026-12-15
+  const isoRange =
+    /\b(\d{4})-(\d{2})-(\d{2})\s*(?:-|–|to|till|until)\s*(\d{4})-(\d{2})-(\d{2})\b/gi;
+  while ((m = isoRange.exec(text))) {
+    const [y1, m1, d1, y2, m2, d2] = m.slice(1).map(Number) as number[];
+    const checkIn = validDate(y1!, m1!, d1!) ? iso(y1!, m1!, d1!) : null;
+    add(stayOf(checkIn, m2!, d2!, y2), m);
+  }
+  // 12/12 - 15/12, 12/12/2026, or with dots only as dates are written (12.12.-15.12.2026), never
+  // a time or an amount ("9.15 - 10.15", "1.5 - 2.5 million"). Day first; one that also reads as
+  // month first is unclear. A year on either end counts for both.
+  const slash = "(\\d{1,2})/(\\d{1,2})(?:/(20\\d{2}))?";
+  const dot = "(\\d{1,2})\\.(\\d{1,2})\\.(20\\d{2})?";
+  const numeric = new RegExp(
+    `(?<!\\d|\\d[.,/])(?:${slash}${TO}${slash}|${dot}${TO}${dot})(?![\\d/]|[.,]\\d)`,
+    "gi",
+  );
+  while ((m = numeric.exec(text))) {
+    const parts = (m[1] !== undefined ? m.slice(1, 7) : m.slice(7, 13)).map((v) =>
+      v === undefined ? undefined : Number(v),
+    );
+    const [a, b, y1, c, d, y2] = parts;
+    // A year on one end only: the other end's is the same, or one off over New Year.
+    const read = (startMonth: number, startDay: number, endMonth: number, endDay: number) => {
+      const turn = startMonth > endMonth ? 1 : 0;
+      const startYear = y1 ?? (y2 !== undefined ? y2 - turn : undefined);
+      const endYear = y2 ?? (y1 !== undefined ? y1 + turn : undefined);
+      return stayOf(upcoming(today, startMonth, startDay, startYear), endMonth, endDay, endYear);
+    };
+    const dayFirst = read(b!, a!, d!, c!);
+    const monthFirst = read(a!, b!, c!, d!);
+    if (dayFirst && monthFirst && JSON.stringify(dayFirst) !== JSON.stringify(monthFirst)) {
+      found.push({
+        stay: { checkIn: "unclear", checkOut: "unclear" },
+        at: m.index,
+        end: m.index + m[0].length,
+      });
+      continue;
+    }
+    add(dayFirst ?? monthFirst, m);
+  }
+  // a week in March, 3 nights in April. "late January" names no arrival the search can use: ask.
+  const inMonth = new RegExp(
+    `\\b(?:(a|one|two|1|2)\\s+weeks?|${COUNT}\\s+nights?)\\s+in\\s+(early\\s+|mid\\s+|middle\\s+of\\s+|late\\s+|end\\s+of\\s+)?${MONTH}${YEAR}\\b`,
+    "gi",
+  );
+  while ((m = inMonth.exec(text))) {
+    if (m[3]) {
+      found.push({
+        stay: { checkIn: "unclear", checkOut: "unclear" },
+        at: m.index,
+        end: m.index + m[0].length,
+      });
+      continue;
+    }
+    const nights = m[1] ? count(m[1].toLowerCase()) * 7 : count(m[2]!.toLowerCase());
+    const mo = month(m[4]!);
+    let y = year(m[5]) ?? Number(today.slice(0, 4));
+    if (!year(m[5]) && iso(y, mo, 1) < today.slice(0, 7) + "-01") y += 1;
+    if (nights >= 1 && nights <= MAX_NIGHTS) add({ month: `${y}-${pad(mo)}`, nights }, m);
+  }
+  return found;
+}
+
+/** A start date without an end: "from 12 December", "arriving Dec 12", "on the 12th of December". */
+function findStart(text: string, today: string): string[] {
+  const starts: string[] = [];
+  let m: RegExpExecArray | null;
+  const dayMonth = new RegExp(
+    `\\b(?:from|arriving|arrive|arrival|check-?in)\\s+(?:on\\s+)?(?:the\\s+)?${DAY}\\s+(?:of\\s+)?${MONTH}${YEAR}\\b`,
+    "gi",
+  );
+  while ((m = dayMonth.exec(text))) {
+    const start = upcoming(
+      today,
+      MONTHS[m[2]!.toLowerCase()]!,
+      Number(m[1]),
+      m[3] ? Number(m[3]) : undefined,
+    );
+    if (start) starts.push(start);
+  }
+  const monthDay = new RegExp(
+    `\\b(?:from|arriving|arrive|arrival|check-?in)\\s+(?:on\\s+)?${MONTH}\\s+${DAY}${YEAR}\\b`,
+    "gi",
+  );
+  while ((m = monthDay.exec(text))) {
+    const start = upcoming(
+      today,
+      MONTHS[m[1]!.toLowerCase()]!,
+      Number(m[2]),
+      m[3] ? Number(m[3]) : undefined,
+    );
+    if (start) starts.push(start);
+  }
+  return [...new Set(starts)];
+}
+
+function findNights(text: string): number[] {
+  const nights: number[] = [];
+  let m: RegExpExecArray | null;
+  const n = new RegExp(`\\b(?:for\\s+)?${COUNT}\\s+nights?\\b(?!\\s+in\\b)`, "gi");
+  while ((m = n.exec(text))) nights.push(count(m[1]!.toLowerCase()));
+  const w = /\b(?:for\s+)?(a|one|two|1|2)\s+weeks?\b(?!\s+in\b)/gi;
+  while ((m = w.exec(text))) nights.push(count(m[1]!.toLowerCase()) * 7);
+  return [...new Set(nights)].filter((value) => value >= 1 && value <= MAX_NIGHTS);
+}
+
+// Counts after "for", "we are", "family of" are numbers only: "for a couple" and "a room" are no count.
+const NUMBER = `(\\d{1,2}|${Object.keys(NUMBERS)
+  .filter((word) => word !== "a" && word !== "an")
+  .join("|")})`;
+// What follows a number that makes it no guest count: nights, rooms, a date, a time.
+const NOT_GUESTS = `(?!\\s*(?:nights?|weeks?|days?|rooms?|villas?|apartments?|units?|suites?|bedrooms?|beds?|houses?|adults?|grown|kids?|child|children|toddlers?|bab|infants?|people|persons?|guests?|pax|am\\b|pm\\b|h\\b|hrs?\\b|o'?clock|to\\b|till\\b|until\\b|and\\s+\\d|months?|years?|more|cars?|bikes?|scooters?|dinners?|breakfasts?|lunch|meals?|tables?|[-–.:/]\\s*\\d|st\\b|nd\\b|rd\\b|th\\b|of\\b|${MONTH}))`;
+// One age: not the start of a date or a range ("12-15 Dec", "12 to 15", "12th").
+const AGE = `\\d{1,2}(?!\\d|\\s*[-–./:]\\s*\\d|\\s+to\\s+\\d|(?:st|nd|rd|th)\\b|\\s+(?:of\\s+)?${MONTH}|\\s*(?:adults?|grown|people|persons?|guests?|pax|nights?|weeks?|days?|rooms?|kids?|child|children)\\b)`;
+const AGES = `(${AGE}(?:\\s*(?:,|and|&)\\s*${AGE})*)`;
+
+function findGuests(text: string) {
+  const all = (pattern: RegExp) => {
+    const values = new Set<number>();
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text))) values.add(count(m[1]!.toLowerCase()));
+    return [...values].filter((value) => Number.isInteger(value));
+  };
+  const adults = all(new RegExp(`\\b${COUNT}\\s+(?:adults?|grown-?ups?)\\b`, "gi"));
+  // Everyone together: named ("4 people", "a family of 5"), or loose ("for 4", "we are 3"): a
+  // loose count only where nothing follows that makes it something else ("for 2 cars").
+  const named = [
+    ...all(new RegExp(`\\b${NUMBER}\\s+(?:people|persons?|guests?|pax)\\b`, "gi")),
+    ...all(new RegExp(`\\b(?:party|group|family)\\s+of\\s+${NUMBER}\\b${NOT_GUESTS}`, "gi")),
+  ];
+  const loose = [
+    ...all(new RegExp(`\\b(?:we\\s+are|we're)\\s+${NUMBER}\\b${NOT_GUESTS}`, "gi")),
+    ...all(
+      new RegExp(
+        `\\bfor\\s+${NUMBER}(?=\\s*(?:[?!.,;]|$)|\\s+(?:of\\s+us|from|on|in|between)\\b)`,
+        "gi",
+      ),
+    ),
+  ];
+  const couple =
+    /\b(?:a\s+couple(?!\s+of)|the\s+two\s+of\s+us|my\s+(?:wife|husband|partner|girlfriend|boyfriend)\s+and\s+(?:i|me)|me\s+and\s+my\s+(?:wife|husband|partner|girlfriend|boyfriend))\b/i.test(
+      text,
+    );
+  const children = all(
+    new RegExp(
+      `\\b${COUNT}\\s+(?:kids?|child|children|toddlers?|babies|baby|infants?)\\b(?![-\\s]*(?:club|friendly|menu|cots?|beds?|pool|area|corner|seats?|chairs?|rooms?|meals?))`,
+      "gi",
+    ),
+  );
+  // Ages: "aged 5 and 8", "ages 5, 8", "5 and 8 years old", "a 5yo", "child of 5".
+  // By where each age stands, so an age two patterns find ("aged 5 years old") counts once.
+  const ages = new Map<number, number>();
+  const collect = (pattern: RegExp, into = ages) => {
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text))) {
+      const at = m.index + m[0].indexOf(m[1]!);
+      for (const age of m[1]!.matchAll(/\d{1,2}/g)) into.set(at + age.index, Number(age[0]));
+    }
+  };
+  collect(new RegExp(`\\b(?:aged?|ages)\\s+${AGES}`, "gi"));
+  collect(new RegExp(`\\b${AGES}[\\s-]*(?:years?[\\s-]*old|y\\/?o|yrs?)\\b`, "gi"));
+  collect(new RegExp(`\\b(?:child|kid|son|daughter)\\s+(?:of|is)\\s+(${AGE})`, "gi"));
+  // "They are 5 and 8": an answer to "How old are the children?" only, never a count.
+  const answers = new Map(ages);
+  collect(new RegExp(`\\b(?:they|kids|children|sons|daughters)\\s+are\\s+${AGES}`, "gi"), answers);
+  const list = (found: Map<number, number>) =>
+    [...found.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, age]) => age)
+      .filter((age) => age <= 17);
+  return {
+    adults: couple && adults.length === 0 ? [2] : adults,
+    total: [...new Set([...named, ...loose])],
+    named: named.length > 0 || adults.length > 0 || couple || children.length > 0,
+    children,
+    ages: list(ages),
+    answers: list(answers),
+  };
+}
+
+const INTENT =
+  /\b(free|availab|vacanc|book|reserv|price|prices|cost|rate|rates|how\s+much|stay|room|rooms|villa|villas|night|nights|check-?in|check-?out)/i;
+const YES =
+  /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|sounds\s+good|go\s+ahead|send\s+it|send\s+the\s+offer)(?:[\s,]+(?:please|send\s+it|send\s+the\s+offer|thanks|thank\s+you))*[\s.!]*[\p{Extended_Pictographic}\u{FE0F}\s]*$/iu;
+
+/** What a guest's message says about their stay; `today` is the hotel's (YYYY-MM-DD). */
+export function parseGuestText(text: string, today: string): ParsedRequest {
+  const clean = text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").slice(0, 2000);
+  const stays = findStays(clean, today);
+  const distinct = [
+    ...new Map(stays.map((found) => [JSON.stringify(found.stay), found.stay])).values(),
+  ];
+  let unclear =
+    distinct.length > 1 || distinct.some((stay) => "checkIn" in stay && stay.checkIn === "unclear");
+  const stay = !unclear && distinct.length === 1 ? distinct[0]! : null;
+
+  const nightsFound = findNights(clean);
+  const starts = findStart(clean, today);
+  let nights = nightsFound.length === 1 ? nightsFound[0]! : null;
+  if (nightsFound.length > 1) unclear = true;
+  let checkIn = starts.length === 1 ? starts[0]! : null;
+  if (starts.length > 1) unclear = true;
+  // A stay named twice (dates and "3 nights") must agree.
+  if (
+    stay &&
+    "checkIn" in stay &&
+    nights !== null &&
+    nightsBetween(stay.checkIn, stay.checkOut) !== nights
+  )
+    unclear = true;
+  let built: ParsedStay | null = stay;
+  if (!built && checkIn && nights !== null) {
+    built = { checkIn, checkOut: addDays(checkIn, nights) };
+    checkIn = null;
+    nights = null;
+  }
+
+  const guests = findGuests(clean);
+  let adults: number | null = null;
+  if (guests.adults.length === 1) adults = guests.adults[0]!;
+  else if (guests.adults.length > 1) unclear = true;
+  let children: number | null = null;
+  if (guests.children.length === 1) children = guests.children[0]!;
+  else if (guests.children.length > 1) unclear = true;
+  let total: number | null = null;
+  if (guests.total.length === 1) total = guests.total[0]!;
+  else if (guests.total.length > 1) unclear = true;
+  // "a 5 year old" names a child even without the word.
+  if (children === null && guests.ages.length > 0 && adults !== null) children = guests.ages.length;
+  let childAges: number[] | null = null;
+  if (children !== null && children > 0 && guests.ages.length > 0) {
+    if (guests.ages.length === children) childAges = guests.ages;
+    else unclear = true;
+  }
+  if (children === 0) childAges = [];
+  if (
+    (adults !== null && (adults < 1 || adults > MAX_GUESTS)) ||
+    (total !== null && (total < 1 || total > MAX_GUESTS)) ||
+    (children !== null && children > 10)
+  ) {
+    unclear = true;
+    adults = null;
+    total = null;
+    children = null;
+    childAges = null;
+  }
+
+  return {
+    stay: unclear ? null : built,
+    nights: unclear || built ? null : nights,
+    checkIn: unclear || built ? null : checkIn,
+    adults,
+    total,
+    children,
+    childAges,
+    ages: guests.answers,
+    partyNamed: guests.named,
+    bookingIntent:
+      built !== null ||
+      stays.length > 0 ||
+      adults !== null ||
+      total !== null ||
+      children !== null ||
+      INTENT.test(clean),
+    yes: YES.test(clean),
+    unclear,
+  };
+}
