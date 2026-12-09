@@ -672,19 +672,44 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       },
       permissions: { requestsOnly: false, waitingRequestsOnly: true },
     });
-    // Dates that are full, or a booking that can't move: vayada's words, and no card.
-    for (const [code, message] of [
+    // Dates that can't be had, or a booking that can't move: no card. What stops it on these dates
+    // (a closed rate, a minimum stay, too few rooms) is told in vayada's own words, so the AI can
+    // try other dates; the booking's own state in this change's words.
+    for (const [code, said, message] of [
+      [
+        "unsupported_edit",
+        "The new dates can't be priced: the rate may be closed or restricted on those dates.",
+        "vayada didn't ask: The new dates can't be priced: the rate may be closed or restricted " +
+          "on those dates.",
+      ],
       [
         "inventory_unavailable",
-        "vayada didn't ask: these dates are unavailable, or this booking's dates can't be " +
-          "changed online. A person can change it in vayada.",
+        "The new dates are not available for every booked room.",
+        "vayada didn't ask: The new dates are not available for every booked room.",
+      ],
+      // No words of vayada's to pass on (none, or not plain text): this change's own.
+      [
+        "unsupported_edit",
+        "  ",
+        "vayada didn't ask: this booking can't be moved to these dates this way.",
+      ],
+      [
+        "inventory_unavailable",
+        "Too\u0007long",
+        "vayada didn't ask: these dates are unavailable for this booking.",
       ],
       [
         "payment_adjustment_required",
+        "Date editing requires an unpaid pay-at-property booking without purchased add-ons.",
         "vayada didn't ask: only an unpaid pay-at-hotel booking can have its dates changed this way.",
       ],
+      [
+        "operational_stay_started",
+        "This stay has already started.",
+        "vayada didn't ask: this stay has already started.",
+      ],
     ] as const) {
-      previewAnswer = new HostActionError(code, "x");
+      previewAnswer = new HostActionError(code, said);
       expect(await read("booking_dates_change@1", input, { permissions }), code).toEqual({
         ok: false,
         reason: "refused",

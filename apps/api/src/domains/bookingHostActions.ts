@@ -119,7 +119,10 @@ export type BookingHostActions = {
     permissions?: HostActionPermissions,
   ): Promise<HostActionPreview>;
   findAction(scope: HostActionScope, previewId: string): Promise<HostBookingAction | null>;
-  /** The person's own preview of this booking until it expires; null after, or for anyone else. */
+  /**
+   * The person's own preview of this booking until it expires; null after, for anyone else, or
+   * once the booking changed since (its Apply would refuse it as stale).
+   */
   findPreview(scope: HostActionScope, previewId: string): Promise<StoredHostActionPreview | null>;
   apply(
     scope: HostActionScope,
@@ -414,22 +417,29 @@ export function createBookingHostActions(config: {
       const row = await config.pool.query<{
         request: HostActionRequest;
         impact: HostActionImpact;
+        revision: string;
         expiresAt: Date;
       }>(
-        `SELECT request,impact,expires_at AS "expiresAt" FROM booking.host_action_previews
+        `SELECT request,impact,booking_revision AS revision,expires_at AS "expiresAt"
+         FROM booking.host_action_previews
          WHERE id=$1::uuid AND property_id=$2::uuid AND guest_booking_id=$3::uuid
            AND actor_user_id=$4::uuid AND expires_at > $5::timestamptz`,
         [previewId, scope.propertyId, scope.bookingId, scope.actorUserId, now().toISOString()],
       );
       const preview = row.rows[0];
-      return preview
-        ? {
-            previewId: previewId.toLowerCase(),
-            expiresAt: new Date(preview.expiresAt).toISOString(),
-            impact: preview.impact,
-            request: preview.request,
-          }
-        : null;
+      if (!preview) return null;
+      // VAY-2560: the booking changed since (another Yes moved it, a person edited it): the
+      // preview no longer says what an Apply would do, so a card showing it closes.
+      const booking = await bookingOwner
+        .loadBooking(config.pool, scope.propertyId, scope.bookingId)
+        .catch(() => null);
+      if (!booking || hash(booking) !== preview.revision) return null;
+      return {
+        previewId: previewId.toLowerCase(),
+        expiresAt: new Date(preview.expiresAt).toISOString(),
+        impact: preview.impact,
+        request: preview.request,
+      };
     },
     async close() {
       await config.pool.end();

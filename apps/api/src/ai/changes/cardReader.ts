@@ -176,10 +176,12 @@ const hostActionPreview = z.object({
         type: z.string(),
         previousDeadline: z.string().nullish(),
         newDeadline: z.string().nullish(),
+        timezone: z.string().nullish(),
         lines: z
           .array(
             z.object({
               roomName: z.string(),
+              roomCount: z.number().int().positive().nullish(),
               type: z.string(),
               previousDeadline: z.string().nullish(),
               newDeadline: z.string().nullish(),
@@ -216,8 +218,12 @@ function termsOf(
     after: each.newDeadline ?? null,
   });
   return policy.lines
-    ? policy.lines.map((each) => ({ roomName: each.roomName, ...line(each) }))
-    : [{ roomName: null, ...line(policy) }];
+    ? policy.lines.map((each) => ({
+        roomName: each.roomName,
+        roomCount: each.roomCount ?? null,
+        ...line(each),
+      }))
+    : [{ roomName: null, roomCount: null, ...line(policy) }];
 }
 
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
@@ -432,6 +438,7 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           stay: { checkIn: value.impact.checkIn, checkOut: value.impact.checkOut },
           total: { before: value.impact.totalAmount, after: value.impact.newTotalAmount },
           terms: termsOf(value.impact.cancellationPolicy),
+          timezone: value.impact.cancellationPolicy?.timezone ?? null,
           cardRefund: value.impact.cardRefund ?? null,
           cancellationOutcome: value.impact.cancellationOutcome ?? null,
           expiresAt: value.expiresAt,

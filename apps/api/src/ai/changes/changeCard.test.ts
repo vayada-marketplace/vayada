@@ -149,8 +149,13 @@ const bookingRooms = (change: (room: CardBookingRoom) => CardBookingRoom) =>
     },
   });
 
-const write = (action: string, args: Record<string, unknown>, read = reader(), waiting = true) =>
-  writeChangeCard(action, { propertyId: P, arguments: args, reader: read, now: NOW, waiting });
+const write = (
+  action: string,
+  args: Record<string, unknown>,
+  read = reader(),
+  waiting = true,
+  now = NOW,
+) => writeChangeCard(action, { propertyId: P, arguments: args, reader: read, now, waiting });
 
 describe("the Yes/No card (VAY-2524)", () => {
   it("has a card for every change action, so none is ever asked without one", () => {
@@ -1194,9 +1199,16 @@ describe("the Yes/No card (VAY-2524)", () => {
         {
           guestMessage: null,
           terms: [
-            { roomName: "Deluxe Double", type: "non_refundable", before: null, after: null },
+            {
+              roomName: "Deluxe Double",
+              roomCount: 1,
+              type: "non_refundable",
+              before: null,
+              after: null,
+            },
             {
               roomName: "Garden Suite",
+              roomCount: 2,
               type: "flexible",
               before: "2026-12-05",
               after: "2027-02-12",
@@ -1210,7 +1222,8 @@ describe("the Yes/No card (VAY-2524)", () => {
     expect(other.details).toContainEqual({
       label: "Terms",
       value:
-        "Deluxe Double: Non-refundable\nGarden Suite: Free cancellation until Sat 5 Dec → Fri 12 Feb 2027",
+        "1 × Deluxe Double: Non-refundable\n2 × Garden Suite: Free cancellation until Sat 5 Dec → " +
+        "Fri 12 Feb 2027",
     });
     expect(other.details).toContainEqual({ label: "Message", value: "No message" });
     expect(other.effects.slice(0, 3)).toEqual([
@@ -1218,6 +1231,35 @@ describe("the Yes/No card (VAY-2524)", () => {
       expect.any(String),
       "No payment is taken: the guest pays IDR 1,620,000.00 at the hotel.",
     ]);
+    // New dates inside the free-cancellation window: the new last free day is already behind the
+    // hotel's today (Thu 10 Dec in Makassar at 01:30 UTC; Wed 9 Dec in UTC).
+    const late = (timezone: string | null) =>
+      write(
+        "booking_dates_change@1",
+        { ...args, checkIn: "2026-12-12", checkOut: "2026-12-15" },
+        previewing({
+          stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" },
+          terms: [
+            {
+              roomName: null,
+              type: "flexible",
+              before: "2026-12-05",
+              after: "2026-12-09",
+            },
+          ],
+          timezone,
+        }),
+        true,
+        new Date("2026-12-10T01:30:00Z"),
+      );
+    expect((await late("Asia/Makassar")).details).toContainEqual({
+      label: "Terms",
+      value: "Free cancellation until Sat 5 Dec → already past (Wed 9 Dec)",
+    });
+    expect((await late(null)).details).toContainEqual({
+      label: "Terms",
+      value: "Free cancellation until Sat 5 Dec → Wed 9 Dec",
+    });
     // No terms in the preview: no Terms row.
     expect(
       (await write("booking_dates_change@1", args, previewing({ terms: null }))).details.map(

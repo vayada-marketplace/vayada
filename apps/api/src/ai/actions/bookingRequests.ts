@@ -54,14 +54,16 @@ const NOT_MOVED: Readonly<Record<string, string>> = {
     "vayada didn't ask: this booking was made in the PMS, so a person changes it in vayada.",
   payment_adjustment_required:
     "vayada didn't ask: only an unpaid pay-at-hotel booking can have its dates changed this way.",
-  unsupported_edit:
-    "vayada didn't ask: this booking's dates can't be changed this way. Only an unpaid " +
-    "pay-at-hotel booking without add-ons, discounts or partial-refund terms can be moved, to " +
-    "other dates from today. A person can change it in vayada.",
-  inventory_unavailable:
-    "vayada didn't ask: these dates are unavailable, or this booking's dates can't be changed " +
-    "online. A person can change it in vayada.",
+  // vayada's own reason goes with these two (DATE_REASONS); these words only when it has none.
+  unsupported_edit: "vayada didn't ask: this booking can't be moved to these dates this way.",
+  inventory_unavailable: "vayada didn't ask: these dates are unavailable for this booking.",
 };
+/**
+ * The date change's own reasons, as the person reads them in vayada: which dates or which part of
+ * the booking stops it (a minimum stay, a closed rate, add-ons, an older booking). Fixed words of
+ * vayada's, never the booking's data.
+ */
+const DATE_REASONS: readonly string[] = ["unsupported_edit", "inventory_unavailable"];
 
 /** Text without control characters other than tabs and line breaks. */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
@@ -85,6 +87,8 @@ function hostActionPreview(
   action: string,
   fields: z.ZodObject,
   refusals: Readonly<Record<string, string>>,
+  /** Codes whose answer's own message the AI is told (vayada's words, see DATE_REASONS). */
+  ownReasons: readonly string[] = [],
 ): ChangeCurrentState {
   return {
     route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
@@ -96,7 +100,18 @@ function hostActionPreview(
       if (statusCode !== 409 || typeof code !== "string" || !Object.hasOwn(refusals, code)) {
         return null;
       }
-      return { code: "invalid_input", message: refusals[code]! };
+      const own = (answer as { message?: unknown }).message;
+      return {
+        code: "invalid_input",
+        message:
+          ownReasons.includes(code) &&
+          typeof own === "string" &&
+          /\S/.test(own) &&
+          own.length <= 300 &&
+          PLAIN.test(own)
+            ? `vayada didn't ask: ${own.trim()}`
+            : refusals[code]!,
+      };
     },
   };
 }
@@ -113,6 +128,7 @@ export const datesPreview = hostActionPreview(
   "edit_dates",
   z.strictObject({ checkIn: z.iso.date(), checkOut: z.iso.date(), reason, guestMessage }),
   NOT_MOVED,
+  DATE_REASONS,
 );
 
 /** The preview of cancelling the booking (VAY-2560): who asked decides the money. */

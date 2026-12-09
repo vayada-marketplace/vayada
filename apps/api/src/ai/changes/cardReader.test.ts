@@ -661,7 +661,16 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       currency: "IDR",
       stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" },
       total: { before: "1545000.00", after: "1545000.00" },
-      terms: [{ roomName: null, type: "flexible", before: "2026-12-05", after: "2026-12-05" }],
+      terms: [
+        {
+          roomName: null,
+          roomCount: null,
+          type: "flexible",
+          before: "2026-12-05",
+          after: "2026-12-05",
+        },
+      ],
+      timezone: "Asia/Makassar",
       cardRefund: null,
       cancellationOutcome: null,
       expiresAt: "2026-12-09T10:10:00.000Z",
@@ -678,6 +687,7 @@ describe("the card's reads, as the person (VAY-2524)", () => {
       stay: { checkIn: "2026-12-11", checkOut: "2026-12-13" },
       total: { before: "1030000.00", after: "1030000.00" },
       terms: null,
+      timezone: null,
       cardRefund: { paidMinor: "103000000", refundMinor: "51500000", currency: "IDR" },
       cancellationOutcome: {
         daysBeforeCheckIn: 3,

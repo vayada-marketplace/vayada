@@ -706,6 +706,19 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       await actions.findPreview({ ...scope, propertyId: randomUUID() }, p.previewId),
     ).toBeNull();
     expect(await actions.findPreview(scope, randomUUID())).toBeNull();
+    // VAY-2560: once the booking changed since, the preview no longer says what its Apply would
+    // do (the Apply refuses it as stale), so it isn't shown either.
+    const changed = await actions.preview(scope, {
+      action: "reject",
+      reason: "internal",
+      guestMessage: "Sorry!",
+    });
+    expect(await actions.findPreview(scope, changed.previewId)).not.toBeNull();
+    await pool.query(
+      `UPDATE booking.guest_bookings SET updated_at = updated_at + interval '1 second' WHERE id=$1`,
+      [scope.bookingId],
+    );
+    expect(await actions.findPreview(scope, changed.previewId)).toBeNull();
     clock = new Date("2026-09-06T10:10:00Z");
     expect(await actions.findPreview(scope, p.previewId)).toBeNull();
   });

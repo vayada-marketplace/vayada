@@ -240,11 +240,15 @@ export type CardHostActionPreview = {
   terms:
     | readonly {
         roomName: string | null;
+        /** How many rooms of that type the line covers ("2 × Deluxe Double"). */
+        roomCount?: number | null;
         type: string;
         before: string | null;
         after: string | null;
       }[]
     | null;
+  /** The hotel's time zone, which the deadlines are days of. */
+  timezone?: string | null;
   /** What was paid by card online and what goes back to the card, in minor units. */
   cardRefund: { paidMinor: string; refundMinor: string; currency: string } | null;
   /** A guest's cancel under the booked terms: the fee they keep of the total, in minor units. */
@@ -1417,6 +1421,22 @@ const bookingCancel: CardWriter = async (input) => {
   };
 };
 
+/** The hotel's date today (YYYY-MM-DD) in its time zone; UTC's when the zone is unknown. */
+function hotelToday(now: Date, timezone: string | null): string {
+  try {
+    if (timezone)
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+  } catch {
+    // An unknown zone: UTC's date below.
+  }
+  return now.toISOString().slice(0, 10);
+}
+
 /** "Fri 19 – Mon 22 Feb": a stay's dates, the month once when it is the same. */
 function dashRange(checkIn: string, checkOut: string, now: Date): string {
   const from = dayOf(checkIn);
@@ -1473,13 +1493,19 @@ const bookingDatesChange: CardWriter = async (input) => {
   const money = (amountDecimal: string) => moneyText({ amountDecimal, currency: preview.currency });
   const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
   const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  // Each deadline is the last free day, as the booking page says it ("until Sat 5 Dec"). One
+  // that is already behind the hotel's today leaves the new stay no free cancellation.
+  const today = hotelToday(input.now, preview.timezone ?? null);
   const deadline = (date: string | null) => (date ? dayText(dayOf(date), input.now, true) : "?");
+  const newDeadline = (date: string | null) =>
+    date && date < today ? `already past (${deadline(date)})` : deadline(date);
   const terms = (preview.terms ?? []).map((line) => {
     const words =
       line.type === "non_refundable"
         ? "Non-refundable"
-        : `Free cancellation until ${deadline(line.before)} → ${deadline(line.after)}`;
-    return line.roomName ? `${line.roomName}: ${words}` : words;
+        : `Free cancellation until ${deadline(line.before)} → ${newDeadline(line.after)}`;
+    const rooms = line.roomCount ? `${line.roomCount} × ${line.roomName}` : line.roomName;
+    return rooms ? `${rooms}: ${words}` : words;
   });
   return {
     ...base,
