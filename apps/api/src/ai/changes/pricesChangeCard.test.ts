@@ -101,7 +101,7 @@ describe("the card of a bulk price change (VAY-2526)", () => {
         "Guests who already booked keep the price they booked.",
         OWN,
         STATEMENT,
-        "vayada can't undo a price change yet.",
+        "Undo puts back the prices this change set, for 7 days. Prices have no Redo.",
       ],
       // Every price, for the app to write in the person's language; the Yes binds to it too.
       priceTable: {
@@ -222,7 +222,7 @@ describe("the card of a bulk price change (VAY-2526)", () => {
       "If channels are connected, they get the new minimum stay.",
       "Bookings already made stay as they are.",
       STATEMENT,
-      "vayada can't undo a price change yet.",
+      "Undo puts back the minimum stays this change set, for 7 days. They have no Redo.",
     ]);
   });
 

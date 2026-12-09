@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 
 import { GARDEN, pricedRoom, PRICES_TODAY, VILLA } from "../ai/actions/pricesChange.fixtures.js";
 import { planPricingBulkChange, type PricingBulkChangeRequest } from "./pricingBulkChange.js";
-import { planPricingBulkChangeUndo } from "./pricingBulkChangeUndo.js";
+import {
+  planPricingBulkChangeUndo,
+  pricingBulkChangeUndoKeptNow,
+} from "./pricingBulkChangeUndo.js";
 
 const P = "dddddddd-0000-4000-8000-000000000001";
 const base = (): PricingConfiguration[] => [
@@ -75,6 +78,31 @@ describe("planPricingBulkChangeUndo (VAY-2641)", () => {
     ]);
     const villaBack = undo.rooms.find((room) => room.roomTypeId === VILLA)!;
     expect(ruleDatesOf(villaBack).map((entry) => entry.date)).toEqual(["2027-02-03", "2027-03-01"]);
+  });
+
+  it("says what each kept price and minimum stay is now", () => {
+    const after = changed();
+    const now = after.rooms.map((room) => structuredClone(room) as PricingConfiguration);
+    const gardenNow = now.find((room) => room.roomTypeId === GARDEN)!;
+    const night = priceDatesOf(gardenNow).find((entry) => entry.date === "2027-01-15")!;
+    (night as { price: unknown }).price = { mode: "flat", amountMinor: "19900" };
+    const villaNow = now.find((room) => room.roomTypeId === VILLA)!;
+    const rule = ruleDatesOf(villaNow).find((entry) => entry.date === "2027-03-01")!;
+    (rule as { rules: { minArrivalNights: number } }).rules.minArrivalNights = 1;
+    const undo = planPricingBulkChangeUndo(base(), after.rooms, now);
+    const gone = { roomTypeId: P, offerId: "flex", date: "2027-01-16", kind: "price" } as const;
+    expect(pricingBulkChangeUndoKeptNow(undo.rooms, [...undo.kept, gone])).toEqual([
+      {
+        roomTypeId: GARDEN,
+        offerId: "flex",
+        date: "2027-01-15",
+        kind: "price",
+        nowMinor: "19900",
+      },
+      { roomTypeId: VILLA, offerId: "flex", date: "2027-03-01", kind: "min_stay", nowNights: 1 },
+      // A room type that is gone: nothing to say it is now.
+      gone,
+    ]);
   });
 
   it("keeps everything when every price changed since, and a room type that is gone", () => {

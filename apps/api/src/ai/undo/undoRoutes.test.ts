@@ -385,11 +385,17 @@ describe("Undo of a done AI change (VAY-2559)", () => {
     // The app shows the statement under Undo.
     expect((await get(statement.id)).json<UndoAnswer>()).toEqual({
       id: statement.id,
-      undo: { state: "available", until: UNTIL, undoneAt: null, chargesStatement: true },
+      undo: {
+        state: "available",
+        until: UNTIL,
+        undoneAt: null,
+        what: "prices",
+        chargesStatement: true,
+      },
     });
     expect((await get(fixed.id)).json<UndoAnswer>()).toEqual({
       id: fixed.id,
-      undo: { state: "available", until: UNTIL, undoneAt: null },
+      undo: { state: "available", until: UNTIL, undoneAt: null, what: "prices" },
     });
     // Without it, or with anything else, nothing runs.
     const without = await undo(statement.id);
@@ -587,8 +593,23 @@ describe("undoView", () => {
       state: "undone",
       until: null,
       undoneAt: undone.finishedAt,
+      what: "prices",
       prices: { restored: 11, kept: 1, keptCells },
     });
+    // What it set, for the app's words: minimum stays alone, or prices and minimum stays.
+    const stays = (priceCount: number) =>
+      undoView(
+        made({
+          action: "prices_change",
+          arguments: { propertyId: P1, priceCount, minStayCount: 4 },
+        }),
+        undone,
+        NOW,
+      );
+    expect(stays(0)).toMatchObject({ what: "min_stays" });
+    expect(stays(8)).toMatchObject({ what: "prices_and_min_stays" });
+    // Other changes say nothing of prices.
+    expect(undoView(made(), null, NOW)).not.toHaveProperty("what");
     // Other undos carry no counts.
     expect(
       undoView(made(), made({ undoesOperationId: op.id, group: "do" }), NOW),

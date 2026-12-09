@@ -9,7 +9,13 @@
 // - A cell still as the change left it goes back to the base: the base's own entry for the night,
 //   or none (the night's price comes from its season, month or base price again).
 // - A cell changed since, or a room type or rate that is gone, stays as it is now and is reported.
-import type { PricingConfiguration, PricingOffer } from "@vayada/domain-pms";
+import {
+  projectParsedReplacementRoomNight,
+  type PricingConfiguration,
+  type PricingOffer,
+} from "@vayada/domain-pms";
+
+import { rulesOn } from "./pricingBulkChange.js";
 
 export type PricingBulkChangeUndoCell = Readonly<{
   roomTypeId: string;
@@ -18,6 +24,15 @@ export type PricingBulkChangeUndoCell = Readonly<{
   /** "price": the night's own price; "min_stay": the night's own rules (its minimum stay). */
   kind: "price" | "min_stay";
 }>;
+
+/** A cell the Undo left as it is, with what it is now (VAY-2641 design: the list of those). */
+export type PricingBulkChangeUndoKept = PricingBulkChangeUndoCell &
+  Readonly<{
+    /** "price": the night's price now at the room's full adult count, as the card shows prices. */
+    nowMinor?: string;
+    /** "min_stay": the night's minimum stay now. */
+    nowNights?: number;
+  }>;
 
 export type PricingBulkChangeUndoPlan = Readonly<{
   /** The rooms published now, with every cell put back that could be. */
@@ -173,4 +188,35 @@ export function pricingBulkChangeUndoOutcome(
     }
   }
   return { restored, kept };
+}
+
+/**
+ * What each kept cell is now, in `rooms` (the prices the Undo published): absent where the room
+ * type or rate is gone, or the night has no price or rules of its own kind.
+ */
+export function pricingBulkChangeUndoKeptNow(
+  rooms: readonly PricingConfiguration[],
+  cells: readonly PricingBulkChangeUndoCell[],
+): PricingBulkChangeUndoKept[] {
+  const byRoom = new Map(rooms.map((room) => [room.roomTypeId.toLowerCase(), room] as const));
+  return cells.map((cell) => {
+    const room = byRoom.get(cell.roomTypeId.toLowerCase());
+    const offer = room?.offers.find((each) => each.id === cell.offerId);
+    if (!room || !offer) return { ...cell };
+    if (cell.kind === "min_stay") {
+      return offer.restrictions.kind === "own"
+        ? { ...cell, nowNights: rulesOn(offer.restrictions, cell.date).minArrivalNights }
+        : { ...cell };
+    }
+    const night = projectParsedReplacementRoomNight(room, {
+      propertyId: room.propertyId,
+      roomTypeId: room.roomTypeId,
+      offerId: offer.id,
+      expectedRevision: room.revision,
+      expectedTermsRevisions: Object.fromEntries(room.offers.map((o) => [o.id, o.termsRevision])),
+      guests: { adults: room.capacity.adults, childAgesAtCheckIn: [] },
+      date: cell.date,
+    });
+    return night.kind === "projected" ? { ...cell, nowMinor: night.night.roomMinor } : { ...cell };
+  });
 }

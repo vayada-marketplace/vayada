@@ -1306,7 +1306,10 @@ const pricesChange: CardWriter = async (input) => {
             "Bookings already made stay as they are.",
           ]),
       ...(args.chargesStatement === true ? [CHARGES_STATEMENT] : []),
-      "vayada can't undo a price change yet.",
+      // VAY-2641: Undo only, for 7 days; prices have no Redo.
+      prices.length > 0
+        ? "Undo puts back the prices this change set, for 7 days. Prices have no Redo."
+        : "Undo puts back the minimum stays this change set, for 7 days. They have no Redo.",
     ],
     ...(prices.length > 0
       ? {

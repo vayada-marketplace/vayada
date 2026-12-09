@@ -212,6 +212,8 @@ const pricingRoutes = (): Partial<AppOptions> => ({
             restored: 2,
             kept: 0,
             keptCells: [],
+            currency: "EUR",
+            scale: 2,
             requestHash: FORBIDDEN,
           };
         },

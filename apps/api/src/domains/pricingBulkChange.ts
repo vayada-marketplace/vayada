@@ -239,7 +239,8 @@ function sourcePrice(calendar: PricingCalendar, date: string): RoomPrice | null 
   return season?.price ?? month?.price ?? calendar.base;
 }
 
-function rulesOn(
+/** A night's own rules: its date's, else its season's, else the rate's. */
+export function rulesOn(
   restrictions: Extract<PricingOffer["restrictions"], { kind: "own" }>,
   date: string,
 ) {

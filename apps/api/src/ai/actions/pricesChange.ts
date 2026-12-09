@@ -234,6 +234,9 @@ const undoCell = z.object({
   offerId: z.string(),
   date: z.string(),
   kind: z.enum(["price", "min_stay"]),
+  /** What the kept cell is now: its price (minor units) or its minimum stay. */
+  nowMinor: z.string().optional(),
+  nowNights: z.number().int().optional(),
 });
 
 /**
@@ -279,6 +282,8 @@ export const pricesChangeUndo = defineChangeAction({
     restored: z.number(),
     kept: z.number(),
     keptCells: z.array(undoCell),
+    currency: z.string(),
+    scale: z.number().int(),
   }),
   surfaces: [],
   reviewedBy: "VAY-2641",

@@ -164,6 +164,8 @@ async function fixture(
       restored: 1,
       kept: 0,
       keptCells: [],
+      currency: "EUR",
+      scale: 2,
     }),
   };
   const factory = vi.fn(
@@ -503,6 +505,8 @@ describe("replacement pricing HTTP boundary", () => {
       restored: 1,
       kept: 0,
       keptCells: [],
+      currency: "EUR",
+      scale: 2,
     });
     expect(f.commands.bulkChangeUndo).toHaveBeenCalledWith(id, {
       requestId: "request-1",

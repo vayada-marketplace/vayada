@@ -146,6 +146,8 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
       restored: 10,
       kept: 0,
       keptCells: [],
+      currency: "EUR",
+      scale: 2,
     });
     // Exactly the prices before the change: no own price left.
     expect(ownPrices(await roomsAt(f.propertyId, 4))).toEqual(
@@ -158,6 +160,8 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
       restored: 10,
       kept: 0,
       keptCells: [],
+      currency: "EUR",
+      scale: 2,
     });
     expect(await head(f.propertyId)).toBe(4);
   });
@@ -185,6 +189,8 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
         offerId: "flex",
         date: day(request.from, 2),
         kind: "price",
+        // The person's price, as it is now.
+        nowMinor: "17700",
       },
     ]);
     // Only the person's price is left.
@@ -240,6 +246,8 @@ describe.skipIf(!url)("the Undo of a bulk price change", () => {
       restored: 4,
       kept: 0,
       keptCells: [],
+      currency: "EUR",
+      scale: 2,
     });
     expect(ownPrices(await roomsAt(f.propertyId, changeRevision + 1))).toEqual(
       ownPrices(await roomsAt(f.propertyId, baseRevision)),

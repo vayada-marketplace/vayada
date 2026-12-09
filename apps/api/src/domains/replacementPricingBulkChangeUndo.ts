@@ -8,14 +8,19 @@
 // Undo there publishes only with the one the person gave by pressing Undo under it (decision 273),
 // marked as given there.
 import type { RequestContext } from "@vayada/backend-auth";
-import { parsePricingConfiguration, type PricingConfiguration } from "@vayada/domain-pms";
+import {
+  parsePricingConfiguration,
+  pricingCurrencyScale,
+  type PricingConfiguration,
+} from "@vayada/domain-pms";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 
 import {
   planPricingBulkChangeUndo,
+  pricingBulkChangeUndoKeptNow,
   pricingBulkChangeUndoOutcome,
-  type PricingBulkChangeUndoCell,
+  type PricingBulkChangeUndoKept,
 } from "./pricingBulkChangeUndo.js";
 import { readPricingBulkChangeBasis } from "./replacementPricingBulkChange.js";
 import type { ReplacementPricingCoreCommands } from "./replacementPricingCommands.js";
@@ -42,8 +47,11 @@ export type PricingBulkChangeUndoResult = Readonly<{
   /** Prices and minimum stays put back, and kept as they are now (changed since). */
   restored: number;
   kept: number;
-  /** The first kept cells, in room, rate, night order. */
-  keptCells: readonly PricingBulkChangeUndoCell[];
+  /** The first kept cells, in room, rate, night order, with what each is now. */
+  keptCells: readonly PricingBulkChangeUndoKept[];
+  /** The prices' currency, and its minor units per unit as 10^scale. */
+  currency: string;
+  scale: number;
 }>;
 
 /** One published revision's room prices; null when the property has no such revision. */
@@ -184,12 +192,16 @@ export async function applyPricingBulkChangeUndo(
     requestId: `${command.requestId}:publish`,
   });
   // Counted from the prices it saved: the same on a retry as the first time.
-  const { restored, kept } = pricingBulkChangeUndoOutcome(base, changed, draft.snapshot.rooms);
+  const rooms = draft.snapshot.rooms;
+  const { restored, kept } = pricingBulkChangeUndoOutcome(base, changed, rooms);
+  const currency = draft.snapshot.currency;
   return {
     revision: published.revision,
     replayed: published.replayed,
     restored: restored.length,
     kept: kept.length,
-    keptCells: kept.slice(0, PRICING_UNDO_KEPT_LISTED),
+    keptCells: pricingBulkChangeUndoKeptNow(rooms, kept.slice(0, PRICING_UNDO_KEPT_LISTED)),
+    currency,
+    scale: pricingCurrencyScale(currency) ?? 2,
   };
 }

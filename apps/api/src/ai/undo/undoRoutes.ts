@@ -55,6 +55,8 @@ export type UndoView = {
    * it has none. Only on an undone change's view from the routes.
    */
   redo?: UndoView | null;
+  /** A bulk price change (VAY-2641): what it set, for the app's words about its Undo. */
+  what?: PricesWhat;
   /**
    * An undone price change (VAY-2641): how many prices and minimum stays it put back, how many
    * stayed as someone set them since, and the first of those.
@@ -62,7 +64,18 @@ export type UndoView = {
   prices?: {
     restored: number;
     kept: number;
-    keptCells: { roomTypeId: string; offerId: string; date: string; kind: "price" | "min_stay" }[];
+    /** The first 50 kept, with what each is now: its price (minor units) or minimum stay. */
+    keptCells: {
+      roomTypeId: string;
+      offerId: string;
+      date: string;
+      kind: "price" | "min_stay";
+      nowMinor?: string;
+      nowNights?: number;
+    }[];
+    /** The prices' currency, and its minor units per unit as 10^scale. */
+    currency?: string;
+    scale?: number;
   };
   /**
    * Undo puts back prices that need the person's charges statement (VAY-2641, decision 273): the
@@ -74,7 +87,13 @@ export type UndoView = {
 
 /** What an undo of prices reports (prices_change_undo@1's answer), or nothing. */
 export function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
-  const value = result as { restored?: unknown; kept?: unknown; keptCells?: unknown } | null;
+  const value = result as {
+    restored?: unknown;
+    kept?: unknown;
+    keptCells?: unknown;
+    currency?: unknown;
+    scale?: unknown;
+  } | null;
   if (
     !value ||
     typeof value.restored !== "number" ||
@@ -86,6 +105,9 @@ export function pricesOutcome(result: unknown): UndoView["prices"] | undefined {
     restored: value.restored,
     kept: value.kept,
     keptCells: value.keptCells as NonNullable<UndoView["prices"]>["keptCells"],
+    ...(typeof value.currency === "string" && typeof value.scale === "number"
+      ? { currency: value.currency, scale: value.scale }
+      : {}),
   };
 }
 
@@ -98,6 +120,20 @@ export function undoneCounts(
 ): { restored: number; kept: number } | null {
   const prices = undo?.status === "done" ? pricesOutcome(undo.result) : undefined;
   return prices ? { restored: prices.restored, kept: prices.kept } : null;
+}
+
+export type PricesWhat = "prices" | "min_stays" | "prices_and_min_stays";
+
+/** What a bulk price change set (VAY-2641): prices, minimum stays or both; nothing for others. */
+export function pricesWhat(change: Pick<AiOperation, "action" | "arguments">): PricesWhat | null {
+  if (change.action !== "prices_change") return null;
+  const args = (change.arguments ?? {}) as Record<string, unknown>;
+  // Stored changes keep counts; older ones kept every price and minimum stay.
+  const count = (counted: unknown, listed: unknown, otherwise: number) =>
+    typeof counted === "number" ? counted : Array.isArray(listed) ? listed.length : otherwise;
+  const prices = count(args.priceCount, args.prices, 1);
+  const stays = count(args.minStayCount, args.minStay, 0);
+  return prices === 0 ? "min_stays" : stays > 0 ? "prices_and_min_stays" : "prices";
 }
 
 /** What a price change set, in words: its prices, and its minimum stays when it set those too. */
@@ -128,13 +164,17 @@ export function undoView(
   } = {},
 ): UndoView | null {
   if (change.status !== "done" || (change.undoesOperationId && !options.undid)) return null;
-  if (latestUndo?.status === "running") return { state: "running", until: null, undoneAt: null };
+  const what = pricesWhat(change);
+  const about = what ? { what } : {};
+  if (latestUndo?.status === "running")
+    return { state: "running", until: null, undoneAt: null, ...about };
   if (latestUndo?.status === "done") {
     const prices = pricesOutcome(latestUndo.result);
     return {
       state: "undone",
       until: null,
       undoneAt: latestUndo.finishedAt,
+      ...about,
       ...(prices ? { prices } : {}),
       ...(options.redo !== undefined
         ? {
@@ -167,6 +207,7 @@ export function undoView(
     state,
     until,
     undoneAt: null,
+    ...about,
     ...(until && plan.ok && plan.arguments.chargesStatement === true
       ? { chargesStatement: true as const }
       : {}),
