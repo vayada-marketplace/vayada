@@ -387,12 +387,13 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       request: offer!.update.request,
       offersSent: 1,
     });
-    for (const text of ["Is breakfast included for 2?", "Can we extend for 1 more night?"])
-      expect(
-        (await responder.respond({ conversation: sent, event: message(text) }))?.update
-          .statusReason,
-        text,
-      ).toBe("after_offer");
+    for (const text of ["Is breakfast included for 2?", "Can we extend for 1 more night?"]) {
+      const next = await responder.respond({ conversation: sent, event: message(text) });
+      expect(next?.update.statusReason, text).toBe("after_offer");
+      // The handover keeps what was offered, not the count it didn't take as a party.
+      expect(next?.update.request, text).toMatchObject({ adults: 4 });
+      expect(next?.update.request, text).not.toHaveProperty("total");
+    }
     // "4 adults" was shown, so children added later don't take from them.
     await responder.respond({
       conversation: sent,
@@ -430,7 +431,37 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(
       (await responder.respond({ conversation: asking, event: message("No thanks") }))?.update,
-    ).toMatchObject({ status: "handed_over", statusReason: "declined_nearest" });
+    ).toMatchObject({
+      status: "handed_over",
+      statusReason: "declined_nearest",
+      // The guest's own dates stay with the handover, for the team's "Asked about".
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    // "Yes" or new dates end the kept dates: they last one turn.
+    deps.search.mockResolvedValueOnce(result({ checkIn: "2027-01-03", checkOut: "2027-01-06" }));
+    expect(
+      (await responder.respond({ conversation: asking, event: message("yes please") }))?.update
+        .request,
+    ).not.toHaveProperty("wanted");
+    // At the question limit right after that question, the guest's full dates stay too.
+    const atLimit = await responder.respond({
+      conversation: conversation({ ...asking, questionsAsked: 3 }),
+      event: message("We are 3 actually, not sure about dates"),
+    });
+    expect(atLimit?.update).toMatchObject({
+      status: "handed_over",
+      questionsAsked: 3,
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    // Full, and no question left to offer the nearest free dates: its own reason.
+    expect(
+      (
+        await responder.respond({
+          conversation: conversation({ status: "asking", questionsAsked: 3 }),
+          event: message("24 to 27 December for 2 adults"),
+        })
+      )?.update.statusReason,
+    ).toBe("full_no_questions_left");
     // Other dates instead: offered; a later "ok" no longer means the old nearest dates.
     deps.search.mockResolvedValueOnce(result({ checkIn: "2026-12-20", checkOut: "2026-12-23" }));
     const other = await responder.respond({
@@ -443,7 +474,8 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       event: message("Ok"),
     });
     expect(ok?.update.statusReason).toBe("after_offer");
-    expect(deps.search).toHaveBeenCalledTimes(2);
+    // No search for "Ok": the first ask, the yes, the full dates at the limit and the other dates.
+    expect(deps.search).toHaveBeenCalledTimes(4);
   });
 
   it("counts everyone together less the children, and reads ages written as a sentence", async () => {

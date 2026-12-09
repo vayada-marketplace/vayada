@@ -242,6 +242,69 @@ describe("notification rows (VAY-2349)", () => {
     expect(handover({ reason: "limit_hotel_day" }).detail).toBe(
       "Lukas Berger (@lukas.travels) · hotel's daily limit reached",
     );
+    // Every reason VAY-2544's replies hand over with has its words.
+    for (const reason of [
+      "not_a_request",
+      "unclear",
+      "declined_nearest",
+      "after_offer",
+      "group",
+      "nothing_free",
+      "no_fit",
+      "not_bookable",
+      "no_booking_page",
+      "search_failed",
+      "nothing_priced",
+      "full_no_questions_left",
+    ])
+      expect(handover({ reason }).detail, reason).toMatch(
+        /^Lukas Berger \(@lukas\.travels\) · [a-z]/,
+      );
+    // Everyone together while the children aren't known.
+    expect(
+      handover({
+        askedAbout: {
+          checkIn: null,
+          checkOut: null,
+          month: null,
+          nights: null,
+          adults: null,
+          children: null,
+          guests: 5,
+        },
+      }).meta,
+    ).toBe("5 guests · 5 min ago");
+    // VAY-2544's reasons, and what the guest asked about in the meta (the design page's line).
+    expect(handover({ reason: "nothing_free" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · nothing free in 60 days",
+    );
+    expect(handover({ reason: "after_offer" }).detail).toBe(
+      "Lukas Berger (@lukas.travels) · message after the offer",
+    );
+    expect(
+      handover({
+        askedAbout: {
+          checkIn: "2027-01-02",
+          checkOut: "2027-01-06",
+          month: null,
+          nights: null,
+          adults: 2,
+          children: 1,
+        },
+      }).meta,
+    ).toBe("Jan 2 – 6 · 2 adults · 1 child · 5 min ago");
+    expect(
+      handover({
+        askedAbout: {
+          checkIn: null,
+          checkOut: null,
+          month: "2027-03",
+          nights: 7,
+          adults: null,
+          children: null,
+        },
+      }).meta,
+    ).toBe("7 nights · March · 5 min ago");
     // A reason this version doesn't know says nothing; a name alone or a username alone is the guest.
     expect(handover({ reason: "asked_for_person", guestName: null }).detail).toBe("@lukas.travels");
     expect(handover({ username: null }).detail).toBe("Lukas Berger · first reply sent");
@@ -316,6 +379,28 @@ describe("notification rows (VAY-2349)", () => {
           concierge: { ...concierge, accessEndsAt: "soon" },
         }),
         { ...item({ key: "d:1", booking: undefined }), kind: "concierge_handover", concierge: [] },
+        item({
+          key: "e:1",
+          kind: "concierge_handover",
+          booking: undefined,
+          concierge: { ...concierge, askedAbout: { checkIn: "soon" } as never },
+        }),
+        item({
+          key: "f:1",
+          kind: "concierge_handover",
+          booking: undefined,
+          concierge: {
+            ...concierge,
+            askedAbout: {
+              checkIn: "2027-01-32",
+              checkOut: "2027-02-02",
+              month: null,
+              nights: null,
+              adults: 2,
+              children: null,
+            },
+          },
+        }),
       ],
     });
     expect(parsed?.items.map((entry) => entry.key)).toEqual(["a:1"]);

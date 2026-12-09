@@ -511,12 +511,14 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
         guestName: "Lukas Berger",
         reason: "templates_only",
         accessEndsAt: null,
+        askedAbout: null,
       },
       {
         username: "kalanivillas",
         guestName: null,
         reason: "data_access_expired",
         accessEndsAt: null,
+        askedAbout: null,
       },
     ]);
     // Each for whom may act on it; Mark as done counts for the team.

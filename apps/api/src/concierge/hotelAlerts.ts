@@ -6,6 +6,7 @@ import {
 } from "../jobs/bookingEmailDelivery.js";
 import { hotelBookingEmailSql } from "../jobs/bookingEmails.js";
 import { LOST_EMAIL_MARK } from "./connections.js";
+import { askedAbout, askedAboutText } from "./askedAbout.js";
 import { CONCIERGE_LIMITS } from "./core.js";
 
 /**
@@ -34,6 +35,8 @@ export type HandoverAlert = {
   hotelEmail: string | null;
   /** "Email me when a chat is handed over" is on (the hotel's setting, on by default). */
   emailOn: boolean;
+  /** The conversation's request: what the guest asked about, as Concierge read it. */
+  request: unknown;
 };
 
 export type ConnectionAlert = {
@@ -59,6 +62,20 @@ const HANDOVER_REASONS: Readonly<Record<string, string>> = {
   limit_offers: `Concierge sent ${CONCIERGE_LIMITS.offersPerConversation} offers in this chat, the most per chat.`,
   limit_guest_day: `The guest got ${CONCIERGE_LIMITS.repliesPerGuestDay} replies from Concierge today, the most per day.`,
   limit_hotel_day: `Concierge sent ${CONCIERGE_LIMITS.repliesPerHotelDay} replies for your hotel today, the most per day.`,
+  // VAY-2544's rules-first replies (coordinator's yes, 2026-12-09).
+  not_a_request: "The guest's message wasn't a booking request.",
+  unclear: "Concierge couldn't read the dates or guests after 3 questions.",
+  declined_nearest: "The guest didn't want the nearest free dates.",
+  after_offer: "The guest wrote again after the offer.",
+  group: "The group needs more than one room.",
+  nothing_free: "Nothing is free within 60 days of the guest's dates.",
+  no_fit: "No room takes the guest's party.",
+  not_bookable: "The booking page can't take bookings for these dates.",
+  no_booking_page: "The hotel's booking page isn't live, so Concierge couldn't send an offer link.",
+  search_failed: "Concierge couldn't check availability just then.",
+  nothing_priced: "No room had a price for these dates.",
+  full_no_questions_left:
+    "Those dates are full and Concierge had no questions left to offer the nearest free ones.",
 };
 
 /**
@@ -91,6 +108,7 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
   const name = clean(alert.guestName);
   const guest = name && handle ? `${name} (${handle})` : (name ?? handle);
   const why = alert.reason ? HANDOVER_REASONS[alert.reason] : undefined;
+  const asked = askedAbout(alert.request, alert.reason);
   const lines = [
     "Hello,",
     "",
@@ -99,6 +117,7 @@ export function handoverEmail(alert: HandoverAlert): { subject: string; text: st
     // The approved text for a guest Instagram gave neither a name nor a username.
     `Guest: ${guest ?? "a guest on Instagram"}`,
     ...(why ? [`Why: ${why}`] : []),
+    ...(asked ? [`Asked about: ${askedAboutText(asked)}`] : []),
     "",
     // The guest's chat in the hotel's Instagram.
     ...(username
@@ -194,7 +213,8 @@ const WENT_LIVE = (propertyId: string) => `
 // hotels, CONCIERGE_PROPERTY_IDS), and chats are kept for 12 months.
 const HANDOVERS = `
   SELECT c.id, c.handed_over_at AS "handedOverAt", c.status_reason AS reason,
-         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", ${HOTEL("c.property_id")},
+         c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", c.request,
+         ${HOTEL("c.property_id")},
          (SELECT s.settings -> 'handoverEmail' IS DISTINCT FROM 'false'::jsonb
             FROM booking.concierge_settings s WHERE s.property_id = c.property_id) AS "emailOn"
     FROM booking.concierge_conversations c
