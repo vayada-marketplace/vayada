@@ -91,6 +91,11 @@ export type CardReader = {
   /** Null when the booking is gone. */
   booking(propertyId: string, guestBookingId: string): Promise<CardBooking | null>;
   /**
+   * The booking's latest date change request (VAY-2532 E), null when it has none; a reader without
+   * it can't write the change request cards.
+   */
+  changeRequest?(propertyId: string, bookingId: string): Promise<CardChangeRequest | null>;
+  /**
    * The booking card's reads (VAY-2525); a reader without them can't write that card. The name of
    * an active published rate plan of the room type, null when it is none.
    */
@@ -187,6 +192,22 @@ export type CardBookingPayment = {
   amountUnverified: boolean;
   /** A booking-page bank transfer or PayPal payment waits for the hotel to confirm it. */
   awaitingConfirmation: boolean;
+};
+/** A guest's date change request from vayada's booking page (VAY-2532 E). */
+export type CardChangeRequest = {
+  id: string;
+  /** "pending" while it waits for an answer, then "approved", "declined" or "cancelled". */
+  status: string;
+  /** From a booking channel (an Airbnb alteration): only a person answers it. */
+  fromChannel: boolean;
+  requestedCheckIn: string;
+  requestedCheckOut: string;
+  oldAddonIds: readonly string[];
+  requestedAddonIds: readonly string[];
+  requestedAddonNames: readonly string[];
+  /** What the stay costs more at the new dates (less when negative), in currency units. */
+  priceDifference: number;
+  currency: string;
 };
 /** One add-on line of a booking. */
 export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
@@ -1084,14 +1105,125 @@ function moneyText({ amountDecimal, currency }: CardMoney): string {
 
 /** "2 nights, Sat 12 to Mon 14 Dec"; across months "Wed 30 Dec to Sat 2 Jan 2027". */
 function stayText(checkIn: string, checkOut: string, now: Date): string {
+  const { nights, range } = stayRange(checkIn, checkOut, now);
+  return `${plural(nights, "night")}, ${range}`;
+}
+
+/** "Sat 12 to Mon 14 Dec", and how many nights. */
+function stayRange(checkIn: string, checkOut: string, now: Date) {
   const from = dayOf(checkIn);
   const to = dayOf(checkOut);
   const nights = Math.round((to.getTime() - from.getTime()) / DAY_MS);
   if (!(nights >= 1)) throw new CardTargetMissingError();
   const sameMonth =
     from.getUTCMonth() === to.getUTCMonth() && from.getUTCFullYear() === to.getUTCFullYear();
-  return `${plural(nights, "night")}, ${dayText(from, now, !sameMonth)} to ${dayText(to, now, true)}`;
+  return { nights, range: `${dayText(from, now, !sameMonth)} to ${dayText(to, now, true)}` };
 }
+
+/**
+ * The guest's change request a card answers (VAY-2532 E) and their booking. While the change waits,
+ * the request is still the one vayada read when the AI asked, and still waits for an answer.
+ */
+async function changeRequestOf(input: CardInput) {
+  const read = input.reader.changeRequest;
+  if (!read) throw new CardTargetMissingError();
+  const bookingId = str(input.arguments.bookingId);
+  const [booking, request] = await Promise.all([
+    input.reader.booking(input.propertyId, bookingId),
+    read(input.propertyId, bookingId),
+  ]);
+  if (!booking) throw new CardTargetMissingError();
+  // The read gives the booking's latest request: once answered, the guest may have asked again.
+  const ours = request && sameId(request.id, str(input.arguments.changeRequestId)) ? request : null;
+  if (input.waiting && (!ours || ours.status !== "pending" || ours.fromChannel)) {
+    throw new CardTargetMissingError();
+  }
+  const name = booking.guestName.trim();
+  // Asked extras that differ from the booked ones: the change moves them too.
+  const sorted = (ids: readonly string[]) => [...ids].sort().join();
+  const extras =
+    !ours || sorted(ours.oldAddonIds) === sorted(ours.requestedAddonIds)
+      ? []
+      : [
+          {
+            label: "Extras",
+            value: ours.requestedAddonNames.length ? listText(ours.requestedAddonNames) : "None",
+          },
+        ];
+  return {
+    booking,
+    /** Null only after the answer, when the guest has asked again since. */
+    request: ours,
+    extras,
+    whose: name ? `${name}'s` : "the guest's",
+    guest: name || "The guest",
+  };
+}
+
+/** "No change", "+IDR 515,000, added to the pay-at-property balance". */
+function priceDifferenceText({ priceDifference, currency }: CardChangeRequest): string {
+  if (priceDifference === 0) return "No change";
+  const amount = moneyText({ amountDecimal: String(Math.abs(priceDifference)), currency });
+  return priceDifference > 0
+    ? `+${amount}, added to the pay-at-property balance`
+    : `-${amount}, taken off the pay-at-property balance`;
+}
+
+/** Approve change on the PMS booking: only an unpaid pay-at-property stay can be moved. */
+const bookingChangeAccept: CardWriter = async (input) => {
+  const { booking, request, extras, whose, guest } = await changeRequestOf(input);
+  const asked = request
+    ? stayRange(request.requestedCheckIn, request.requestedCheckOut, input.now)
+    : null;
+  return {
+    question: `Move ${whose} stay to the dates they asked for?`,
+    doneTitle: `Moved ${whose} stay to ${asked?.range ?? "the dates they asked for"}`,
+    yesLabel: "Yes, approve the change",
+    details: [
+      { label: "Booking", value: booking.reference },
+      ...(request && asked
+        ? [
+            { label: "Now", value: stayText(booking.checkIn, booking.checkOut, input.now) },
+            { label: "New", value: `${plural(asked.nights, "night")}, ${asked.range}` },
+            ...extras,
+            { label: "Price", value: priceDifferenceText(request) },
+          ]
+        : []),
+    ],
+    effects: [
+      "The old nights are free again.",
+      `${guest} sees the new dates on their booking page.`,
+    ],
+  };
+};
+
+/** Decline change on the PMS booking: the booking stays as it is. */
+const bookingChangeDecline: CardWriter = async (input) => {
+  const { booking, request, extras, whose, guest } = await changeRequestOf(input);
+  const reason = str(input.arguments.reason).trim();
+  return {
+    question: `Decline ${whose} change request?`,
+    doneTitle: `Declined ${whose} change request`,
+    yesLabel: "Yes, decline it",
+    details: [
+      { label: "Booking", value: bookingText(booking, input.now).value },
+      ...(request
+        ? [
+            {
+              label: "Asked for",
+              value: stayText(request.requestedCheckIn, request.requestedCheckOut, input.now),
+            },
+          ]
+        : []),
+      ...extras,
+      ...(reason ? [{ label: "Reason", value: reason }] : []),
+    ],
+    effects: [
+      "The booking stays as it is.",
+      `${guest} sees the answer${reason ? " and the reason" : ""} on their booking page.`,
+    ],
+  };
+};
 
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -1663,6 +1795,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "inbox_reply_draft_save@1": inboxReplyDraftSave,
   "inbox_reply_draft_discard@1": inboxReplyDraftDiscard,
   "inbox_message_send@1": inboxMessageSend,
+  "booking_change_accept@1": bookingChangeAccept,
+  "booking_change_decline@1": bookingChangeDecline,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,

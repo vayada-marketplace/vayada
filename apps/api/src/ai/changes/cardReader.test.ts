@@ -233,6 +233,39 @@ let basisAnswer: unknown = null;
 let draftWaits = false;
 let replyRouteState: string | null = null;
 
+/** VAY-2532 E: each booking's latest date change request. */
+const changeRequests: Record<string, unknown> = {
+  "b-asked": {
+    id: "aeaeaeae-0000-4000-8000-000000000001",
+    bookingId: "b-asked",
+    status: "pending",
+    oldCheckIn: "2026-12-12",
+    oldCheckOut: "2026-12-15",
+    requestedCheckIn: "2026-12-13",
+    requestedCheckOut: "2026-12-16",
+    oldAddonIds: ["breakfast"],
+    requestedAddonIds: [],
+    requestedAddonNames: [],
+    oldTotal: 1030000,
+    newTotal: 1545000,
+    priceDifference: 515000,
+    currency: "IDR",
+    declineReason: null,
+  },
+  "b-airbnb": {
+    id: "aeaeaeae-0000-4000-8000-000000000002",
+    status: "pending",
+    providerRequest: { state: "pending" },
+    requestedCheckIn: "2026-12-13",
+    requestedCheckOut: "2026-12-16",
+    oldAddonIds: [],
+    requestedAddonIds: [],
+    requestedAddonNames: [],
+    priceDifference: 0,
+    currency: "EUR",
+  },
+};
+
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
   await app?.close();
@@ -256,6 +289,12 @@ async function readerAs(user: string, permissions: PermissionKey[] = READS) {
       },
     } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["pmsInboxReplyDraftPort"],
     pmsReviewRepository: reviews,
+    bookingChangeRequestRepository: {
+      findLatestChangeRequest: async (_propertyId: string, bookingId: string) =>
+        changeRequests[bookingId] ?? null,
+      acceptChangeRequest: async () => ({}),
+      declineChangeRequest: async () => ({}),
+    },
     pmsRoomAssignmentSettings: {
       async find() {
         return { autoRearrangeEnabled: true };
@@ -497,6 +536,28 @@ describe("the card's reads, as the person (VAY-2524)", () => {
     // A response the channel refused leaves the review open.
     expect((await reader.review!(P1, "r-failed"))?.answered).toBe(false);
     expect(await reader.review!(P1, "gone")).toBeNull();
+  });
+
+  it("reads a booking's latest change request; none is null (VAY-2532 E)", async () => {
+    const reader = await readerAs(OWNER);
+    expect(await reader.changeRequest!(P1, "b-asked")).toEqual({
+      id: "aeaeaeae-0000-4000-8000-000000000001",
+      status: "pending",
+      fromChannel: false,
+      requestedCheckIn: "2026-12-13",
+      requestedCheckOut: "2026-12-16",
+      oldAddonIds: ["breakfast"],
+      requestedAddonIds: [],
+      requestedAddonNames: [],
+      priceDifference: 515000,
+      currency: "IDR",
+    });
+    expect((await reader.changeRequest!(P1, "b-airbnb"))?.fromChannel).toBe(true);
+    expect(await reader.changeRequest!(P1, "b-none")).toBeNull();
+    const member = await readerAs(MEMBER);
+    await expect(member.changeRequest!(P2, "b-asked")).rejects.toMatchObject({
+      reason: "not_allowed",
+    });
   });
 
   it("is nobody without the person's token", async () => {

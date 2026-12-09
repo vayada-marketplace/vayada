@@ -117,6 +117,22 @@ const booking = z.object({
   }),
 });
 
+// A booking's latest date change request (VAY-2532 E); null when it has none.
+const changeRequest = z
+  .object({
+    id: z.string(),
+    status: z.string(),
+    providerRequest: z.unknown().optional(),
+    requestedCheckIn: z.string(),
+    requestedCheckOut: z.string(),
+    oldAddonIds: z.array(z.string()),
+    requestedAddonIds: z.array(z.string()),
+    requestedAddonNames: z.array(z.string()),
+    priceDifference: z.number(),
+    currency: z.string(),
+  })
+  .nullable();
+
 // The published prices a bulk price change is planned from (VAY-2526), as prices_change@1 reads them.
 const pricesChangeBasis = z.unknown().transform((value, context) => {
   const basis = parsePricesChangeBasis(value);
@@ -278,6 +294,26 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
     async autoRearrange(propertyId) {
       return (await list(`${property(propertyId)}/calendar-settings`, calendarSettings))
         .autoRearrangeEnabled;
+    },
+    async changeRequest(propertyId, bookingId) {
+      const value = await get(
+        `${property(propertyId)}/reservations/${encodeURIComponent(bookingId)}/change-request`,
+        changeRequest,
+      );
+      return (
+        value && {
+          id: value.id,
+          status: value.status,
+          fromChannel: value.providerRequest !== undefined && value.providerRequest !== null,
+          requestedCheckIn: value.requestedCheckIn,
+          requestedCheckOut: value.requestedCheckOut,
+          oldAddonIds: value.oldAddonIds,
+          requestedAddonIds: value.requestedAddonIds,
+          requestedAddonNames: value.requestedAddonNames,
+          priceDifference: value.priceDifference,
+          currency: value.currency,
+        }
+      );
     },
     async booking(propertyId, guestBookingId) {
       const value = await get(

@@ -51,7 +51,10 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
    * Body fields the route compares with the current state (expected versions), so a change a
    * person made in the meantime is refused, not overwritten. The AI never sends them: vayada reads
    * them from `currentState` when the AI asks (VAY-2524, Flamur 2026-11-24), and the change keeps
-   * them. Empty only with `addsNew`.
+   * them. Empty only with `addsNew`. A path parameter may be one too (VAY-2532): the id of the
+   * record the change answers, when the route refuses it once it is no longer what the card shows
+   * (a guest's change request that was answered or withdrawn). vayada reads it; the AI names only
+   * what it is for.
    */
   preconditions: readonly string[];
   /** Where vayada reads the preconditions when the AI asks: needed with them. A change that adds
@@ -108,7 +111,10 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
  * properties), when the AI asks for the change; its answer never reaches the model.
  */
 export type ChangeCurrentState = {
-  /** "GET /api/...": its path parameters are the change's own, propertyId among them. */
+  /**
+   * "GET /api/...": its path parameters are the change's own, the property among them (as
+   * :propertyId or :hotelId, whatever the change's route calls it), never a precondition.
+   */
   route: RouteKey;
   query?: Readonly<Record<string, string | number>>;
   /**
@@ -204,7 +210,6 @@ export function defineChangeAction<Output extends z.ZodType>(
       ? "hotelId"
       : fail("a change works on one property (:propertyId or :hotelId)");
   if (propertyParam === "hotelId") {
-    if (definition.currentState) fail("a :hotelId change has no preconditions' read yet");
     // The AI names the property as on every other change.
     delete shape.hotelId;
     shape.propertyId = z.uuid();
@@ -234,7 +239,11 @@ export function defineChangeAction<Output extends z.ZodType>(
   }
 
   for (const field of definition.preconditions) {
-    if (!bodyFields.includes(field)) fail(`precondition ${field} is not a body field`);
+    // The property is always the AI's to name (and the delegation's to allow).
+    const recordParam = Object.hasOwn(shape, field) && field !== "propertyId";
+    if (!bodyFields.includes(field) && !recordParam) {
+      fail(`precondition ${field} is not a body field or a path parameter`);
+    }
   }
   if (new Set(definition.preconditions).size !== definition.preconditions.length) {
     fail("a precondition is listed twice");
@@ -258,9 +267,16 @@ export function defineChangeAction<Output extends z.ZodType>(
       .split("/")
       .filter((segment) => segment.startsWith(":"))
       .map((segment) => segment.slice(1));
-    if (!readParams.includes("propertyId")) fail("the preconditions' read is on the property");
+    const propertyNames = ["propertyId", "hotelId"];
+    if (!readParams.some((name) => propertyNames.includes(name))) {
+      fail("the preconditions' read is on the property");
+    }
     for (const name of readParams) {
-      if (!pathParamNames.includes(name)) fail(`the preconditions' read takes :${name}`);
+      if (propertyNames.includes(name)) continue;
+      // It runs on the AI's input, before vayada knows the preconditions.
+      if (!pathParamNames.includes(name) || definition.preconditions.includes(name)) {
+        fail(`the preconditions' read takes :${name}`);
+      }
     }
     if (typeof current.pick !== "function") fail("the preconditions' read needs pick");
     if (current.refusal !== undefined && typeof current.refusal !== "function") {
@@ -280,6 +296,10 @@ export function defineChangeAction<Output extends z.ZodType>(
   for (const field of bodyFields) {
     requestShape[field] = body.shape![field]!;
     if (!definition.preconditions.includes(field)) shape[field] = body.shape![field]!;
+  }
+  // A path parameter vayada reads is not the AI's to send either.
+  for (const field of definition.preconditions) {
+    if (!bodyFields.includes(field)) delete shape[field];
   }
 
   const sites = new Set<string>();
@@ -308,7 +328,12 @@ export function defineChangeAction<Output extends z.ZodType>(
       if (!bodyFields.includes(field) || definition.preconditions.includes(field))
         fail(`guestText field ${field} is not a field the AI sends`);
     }
-    if (guestText.threadParam !== undefined && !pathParamNames.includes(guestText.threadParam))
+    // The AI names the conversation: the text is checked before vayada reads any precondition.
+    if (
+      guestText.threadParam !== undefined &&
+      (!pathParamNames.includes(guestText.threadParam) ||
+        definition.preconditions.includes(guestText.threadParam))
+    )
       fail(`guestText's conversation :${guestText.threadParam} is not a path parameter`);
   }
 

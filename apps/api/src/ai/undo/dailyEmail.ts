@@ -132,7 +132,10 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
     [...new Set(roomIds.map((id) => facts.rooms.get(id.toLowerCase())))]
       .filter((number): number is string => !!number)
       .map(clean);
-  const reference = facts.bookings.get(str(args["guestBookingId"]).toLowerCase());
+  // Booking Admin's routes call the booking bookingId (VAY-2532 E).
+  const reference = facts.bookings.get(
+    str(args["guestBookingId"] ?? args["bookingId"]).toLowerCase(),
+  );
   const booking = reference ? `booking ${clean(reference)}` : "a booking";
   const nightsFor = (count: number | null) => (count ? ` for ${plural(count, "night")}` : "");
   /** The room of the booking's line the change was for, from the change's own answer. */
@@ -202,6 +205,10 @@ export function changeTitle(change: DailyChange, facts: DailyFacts, timeZone: st
       return "Published a response to a guest review";
     case "inbox_message_send@1":
       return "Sent a message to a guest";
+    case "booking_change_accept@1":
+      return `Approved the change the guest asked for on ${booking}`;
+    case "booking_change_decline@1":
+      return `Declined the change the guest asked for on ${booking}`;
     case "booking_note_add@1":
       return `Added a private note to ${booking}`;
     case "booking_note_delete@1":
@@ -530,6 +537,7 @@ export function createAiChangeDailyEmail(config: {
       if (Array.isArray(args["stays"]))
         add(roomIds, (args["stays"][0] as { roomId?: unknown } | undefined)?.roomId);
       add(bookingIds, args["guestBookingId"]);
+      add(bookingIds, args["bookingId"]);
       add(blockIds, args["blockId"]);
       ids(args["blockIds"]).forEach((id) => add(blockIds, id));
     }
