@@ -1353,6 +1353,8 @@ export type TargetBookingRow = QueryResultRow & {
   bookingMetadata: unknown;
   expectedPaymentMethod?: string | null;
   operationalStatus?: string | null;
+  /** VAY-2183: the check-out day is over in the hotel's time zone. */
+  checkOutPassed?: boolean | null;
   assignedRoomTypeName?: string | null;
   unitNames?: unknown;
   /** VAY-2320: the accepted quote's terms and priced rooms, and the booked room types' names. */
@@ -2800,6 +2802,8 @@ export function createTargetBookingWebCheckoutAdapter(
         if (
           publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus) !==
             "confirmed" ||
+          // VAY-2183: nothing to add once the stay has ended.
+          publicStayEnded(booking) ||
           objectValue(booking.bookingMetadata)["targetSource"] !== "pricing_quote_draft"
         )
           throw createHttpError(
@@ -4103,7 +4107,18 @@ export async function loadTargetBooking(
        b.balance_amount AS "balanceAmount",
        b.booking_metadata AS "bookingMetadata",
        b.expected_payment_method AS "expectedPaymentMethod",
-       primary_assignment.assignment_status AS "operationalStatus",
+       -- VAY-2183: a PMS no-show releases the assignment and marks it in the payload.
+       CASE
+         WHEN primary_assignment.assignment_status = 'released'
+           AND primary_assignment.assignment_payload->>'operationalStatus' = 'no_show'
+         THEN 'no_show'
+         ELSE primary_assignment.assignment_status
+       END AS "operationalStatus",
+       -- VAY-2183: the stay's check-out day is over in the hotel's time zone.
+       b.check_out < (clock_timestamp() AT TIME ZONE COALESCE(
+         (SELECT location.timezone FROM hotel_catalog.property_locations location
+          WHERE location.property_id = b.property_id),
+         'Etc/UTC'))::date AS "checkOutPassed",
        assigned_room_type.name AS "assignedRoomTypeName",
        assigned_units.unit_names AS "unitNames",
        cancellation.occurred_at AS "cancelledAt",
@@ -4121,7 +4136,7 @@ export async function loadTargetBooking(
        ON booker.guest_booking_id = b.id
       AND booker.guest_role = 'booker'
      LEFT JOIN LATERAL (
-       SELECT assignment.assignment_status, assignment.room_type_id
+       SELECT assignment.assignment_status, assignment.room_type_id, assignment.assignment_payload
        FROM pms.operational_booking_assignments assignment
        WHERE assignment.guest_booking_id = b.id
          AND assignment.property_id = b.property_id
@@ -4317,6 +4332,7 @@ export function serializeTargetBooking(booking: TargetBookingRow): Record<string
     guestLastName: booking.guestLastName ?? "",
     guestEmail: booking.guestEmail ?? "",
     status: publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus),
+    stayEnded: publicStayEnded(booking),
     paymentStatus: booking.paymentStatus,
     checkIn: dateOnly(booking.checkIn),
     checkOut: dateOnly(booking.checkOut),
@@ -4500,15 +4516,27 @@ function publicBookingLifecycleStatus(status: string, operationalStatus?: string
     return "checked_in";
   }
   if (operationalStatus === "checked_out") return "checked_out";
+  // VAY-2183: the hotel marked the guest a no-show in the PMS.
+  if (status === "confirmed" && operationalStatus === "no_show") return "no_show";
   if (status === "canceled") return "cancelled";
   if (status === "pending_payment") return "pending";
   return status;
+}
+
+/** VAY-2183: a confirmed stay whose check-out day is over (hotel time zone) though nobody checked the
+ * guest out: it stays "confirmed", and the guest's pages show it as a past stay. */
+function publicStayEnded(booking: TargetBookingRow): boolean {
+  return (
+    publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus) ===
+      "confirmed" && booking.checkOutPassed === true
+  );
 }
 
 function serializeTargetBookingStatus(booking: TargetBookingRow): Record<string, unknown> {
   return {
     bookingReference: booking.publicReference,
     status: publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus),
+    stayEnded: publicStayEnded(booking),
     paymentStatus: booking.paymentStatus,
     checkIn: dateOnly(booking.checkIn),
     checkOut: dateOnly(booking.checkOut),

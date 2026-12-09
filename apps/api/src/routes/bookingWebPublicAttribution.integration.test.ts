@@ -274,6 +274,86 @@ describe.skipIf(!TEST_DATABASE_URL)(
       }
     });
 
+    // VAY-2183: a no-show, and a stay whose check-out day is over though nobody checked the guest out,
+    // reach the guest as such: "no_show", and "confirmed" with stayEnded (hotel time zone).
+    it("tells a guest a stay was a no-show or has ended (VAY-2183)", async () => {
+      const stays = [
+        [uuid(218301), "VAY-2183-NOSHOW", "2026-01-10", "2026-01-12", "released", "no_show"],
+        [uuid(218302), "VAY-2183-PAST", "2026-01-10", "2026-01-12", "assigned", null],
+        [uuid(218303), "VAY-2183-AHEAD", "2099-01-10", "2099-01-12", "assigned", null],
+        [uuid(218304), "VAY-2183-OUT", "2026-01-10", "2026-01-12", "checked_out", null],
+        [uuid(218305), "VAY-2183-RELEASED", "2026-01-10", "2026-01-12", "released", null],
+      ] as const;
+      for (const [id, reference, checkIn, checkOut, assignment, marker] of stays) {
+        await admin.query(
+          `INSERT INTO booking.guest_bookings
+           (id, property_id, public_reference, lifecycle_status, check_in, check_out,
+            currency, total_amount, balance_amount, booking_metadata)
+         VALUES ($1::uuid, $2::uuid, $3, 'confirmed', $4, $5, 'EUR', 300, 300,
+                 '{"paymentMethod":"pay_at_property"}')`,
+          [id, propertyId, reference, checkIn, checkOut],
+        );
+        await admin.query(
+          `INSERT INTO booking.booking_guests (guest_booking_id, guest_role, first_name, last_name, email)
+         VALUES ($1::uuid, 'booker', 'Ada', 'Lovelace', 'guest@example.test')`,
+          [id],
+        );
+        // As the PMS no-show leaves it: released, with the marker in the payload.
+        await admin.query(
+          `INSERT INTO pms.operational_booking_assignments
+           (property_id, guest_booking_id, room_type_id, position, assignment_status, channel, source,
+            assignment_payload, stay_evidence_kind)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, 'direct', 'migration', $5::jsonb, 'summary_only')`,
+          [
+            propertyId,
+            id,
+            roomTypeId,
+            assignment,
+            JSON.stringify(
+              marker
+                ? { version: "v1", operationalStatus: marker, noShowReason: "test" }
+                : { version: "v1" },
+            ),
+          ],
+        );
+      }
+      const app = buildApp({
+        logger: false,
+        bookingWebPublicNow: () => occurredAt,
+        publicHotelProfileRepository: { findProfileBySlug: async () => null },
+        bookingWebCheckoutAdapter: createAdapter(checkoutPool),
+      });
+      try {
+        const seen: Record<string, unknown> = {};
+        for (const [index, [, reference]] of stays.entries()) {
+          const response = await app.inject({
+            method: "POST",
+            url: "/api/booking-web/hotels/vay-1188-hotel/bookings/lookup",
+            // The lookup allows five tries a minute per address.
+            remoteAddress: `198.51.100.${40 + index}`,
+            payload: { bookingReference: reference, guestEmail: "guest@example.test" },
+          });
+          expect(response.statusCode).toBe(200);
+          const { status, stayEnded } = response.json();
+          seen[reference] = { status, stayEnded };
+        }
+        expect(seen).toEqual({
+          "VAY-2183-NOSHOW": { status: "no_show", stayEnded: false },
+          "VAY-2183-PAST": { status: "confirmed", stayEnded: true },
+          "VAY-2183-AHEAD": { status: "confirmed", stayEnded: false },
+          "VAY-2183-OUT": { status: "checked_out", stayEnded: false },
+          // Released without the no-show marker (e.g. a room taken back) is not a no-show.
+          "VAY-2183-RELEASED": { status: "confirmed", stayEnded: true },
+        });
+      } finally {
+        await app.close();
+        await admin.query(
+          "DELETE FROM pms.operational_booking_assignments WHERE guest_booking_id = ANY($1::uuid[])",
+          [stays.map(([id]) => id)],
+        );
+      }
+    });
+
     it("returns the booked extras per extra with their days, and none for a booking without (VAY-2408, VAY-2409)", async () => {
       const breakfastId = uuid(6);
       await admin.query(
