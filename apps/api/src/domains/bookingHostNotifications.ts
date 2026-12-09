@@ -20,6 +20,9 @@ export const HOST_NOTIFICATION_MARK_LIMIT = 100;
 export const HOST_NOTIFICATION_SYNC_GRACE_MINUTES = 15;
 /** Promo codes ending within this many days (property calendar) show as "expires soon". */
 export const HOST_NOTIFICATION_PROMO_ENDING_DAYS = 7;
+/** Concierge's reminder to reconnect Instagram shows this many days before Meta's data access ends, as its
+ * email does (VAY-2552). */
+export const HOST_NOTIFICATION_CONCIERGE_RECONNECT_DAYS = 14;
 
 const KEY_PATTERN = /^[a-z][a-z-]*:[A-Za-z0-9:._-]{1,200}$/;
 
@@ -30,7 +33,10 @@ export type HostNotificationKind =
   | "payment_not_received"
   | "promo_ending"
   | "promo_limit_reached"
-  | "team_member_joined";
+  | "team_member_joined"
+  | "concierge_handover"
+  | "concierge_connection_lost"
+  | "concierge_reconnect";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -68,6 +74,19 @@ export type HostNotificationPromo = {
   maxUses: number;
 };
 
+/** Concierge's alerts (VAY-2552): a chat handed to the team, Instagram no longer connected, or Meta's
+ * 90-day data access ending soon. */
+export type HostNotificationConcierge = {
+  /** The guest's Instagram username (handover), or the hotel's account (connection). */
+  username: string | null;
+  /** The guest's name as Instagram gives it (handover only). */
+  guestName: string | null;
+  /** Why Concierge handed the chat over, or why the connection ended. */
+  reason: string | null;
+  /** When Meta's data access ends (reconnect only). */
+  accessEndsAt: string | null;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -81,6 +100,7 @@ export type HostNotification = {
   promo?: HostNotificationPromo;
   /** The new member's name, or null when their account has none. */
   member?: { name: string | null; role: string };
+  concierge?: HostNotificationConcierge;
 };
 
 export type HostSyncDomain = "ari" | "booking";
@@ -130,6 +150,11 @@ export type HostNotificationViewer = {
   canOpenChannelManager: boolean;
   /** Whether the person may open this property's bookings in PMS. */
   canOpenPmsBookings: boolean;
+  /** Concierge's alerts, only on a hotel that uses Concierge (VAY-2552): chats handed to the team for those
+   * who may read the PMS Inbox, where the chats are; the Instagram connection's for those who may reconnect
+   * it on the Concierge page. */
+  conciergeHandovers?: boolean;
+  conciergeConnection?: boolean;
 };
 
 /** "Mark all read" as the person saw it: items up to `before`, and the sync card they were shown. */
@@ -218,12 +243,33 @@ export type MemberRow = {
   role: string;
 };
 
+export type ConciergeHandoverRow = {
+  conversationId: string;
+  handedOverAt: Date;
+  reason: string | null;
+  guestUsername: string | null;
+  guestName: string | null;
+};
+
+export type ConciergeConnectionRow = {
+  connectionId: string;
+  kind: "lost" | "reconnect";
+  /** Lost: when it ended. Reconnect: when it came within the reminder's days of the end. */
+  occurredAt: Date;
+  username: string | null;
+  reason: string | null;
+  accessEndsAt: Date | null;
+};
+
 export type HostNotificationSources = {
   timeZone: string;
   bookingEvents: BookingEventRow[];
   syncStatuses: SyncStatusRow[];
   promos: PromoRow[];
   members: MemberRow[];
+  /** Read only for viewers who may see them; none on a hotel without Concierge. */
+  conciergeHandovers?: ConciergeHandoverRow[];
+  conciergeConnections?: ConciergeConnectionRow[];
   readKeys: ReadonlySet<string>;
   /** The property's done marks, the whole team's. */
   doneKeys: ReadonlySet<string>;
@@ -452,6 +498,76 @@ function promoNotifications(
   return out;
 }
 
+/** A guest's or account's name as one plain line: no control characters, line breaks or direction marks
+ * (text turned around). Joiners stay, so emoji and names that need them keep their look. */
+const oneLine = (value: string | null) =>
+  value
+    ?.replace(/[\p{Cc}\u2028\u2029\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]+/gu, " ")
+    .trim() || null;
+
+/** Concierge's alerts (VAY-2552), each until someone marks it done or it no longer applies: the chat is no
+ * longer with the team, Instagram is connected again, or the data access was renewed. The key names the
+ * handover, the end or the end date, so a later one shows again. */
+function conciergeNotifications(
+  sources: HostNotificationSources,
+  viewer: HostNotificationViewer,
+): HostNotification[] {
+  const item = (
+    key: string,
+    kind: HostNotificationKind,
+    occurredAt: Date,
+    concierge: HostNotificationConcierge,
+  ): HostNotification => ({
+    key,
+    kind,
+    category: "needs_action",
+    occurredAt: occurredAt.toISOString(),
+    ...readState(sources, key, "needs_action"),
+    concierge,
+  });
+  return [
+    ...(viewer.conciergeHandovers ? (sources.conciergeHandovers ?? []) : []).map((row) =>
+      item(
+        `concierge-handover:${row.conversationId}:${row.handedOverAt.getTime()}`,
+        "concierge_handover",
+        row.handedOverAt,
+        {
+          // The username is a contact handle: the PMS Inbox hides it without guest contact access too.
+          username: viewer.canReadGuestContact ? oneLine(row.guestUsername) : null,
+          guestName: oneLine(row.guestName),
+          reason: row.reason,
+          accessEndsAt: null,
+        },
+      ),
+    ),
+    ...(viewer.conciergeConnection ? (sources.conciergeConnections ?? []) : []).map((row) =>
+      row.kind === "lost"
+        ? item(
+            `concierge-lost:${row.connectionId}:${row.occurredAt.getTime()}`,
+            "concierge_connection_lost",
+            row.occurredAt,
+            {
+              username: oneLine(row.username),
+              guestName: null,
+              reason: row.reason,
+              accessEndsAt: null,
+            },
+          )
+        : item(
+            `concierge-reconnect:${row.connectionId}:${row.accessEndsAt?.getTime()}`,
+            "concierge_reconnect",
+            row.occurredAt,
+            {
+              username: oneLine(row.username),
+              guestName: null,
+              reason: null,
+              accessEndsAt: row.accessEndsAt?.toISOString() ?? null,
+            },
+          ),
+    ),
+  ];
+}
+
 function allNotifications(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -459,6 +575,7 @@ function allNotifications(
   return [
     ...bookingNotifications(sources, viewer),
     ...(viewer.canReadPromos ? promoNotifications(sources.promos, sources) : []),
+    ...conciergeNotifications(sources, viewer),
     ...sources.members.map((row): HostNotification => {
       const key = `team-joined:${row.membershipId}`;
       return {
@@ -476,8 +593,8 @@ function allNotifications(
 const URGENT: ReadonlySet<HostNotificationKind> = new Set(["payment_not_received"]);
 
 /** Turns the source rows into the bell's feed: newest first, the newest 50 of each tab's category (done
- * items counted apart, so they never push out what still needs action), and unread counts over all 30
- * days. */
+ * items and Concierge's handovers counted apart, so they never push out what still needs action), and
+ * unread counts over all 30 days. */
 export function buildHostNotificationFeed(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -492,15 +609,22 @@ export function buildHostNotificationFeed(
     unread.all += 1;
     unread.needsAction += 1;
   }
-  const shown: Record<HostNotificationCategory | "done", number> = {
+  const shown: Record<HostNotificationCategory | "done" | "handovers", number> = {
     bookings: 0,
     needs_action: 0,
     updates: 0,
     done: 0,
+    handovers: 0,
   };
   const listed: HostNotification[] = [];
   for (const item of items) {
-    const bucket = item.done ? "done" : item.category;
+    // Concierge's handovers (one per new Instagram chat for now) are counted apart too, so they never push
+    // a missed payment out of Needs action (VAY-2552).
+    const bucket = item.done
+      ? "done"
+      : item.kind === "concierge_handover"
+        ? "handovers"
+        : item.category;
     if (shown[bucket] < HOST_NOTIFICATION_LIST_LIMIT) {
       shown[bucket] += 1;
       listed.push(item);
@@ -674,6 +798,48 @@ WHERE membership.organization_id = $1::uuid
     WHERE assignment.membership_id = membership.id AND assignment.property_id = $2::uuid
   ))`;
 
+// VAY-2552: only for a hotel that went live with Concierge, as its emails. A hotel never live hasn't used it.
+const CONCIERGE_WENT_LIVE = `
+  EXISTS (SELECT 1 FROM booking.concierge_settings settings
+           WHERE settings.property_id = $1::uuid AND settings.went_live_at IS NOT NULL)`;
+
+// Chats Concierge handed to the team in the window that are still with the team; none once made anonymous.
+// shortcut: every one in the window is read (the newest 50 are listed): a few hotels on Concierge, and the
+// read starts from the property's own chats.
+const CONCIERGE_HANDOVERS_SQL = `
+SELECT c.id::text AS "conversationId", c.handed_over_at AS "handedOverAt", c.status_reason AS reason,
+  c.guest_username AS "guestUsername", c.guest_display_name AS "guestName"
+FROM booking.concierge_conversations c
+WHERE c.property_id = $1::uuid AND c.status = 'handed_over' AND c.anonymised_at IS NULL
+  AND c.handed_over_at >= now() - make_interval(days => $2)
+  AND ${CONCIERGE_WENT_LIVE}`;
+
+// The hotel's Instagram connection as the Concierge page shows it (the active one, or else the latest):
+// lost when Meta ended it (the token check, error 190 on a send, the app removed in Facebook), not the hotel
+// itself; to reconnect when Meta's data access ends within the reminder's days. Reconnecting the same
+// account reuses the row, which is then active again.
+const CONCIERGE_CONNECTION_SQL = `
+SELECT k.id::text AS "connectionId",
+  CASE WHEN k.status = 'active' THEN 'reconnect' ELSE 'lost' END AS kind,
+  CASE WHEN k.status = 'active'
+    THEN GREATEST(k.data_access_expires_at - make_interval(days => $2), k.connected_at)
+    ELSE k.ended_at END AS "occurredAt",
+  k.username, k.status_reason AS reason, k.data_access_expires_at AS "accessEndsAt"
+FROM (
+  SELECT * FROM booking.concierge_connections latest
+  WHERE latest.property_id = $1::uuid AND latest.channel = 'instagram'
+  ORDER BY (latest.status = 'active') DESC, latest.updated_at DESC
+  LIMIT 1
+) k
+WHERE ${CONCIERGE_WENT_LIVE}
+  AND (
+    (k.status = 'revoked'
+      AND k.status_reason IN ('token_invalid', 'data_access_expired', 'app_removed')
+      AND k.ended_at >= now() - make_interval(days => $3))
+    -- Also past the date, until the next token check ends the connection.
+    OR (k.status = 'active' AND k.data_access_expires_at <= now() + make_interval(days => $2))
+  )`;
+
 const READ_KEYS_SQL = `
 SELECT notification_key AS key FROM booking.host_notification_reads
 WHERE user_id = $1::uuid AND property_id = $2::uuid`;
@@ -774,6 +940,19 @@ export function createPgBookingHostNotificationsRepository(
       HOST_NOTIFICATION_WINDOW_DAYS,
       viewer.userId,
     ]);
+    const conciergeHandovers = viewer.conciergeHandovers
+      ? await rows<ConciergeHandoverRow>(client, CONCIERGE_HANDOVERS_SQL, [
+          propertyId,
+          HOST_NOTIFICATION_WINDOW_DAYS,
+        ])
+      : [];
+    const conciergeConnections = viewer.conciergeConnection
+      ? await rows<ConciergeConnectionRow>(client, CONCIERGE_CONNECTION_SQL, [
+          propertyId,
+          HOST_NOTIFICATION_CONCIERGE_RECONNECT_DAYS,
+          HOST_NOTIFICATION_WINDOW_DAYS,
+        ])
+      : [];
     const readRows = await rows<{ key: string }>(client, READ_KEYS_SQL, [
       viewer.userId,
       propertyId,
@@ -793,6 +972,8 @@ export function createPgBookingHostNotificationsRepository(
         (row) => !row.limitReachedAt || row.limitReachedAt.getTime() >= windowStart,
       ),
       members,
+      conciergeHandovers,
+      conciergeConnections,
       readKeys: new Set(readRows.map((row) => row.key)),
       doneKeys: new Set(doneRows.map((row) => row.key)),
       guestContactAlways: plan ? propertyCanAccessGuestContact(plan, false) : false,
