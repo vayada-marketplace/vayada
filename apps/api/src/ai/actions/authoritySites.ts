@@ -8,6 +8,12 @@ export const AUTHORITY_SITES = {
     threaded: true,
     where: "pmsInboxTriageCommand.ts lockActorScope, before lockPmsInboxRolePermissions",
   },
+  pms_inbox_reply_scope: {
+    threaded: true,
+    where:
+      "pmsInboxReplyCommand.ts: the asked-first check and lockActorScope, before " +
+      "lockPmsInboxRolePermissions (VAY-2532)",
+  },
   pms_physical_room_scope: {
     threaded: true,
     where:
@@ -28,7 +34,7 @@ export const AUTHORITY_SITES = {
   // Not threaded yet: an action that passes through one of these can not be registered.
   pms_inbox_role_permissions: {
     threaded: false,
-    where: "lockPmsInboxRolePermissions in the other inbox commands (reply, assignment, ...)",
+    where: "lockPmsInboxRolePermissions in the other inbox commands (assignment, ...)",
   },
   pms_physical_room_units: {
     threaded: false,

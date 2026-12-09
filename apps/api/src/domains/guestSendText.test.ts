@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  GUEST_SEND_TEXT_REFUSALS,
   guestSendTextRefusal,
   holdsLinkOrBankDetails,
   holdsNonHotelContact,
@@ -141,23 +142,45 @@ describe("guestSendTextRefusal", () => {
     ).resolves.toBe("other_booking_details");
   });
 
-  it("allows a link in a private message, but not another booking's details", async () => {
-    await expect(
-      guestSendTextRefusal(client(false) as never, {
+  // The coordinator's call of 12-08: a message an AI change sends is held to the same rules, with
+  // its own words; only the conversation's own booking references pass.
+  it("refuses a link, bank details or another's contact in a private message, in its own words", async () => {
+    const hotel = [{ email: "info@ourhotel.com", phone_digits: "" }];
+    const refusal = (text: string, found = false) =>
+      guestSendTextRefusal(client(found, hotel) as never, {
         propertyId: "p",
         threadId: "t",
-        texts: ["Your booking: www.example.com/b/ABC"],
+        texts: [text],
+        public: false,
+      });
+    await expect(refusal("Your booking: www.example.com/b/ABC")).resolves.toBe(
+      "message_link_or_bank",
+    );
+    await expect(refusal("Pay to IBAN DE89 3704 0044 0532 0130 00 please.")).resolves.toBe(
+      "message_link_or_bank",
+    );
+    await expect(refusal("Write to other.guest@example.com")).resolves.toBe("message_contact");
+    await expect(refusal("Call our driver on 0171 2345678.")).resolves.toBe("message_contact");
+    // The hotel's own contact passes; the booking check then decides.
+    await expect(refusal("Write to info@ourhotel.com any time.")).resolves.toBeNull();
+    await expect(refusal("Your booking PMS-25320000AA01 is noted.", true)).resolves.toBe(
+      "other_booking_details",
+    );
+  });
+
+  it("checks a private message's booking references against its own conversation", async () => {
+    const db = client(false);
+    await expect(
+      guestSendTextRefusal(db as never, {
+        propertyId: "p",
+        threadId: "t",
+        texts: ["Your booking PMS-25320000AA01 is confirmed."],
         public: false,
       }),
     ).resolves.toBeNull();
-    await expect(
-      guestSendTextRefusal(client(true) as never, {
-        propertyId: "p",
-        threadId: "t",
-        texts: ["Write to other.guest@example.com"],
-        public: false,
-      }),
-    ).resolves.toBe("other_booking_details");
+    const calls = db.query.mock.calls as unknown as [string, readonly unknown[]][];
+    const bookingCheck = calls.find(([sql]) => sql.includes("guest_bookings"));
+    expect(bookingCheck?.[1]).toContain("t");
   });
 
   it("reads nothing for empty or invisible texts", async () => {
@@ -171,5 +194,16 @@ describe("guestSendTextRefusal", () => {
       }),
     ).resolves.toBeNull();
     expect(db.query).not.toHaveBeenCalled();
+  });
+});
+
+describe("vayada's words for a refused message (VAY-2532)", () => {
+  it("tells the AI app that a person can add the details in vayada's Inbox", () => {
+    expect(GUEST_SEND_TEXT_REFUSALS.message_contact).toMatch(
+      /person can add them in vayada's Inbox/,
+    );
+    expect(GUEST_SEND_TEXT_REFUSALS.message_link_or_bank).toMatch(
+      /person can add them in vayada's Inbox/,
+    );
   });
 });

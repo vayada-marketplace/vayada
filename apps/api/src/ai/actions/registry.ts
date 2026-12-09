@@ -24,6 +24,7 @@ import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { INTERNAL_READS } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
+import { inboxMessageSend } from "./inboxMessageSend.js";
 import { inboxReplyDraftDiscard, inboxReplyDraftSave } from "./inboxReplyDrafts.js";
 import { inboxThreadGet, inboxThreadsList } from "./inboxThreads.js";
 import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDrafts.js";
@@ -100,6 +101,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     reviewReplyDraftDiscard,
     // VAY-2532: publishing a response always asks first (no Undo).
     reviewReplyPublish,
+    // VAY-2532: a message to a guest always asks first (no Undo).
+    inboxMessageSend,
   ],
   AI_ACTIONS,
 );

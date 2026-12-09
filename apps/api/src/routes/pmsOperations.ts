@@ -1,5 +1,6 @@
 import type { PmsRoomClosureRepository } from "../domains/pmsRoomClosureCommandRepository.js";
 import { aiChangeOperationId } from "./aiChangeRequest.js";
+import { isGuestSendTextRefusal } from "../domains/guestSendText.js";
 import { DEFAULT_FLEXIBLE_CANCELLATION_POLICY } from "../domains/pmsDefaultCancellationPolicy.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
@@ -1303,6 +1304,9 @@ export type PmsOperationsErrorCode =
   | "attachment_too_large"
   | "unsupported_attachment_type"
   | "other_booking_details"
+  | "ai_draft_waiting"
+  | "message_contact"
+  | "message_link_or_bank"
   | "ai_changes_only"
   | "delegation_refused"
   | "reply_draft_exists"
@@ -3269,8 +3273,10 @@ export async function registerPmsOperationsRoutes(
           "pms.inbox.reply",
           options.propertyAccessRepository,
         );
-        // VAY-2527 (decision 250): only a person sends a reply; an AI saves a draft at most.
-        if (context?.delegation)
+        // VAY-2527 (decision 250): only a person sends a reply; an AI saves a draft at most. Since
+        // VAY-2532 also vayada's executor, running the card a person said Yes to: the command
+        // checks that operation inside its transaction.
+        if (context?.delegation && !aiChangeOperationId(context))
           sendPmsOperationsError(reply, {
             statusCode: 403,
             code: "delegation_refused",
@@ -3310,6 +3316,8 @@ export async function registerPmsOperationsRoutes(
             correlationId: context.audit.correlationId ?? context.audit.requestId,
             requestedAt: context.audit.receivedAt,
           },
+          narrowing: authorityNarrowing(context),
+          aiOperationId: aiChangeOperationId(context),
         });
         if (!result.ok) return sendInboxReplyError(reply, result.error);
         if (
@@ -7386,19 +7394,31 @@ function sendInboxReplyError(
   const statusCode =
     error.code === "thread_not_found"
       ? 404
-      : error.code === "thread_version_conflict" || error.code === "idempotency_conflict"
+      : error.code === "thread_version_conflict" ||
+          error.code === "idempotency_conflict" ||
+          error.code === "ai_draft_waiting" ||
+          error.code === "reply_not_possible"
         ? 409
         : error.code === "attachment_too_large"
           ? 413
           : error.code === "unsupported_attachment_type"
             ? 415
-            : error.code === "other_booking_details"
-              ? 422
-              : 400;
+            : error.code === "delegation_refused"
+              ? 403
+              : isGuestSendTextRefusal(error.code)
+                ? 422
+                : 400;
   return sendPmsOperationsError(reply, {
     statusCode,
     code: error.code,
-    category: statusCode === 404 ? "not_found" : statusCode === 409 ? "conflict" : "validation",
+    category:
+      statusCode === 404
+        ? "not_found"
+        : statusCode === 409
+          ? "conflict"
+          : statusCode === 403
+            ? "authorization"
+            : "validation",
     message: error.message,
     ...(error.currentVersion === undefined
       ? {}

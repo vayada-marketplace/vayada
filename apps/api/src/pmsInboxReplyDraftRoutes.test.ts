@@ -2,7 +2,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { PmsInboxReplyPort } from "./domains/pmsInbox.js";
+import type { PmsInboxReplyError, PmsInboxReplyPort } from "./domains/pmsInbox.js";
 import type {
   PmsInboxReplyDraftError,
   PmsInboxReplyDraftPort,
@@ -14,7 +14,8 @@ import {
 } from "./routes/pmsOperations.js";
 
 // VAY-2527 (decision 250): only an AI change saves a reply draft; a person or Undo discards it; only
-// a person sends a reply.
+// a person sends a reply. VAY-2532: and the AI change a person said Yes to (the reply command checks
+// the operation inside its transaction).
 const propertyId = "25270000-0000-4000-8000-000000000001";
 const threadId = "25270000-0000-4000-8000-000000000002";
 const organizationId = "25270000-0000-4000-8000-000000000003";
@@ -33,7 +34,11 @@ afterEach(async () => {
   app = null;
 });
 
-async function testApp(delegation: Delegation, saveRefusal?: PmsInboxReplyDraftError | "key") {
+async function testApp(
+  delegation: Delegation,
+  saveRefusal?: PmsInboxReplyDraftError | "key",
+  replyRefusal?: PmsInboxReplyError,
+) {
   calls = { save: [], discard: [], reply: [] };
   const instance = Fastify({ logger: false });
   instance.decorateRequest("authContext", null);
@@ -116,7 +121,23 @@ async function testApp(delegation: Delegation, saveRefusal?: PmsInboxReplyDraftE
   const replyPort: PmsInboxReplyPort = {
     async reply(input) {
       calls.reply.push(input);
-      throw new Error("not exercised");
+      if (replyRefusal) return { ok: false, error: replyRefusal };
+      return {
+        ok: true,
+        value: {
+          propertyId: input.propertyId,
+          threadId: input.threadId,
+          messageId: "25270000-0000-4000-8000-000000000008",
+          threadVersion: input.expectedThreadVersion + 1,
+          delivery: {
+            state: "queued",
+            channel: "email",
+            reasonCode: null,
+            providerAcknowledgedAt: null,
+          },
+          acceptedAt: "2026-12-07T10:00:00.000Z",
+        },
+      };
     },
   };
   await instance.register(registerPmsOperationsRoutes, {
@@ -223,17 +244,58 @@ describe("AI reply draft routes (VAY-2527)", () => {
     }
   });
 
-  it("lets only a person send a reply", async () => {
-    for (const delegation of [change, { access: "read", toolCallId: "call-1" }] as const) {
+  const message = { expectedThreadVersion: 4, text: "Hello", attachmentMediaIds: [] };
+
+  it("lets only a person, or an AI change's run, send a reply", async () => {
+    for (const delegation of [
+      { access: "read", toolCallId: "call-1" },
+      { access: "read", toolCallId: `op_${operationId}` },
+      { access: "change", toolCallId: "call-1" },
+    ] as const) {
       app = await testApp(delegation);
-      const response = await post(`${base}/messages`, {
-        expectedThreadVersion: 4,
-        text: "Hello",
-        attachmentMediaIds: [],
-      });
+      const response = await post(`${base}/messages`, message);
       expect(response.statusCode).toBe(403);
       expect(response.json()).toMatchObject({ code: "delegation_refused" });
       expect(calls.reply).toEqual([]);
+      await app.close();
+      app = null;
+    }
+  });
+
+  it("hands an AI change's run to the reply command with its operation and limits (VAY-2532)", async () => {
+    app = await testApp(change);
+    const sent = await post(`${base}/messages`, message);
+    expect(sent.statusCode, sent.body).toBe(202);
+    expect(calls.reply).toEqual([
+      expect.objectContaining({
+        propertyId,
+        threadId,
+        text: "Hello",
+        aiOperationId: operationId,
+        narrowing: { access: "change", propertyIds: [propertyId] },
+      }),
+    ]);
+    await app.close();
+    // A person's reply carries neither.
+    app = await testApp(undefined);
+    expect((await post(`${base}/messages`, message)).statusCode).toBe(202);
+    expect(calls.reply).toEqual([
+      expect.objectContaining({ aiOperationId: null, narrowing: null }),
+    ]);
+  });
+
+  it("answers the reply command's refusals of an AI change (VAY-2532)", async () => {
+    for (const [code, statusCode, category] of [
+      ["delegation_refused", 403, "authorization"],
+      ["ai_draft_waiting", 409, "conflict"],
+      ["message_contact", 422, "validation"],
+      ["message_link_or_bank", 422, "validation"],
+      ["other_booking_details", 422, "validation"],
+    ] as const) {
+      app = await testApp(change, undefined, { code, message: "Not sent." });
+      const response = await post(`${base}/messages`, message);
+      expect(response.statusCode).toBe(statusCode);
+      expect(response.json()).toMatchObject({ code, category, message: "Not sent." });
       await app.close();
       app = null;
     }
