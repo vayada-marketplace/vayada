@@ -598,6 +598,9 @@ test.describe("adaptive hotel setup shell", () => {
     const recovery = recoveryHeading.locator("..");
     await expect(recoveryHeading).toBeVisible();
     await expect(recovery).toContainText("Setup is temporarily unavailable.");
+    // VAY-2159: no steps are known while the route can't be read, so no "Step 1 of 1".
+    await expect(page.getByText(/^Step \d+ of \d+$/)).toHaveCount(0);
+    await expect(page.getByRole("progressbar", { name: "Hotel setup progress" })).toHaveCount(0);
     const retry = recovery.getByRole("button", { name: "Retry", exact: true });
     await retry.focus();
     await expect(retry).toBeFocused();
