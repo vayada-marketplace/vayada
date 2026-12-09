@@ -121,6 +121,63 @@ describe.skipIf(!TEST_DATABASE_URL)("platform property lifecycle PostgreSQL comm
     }
   });
 
+  // VAY-2485: the same, in the order the test above only sometimes meets: retirement is already
+  // waiting on the Booking writer's lock when the draft commits. Retirement must still see the draft.
+  it("blocks retirement on a draft committed while it waits for the Booking writer", async () => {
+    const booking = new pg.Client({ connectionString: TEST_DATABASE_URL! });
+    await booking.connect();
+    try {
+      await booking.query("BEGIN");
+      await booking.query(
+        `SELECT id FROM hotel_catalog.properties
+         WHERE id = $1::uuid AND lifecycle_status = 'active' FOR SHARE`,
+        [propertyId],
+      );
+      const retirement = repository.retire({
+        propertyId,
+        expectedLifecycleRevision: 1,
+        reason: "Concurrent retirement review",
+        idempotencyKey: "platform-lifecycle-booking-race-forced",
+        audit: {
+          actorUserId,
+          organizationId,
+          requestId: "req-booking-race-forced",
+          correlationId: "corr-booking-race-forced",
+          requestedAt: "2026-08-13T11:59:59.000Z",
+        },
+      });
+      retirement.catch(() => undefined);
+      // Only once retirement waits on the property row does the draft go in and commit.
+      for (let attempt = 0; ; attempt += 1) {
+        const waiting = await client.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'
+             AND query LIKE '%hotel_catalog.properties%' AND query LIKE '%FOR UPDATE%'`,
+        );
+        if (waiting.rows[0]!.n > 0) break;
+        if (attempt > 500) throw new Error("retirement never waited on the property row");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await booking.query(
+        `INSERT INTO booking.guest_bookings (
+           property_id, public_reference, lifecycle_status, payment_status,
+           check_in, check_out, currency
+         ) VALUES ($1::uuid, 'LIFECYCLE-RACE-FORCED', 'draft', 'unpaid',
+           '2026-09-01', '2026-09-02', 'EUR')`,
+        [propertyId],
+      );
+      await booking.query("COMMIT");
+
+      await expect(retirement).rejects.toMatchObject({
+        code: "retirement_blocked",
+        impact: { blockers: [{ code: "active_bookings", count: 1 }] },
+      });
+    } finally {
+      await booking.query("ROLLBACK").catch(() => undefined);
+      await booking.end();
+    }
+  });
+
   it("serializes concurrent retirement retries and preserves an auditable result", async () => {
     const command = {
       propertyId,
