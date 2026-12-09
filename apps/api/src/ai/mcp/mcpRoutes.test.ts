@@ -130,7 +130,7 @@ describe("MCP sign-in gate", () => {
       ["/mcp", "next-api.vayada.com"],
       ["/.well-known/oauth-protected-resource/mcp", "next-api.vayada.com"],
       ["/health", host],
-      ["/api/pms/properties", host],
+      ["/api/hotel-setup/property-types", host],
       ["/auth/session", host],
       ["/mcp/", host],
     ] as const) {
