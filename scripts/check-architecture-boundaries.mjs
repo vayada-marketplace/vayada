@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { builtinModules } from "node:module";
 import path from "node:path";
 import process from "node:process";
 
@@ -161,6 +162,25 @@ const checks = [
       ),
     ],
   },
+  {
+    // VAY-2595: PMS and Booking Admin import these packages in browser code. A Node built-in there
+    // makes Next ship its polyfills (and a CSP eval report) on every page. Tests may use them.
+    name: "Domain packages the apps import in the browser must not use Node built-ins",
+    roots: [
+      "packages/domain-hotels/src",
+      "packages/domain-pms/src",
+      "packages/domain-booking/src",
+      "packages/domain-finance/src",
+    ],
+    include: (filePath) => !/\.(?:test|spec|fixtures?|test-utils?)\.[cm]?[jt]sx?$/.test(filePath),
+    rules: [
+      forbiddenImport(
+        "Node built-in",
+        (specifier) => specifier.startsWith("node:") || builtinModules.includes(specifier),
+        "use code a browser can run too (for hashing: sha256Hex from @vayada/domain-hotels)",
+      ),
+    ],
+  },
 ];
 
 const violations = [];
@@ -306,7 +326,10 @@ function isPmsOrChannelImport(specifier, context) {
 function isPmsImplementationImport(specifier, context) {
   const normalized = normalizeSpecifier(specifier);
   // Public parser-only contract entrypoints; all implementation subpaths remain forbidden.
-  if (normalized === "@vayada/domain-pms" || normalized === "@vayada/domain-pms/replacement-pricing") {
+  if (
+    normalized === "@vayada/domain-pms" ||
+    normalized === "@vayada/domain-pms/replacement-pricing"
+  ) {
     return false;
   }
 

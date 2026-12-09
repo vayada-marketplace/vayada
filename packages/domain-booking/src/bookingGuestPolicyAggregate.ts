@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@vayada/domain-hotels";
 
 import type { BookingPricingEvidenceOwnerPorts } from "./bookingPricingEvidence.js";
 import {
@@ -1396,7 +1396,7 @@ function sourceTuple(source: BookingGuestPolicySourceBinding): string {
 }
 
 function digest(value: unknown): BookingGuestPolicyHash {
-  return `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+  return `sha256:${sha256Hex(JSON.stringify(value))}`;
 }
 
 function guestTypes(value: unknown, childrenEnabled: boolean): boolean {

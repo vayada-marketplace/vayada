@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@vayada/domain-hotels";
 
 import {
   FINANCE_EXPENSE_PAYMENT_STATUSES,
@@ -100,9 +100,8 @@ export function financeGeneratedExpenseFingerprint(value: unknown): string | nul
   const command = parseFinanceGeneratedExpenseCommand(value);
   if (!command) return null;
   return (
-    createHash("sha256")
-      // prettier-ignore
-      .update(
+    // prettier-ignore
+    sha256Hex(
         JSON.stringify([
           command.commandId,
           command.propertyId,
@@ -119,8 +118,7 @@ export function financeGeneratedExpenseFingerprint(value: unknown): string | nul
           command.reversesExpenseId,
           command.source,
         ]),
-      )
-      .digest("hex")
+    )
   );
 }
 
