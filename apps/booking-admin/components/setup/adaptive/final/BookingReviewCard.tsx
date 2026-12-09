@@ -42,6 +42,8 @@ function ScopedBookingReviewCard({
   const [attempt, setAttempt] = useState<PublicationAttempt | null>(null);
   const savedAttempt = useRef<PublicationAttempt | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // VAY-2159: a failed read of the review isn't a failed save.
+  const [errorTitle, setErrorTitle] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const active = useRef(false);
   const mounted = useRef(false);
@@ -65,7 +67,10 @@ function ScopedBookingReviewCard({
         setStorageReady(true);
       }
     } catch (cause) {
-      if (mounted.current) setError(adaptiveStepErrorMessage(cause));
+      if (mounted.current) {
+        setErrorTitle("The booking review couldn't be loaded");
+        setError(adaptiveStepErrorMessage(cause));
+      }
     } finally {
       active.current = false;
       if (mounted.current) setBusy(false);
@@ -102,6 +107,8 @@ function ScopedBookingReviewCard({
     setError(null);
     setPollCount(0);
     let requestKey: string | null = null;
+    // Set once the publish is accepted: a later failure is the review's reload, not the publish.
+    let publishAccepted = false;
     try {
       let next = savedAttempt.current;
       const storedNow = readBookingPublicationAttempt(
@@ -140,6 +147,7 @@ function ScopedBookingReviewCard({
         throw new Error("The publication request could not be restored. Refresh to recover it.");
       requestKey = next.idempotencyKey;
       const accepted = await client.publish(next);
+      publishAccepted = true;
       if (!mounted.current) return;
       setRejectedKey(null);
       if (mounted.current)
@@ -152,6 +160,7 @@ function ScopedBookingReviewCard({
       if (mounted.current) setReview(refreshed);
     } catch (cause) {
       if (mounted.current) {
+        setErrorTitle(publishAccepted ? "The booking review couldn't be loaded" : undefined);
         setError(adaptiveStepErrorMessage(cause));
         if (
           cause instanceof ApiErrorResponse &&
@@ -190,7 +199,10 @@ function ScopedBookingReviewCard({
       setAttempt(null);
       setRejectedKey(null);
     } catch (cause) {
-      if (mounted.current) setError(adaptiveStepErrorMessage(cause));
+      if (mounted.current) {
+        setErrorTitle("The booking review couldn't be loaded");
+        setError(adaptiveStepErrorMessage(cause));
+      }
     } finally {
       active.current = false;
       if (mounted.current) setBusy(false);
@@ -214,7 +226,9 @@ function ScopedBookingReviewCard({
       <p className="mt-2 text-sm text-gray-600">
         Publish your guest booking page when it is ready.
       </p>
-      {error && <AdaptiveSaveError message={error} onRetry={() => void refresh()} />}
+      {error && (
+        <AdaptiveSaveError title={errorTitle} message={error} onRetry={() => void refresh()} />
+      )}
       {!review ? (
         <p role="status" className="mt-5 text-sm">
           {busy ? "Loading Booking review…" : "Booking review is unavailable."}

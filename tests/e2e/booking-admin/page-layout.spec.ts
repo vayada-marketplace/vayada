@@ -165,6 +165,10 @@ test("the title stays put while clicking through the sidebar", async ({ page }) 
     await expect(page).toHaveURL(path);
     await expect(title).not.toHaveText(previous);
     expect(await titlePosition(page), label).toEqual(start);
+    // VAY-2162: the page just opened is the one marked current (Dashboard never was).
+    await expect(
+      page.getByRole("navigation").getByRole("link", { name: label, exact: true }),
+    ).toHaveAttribute("aria-current", "page");
   }
 });
 

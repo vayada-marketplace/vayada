@@ -24,10 +24,19 @@ export function AdaptiveStepCard({
   );
 }
 
-export function AdaptiveSaveError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+/** A failed save, or (with a `title` saying so) a failed read: a read failure saves nothing (VAY-2159). */
+export function AdaptiveSaveError({
+  message,
+  onRetry,
+  title = "Your changes were not saved",
+}: {
+  message: string;
+  onRetry?: () => void;
+  title?: string;
+}) {
   return (
     <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3" role="alert">
-      <p className="text-sm font-semibold text-red-900">Your changes were not saved</p>
+      <p className="text-sm font-semibold text-red-900">{title}</p>
       <p className="mt-1 text-sm leading-5 text-red-800">{message}</p>
       {onRetry && (
         <button

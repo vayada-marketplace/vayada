@@ -319,6 +319,7 @@ export function BookingDesignStep(props: AdaptiveSetupStepComponentProps) {
     return (
       <div className="mx-auto max-w-6xl">
         <AdaptiveSaveError
+          title="Booking design couldn't be loaded"
           message={loadError ?? "Booking design could not be loaded."}
           onRetry={() => setReload((value) => value + 1)}
         />
