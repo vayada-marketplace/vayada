@@ -169,7 +169,6 @@ const ownerOnly: Route[] = [
   { method: "POST", url: `${reservation}/correct-prices` },
   { method: "PUT", url: `/properties/${propertyId}/check-in-checklist` },
   { method: "PUT", url: `/properties/${propertyId}/check-out-inspection` },
-  { method: "PATCH", url: `/properties/${propertyId}/profile` },
   // VAY-2617: a room type's cancellation terms are money: Rooms & Rates edit doesn't open them.
   { method: "PATCH", url: roomType, body: { cancellationPolicy: "flexible" } },
 ];

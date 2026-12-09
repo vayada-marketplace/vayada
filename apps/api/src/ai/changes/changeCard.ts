@@ -101,6 +101,15 @@ export type CardReader = {
    */
   extrasRequests?(propertyId: string, bookingId: string): Promise<readonly CardExtrasRequest[]>;
   /**
+   * A booking action's preview the person made (VAY-2532 D2), until it expires: null after, or
+   * when it is someone else's. A reader without it can't write the booking request cards.
+   */
+  hostActionPreview?(
+    propertyId: string,
+    guestBookingId: string,
+    previewId: string,
+  ): Promise<CardHostActionPreview | null>;
+  /**
    * The booking card's reads (VAY-2525); a reader without them can't write that card. The name of
    * an active published rate plan of the room type, null when it is none.
    */
@@ -233,6 +242,21 @@ export type CardExtrasRequest = {
   /** What the hotel charges at check-in for all of them, in minor units. */
   totalMinor: string;
   currency: string;
+};
+/** What applying a booking action's preview does, as Preview impact showed it (VAY-2532 D2). */
+export type CardHostActionPreview = {
+  action: string;
+  /** For the hotel's team only. */
+  reason: string;
+  /** What the guest's email says, as it is sent; null for none. */
+  guestMessage: string | null;
+  /** "no_payment_received", "authorization_void" (a card hold released) or "card_refund". */
+  payment: string;
+  /** "release": the nights are free again. */
+  inventory: string;
+  /** What goes back to the guest's card, in minor units. */
+  cardRefund: { refundMinor: string; currency: string } | null;
+  expiresAt: string;
 };
 /** One add-on line of a booking. */
 export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
@@ -1343,6 +1367,69 @@ const bookingExtrasDecline: CardWriter = async (input) => {
   };
 };
 
+/**
+ * Reject request in Booking actions (VAY-2532 D2). The card shows the preview vayada made when the
+ * AI asked, as Preview impact shows it to a person, and the Yes applies exactly that preview: it is
+ * refused once the booking or what rejecting it does changed. While the card waits, a preview that
+ * is gone closes it as changed; after the answer only the booking is read.
+ */
+const bookingRequestReject: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const name = booking.guestName.trim();
+  const request = name ? `${name}'s booking request` : `booking request ${booking.reference}`;
+  const base = {
+    question: `Reject ${request}?`,
+    doneTitle: `Rejected ${request}`,
+    yesLabel: "Yes, reject it",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Answered, cancelled or expired meanwhile: the Yes would only find the preview stale.
+  if (booking.status !== "pending_payment") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (!preview || preview.action !== "reject") throw new CardTargetMissingError();
+  const card = name ? `${name}'s card` : "the guest's card";
+  const Guest = name || "The guest";
+  const payment =
+    preview.payment === "authorization_void"
+      ? `The hold on ${card} is released. Nothing is charged.`
+      : preview.payment === "card_refund" && preview.cardRefund
+        ? `${minorMoneyText(BigInt(preview.cardRefund.refundMinor), preview.cardRefund.currency)} ` +
+          `goes back to ${card}. Stripe keeps its fee.`
+        : preview.payment === "no_payment_received"
+          ? "Nothing was paid, so no money moves."
+          : null;
+  // A payment the card can't name: what the Yes does is not what it would show.
+  if (!payment) throw new CardTargetMissingError();
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      payment,
+      ...(preview.inventory === "release" ? ["The nights are free again."] : []),
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email that the request was declined` +
+          `${preview.guestMessage ? ", with the message above" : ""}.`,
+      "Only your team sees the reason; the guest never does.",
+    ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1917,6 +2004,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "booking_change_decline@1": bookingChangeDecline,
   "booking_extras_accept@1": bookingExtrasAccept,
   "booking_extras_decline@1": bookingExtrasDecline,
+  "booking_request_reject@1": bookingRequestReject,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,

@@ -1373,7 +1373,6 @@ export async function registerPmsOperationsRoutes(
   });
 
   for (const path of [
-    "/properties",
     "/properties/:propertyId/rooms",
     "/properties/:propertyId/rooms/reorder",
     "/properties/:propertyId/room-types",
@@ -1390,7 +1389,6 @@ export async function registerPmsOperationsRoutes(
     "/properties/:propertyId/room-blocks/:blockId",
     "/properties/:propertyId/room-blocks/release",
     "/properties/:propertyId/payment-settings",
-    "/properties/:propertyId/profile",
     "/properties/:propertyId/calendar-settings",
     "/properties/:propertyId/calendar-shuffles",
     "/properties/:propertyId/booking-acceptance",
@@ -1453,23 +1451,6 @@ export async function registerPmsOperationsRoutes(
       return reply.code(204).send();
     });
   }
-
-  app.get("/properties", async (request, reply) => {
-    if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? [])) {
-      return sendPmsOperationsError(reply, {
-        statusCode: 403,
-        code: "missing_permission",
-        category: "authorization",
-        message: "PMS operations origin is not allowed.",
-      });
-    }
-
-    if (!enforcePmsOperationsListPolicy(request, reply)) return reply;
-    return sendPmsOperationsError(
-      reply,
-      readModelUnavailable("PMS property summary read model is unavailable."),
-    );
-  });
 
   app.get<{ Params: PmsPropertyParams }>(
     "/properties/:propertyId/plan-limits",
@@ -2043,55 +2024,6 @@ export async function registerPmsOperationsRoutes(
       },
     );
   }
-
-  app.get<{ Params: PmsPropertyParams }>(
-    "/properties/:propertyId/profile",
-    async (request, reply) => {
-      if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? [])) {
-        return sendPmsOperationsError(reply, {
-          statusCode: 403,
-          code: "missing_permission",
-          category: "authorization",
-          message: "PMS operations origin is not allowed.",
-        });
-      }
-      const { propertyId } = request.params;
-      if (
-        !(await enforcePmsPropertyAccessPolicy(
-          request,
-          reply,
-          propertyId,
-          "pms.settings.read",
-          options.propertyAccessRepository,
-        ))
-      )
-        return reply;
-      return sendPmsOperationsError(
-        reply,
-        readModelUnavailable("PMS property profile read model is unavailable."),
-      );
-    },
-  );
-
-  app.patch<{ Params: PmsPropertyParams; Body: unknown }>(
-    "/properties/:propertyId/profile",
-    async (request, reply) => {
-      if (!writePmsOperationsCorsHeaders(request, reply, options.allowedOrigins ?? [])) {
-        return sendPmsOperationsError(reply, {
-          statusCode: 403,
-          code: "missing_permission",
-          category: "authorization",
-          message: "PMS operations origin is not allowed.",
-        });
-      }
-      const { propertyId } = request.params;
-      if (!enforcePmsOperationsManagePolicy(request, reply, propertyId)) return reply;
-      return sendPmsOperationsError(
-        reply,
-        readModelUnavailable("PMS property profile write model is unavailable."),
-      );
-    },
-  );
 
   app.get<{ Params: PmsPropertyParams }>(
     "/properties/:propertyId/same-day-booking",
@@ -5249,24 +5181,6 @@ async function enforceAiChangeCardReads(
     (await enforcePmsPropertyAccessPolicy(request, reply, propertyId, permission, repository)) !==
     null
   );
-}
-
-function enforcePmsOperationsListPolicy(request: FastifyRequest, reply: FastifyReply): boolean {
-  try {
-    enforceRoutePolicy(request, {
-      permission: "pms.operations.read",
-      entitlement: {
-        product: "pms",
-        key: "property-management",
-      },
-    });
-    return true;
-  } catch (error) {
-    const contractError = toPmsOperationsAccessError(error, request, "");
-    if (!contractError) throw error;
-    sendPmsOperationsError(reply, contractError);
-    return false;
-  }
 }
 
 function enforcePmsOperationsManagePolicy(

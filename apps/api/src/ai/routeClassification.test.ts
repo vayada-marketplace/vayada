@@ -157,7 +157,6 @@ describe("AI route classification (VAY-2507)", () => {
       "not_for_ai",
       "side_effect_read",
     ],
-    ["GET /api/pms/properties", "not_for_ai", "broken"],
     ["POST /api/booking/hotels/:hotelId/public-bookability", "not_for_ai", "duplicate"],
     ["GET /api/pms/properties/:propertyId/module-activations", "not_for_ai", "owner_session"],
   ];

@@ -23,6 +23,8 @@ type DelegatedScope = {
   readonly context: RequestContext;
   readonly method: DelegatedMethod;
   readonly routeUrl: string;
+  /** A POST that only previews a change (DelegatedInject.preview). */
+  readonly preview: boolean;
   /** Sent only on the injected request: binds the scope to that one request, not to whatever
    * request a callback-style hook might resume inside the async context (review M3). */
   readonly nonce: Buffer;
@@ -31,7 +33,8 @@ type DelegatedScope = {
 
 const NONCE_HEADER = "x-vayada-delegation-nonce";
 
-/** GET runs on any delegation; a write only on a "change" one (VAY-2522). */
+/** GET runs on any delegation; a write only on a "change" one (VAY-2522), and a preview only on
+ * a route the gate names as one (VAY-2532). */
 export type DelegatedMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 const METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
@@ -46,6 +49,12 @@ export const DELEGATED_BODY_MAX_BYTES = 64 * 1024;
  */
 export type DelegatedRouteGate = {
   allowsRoute(method: string, routeUrl: string): boolean;
+  /**
+   * The routes a preview (DelegatedInject.preview) may reach, on any delegation: each one only
+   * stores a preview of a change for a while and changes nothing else (VAY-2532). Without it, a
+   * read delegation writes nothing.
+   */
+  allowsPreview?(method: string, routeUrl: string): boolean;
 };
 
 export type DelegatedInject = {
@@ -55,8 +64,14 @@ export type DelegatedInject = {
   routeUrl: string;
   /** Concrete URL to inject, e.g. "/api/pms/properties/<uuid>/rooms?from=2026-11-20". */
   url: string;
-  /** Writes only: the JSON body, a plain object or array. */
+  /** Writes and previews only: the JSON body, a plain object or array. */
   body?: unknown;
+  /**
+   * A POST that only previews a change (VAY-2532): the route stores the person's preview for a
+   * while and changes nothing else. It runs on a read delegation too, but only on a route the
+   * gate's allowsPreview names; it sends a body and no Idempotency-Key.
+   */
+  preview?: true;
   /**
    * Writes only, and required for them: sent as the request's one Idempotency-Key header (VAY-2524
    * sends operation id + step). Only routes that read that header use it; a route that takes its
@@ -90,7 +105,16 @@ export async function injectAsDelegate(
   if (storage.getStore()) throw new DelegationRefusedError("nested delegated request");
   // Every field is read exactly once: a getter or Proxy input can never swap what was checked for
   // what is sent (VAY-2522 review M1).
-  const { context: checked, method, routeUrl, url, body, idempotencyKey, requestId } = input;
+  const {
+    context: checked,
+    method,
+    routeUrl,
+    url,
+    body,
+    idempotencyKey,
+    requestId,
+    preview,
+  } = input;
   if (typeof method !== "string" || !METHODS.has(method)) {
     throw new DelegationRefusedError("unsupported method");
   }
@@ -99,7 +123,18 @@ export async function injectAsDelegate(
   }
   const headers: Record<string, string> = {};
   let payload: string | undefined;
-  if (method === "GET") {
+  if (preview !== undefined && preview !== true) {
+    throw new DelegationRefusedError("a preview is marked with true");
+  }
+  if (preview) {
+    if (method !== "POST") throw new DelegationRefusedError("a preview is a POST");
+    if (idempotencyKey !== undefined) {
+      throw new DelegationRefusedError("a preview sends no Idempotency-Key");
+    }
+    if (body === undefined) throw new DelegationRefusedError("a preview sends its body");
+    payload = jsonBody(body);
+    headers["content-type"] = "application/json";
+  } else if (method === "GET") {
     if (body !== undefined || idempotencyKey !== undefined) {
       throw new DelegationRefusedError("a read sends no body and no Idempotency-Key");
     }
@@ -133,7 +168,14 @@ export async function injectAsDelegate(
   const context: RequestContext = structuredClone(checked);
   context.audit.requestId = requestId ?? randomUUID();
   const nonce = randomBytes(24);
-  const scope: DelegatedScope = { context, method, routeUrl, nonce, state: "armed" };
+  const scope: DelegatedScope = {
+    context,
+    method,
+    routeUrl,
+    preview: preview === true,
+    nonce,
+    state: "armed",
+  };
   try {
     return await new Promise<LightMyRequestResponse>((resolve, reject) => {
       storage.run(scope, () => {
@@ -211,7 +253,11 @@ export function takeDelegatedContext(
   // injectAsDelegate checks both already; the hook checks again so no other path can (VAY-2522).
   if (!isDelegatedContext(scope.context))
     throw new DelegationRefusedError("not a delegated context");
-  if (request.method !== "GET" && scope.context.delegation?.access !== "change") {
+  // A preview reaches only the routes the gate names as previews, on any delegation.
+  if (scope.preview && !gate?.allowsPreview?.(request.method, routeUrl)) {
+    throw new DelegationRefusedError(`not a preview route (${request.method} ${routeUrl})`);
+  }
+  if (request.method !== "GET" && !scope.preview && scope.context.delegation?.access !== "change") {
     throw new DelegationRefusedError("this delegation may only read");
   }
   if (skipPathPrefixes.some((prefix) => request.url.startsWith(prefix))) {
