@@ -142,20 +142,31 @@ function merge(prior: RulesRequest, text: string, today: string) {
   const next: RulesRequest = { ...prior };
   delete next.asked;
   delete next.nearest;
-  let changed = false;
+  let stayChanged = false;
+  const known = next.stay && "checkIn" in next.stay ? next.stay : null;
   if (parsed.stay) {
     next.stay = parsed.stay;
     delete next.nights;
     delete next.checkIn;
-    changed = true;
+    stayChanged = true;
+  } else if (known && (parsed.nights !== null || parsed.checkIn !== null)) {
+    // "4 nights" or "arriving 13 December" once the dates are known: the stay moves with it.
+    const checkIn = parsed.checkIn ?? known.checkIn;
+    const nights =
+      parsed.nights ??
+      Math.round((Date.parse(known.checkOut) - Date.parse(known.checkIn)) / 86_400_000);
+    next.stay = { checkIn, checkOut: addDays(checkIn, nights) };
+    stayChanged = true;
+  } else {
+    if (parsed.nights !== null) [next.nights, stayChanged] = [parsed.nights, true];
+    if (parsed.checkIn !== null) [next.checkIn, stayChanged] = [parsed.checkIn, true];
+    if (!next.stay && next.checkIn && next.nights) {
+      next.stay = { checkIn: next.checkIn, checkOut: addDays(next.checkIn, next.nights) };
+      delete next.nights;
+      delete next.checkIn;
+    }
   }
-  if (parsed.nights !== null) [next.nights, changed] = [parsed.nights, true];
-  if (parsed.checkIn !== null) [next.checkIn, changed] = [parsed.checkIn, true];
-  if (!next.stay && next.checkIn && next.nights) {
-    next.stay = { checkIn: next.checkIn, checkOut: addDays(next.checkIn, next.nights) };
-    delete next.nights;
-    delete next.checkIn;
-  }
+  let changed = stayChanged;
   if (parsed.adults !== null) {
     next.adults = parsed.adults;
     delete next.total;
@@ -192,7 +203,7 @@ function merge(prior: RulesRequest, text: string, today: string) {
     delete next.adults;
     changed = true;
   }
-  return { next, parsed, changed };
+  return { next, parsed, changed, stayChanged };
 }
 
 /** The adults: as named, or everyone together less the children; null while unknown or wrong. */
@@ -306,17 +317,12 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       const today = await deps.today(conversation.propertyId);
       const prior = readRequest(conversation.request);
       const text = event.kind === "guest_message" ? (event.text ?? "") : "";
-      const { next, parsed, changed } = merge(prior, text, today);
+      const { next, parsed, changed, stayChanged } = merge(prior, text, today);
       const tapped =
         (event.kind === "button_tap" && event.payload === SEND_OFFER_PAYLOAD) ||
         (event.kind === "guest_message" && event.quickReply === SEND_OFFER_PAYLOAD);
       // A yes counts only as the answer to "Shall I send you an offer?" of the last turn.
-      const yes =
-        prior.asked === "offer" &&
-        prior.nearest !== undefined &&
-        (tapped ||
-          parsed.yes ||
-          text.trim().toLowerCase() === RULES_TEXTS.sendOfferButton.toLowerCase());
+      const yes = prior.asked === "offer" && prior.nearest !== undefined && (tapped || parsed.yes);
 
       const turn = (
         message: string,
@@ -362,7 +368,10 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       // ("Thanks!", "Is breakfast included?"): the team answers, and the guest's offer stays.
       else if (prior.asked === "offer" && !changed)
         return handover(RULES_TEXTS.handover, "declined_nearest");
-      else if (afterOffer && !changed) return handover(RULES_TEXTS.handover, "after_offer");
+      // After an offer only new dates or a party named in words ("3 adults", not "for 2?") is a new
+      // request; anything else ("Thanks!", "Is breakfast included for 2?") the team answers.
+      else if (afterOffer && !(stayChanged || (changed && parsed.partyNamed)))
+        return handover(RULES_TEXTS.handover, "after_offer");
       if (parsed.unclear) return ask(missing(next) ?? "dates");
       const need = missing(next);
       if (need) return ask(need);
@@ -403,6 +412,12 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         return handover(RULES_TEXTS.handover, result.status);
       if (result.status === "past") return ask("dates", RULES_TEXTS.pastDates, withoutStay());
       const guests = partyText(adults, childAges.length);
+      // Once a reply named "N adults", they are adults: children added later don't take from them.
+      const shown = (request: RulesRequest): RulesRequest => {
+        const out = { ...request, adults };
+        delete out.total;
+        return out;
+      };
       // Only a group over several rooms fits: the team (board chat 4), as an offer can't be sent.
       const group =
         result.rooms.length > 0 && result.rooms.every((room) => room.status === "too_small");
@@ -426,7 +441,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
             status: "asking",
             statusReason: null,
             questionsAsked: conversation.questionsAsked + 1,
-            request: { ...withoutStay(), asked: "offer", nearest: result.nearestFree },
+            request: { ...shown(withoutStay()), asked: "offer", nearest: result.nearestFree },
           },
           [{ title: RULES_TEXTS.sendOfferButton, payload: SEND_OFFER_PAYLOAD }],
         );
@@ -475,7 +490,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
           statusReason: null,
           questionsAsked: conversation.questionsAsked,
           request: {
-            ...next,
+            ...shown(next),
             stay: dates,
             offered: { ...dates, adults, childAges },
           } satisfies RulesRequest as ConciergeRequest,

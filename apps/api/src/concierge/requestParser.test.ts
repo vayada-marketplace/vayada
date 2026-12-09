@@ -32,8 +32,25 @@ describe("reading a guest's dates (VAY-2544)", () => {
     });
     expect(stay("Dec 28 - Jan 2")).toEqual({ checkIn: "2026-12-28", checkOut: "2027-01-02" });
     expect(stay("2 to 5 March")).toEqual({ checkIn: "2027-03-02", checkOut: "2027-03-05" });
-    // A year on the end only counts for the start too.
+    // A year on the end only counts for the start too, one less over New Year.
     expect(stay("1.3.-5.3.2028")).toEqual({ checkIn: "2028-03-01", checkOut: "2028-03-05" });
+    const newYear = { checkIn: "2026-12-28", checkOut: "2027-01-02" };
+    for (const text of [
+      "28/12 - 2/1/2027",
+      "28.12.-2.1.2027",
+      "28/12/2026 - 2/1",
+      "28 Dec to 2 Jan 2027",
+      "Dec 28 - Jan 2 2027",
+    ])
+      expect(stay(text), text).toEqual(newYear);
+    // A date at the end of a sentence, or before a comma.
+    for (const text of [
+      "Is the villa free 12/12 - 15/12.",
+      "12/12 - 15/12, 2 adults",
+      "12.12.-15.12., 2 adults",
+      "Free 12.12.-15.12.2026.",
+    ])
+      expect(stay(text), text).toEqual(dec);
   });
 
   it("keeps a date that passed recently, or in a past year, in the past (Concierge says so)", () => {
@@ -115,6 +132,56 @@ describe("reading the guests (VAY-2544)", () => {
     expect(parse("Something free for 4?")).toMatchObject({ total: 4 });
   });
 
+  it("doesn't read guest counts as ages, nor ages into counts", () => {
+    expect(parse("Hi! We are 2 adults looking for a room 12-15 December")).toMatchObject({
+      adults: 2,
+      children: null,
+      childAges: null,
+    });
+    expect(parse("we are 2 adults and 1 child aged 4")).toMatchObject({
+      adults: 2,
+      children: 1,
+      childAges: [4],
+      unclear: false,
+    });
+    expect(parse("kids aged 5 and 8 and 2 adults 12-15 Dec")).toMatchObject({
+      adults: 2,
+      ages: [5, 8],
+    });
+    expect(parse("2 kids aged 5 and 8, 2 adults")).toMatchObject({
+      adults: 2,
+      children: 2,
+      childAges: [5, 8],
+      unclear: false,
+    });
+    // "They are 5 and 8": ages to answer the question, never a count of children.
+    expect(parse("They are 5 and 8")).toMatchObject({ ages: [5, 8], children: null });
+  });
+
+  it("reads a loose count only where it can be the party", () => {
+    for (const text of [
+      "Can we extend for 1 more night?",
+      "Do you have parking for 2 cars?",
+      "dinner for 2 at 8",
+      "I have a couple of questions",
+      "Is there a kids club?",
+      "Do you have a baby cot?",
+      "for 1 month",
+      "available for 12 and 13 December",
+    ])
+      expect(parse(text), text).toMatchObject({ adults: null, total: null, children: null });
+    // A count before a comma and a date is the party.
+    for (const text of [
+      "Room for 2, 12-15 Dec",
+      "Villa for 4, 12 to 15 December?",
+      "we are 3, 20-23 Dec",
+    ])
+      expect(parse(text).total, text).not.toBeNull();
+    // Named or loose: after an offer only a named party counts as a new one.
+    expect(parse("for 2?")).toMatchObject({ total: 2, partyNamed: false });
+    expect(parse("3 adults please")).toMatchObject({ adults: 3, partyNamed: true });
+  });
+
   it("doesn't take rooms, nights, dates or times for guests", () => {
     for (const text of [
       "I'm looking for a room from 12 to 15 December",
@@ -140,7 +207,8 @@ describe("what else a message says (VAY-2544)", () => {
     expect(parse("How much is a villa?").bookingIntent).toBe(true);
     expect(parse("Is anything available?").bookingIntent).toBe(true);
     expect(parse("Where can I park the car?").bookingIntent).toBe(false);
-    expect(parse("Yes please!").yes).toBe(true);
+    for (const text of ["Yes please!", "Yes, please", "Yes, send the offer!", "yes 🙂", "Send it"])
+      expect(parse(text).yes, text).toBe(true);
     expect(parse("ok")).toMatchObject({ yes: true, bookingIntent: false });
     expect(parse("Yes, but for 2 adults").yes).toBe(false);
   });

@@ -376,6 +376,40 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     );
   });
 
+  it("after an offer, a loose count isn't a new party; a named one, children or more nights are", async () => {
+    const { responder, deps } = setup();
+    const offer = await responder.respond({
+      conversation: conversation(),
+      event: message("for 4 people, 12-15 Dec"),
+    });
+    const sent = conversation({
+      status: "offer_sent",
+      request: offer!.update.request,
+      offersSent: 1,
+    });
+    for (const text of ["Is breakfast included for 2?", "Can we extend for 1 more night?"])
+      expect(
+        (await responder.respond({ conversation: sent, event: message(text) }))?.update
+          .statusReason,
+        text,
+      ).toBe("after_offer");
+    // "4 adults" was shown, so children added later don't take from them.
+    await responder.respond({
+      conversation: sent,
+      event: message("We also have 2 kids aged 3 and 5"),
+    });
+    expect(deps.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ adults: 4, childAges: [3, 5] }),
+    );
+    await responder.respond({ conversation: sent, event: message("3 adults please") });
+    expect(deps.search).toHaveBeenLastCalledWith(expect.objectContaining({ adults: 3 }));
+    // More nights once the dates are known: the stay moves with it.
+    await responder.respond({ conversation: sent, event: message("Make it 4 nights") });
+    expect(deps.search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stay: { checkIn: "2026-12-12", checkOut: "2026-12-16" } }),
+    );
+  });
+
   it("forgets the nearest dates after one turn, and 'no thanks' goes to the team", async () => {
     const full = result({
       status: "unavailable",
