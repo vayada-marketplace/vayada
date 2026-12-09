@@ -1317,7 +1317,7 @@
   "notifications.kind.teamJoined": "Nuevo miembro del equipo",
   "notifications.kind.conciergeHandover": "Chat pasado a tu equipo",
   "notifications.kind.conciergeLost": "Concierge en pausa: Instagram no está conectado",
-  "notifications.kind.conciergeReconnect": "Vuelve a conectar Instagram antes del {date}",
+  "notifications.kind.conciergeReconnect": "Vuelve a conectar Instagram a más tardar el {date}",
   "notifications.concierge.guest": "Un huésped en Instagram",
   "notifications.concierge.why.firstReply": "primera respuesta enviada",
   "notifications.concierge.why.offers": "{count} ofertas enviadas",

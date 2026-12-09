@@ -1313,7 +1313,7 @@
   "notifications.kind.teamJoined": "Nieuw teamlid",
   "notifications.kind.conciergeHandover": "Chat overgedragen aan je team",
   "notifications.kind.conciergeLost": "Concierge gepauzeerd: Instagram niet gekoppeld",
-  "notifications.kind.conciergeReconnect": "Koppel Instagram opnieuw vóór {date}",
+  "notifications.kind.conciergeReconnect": "Koppel Instagram uiterlijk {date} opnieuw",
   "notifications.concierge.guest": "Een gast op Instagram",
   "notifications.concierge.why.firstReply": "eerste antwoord verstuurd",
   "notifications.concierge.why.offers": "{count} aanbiedingen verstuurd",

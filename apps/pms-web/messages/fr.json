@@ -1313,7 +1313,7 @@
   "notifications.kind.teamJoined": "Nouveau membre de l'équipe",
   "notifications.kind.conciergeHandover": "Conversation transmise à votre équipe",
   "notifications.kind.conciergeLost": "Concierge en pause : Instagram n'est pas connecté",
-  "notifications.kind.conciergeReconnect": "Reconnectez Instagram avant le {date}",
+  "notifications.kind.conciergeReconnect": "Reconnectez Instagram d'ici le {date}",
   "notifications.concierge.guest": "Un client sur Instagram",
   "notifications.concierge.why.firstReply": "première réponse envoyée",
   "notifications.concierge.why.offers": "{count} offres envoyées",

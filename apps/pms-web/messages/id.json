@@ -1317,7 +1317,7 @@
   "notifications.kind.teamJoined": "Anggota tim baru bergabung",
   "notifications.kind.conciergeHandover": "Chat diserahkan ke tim Anda",
   "notifications.kind.conciergeLost": "Concierge dijeda: Instagram tidak terhubung",
-  "notifications.kind.conciergeReconnect": "Hubungkan ulang Instagram sebelum {date}",
+  "notifications.kind.conciergeReconnect": "Hubungkan ulang Instagram paling lambat {date}",
   "notifications.concierge.guest": "Seorang tamu di Instagram",
   "notifications.concierge.why.firstReply": "balasan pertama terkirim",
   "notifications.concierge.why.offers": "{count} penawaran terkirim",
