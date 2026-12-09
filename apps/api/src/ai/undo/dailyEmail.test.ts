@@ -166,6 +166,14 @@ describe("the daily email's lines (no guest data)", () => {
         { result: roomLine },
       ),
     ).toBe("Checked out booking TEST-1044, room 3");
+    expect(
+      title("booking_mark_paid@1", {
+        guestBookingId: BOOKING_38,
+        settlementMethod: "cash",
+        expectedBalanceAmount: "1545000.00",
+        expectedCurrency: "IDR",
+      }),
+    ).toBe("Marked booking TEST-1038 as paid");
     expect(title("promo_code_create@1", { code: "WINTER15" })).toBe(
       "Created the promo code WINTER15",
     );

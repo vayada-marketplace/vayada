@@ -167,6 +167,10 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
   },
+  async markBookingPaid(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
   async executeCheckOutCommand(command: { guestBookingId: string }) {
     opsCommands.push(command);
     return {
@@ -564,6 +568,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       assignmentId: ASSIGNMENT,
       fulfilledAddonSelectionIds: [SELECTION],
       expectedVersion: "2026-12-01T08:00:00.000Z",
+    }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_mark_paid@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      settlementMethod: "cash",
+      expectedBalanceAmount: "1545000.00",
+      expectedCurrency: "IDR",
     }),
     commands: () => opsCommands,
   },

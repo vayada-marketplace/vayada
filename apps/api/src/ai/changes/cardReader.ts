@@ -8,6 +8,7 @@ import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
 import { CardReadError, type CardReader } from "./changeCard.js";
 
+const money = z.object({ amountDecimal: z.string(), currency: z.string() });
 const rooms = z.object({
   items: z.array(
     z.object({
@@ -40,7 +41,7 @@ const roomTypes = z.object({
 });
 const calendarSettings = z.object({ autoRearrangeEnabled: z.boolean() });
 const bookingPreview = z.object({
-  grandTotal: z.object({ amountDecimal: z.string(), currency: z.string() }),
+  grandTotal: money,
   pricingRevision: z.number().nullable(),
 });
 const roomBlocks = z.object({
@@ -108,6 +109,11 @@ const booking = z.object({
       }),
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
+    pricing: z
+      .object({ totalAmount: money, balanceAmount: money, amountStatus: z.string().optional() })
+      .optional(),
+    payment: z.object({ method: z.string().nullable(), status: z.string() }).optional(),
+    awaitingHotelPaymentConfirmation: z.literal(true).optional(),
   }),
 });
 
@@ -302,6 +308,18 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             addonId,
             name,
           })),
+          ...(value.item.pricing && value.item.payment
+            ? {
+                payment: {
+                  total: value.item.pricing.totalAmount,
+                  balance: value.item.pricing.balanceAmount,
+                  method: value.item.payment.method,
+                  status: value.item.payment.status,
+                  amountUnverified: value.item.pricing.amountStatus === "unverified",
+                  awaitingConfirmation: value.item.awaitingHotelPaymentConfirmation === true,
+                },
+              }
+            : {}),
         }
       );
     },

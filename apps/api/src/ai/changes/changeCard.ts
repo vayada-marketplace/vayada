@@ -26,6 +26,11 @@ import {
   type PricingBulkChangePlan,
 } from "../../domains/pricingBulkChange.js";
 import { BOOKING_CREATE_MAX_NIGHTS } from "../actions/bookingCreate.js";
+import {
+  markPaidNeedsOwner,
+  markPaidProblem,
+  type MarkPaidState,
+} from "../actions/bookingMarkPaid.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { pricesChangeRequest, type PricesChangeBasis } from "../actions/pricesChange.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -167,6 +172,21 @@ export type CardBooking = {
   rooms: readonly CardBookingRoom[];
   /** The booking's add-on lines: an add-on on several days has one selection per day. */
   addOns: readonly CardBookingAddOn[];
+  /** Its amounts and payment (VAY-2532 B2), when the read gives them. */
+  payment?: CardBookingPayment;
+};
+/** A booking's total, what is left to pay, and how and whether it is paid. */
+export type CardBookingPayment = {
+  total: CardMoney;
+  balance: CardMoney;
+  /** The booking's own payment method, e.g. "pay_at_property" or "bank_transfer". */
+  method: string | null;
+  /** e.g. "unpaid", "partially_paid" or "paid". */
+  status: string;
+  /** An Airbnb amount not verified yet: it can't be marked paid. */
+  amountUnverified: boolean;
+  /** A booking-page bank transfer or PayPal payment waits for the hotel to confirm it. */
+  awaitingConfirmation: boolean;
 };
 /** One add-on line of a booking. */
 export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
@@ -747,6 +767,85 @@ const bookingNoteAdd: CardWriter = async (input) => {
     yesLabel: "Yes, add the note",
     details: [detail, { label: "Note", value: str(input.arguments.body).trim() }],
     effects: ["Only your team sees the note; the guest never does."],
+  };
+};
+
+/** How the hotel took the money, as the desk's Mark as paid names it. */
+const PAID_BY: Readonly<Record<string, string>> = {
+  cash: "Cash",
+  manual_card: "Card at the desk",
+  bank_transfer: "Bank transfer",
+  other: "Other",
+};
+
+/**
+ * VAY-2532 B2: a payment recorded on a booking, as Mark as paid does, for the balance the change
+ * read when the AI asked (its preconditions): the route records nothing once it changed. Without
+ * a method the booking's own is recorded, as the PMS's booking page does. Only a bank transfer or
+ * PayPal booking's guest gets an email; a pay-at-hotel stay and a card deposit's rest get none.
+ */
+const bookingMarkPaid: CardWriter = async (input) => {
+  const booking = await input.reader.booking(input.propertyId, str(input.arguments.guestBookingId));
+  const payment = booking?.payment;
+  if (!booking || !payment) throw new CardTargetMissingError();
+  const amount: CardMoney = {
+    amountDecimal: str(input.arguments.expectedBalanceAmount),
+    currency: str(input.arguments.expectedCurrency),
+  };
+  const settlement = input.arguments.settlementMethod;
+  const paidBy =
+    settlement === undefined
+      ? payment.method === "paypal"
+        ? "PayPal"
+        : payment.method === "bank_transfer"
+          ? "Bank transfer"
+          : "At the hotel"
+      : PAID_BY[str(settlement)];
+  if (!paidBy) throw new CardTargetMissingError();
+  const state: MarkPaidState = {
+    bookingStatus: booking.status,
+    method: payment.method,
+    paymentStatus: payment.status,
+    balanceDecimal: payment.balance.amountDecimal,
+    amountUnverified: payment.amountUnverified,
+    awaitingConfirmation: payment.awaitingConfirmation,
+  };
+  // While it waits, it asks only while the route would still record that same balance.
+  if (
+    input.waiting &&
+    (markPaidProblem(state) !== null ||
+      payment.balance.amountDecimal !== amount.amountDecimal ||
+      payment.balance.currency !== amount.currency)
+  )
+    throw new CardTargetMissingError();
+  const { whose, value } = bookingText(booking, input.now);
+  const whole =
+    payment.total.amountDecimal === amount.amountDecimal &&
+    payment.total.currency === amount.currency;
+  const guest = booking.guestName.trim() || "The guest";
+  return {
+    question: `Mark ${whose} as paid?`,
+    doneTitle: `Marked ${whose} as paid`,
+    yesLabel: "Yes, mark it paid",
+    details: [
+      { label: "Booking", value },
+      whole
+        ? { label: "Total", value: moneyText(amount) }
+        : {
+            label: "Left to pay",
+            value: `${moneyText(amount)} of ${moneyText(payment.total)}`,
+          },
+      { label: "Paid by", value: paidBy },
+    ],
+    effects: [
+      "No money moves: vayada only records the payment.",
+      payment.method === "bank_transfer" || payment.method === "paypal"
+        ? `${guest} gets the final confirmation email.`
+        : "No email goes to the guest.",
+      ...(input.waiting && markPaidNeedsOwner(state, str(settlement))
+        ? ["Only the account owner can confirm this payment."]
+        : []),
+    ],
   };
 };
 
@@ -1571,6 +1670,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "promo_code_create@1": promoCodeCreate,
   "booking_confirmation_email_send@1": bookingConfirmationEmailSend,
   "prices_change@1": pricesChange,
+  "booking_mark_paid@1": bookingMarkPaid,
 };
 
 /**

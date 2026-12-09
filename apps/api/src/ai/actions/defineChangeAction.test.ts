@@ -459,8 +459,9 @@ describe("the change registry (VAY-2522)", () => {
     // review, a review response draft's save and its discard (Undo only). VAY-2532 adds publishing
     // a review response and sending a message to a guest (each only after a person's Yes).
     // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
-    // bulk change's read). VAY-2532 B1 adds the booking confirmation again.
-    expect(reachable).toHaveLength(42);
+    // bulk change's read). VAY-2532 B1 adds the booking confirmation again, and B2 marking a
+    // booking paid (its version read is the reservation, read already).
+    expect(reachable).toHaveLength(43);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -470,6 +471,7 @@ describe("the change registry (VAY-2522)", () => {
         "POST /api/pms/properties/:propertyId/reviews/:reviewId/reply",
         "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
         "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid",
       ]),
     );
   });
@@ -523,6 +525,8 @@ describe("the change registry (VAY-2522)", () => {
       ["prices_change", ["mcp"], "ask"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
+      // VAY-2532 B2: a payment recorded always asks first (no Undo).
+      ["booking_mark_paid", ["mcp"], "ask"],
       // VAY-2527 (decision 250): a reply draft, saved without a Yes.
       ["inbox_reply_draft_save", ["mcp"], "do"],
       ["review_reply_draft_save", ["mcp"], "do"],
