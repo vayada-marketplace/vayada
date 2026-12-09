@@ -46,7 +46,13 @@ export function useBookedRoomLine() {
     // past its last refund day gives nothing back any more (VAY-2428), as Review & pay says.
     const ended =
       room.cancellation?.kind === "partial_refund" ? "choice.refundsEnded" : "choice.freeEnded";
-    const cancellation = rate?.cancellationPassed ? th(ended) : rate?.cancellationTerms;
+    // After booking there is no next step to read the partial refund terms on: the line says only that
+    // part of the price comes back, and Cancel booking shows how much first (VAY-2434).
+    const cancellation = rate?.cancellationPassed
+      ? th(ended)
+      : rate && room.cancellation?.kind === "partial_refund"
+        ? th("choice.partialRefundBooked")
+        : rate?.cancellationTerms;
     return [meal, cancellation].filter(Boolean).join(" · ");
   };
 }

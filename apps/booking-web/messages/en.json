@@ -146,6 +146,7 @@
       "freeUntil": "Free cancellation until {date}, 23:59 (local time)",
       "noRefund": "No refund if you cancel or don't arrive",
       "partialRefundTerms": "Part of the price is refunded if you cancel. See our terms on the next step",
+      "partialRefundBooked": "Part of the price is refunded if you cancel",
       "windowPassed": "No free cancellation for these dates",
       "refundsPassed": "No refund for these dates",
       "freeEnded": "Free cancellation has ended",

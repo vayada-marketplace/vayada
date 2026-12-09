@@ -146,6 +146,7 @@
       "freeUntil": "Kostenlose Stornierung bis {date}, 23:59 Uhr (Ortszeit)",
       "noRefund": "Keine Erstattung bei Stornierung oder Nichterscheinen",
       "partialRefundTerms": "Bei Stornierung erstatten wir einen Teil des Preises. Unsere Bedingungen sehen Sie im nächsten Schritt",
+      "partialRefundBooked": "Bei Stornierung erstatten wir einen Teil des Preises",
       "windowPassed": "Keine kostenlose Stornierung für diese Daten",
       "refundsPassed": "Keine Erstattung für diese Daten",
       "freeEnded": "Die kostenlose Stornierung ist abgelaufen",
