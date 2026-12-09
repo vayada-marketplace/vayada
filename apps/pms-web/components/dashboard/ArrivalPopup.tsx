@@ -171,7 +171,7 @@ export function ArrivalPopup({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-gray-950/40 md:items-center md:p-6"
+      className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-gray-950/40 md:items-center md:p-6"
       onClick={onClose}
     >
       <div

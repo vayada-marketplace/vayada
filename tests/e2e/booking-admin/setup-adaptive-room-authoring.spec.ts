@@ -62,6 +62,13 @@ test.describe("adaptive room authoring", () => {
     await expect(page.getByRole("dialog", { name: "Remove this room type?" })).toContainText(
       /operational references/i,
     );
+    // VAY-2156: the dimmed layer starts at the top of the window; inside the step's space-y it was
+    // pushed down 24px, leaving an undimmed strip.
+    expect(
+      await page
+        .getByRole("dialog", { name: "Remove this room type?" })
+        .evaluate((dialog) => dialog.closest(".fixed.inset-0")?.getBoundingClientRect().top ?? -1),
+    ).toBe(0);
     await page.getByRole("dialog").getByRole("button", { name: "Remove room type" }).click();
 
     await expect(page.getByRole("heading", { name: "Courtyard Twin", level: 3 })).toHaveCount(0);

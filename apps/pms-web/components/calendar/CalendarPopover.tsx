@@ -122,7 +122,7 @@ export default function CalendarPopover({
 
   if (!anchor)
     return (
-      <div className="fixed inset-0 z-50">
+      <div className="fixed inset-0 z-50 !m-0">
         {/* Its own click: iOS Safari sends no mouse events to an element without one. */}
         <div aria-hidden="true" className="absolute inset-0 bg-black/40" onClick={onClose} />
         <div

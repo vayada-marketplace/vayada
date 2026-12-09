@@ -42,7 +42,7 @@ export default function Modal({ onClose, maxWidth = "md", children, footer, aria
   useEffect(() => { if (!ariaLabel || typeof document === "undefined") return; const previous = document.activeElement as HTMLElement | null; panelRef.current?.focus(); return () => previous?.focus(); }, [ariaLabel]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className="fixed inset-0 z-50 !m-0 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       {/* prettier-ignore */}
       <div ref={panelRef} role={ariaLabel ? "dialog" : undefined} aria-modal={ariaLabel ? "true" : undefined} aria-label={ariaLabel} tabIndex={-1} onKeyDown={(event) => trapFocus(event, panelRef.current, onClose)} className={`relative min-w-0 bg-white shadow-xl flex flex-col ${panelSizing}`}>

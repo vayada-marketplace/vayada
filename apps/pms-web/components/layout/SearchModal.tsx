@@ -386,7 +386,7 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center pt-[20vh]"
+      className="fixed inset-0 z-[100] !m-0 flex items-start justify-center pt-[20vh]"
       onClick={onClose}
     >
       {/* Backdrop */}

@@ -63,7 +63,7 @@ export function OptionWindow({
   return (
     // The wrapper carries `hidden`: Tailwind's display utilities would override it on the overlay itself.
     <div hidden={!open}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center">
+      <div className="fixed inset-0 z-50 !m-0 flex items-center justify-center">
         <div className="absolute inset-0 bg-black/40" onClick={close} />
         <div
           ref={panel}
