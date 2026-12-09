@@ -130,6 +130,9 @@ describe("the daily email's lines (no guest data)", () => {
     expect(title("review_reply_publish@1", { reviewId: "x", text: "Thank you, Anna" })).toBe(
       "Published a response to a guest review",
     );
+    expect(title("inbox_message_send@1", { threadId: "x", text: "Hi Anna, see you at 11" })).toBe(
+      "Sent a message to a guest",
+    );
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

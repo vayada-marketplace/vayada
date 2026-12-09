@@ -66,7 +66,10 @@ const thread = z.object({
     providerChannel: z.string().nullable(),
     guest: z.object({ displayName: z.string().nullable() }),
     lastMessage: z.object({ at: z.string().nullable() }),
+    // Read leniently: a card about anything else in the conversation never needs it.
+    replyRoute: z.object({ state: z.string().optional() }).optional(),
   }),
+  replyDraft: z.object({ id: z.string() }).nullable().optional(),
 });
 const review = z.object({
   item: z.object({
@@ -181,6 +184,12 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
           channel: value.thread.channel,
           providerChannel: value.thread.providerChannel,
           lastMessageAt: value.thread.lastMessage.at,
+          // VAY-2532: a message from an AI app never goes past a draft that waits, and goes out
+          // only while the Inbox can answer the conversation.
+          draftWaiting: Boolean(value.replyDraft),
+          ...(value.thread.replyRoute?.state === undefined
+            ? {}
+            : { replyReady: value.thread.replyRoute.state === "ready" }),
         }
       );
     },

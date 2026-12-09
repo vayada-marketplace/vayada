@@ -270,6 +270,8 @@ type OpenDelivery = {
   accepted: boolean;
   ambiguous: boolean;
   settled: boolean;
+  /** VAY-2565: Channex answered 429 and the sending job still waits this long (Retry-After). */
+  rateLimitedMs: number | null;
 };
 
 /**
@@ -321,12 +323,21 @@ export async function reconcilePendingChannexRoomAvailabilityBatch(
            -- As single-night sends (VAY-2352): the POST ends by its 15 s deadline. With a receipt,
            -- or once the sending job attempt has ended, 10 s more lets a request Channex was still
            -- taking in land first; without either, the job's 5-minute lease bounds the send.
+           -- VAY-2565: a batch Channex answered 429 also waits while its job waits out Channex's
+           -- Retry-After, so no other job of the hotel sends before Channex takes requests again.
            CASE WHEN r.id IS NOT NULL THEN r.captured_at<=clock_timestamp()-interval '10 seconds'
+               AND (r.http_status IS DISTINCT FROM 429 OR waiting.id IS NULL)
              ELSE d.created_at<=clock_timestamp()-interval '5 minutes'
-               OR sender.finished_at<=clock_timestamp()-interval '10 seconds' END AS settled
+               OR sender.finished_at<=clock_timestamp()-interval '10 seconds' END AS settled,
+           -- The wait left, on the database clock (the same one run_after is compared with).
+           CASE WHEN r.http_status=429 AND waiting.id IS NOT NULL
+             THEN ceil(extract(epoch FROM waiting.run_after-clock_timestamp())*1000)::float8
+           END AS "rateLimitedMs"
          FROM pms.channex_room_availability_deliveries d
          LEFT JOIN pms.channex_room_availability_delivery_receipts r ON r.delivery_id=d.id
          LEFT JOIN platform.job_attempts sender ON sender.id=d.job_attempt_id
+         LEFT JOIN platform.jobs waiting ON waiting.id=sender.job_id AND waiting.status='pending'
+           AND waiting.run_after>clock_timestamp()
          WHERE d.property_id=$1 AND d.state='unresolved'
          ORDER BY d.created_at,d.id LIMIT 2`,
         [authority.lease.propertyId],
@@ -368,7 +379,10 @@ export async function reconcilePendingChannexRoomAvailabilityBatch(
       : refused;
   }
   if (!delivery.accepted) {
-    if (!delivery.settled) return unavailable("availability_send_settling");
+    if (!delivery.settled)
+      return delivery.rateLimitedMs === null
+        ? unavailable("availability_send_settling")
+        : { ...unavailable("availability_rate_limited"), retryAfterMs: delivery.rateLimitedMs };
     return settle(pool, lease, read.propertyId, delivery.id, [], {
       schemaVersion: 1,
       resolution: "answer_lost",

@@ -4,7 +4,9 @@
 // the property; the hotel's own contact details are fine. A public review response also holds no
 // link and no bank details, and no email address or phone number but the hotel's own: that is
 // decided without reading any booking, so the answer never tells an AI app whether an address or
-// a number belongs to a guest of the hotel (decision 206).
+// a number belongs to a guest of the hotel (decision 206). A message an AI change sends to a guest
+// is held to the same rules (the coordinator's call of 12-08): only the conversation's own booking
+// references pass; a person can add anything else themselves in vayada's Inbox.
 import {
   holdsOtherBookingDetails,
   phoneKeyOf,
@@ -15,7 +17,9 @@ import type { RetrySafeQueryable } from "./retrySafeWrite.js";
 export type GuestSendTextRefusal =
   | "other_booking_details"
   | "public_contact"
-  | "public_link_or_bank";
+  | "public_link_or_bank"
+  | "message_contact"
+  | "message_link_or_bank";
 
 /** vayada's words to the AI (VAY-2532 design page, "Refused before any card"). */
 export const GUEST_SEND_TEXT_REFUSALS: Readonly<Record<GuestSendTextRefusal, string>> = {
@@ -25,6 +29,10 @@ export const GUEST_SEND_TEXT_REFUSALS: Readonly<Record<GuestSendTextRefusal, str
     "vayada didn't ask: a public review response can't hold email addresses or phone numbers other than the hotel's own. Leave them out and ask again.",
   public_link_or_bank:
     "vayada didn't ask: a public review response can't hold links or bank details. Leave them out and ask again.",
+  message_contact:
+    "vayada didn't ask: a message from an AI app can't hold email addresses or phone numbers other than the hotel's own. Leave them out and ask again; a person can add them in vayada's Inbox.",
+  message_link_or_bank:
+    "vayada didn't ask: a message from an AI app can't hold links or bank details. Leave them out and ask again; a person can add them in vayada's Inbox.",
 };
 
 export function isGuestSendTextRefusal(reason: unknown): reason is GuestSendTextRefusal {
@@ -131,7 +139,7 @@ function holdsDomain(text: string): boolean {
 }
 
 /**
- * Whether public text holds a link (a web address or a bare domain other than a channel's name)
+ * Whether a text holds a link (a web address or a bare domain other than a channel's name)
  * or bank details (an IBAN, or an account number next to a word that names one). Email addresses
  * are left to the contact check.
  */
@@ -148,7 +156,7 @@ export function holdsLinkOrBankDetails(text: string): boolean {
 }
 
 /**
- * Whether public text holds an email address or a phone number that is not the hotel's own
+ * Whether a text holds an email address or a phone number that is not the hotel's own
  * (its contact details or its Inbox sender address). Reads no booking.
  */
 export async function holdsNonHotelContact(
@@ -181,26 +189,44 @@ export async function holdsNonHotelContact(
   );
 }
 
+type GuestSendTexts = {
+  propertyId: string;
+  threadId: string | null;
+  texts: readonly string[];
+  public: boolean;
+};
+
+/** The refusals of a message (not public): what the Inbox's Send answers. */
+export type MessageTextRefusal = Exclude<
+  GuestSendTextRefusal,
+  "public_contact" | "public_link_or_bank"
+>;
+
 /**
- * The refusal for a guest send's texts, or null when they may be sent. `threadId` names the
- * conversation a message belongs to (its bookings are its own); null for a public review
- * response, for which every booking at the property counts.
+ * The refusal for a guest send's texts, or null when they may be sent: no link, no bank details,
+ * no email address or phone number but the hotel's own, and no booking reference of another
+ * booking. `threadId` names the conversation a message belongs to (its bookings are its own); null
+ * for a public review response, for which every booking at the property counts. `public` only
+ * picks the words.
  */
 export async function guestSendTextRefusal(
   client: RetrySafeQueryable,
-  input: {
-    propertyId: string;
-    threadId: string | null;
-    texts: readonly string[];
-    public: boolean;
-  },
+  input: GuestSendTexts & { public: false },
+): Promise<MessageTextRefusal | null>;
+export async function guestSendTextRefusal(
+  client: RetrySafeQueryable,
+  input: GuestSendTexts,
+): Promise<GuestSendTextRefusal | null>;
+export async function guestSendTextRefusal(
+  client: RetrySafeQueryable,
+  input: GuestSendTexts,
 ): Promise<GuestSendTextRefusal | null> {
   const texts = input.texts.map(visibleText).filter((text) => text.trim() !== "");
-  if (input.public) {
-    if (texts.some(holdsLinkOrBankDetails)) return "public_link_or_bank";
-    for (const text of texts)
-      if (await holdsNonHotelContact(client, input.propertyId, text)) return "public_contact";
-  }
+  if (texts.some(holdsLinkOrBankDetails))
+    return input.public ? "public_link_or_bank" : "message_link_or_bank";
+  for (const text of texts)
+    if (await holdsNonHotelContact(client, input.propertyId, text))
+      return input.public ? "public_contact" : "message_contact";
   for (const text of texts) {
     if (
       await holdsOtherBookingDetails(client, {

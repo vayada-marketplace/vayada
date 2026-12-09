@@ -9,7 +9,7 @@ import type {
 } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
-import type { PmsInboxTriagePort } from "../../domains/pmsInbox.js";
+import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
@@ -335,6 +335,33 @@ const draftPort: PmsInboxReplyDraftPort = {
   },
 };
 
+/**
+ * VAY-2532: the Inbox's Send. The real command checks that an AI request runs an operation someone
+ * said Yes to (its PostgreSQL test proves the refusals); here it records what reached it.
+ */
+const messageCommands: Parameters<PmsInboxReplyPort["reply"]>[0][] = [];
+const replyPort: PmsInboxReplyPort = {
+  async reply(input) {
+    messageCommands.push(input);
+    return {
+      ok: true,
+      value: {
+        propertyId: input.propertyId,
+        threadId: input.threadId,
+        messageId: "eeeeeeee-0000-4000-8000-00000000000d",
+        threadVersion: input.expectedThreadVersion + 1,
+        delivery: {
+          state: "queued",
+          channel: "email",
+          reasonCode: null,
+          providerAcknowledgedAt: null,
+        },
+        acceptedAt: NOW,
+      },
+    };
+  },
+};
+
 /** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
@@ -603,6 +630,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       expectedThreadVersion: 4,
     }),
     commands: () => draftCommands,
+  },
+  {
+    action: "inbox_message_send@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsInboxReplyPort: replyPort }),
+    input: (propertyId) => ({
+      propertyId,
+      threadId: THREAD,
+      text: "Early check-in at 11:00 is fine; your room will be ready then.",
+      expectedThreadVersion: 4,
+    }),
+    commands: () => messageCommands,
+    narrowing: () => messageCommands.at(-1)?.narrowing,
   },
   {
     action: "inbox_reply_draft_discard@1",
