@@ -163,8 +163,12 @@ export async function holdsNonHotelContact(
   client: RetrySafeQueryable,
   propertyId: string,
   text: string,
+  /** Numbers that pass where they stand on their own (VAY-2644: the booking's OTA number). */
+  ownNumbers: readonly string[] = [],
 ): Promise<boolean> {
-  const { emails, phoneRuns } = replyTextCandidates(text.replace(DATE, " "));
+  const { emails, phoneRuns } = replyTextCandidates(
+    withoutOwnNumbers(text, ownNumbers).replace(DATE, " "),
+  );
   if (emails.length === 0 && phoneRuns.length === 0) return false;
   const result = await client.query<{ email: string | null; phone_digits: string }>(
     `SELECT NULLIF(LOWER(BTRIM(channel.value)), '') AS email,
@@ -187,6 +191,48 @@ export async function holdsNonHotelContact(
     emails.some((email) => !hotelEmails.has(email)) ||
     phoneRuns.some((digits) => !hotelPhones.some((key) => digits.includes(key)))
   );
+}
+
+/**
+ * VAY-2644: the OTA's own reservation number of the conversation's booking, as the Channex import
+ * keeps it (`mapping_metadata.otaReservationCode` on the booking's active channel mappings). The
+ * guest knows it and uses it with the OTA, so a message may name it; only a number written as
+ * exactly that one passes, and only the conversation's own booking's. Codes that aren't all digits
+ * never look like a phone number, so only all-digit ones are read.
+ */
+// Between a number's digit groups: a space, dot or dash, as people write long numbers.
+const GROUP_GAP = "[ .\\-\\u00a0\\u2009\\u202f\\u2010-\\u2015]?";
+
+/**
+ * Blanks each own number where no digit touches it, so the phone check reads only what is left
+ * around it: "5012345678 (2 adults)" leaves "(2 adults)", while "5012345678 0171 2345678" still
+ * leaves a phone number. The numbers are all digits (`ownOtaReservationNumbers`).
+ */
+function withoutOwnNumbers(text: string, ownNumbers: readonly string[]): string {
+  return ownNumbers.reduce(
+    (rest, digits) =>
+      rest.replace(new RegExp(`(?<!\\d)${[...digits].join(GROUP_GAP)}(?!\\d)`, "g"), " "),
+    text,
+  );
+}
+
+async function ownOtaReservationNumbers(
+  client: RetrySafeQueryable,
+  propertyId: string,
+  threadId: string | null,
+): Promise<string[]> {
+  if (!threadId) return [];
+  const result = await client.query<{ code: string | null }>(
+    `SELECT DISTINCT BTRIM(mapping.mapping_metadata ->> 'otaReservationCode') AS code
+     FROM pms.message_threads thread
+     JOIN pms.channel_booking_mappings mapping
+       ON mapping.guest_booking_id = thread.guest_booking_id
+      AND mapping.property_id = thread.property_id
+     WHERE thread.id = $2::uuid AND thread.property_id = $1::uuid
+       AND mapping.sync_status = 'active'`,
+    [propertyId, threadId],
+  );
+  return result.rows.map((row) => row.code ?? "").filter((code) => /^\d{7,}$/.test(code));
 }
 
 type GuestSendTexts = {
@@ -224,8 +270,13 @@ export async function guestSendTextRefusal(
   const texts = input.texts.map(visibleText).filter((text) => text.trim() !== "");
   if (texts.some(holdsLinkOrBankDetails))
     return input.public ? "public_link_or_bank" : "message_link_or_bank";
+  // A public text names no booking's number; a message may name its own booking's OTA number.
+  const ownNumbers =
+    input.public || !texts.some((text) => replyTextCandidates(text).phoneRuns.length > 0)
+      ? []
+      : await ownOtaReservationNumbers(client, input.propertyId, input.threadId);
   for (const text of texts)
-    if (await holdsNonHotelContact(client, input.propertyId, text))
+    if (await holdsNonHotelContact(client, input.propertyId, text, ownNumbers))
       return input.public ? "public_contact" : "message_contact";
   for (const text of texts) {
     if (
