@@ -2893,6 +2893,7 @@ const app = buildApp({
     : undefined,
   staffInvitations: staffInvitationRuntime,
   identityPrivacyAllowedOrigins: config.identityPrivacyAllowedOrigins,
+  identityPrivacyClientAddressKey: config.authSession?.privacyClientAddressKey,
   publicHotelProfileRepository,
   aiActivityStore,
   aiConnections: {

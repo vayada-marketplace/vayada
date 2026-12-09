@@ -27,6 +27,8 @@ export type ApiAuthSessionConfig = {
   workosWebhookSecret?: string;
   authCookieSecret: string;
   oauthStateSecret: string;
+  /** VAY-2430: keys the hash of the address a privacy or consent request came from. */
+  privacyClientAddressKey: string;
   authLogoutUrl: string;
   authAllowedOrigins: string[];
   authCompatibilityCallbackOrigin: string;
@@ -1022,6 +1024,10 @@ function loadAuthSessionConfig(env: NodeJS.ProcessEnv): ApiAuthSessionConfig | u
     oauthStateSecret:
       readOptionalEnv(env, "AUTH_OAUTH_STATE_SECRET") ??
       derivePurposeSecret(values["AUTH_COOKIE_SECRET"]!, "vayada.auth.oauth-state.v1"),
+    privacyClientAddressKey: derivePurposeSecret(
+      values["AUTH_COOKIE_SECRET"]!,
+      "vayada.identity.privacy-client-address.v1",
+    ),
     authLogoutUrl: values["AUTH_LOGOUT_URL"]!,
     authAllowedOrigins,
     authCompatibilityCallbackOrigin,

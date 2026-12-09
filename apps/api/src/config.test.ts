@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -753,6 +755,10 @@ describe("api config", () => {
       workosApiKey: "sk_test",
       authCookieSecret: "cookie-secret",
       oauthStateSecret: "oauth-state-secret",
+      // VAY-2430: derived for this one purpose; changing the purpose would orphan stored hashes.
+      privacyClientAddressKey: createHmac("sha256", "cookie-secret")
+        .update("vayada.identity.privacy-client-address.v1")
+        .digest("base64url"),
       authLogoutUrl: "https://admin.localhost/login",
       authAllowedOrigins: [
         "https://admin.localhost",
