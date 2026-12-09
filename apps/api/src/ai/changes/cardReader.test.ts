@@ -132,8 +132,22 @@ const repository = {
           assignedAt: "2026-12-01T09:00:00.000Z",
           version: "2026-12-02T10:00:00.123Z",
           stay: { checkIn: "2026-12-12", checkOut: "2026-12-14", adults: 2, children: 0 },
+          bookedCancellation: {
+            kind: "flexible",
+            terms: {
+              type: "free_until_days_before_arrival",
+              freeCancellationDeadlineDays: 7,
+              afterDeadlinePenalty: "full_booking_amount",
+              noShowPenalty: "full_booking_amount",
+              flexibleCancellationType: "partial_refund",
+              partialRefundTiers: [
+                { minDaysBeforeCheckIn: 7, refundPercent: 100 },
+                { minDaysBeforeCheckIn: 3, refundPercent: 50 },
+              ],
+            },
+          },
         },
-        // A line read before the version was in the answer.
+        // A line read before the version was in the answer (and its terms were).
         {
           assignmentId: "afafafaf-0000-4000-8000-000000000002",
           roomTypeId: DELUXE,
@@ -456,6 +470,13 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           status: "assigned",
           version: "2026-12-02T10:00:00.123Z",
           stay: { checkIn: "2026-12-12", checkOut: "2026-12-14" },
+          terms: {
+            kind: "partial",
+            tiers: [
+              { days: 7, percent: 100 },
+              { days: 3, percent: 50 },
+            ],
+          },
         },
         {
           assignmentId: "afafafaf-0000-4000-8000-000000000002",
@@ -465,6 +486,7 @@ describe("the card's reads, as the person (VAY-2524)", () => {
           status: "pending",
           version: null,
           stay: null,
+          terms: null,
         },
       ],
       addOns: [

@@ -14,6 +14,8 @@ import {
   listText,
   nightsText,
   writeChangeCard,
+  type CardBookedTerms,
+  type CardBooking,
   type CardBookingRoom,
   type CardChangeRequest,
   type CardExtrasRequest,
@@ -920,7 +922,7 @@ describe("the Yes/No card (VAY-2524)", () => {
     const asked: unknown[][] = [];
     const previewing = (
       preview: Partial<CardHostActionPreview> | null = {},
-      booking: { status?: string; guestHasEmail?: boolean; guestName?: string } = {},
+      booking: Partial<CardBooking> = {},
     ) =>
       reader({
         booking: async () => ({ ...(await reader().booking(P, BOOKING))!, ...booking }),
@@ -979,12 +981,79 @@ describe("the Yes/No card (VAY-2524)", () => {
       question: "Cancel Anna Keller's booking at their request?",
       yesLabel: "Yes, cancel and refund IDR 515,000.00",
     });
-    expect(atRequest.details.slice(2, 6)).toEqual([
+    expect(atRequest.details.slice(2, 7)).toEqual([
       { label: "Asked by", value: "Anna Keller: the booked cancellation terms apply" },
+      // The fake booking's rooms record no terms.
+      { label: "Terms", value: "Not recorded on this booking" },
       { label: "Fee", value: "IDR 515,000.00 of IDR 1,030,000.00 (3 days before check-in)" },
       { label: "Paid", value: "IDR 1,030,000.00 by card online" },
       { label: "Refund", value: "IDR 515,000.00 back to the card" },
     ]);
+    // The booked terms in the booking page's words (each date the last day it applies, counted
+    // from check-in Sat 12 Dec), one line per room type when they differ.
+    const termsRow = async (...terms: [string, CardBookedTerms | null][]) => {
+      const fake = (await reader().booking(P, BOOKING))!;
+      const card = await write(
+        "booking_cancel@1",
+        args("guest_request"),
+        previewing(
+          {
+            cancellationKind: "guest_request",
+            cancellationOutcome: {
+              daysBeforeCheckIn: 3,
+              totalMinor: "154500000",
+              retainedMinor: "0",
+            },
+          },
+          {
+            rooms: terms.map(([roomTypeId, room], index) => ({
+              ...fake.rooms[0]!,
+              assignmentId: `line-${index}`,
+              roomTypeId,
+              terms: room,
+            })),
+          },
+        ),
+      );
+      return card.details.find((row) => row.label === "Terms")?.value;
+    };
+    const partial: CardBookedTerms = {
+      kind: "partial",
+      tiers: [
+        { days: 3, percent: 50 },
+        { days: 8, percent: 100 },
+        { days: 1, percent: 0 },
+      ],
+    };
+    expect(await termsRow([DELUXE, partial], [DELUXE, partial])).toBe(
+      "Free cancellation until Fri 4 Dec, then 50% back until Wed 9 Dec, then no refund",
+    );
+    expect(await termsRow([DELUXE, { kind: "free", days: 2 }])).toBe(
+      "Free cancellation until Thu 10 Dec, then no refund",
+    );
+    expect(await termsRow([DELUXE, { kind: "partial", tiers: [{ days: 5, percent: 30 }] }])).toBe(
+      "30% back until Mon 7 Dec, then no refund",
+    );
+    for (const none of [
+      { kind: "non_refundable" },
+      { kind: "partial", tiers: [{ days: 5, percent: 0 }] },
+      { kind: "partial", tiers: [] },
+    ] as const)
+      expect(await termsRow([DELUXE, none]), JSON.stringify(none)).toBe("Non-refundable");
+    expect(
+      await termsRow(
+        [DELUXE, { kind: "non_refundable" }],
+        [SUITE, { kind: "free", days: 0 }],
+        [SUITE, null],
+      ),
+    ).toBe(
+      "Deluxe Double: Non-refundable\nGarden Suite: Free cancellation until Sat 12 Dec, then no " +
+        "refund\nGarden Suite: Not recorded on this booking",
+    );
+    // The hotel's own cancel has no fee: no terms.
+    expect(
+      (await write("booking_cancel@1", args(), previewing())).details.map((row) => row.label),
+    ).not.toContain("Terms");
     // The terms keep it all: nothing goes back.
     const keptAll = await write(
       "booking_cancel@1",
@@ -1000,7 +1069,7 @@ describe("the Yes/No card (VAY-2524)", () => {
       }),
     );
     expect(keptAll.yesLabel).toBe("Yes, cancel it");
-    expect(keptAll.details[5]).toEqual({ label: "Refund", value: "Nothing" });
+    expect(keptAll.details).toContainEqual({ label: "Refund", value: "Nothing" });
     expect(keptAll.effects[0]).toBe(
       "Nothing goes back to the card: the booked terms keep what was paid.",
     );

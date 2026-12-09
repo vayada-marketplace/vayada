@@ -5,7 +5,8 @@
 //
 // VAY-2560: cancellations and date changes can each move money, so on top of those an AI app may
 // ask for at most 5 of them together a day, counted by booking: asking again for the same booking
-// (each ask makes a new preview, so a new card) is not another one.
+// (each ask makes a new preview, so a new card) is not another one. Ask AI in the app has the same
+// 5 a day, counted per hotel account (its organization), and no other cap.
 //
 // The counts are read before the change is recorded, so two asks at the same moment can both pass
 // the last place: the caps are a brake on a runaway or phished AI app, not an exact quota.
@@ -22,6 +23,7 @@ export const MCP_CHANGES_PER_DAY = 50;
 export const MCP_ASK_FIRST_CHANGES_PER_DAY = 10;
 export const MCP_CHANGES_WAITING_AT_ONCE = 10;
 export const MCP_BOOKING_CHANGES_PER_DAY = 5;
+export const IN_APP_BOOKING_CHANGES_PER_DAY = 5;
 /** The changes counted together against MCP_BOOKING_CHANGES_PER_DAY (VAY-2560). */
 export const BOOKING_CHANGE_ACTIONS: readonly string[] = ["booking_cancel", "booking_dates_change"];
 
@@ -66,8 +68,43 @@ const COUNTS = `
      AND undoes_operation_id IS NULL
      AND created_at > now() - interval '1 day'`;
 
+// Ask AI's cancellations and date changes on one hotel account (VAY-2560), by booking as above.
+const IN_APP_BOOKING_COUNTS = `
+  SELECT count(DISTINCT action || ':' || lower(arguments->>'guestBookingId'))::int AS bookings,
+         COALESCE(bool_or(action = $3 AND lower(arguments->>'guestBookingId') = lower($4)), false)
+           AS same_booking,
+         COALESCE(bool_or(business_key = $5 AND (status IN ('pending', 'running')
+           OR finished_at > now() - make_interval(secs => $6))), false) AS joins
+    FROM platform.ai_operations
+   WHERE organization_id = $1::uuid AND surface = 'in_app' AND action = ANY($2::text[])
+     AND undoes_operation_id IS NULL
+     AND created_at > now() - interval '1 day'`;
+
 export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
   return async (change, action, askFirstActions, doActions = []) => {
+    if (change.surface === "in_app") {
+      if (!BOOKING_CHANGE_ACTIONS.includes(action.name)) return null;
+      const { rows } = await pool.query<Pick<Counts, "bookings" | "same_booking" | "joins">>(
+        IN_APP_BOOKING_COUNTS,
+        [
+          change.organizationId,
+          BOOKING_CHANGE_ACTIONS,
+          action.name,
+          typeof change.arguments.guestBookingId === "string"
+            ? change.arguments.guestBookingId
+            : null,
+          operationBusinessKey(change),
+          UNSCOPED_RETRY_JOIN_MS / 1000,
+        ],
+      );
+      const counts = rows[0];
+      if (!counts || counts.joins || counts.same_booking) return null;
+      return counts.bookings >= IN_APP_BOOKING_CHANGES_PER_DAY
+        ? {
+            message: `Ask AI asked for ${IN_APP_BOOKING_CHANGES_PER_DAY} cancellations or date changes on this hotel account in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
+          }
+        : null;
+    }
     if (change.surface !== "mcp" || !change.connectionId) return null;
     const { rows } = await pool.query<Counts>(COUNTS, [
       change.userId,

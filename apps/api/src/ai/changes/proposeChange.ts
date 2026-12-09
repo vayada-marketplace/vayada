@@ -139,7 +139,7 @@ export function createAiChangeProposer(deps: {
   onLogFailure: (error: unknown) => void;
   /** Reads the preconditions of a change to a record that exists (currentState.ts). */
   readCurrentState: CurrentStateReader;
-  /** An AI app's daily and waiting caps (changeCaps.ts); none in the app yet. */
+  /** An AI app's daily and waiting caps, and Ask AI's cancellations and date changes (changeCaps.ts). */
   caps?: ChangeCaps;
   /**
    * Starts and runs a change saved without a Yes (a draft, decision 250): the executor's

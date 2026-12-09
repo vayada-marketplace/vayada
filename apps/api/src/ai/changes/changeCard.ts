@@ -262,6 +262,14 @@ export type CardHostActionPreview = {
 /** One add-on line of a booking. */
 export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
 /** One room of a booking (an assignment). */
+/**
+ * A room's cancellation terms as it was booked (VAY-2560), which a guest's cancellation follows:
+ * free until `days` before check-in, or a refund percent per notice step (most notice first wins).
+ */
+export type CardBookedTerms =
+  | { kind: "non_refundable" }
+  | { kind: "free"; days: number }
+  | { kind: "partial"; tiers: readonly { days: number; percent: number }[] };
 export type CardBookingRoom = {
   assignmentId: string;
   roomTypeId: string;
@@ -272,6 +280,8 @@ export type CardBookingRoom = {
   version: string | null;
   /** The room's own nights, when they differ from the booking's or are known exactly. */
   stay: { checkIn: string; checkOut: string } | null;
+  /** Its booked cancellation terms; null when the booking doesn't record them. */
+  terms?: CardBookedTerms | null;
 };
 
 /** A record the change names is gone, or no longer what the change was asked for. */
@@ -1305,6 +1315,48 @@ const bookingRequestReject: CardWriter = async (input) => {
  * preview vayada made when the AI asked, and the Yes applies exactly it. Who asked decides the
  * money: the hotel cancels with no fee, a guest's request follows the booked terms.
  */
+/**
+ * Booked terms in the booking page's words: "Free cancellation until Fri 4 Dec, then 50% back
+ * until Tue 8 Dec, then no refund". Each date is the last day its step still applies, as the
+ * cancel counts them from the booking's check-in.
+ */
+function bookedTermsText(terms: CardBookedTerms, checkIn: string, now: Date): string {
+  const lastDay = (days: number) =>
+    dayText(new Date(dayOf(checkIn).getTime() - days * DAY_MS), now, true);
+  if (terms.kind === "non_refundable") return "Non-refundable";
+  if (terms.kind === "free")
+    return `Free cancellation until ${lastDay(terms.days)}, then no refund`;
+  const steps = terms.tiers
+    .filter((tier) => tier.percent > 0)
+    .sort((a, b) => b.days - a.days)
+    .map((tier, index) => {
+      const what =
+        tier.percent < 100
+          ? `${tier.percent}% back`
+          : index === 0
+            ? "Free cancellation"
+            : "Full refund";
+      return `${what} until ${lastDay(tier.days)}`;
+    });
+  return steps.length === 0 ? "Non-refundable" : [...steps, "no refund"].join(", then ");
+}
+
+/** The booking's terms, one line per room type when they differ. */
+function bookedTermsRow(booking: CardBooking, names: ReadonlyMap<string, string>, now: Date) {
+  const lines = booking.rooms.map((room) => ({
+    room: names.get(room.roomTypeId) ?? "Room",
+    text: room.terms
+      ? bookedTermsText(room.terms, booking.checkIn, now)
+      : "Not recorded on this booking",
+  }));
+  const texts = [...new Set(lines.map((line) => line.text))];
+  const value =
+    texts.length <= 1
+      ? (texts[0] ?? "Not recorded on this booking")
+      : [...new Set(lines.map((line) => `${line.room}: ${line.text}`))].join("\n");
+  return { label: "Terms", value };
+}
+
 const bookingCancel: CardWriter = async (input) => {
   const bookingId = str(input.arguments.guestBookingId);
   const booking = await input.reader.booking(input.propertyId, bookingId);
@@ -1391,6 +1443,7 @@ const bookingCancel: CardWriter = async (input) => {
   }
   const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
   const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  const names = new Map(roomTypes.map((id, index) => [id, roomNames[index]!]));
   return {
     ...base,
     details: [
@@ -1402,6 +1455,8 @@ const bookingCancel: CardWriter = async (input) => {
           ? `${name || "The guest"}: the booked cancellation terms apply`
           : "The hotel: no cancellation fee",
       },
+      // The terms the guest's cancellation follows (the hotel's own cancel has no fee).
+      ...(atRequest ? [bookedTermsRow(booking, names, input.now)] : []),
       ...(fee ? [fee] : []),
       ...payment,
       { label: "Reason", value: preview.reason },
