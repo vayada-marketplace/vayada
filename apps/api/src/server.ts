@@ -2106,6 +2106,9 @@ const conciergeRuntime = config.concierge
         error: (fields, message) => app.log.error(fields, message),
       },
       backgroundWorkers: config.backgroundWorkersEnabled,
+      ...(config.bookingEmailDelivery
+        ? { emailDelivery: createResendBookingEmailDelivery(config.bookingEmailDelivery) }
+        : {}),
     })
   : undefined;
 // VAY-2247: the server's first run for the new setup in Booking Admin, behind HOTEL_FIRST_RUN_ENABLED.

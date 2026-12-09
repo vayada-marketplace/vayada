@@ -61,6 +61,27 @@ const PAUSE_ENDED = `
       FROM ended WHERE s.property_id = ended.property_id AND s.live)
   SELECT count(*)::int AS ended FROM ended`;
 
+// VAY-2552 pick 1 (A): Meta, not the hotel, ended a live connection. The pause notes the account,
+// and reconnecting that account turns Concierge back on (RESUME, once Meta sends its messages).
+const PAUSE_LOST = `
+  paused AS (
+    UPDATE booking.concierge_settings s
+       SET live = false, updated_at = now(),
+           settings = s.settings || jsonb_build_object('resumeAccountId', ended.account_id)
+      FROM ended WHERE s.property_id = ended.property_id AND s.live)
+  SELECT count(*)::int AS ended FROM ended`;
+
+// Any connect ends the note; only the noted account turns the switch back on. Only for the
+// connection as it was connected: ended or reconnected since, nothing changes.
+const RESUME = `
+  UPDATE booking.concierge_settings s
+     SET live = s.live OR s.settings ->> 'resumeAccountId' = k.external_account_id,
+         settings = s.settings - 'resumeAccountId', updated_at = now()
+    FROM booking.concierge_connections k
+   WHERE k.id = $1 AND k.token_revision = $2 AND k.status = 'active'
+     AND s.property_id = k.property_id AND s.settings ? 'resumeAccountId'
+  RETURNING s.live`;
+
 const END = `
   WITH ended AS (
     UPDATE booking.concierge_connections
@@ -80,8 +101,8 @@ const LOSE = `
              THEN 'data_access_expired' ELSE 'token_invalid' END,
            token_ciphertext = NULL, token_key_arn = NULL, ended_at = now(), updated_at = now()
      WHERE id = $1 AND token_revision = $2 AND status = 'active'
-    RETURNING property_id),
-  ${PAUSE_ENDED}`;
+    RETURNING property_id, external_account_id AS account_id),
+  ${PAUSE_LOST}`;
 
 // A day after the last check, as of the caller's clock; two tasks never claim the same row.
 const CLAIM_TOKEN_CHECKS = `
@@ -175,6 +196,8 @@ export function createPgConciergeConnections(
          ON CONFLICT (property_id) DO UPDATE
             SET live = EXCLUDED.live,
                 went_live_at = COALESCE(s.went_live_at, EXCLUDED.went_live_at),
+                -- The hotel's own choice wins over turning back on after a reconnect.
+                settings = s.settings - 'resumeAccountId',
                 updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
         [propertyId, live, actorUserId],
       );
@@ -253,6 +276,18 @@ export function createPgConciergeConnections(
       } finally {
         client.release();
       }
+    },
+
+    /**
+     * VAY-2552 pick 1 (A): after a connect has subscribed to the Page, turns Concierge back on when
+     * Meta had ended this account's connection while it was live. True when it did.
+     */
+    async resumeAfterReconnect(connection: Held): Promise<boolean> {
+      const { rows } = await pool.query<{ live: boolean }>(RESUME, [
+        connection.id,
+        connection.tokenRevision,
+      ]);
+      return rows[0]?.live === true;
     },
 
     /** Of these Instagram accounts, the ones another hotel has connected. */
@@ -354,8 +389,8 @@ export function createPgConciergeConnections(
               SET status = 'revoked', status_reason = 'app_removed', token_ciphertext = NULL,
                   token_key_arn = NULL, ended_at = now(), updated_at = now()
             WHERE channel = 'instagram' AND external_user_id = $1 AND status = 'active'
-           RETURNING property_id),
-         ${PAUSE_ENDED}`,
+           RETURNING property_id, external_account_id AS account_id),
+         ${PAUSE_LOST}`,
         [externalUserId],
       );
       return rows[0]?.ended ?? 0;
