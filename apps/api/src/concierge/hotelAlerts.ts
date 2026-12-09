@@ -74,6 +74,8 @@ const HANDOVER_REASONS: Readonly<Record<string, string>> = {
   no_booking_page: "The hotel's booking page isn't live, so Concierge couldn't send an offer link.",
   search_failed: "Concierge couldn't check availability just then.",
   nothing_priced: "No room had a price for these dates.",
+  full_no_questions_left:
+    "Those dates are full and Concierge had no questions left to offer the nearest free ones.",
 };
 
 /**

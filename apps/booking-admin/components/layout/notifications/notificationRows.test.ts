@@ -255,6 +255,7 @@ describe("notification rows (VAY-2349)", () => {
       "no_booking_page",
       "search_failed",
       "nothing_priced",
+      "full_no_questions_left",
     ])
       expect(handover({ reason }).detail, reason).toMatch(
         /^Lukas Berger \(@lukas\.travels\) · [a-z]/,

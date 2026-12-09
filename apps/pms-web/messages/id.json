@@ -1334,6 +1334,7 @@
   "notifications.concierge.why.noBookingPage": "halaman pemesanan belum aktif",
   "notifications.concierge.why.searchFailed": "pengecekan ketersediaan gagal",
   "notifications.concierge.why.nothingPriced": "tidak ada harga untuk tanggal ini",
+  "notifications.concierge.why.fullNoQuestionsLeft": "tanggal penuh, tidak ada pertanyaan tersisa",
   "notifications.concierge.since": "sejak {date}",
   "notifications.concierge.every90Days": "Meta meminta login Facebook baru setiap 90 hari",
   "notifications.guest": "Tamu",

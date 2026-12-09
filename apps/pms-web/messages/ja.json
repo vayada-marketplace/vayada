@@ -1330,6 +1330,7 @@
   "notifications.concierge.why.noBookingPage": "予約ページが公開されていません",
   "notifications.concierge.why.searchFailed": "空室確認に失敗",
   "notifications.concierge.why.nothingPriced": "この日程の料金なし",
+  "notifications.concierge.why.fullNoQuestionsLeft": "日程は満室、質問の上限に到達",
   "notifications.concierge.since": "{date}から",
   "notifications.concierge.every90Days": "Metaは90日ごとにFacebookでの再ログインを求めています",
   "notifications.guest": "ゲスト",
