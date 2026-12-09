@@ -123,7 +123,7 @@ describe("defineChangeAction (VAY-2522)", () => {
     ],
     [
       "preconditions read outside the property",
-      { currentState: { ...base.currentState, route: "GET /api/pms/properties" } },
+      { currentState: { ...base.currentState, route: "GET /api/hotel-setup/property-types" } },
     ],
     [
       "preconditions read with a parameter the change does not have",
@@ -297,7 +297,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         /read takes :changeRequestId/,
       ],
       [
-        { currentState: { route: "GET /api/pms/properties", pick: () => ({}) } },
+        { currentState: { route: "GET /api/hotel-setup/property-types", pick: () => ({}) } },
         /read is on the property/,
       ],
       // The text is checked before vayada reads the preconditions, so the AI names its conversation.
@@ -667,7 +667,7 @@ describe("the change registry (VAY-2522)", () => {
 
   it.each([
     ["not in the route list", "GET /api/pms/properties/:propertyId/made-up", /route list/],
-    ["not for the AI at all", "GET /api/pms/properties/:propertyId/profile", /broken/],
+    ["not for the AI at all", "GET /api/booking/hotels/:hotelId/policy-check", /no_caller/],
   ])("refuses a versions' read %s", (_label, route, reason) => {
     const action = defineChangeAction({
       ...base,

@@ -147,7 +147,6 @@ const ownerOnly: Route[] = [
   { method: "POST", url: `${reservation}/correct-prices` },
   { method: "PUT", url: `/properties/${propertyId}/check-in-checklist` },
   { method: "PUT", url: `/properties/${propertyId}/check-out-inspection` },
-  { method: "PATCH", url: `/properties/${propertyId}/profile` },
 ];
 
 describe("PMS daily work for staff roles (VAY-2498)", () => {
