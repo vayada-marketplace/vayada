@@ -675,14 +675,6 @@ describe("Booking Web public bootstrap parity", () => {
         record(context);
         return { status: "cancelled" };
       },
-      async previewChangeRequest(_slug, _bookingId, _request, context) {
-        record(context);
-        return { oldTotal: 100, newTotal: 100, priceDifference: 0, available: true };
-      },
-      async submitChangeRequest(_slug, _bookingId, _request, context) {
-        record(context);
-        return { status: "pending", priceDifference: 0 };
-      },
       async getChangeRequest(_slug, _bookingId, _query, context) {
         record(context);
         return { status: "pending" };
@@ -763,25 +755,6 @@ describe("Booking Web public bootstrap parity", () => {
         payload: { guestEmail: "guest@example.com" },
       }),
       app.inject({
-        method: "POST",
-        url: "/api/booking-web/hotels/hotel-alpenrose/bookings/VAY-TARGET-1/change-request/preview",
-        payload: changeRequestPayload(),
-      }),
-      app.inject({
-        method: "POST",
-        url: "/api/booking-web/hotels/hotel-alpenrose/bookings/VAY-TARGET-1/change-request/preview",
-        payload: {
-          ...changeRequestPayload(),
-          guestEmail: undefined,
-          guest_email: "guest@example.com",
-        },
-      }),
-      app.inject({
-        method: "POST",
-        url: "/api/booking-web/hotels/hotel-alpenrose/bookings/VAY-TARGET-1/change-request",
-        payload: changeRequestPayload(),
-      }),
-      app.inject({
         method: "GET",
         url: "/api/booking-web/hotels/hotel-alpenrose/bookings/VAY-TARGET-1/change-request?email=guest%40example.com",
       }),
@@ -806,7 +779,7 @@ describe("Booking Web public bootstrap parity", () => {
       }),
     ]);
 
-    expect(responses.map((response) => response.statusCode)).toEqual(Array(17).fill(200));
+    expect(responses.map((response) => response.statusCode)).toEqual(Array(14).fill(200));
     expect(operations.map((entry) => entry.operation)).toEqual(
       expect.arrayContaining([
         "checkout-config",
@@ -817,8 +790,6 @@ describe("Booking Web public bootstrap parity", () => {
         "booking-withdraw",
         "booking-cancel-preview",
         "booking-cancel",
-        "booking-change-preview",
-        "booking-change-submit",
         "booking-change-get",
         "booking-stay",
         "booking-extras-request",
@@ -826,7 +797,7 @@ describe("Booking Web public bootstrap parity", () => {
         "promo-validate",
       ]),
     );
-    expect(operations).toHaveLength(17);
+    expect(operations).toHaveLength(14);
     expect(operations.find((entry) => entry.operation === "booking-quote")).toMatchObject({
       idempotencyKey: "guest-quote-1",
       correlationId: "corr-quote-1",
@@ -843,17 +814,45 @@ describe("Booking Web public bootstrap parity", () => {
     ).toBe(true);
     expect(operations.every((entry) => entry.idempotencyKey)).toBe(true);
     const withdrawContexts = operations.filter((entry) => entry.operation === "booking-withdraw");
-    const changePreviewContexts = operations.filter(
-      (entry) => entry.operation === "booking-change-preview",
-    );
     expect(withdrawContexts).toHaveLength(2);
-    expect(changePreviewContexts).toHaveLength(2);
     expect(new Set(withdrawContexts.map((entry) => entry.fingerprint))).toHaveLength(1);
     expect(new Set(withdrawContexts.map((entry) => entry.idempotencyKey))).toHaveLength(1);
-    expect(new Set(changePreviewContexts.map((entry) => entry.fingerprint))).toHaveLength(1);
-    expect(new Set(changePreviewContexts.map((entry) => entry.idempotencyKey))).toHaveLength(1);
     await app.close();
     expect(closed).toBe(1);
+  });
+
+  // VAY-2645 (decision 276): guests no longer change their dates online; they contact the hotel.
+  // The old-engine preview and submit routes are gone, and nothing reaches the adapter. The read
+  // of a booking's change request stays: the confirmation page still shows one that exists.
+  it("has no guest date-change preview or submit, and still reads a change request", async () => {
+    const reads: string[] = [];
+    const app = buildApp({
+      logger: false,
+      publicHotelProfileRepository: createProfileRepository(legacyHotel, {}),
+      bookingWebCheckoutAdapter: {
+        ...unusedBookingWebCheckoutAdapter,
+        async getChangeRequest(_slug, bookingId) {
+          reads.push(bookingId);
+          return { status: "none" };
+        },
+      },
+    });
+    const booking = "/api/booking-web/hotels/hotel-alpenrose/bookings/VAY-TARGET-1";
+    const payload = {
+      guestEmail: "guest@example.com",
+      checkIn: "2026-07-01",
+      checkOut: "2026-07-03",
+    };
+    for (const url of [`${booking}/change-request/preview`, `${booking}/change-request`])
+      expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(404);
+    const read = await app.inject({
+      method: "GET",
+      url: `${booking}/change-request?email=guest%40example.com`,
+    });
+    expect(read.statusCode).toBe(200);
+    expect(read.json()).toEqual({ status: "none" });
+    expect(reads).toEqual(["VAY-TARGET-1"]);
+    await app.close();
   });
 
   it("admits five booking lookups per minute per client address, counted in memory", async () => {
@@ -2044,17 +2043,6 @@ function buildParityApp(config: {
     bookingWebCheckoutAdapter: unusedBookingWebCheckoutAdapter,
     bookingWebPublicNow: () => new Date("2026-06-06T11:00:00.000Z"),
   });
-}
-
-function changeRequestPayload(): Record<string, unknown> {
-  return {
-    guestEmail: "guest@example.com",
-    checkIn: "2026-09-13",
-    checkOut: "2026-09-16",
-    addonIds: ["addon_breakfast"],
-    addonQuantities: { addon_breakfast: 2 },
-    addonDates: { addon_breakfast: ["2026-09-14"] },
-  };
 }
 
 function createProfileRepository(

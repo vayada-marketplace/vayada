@@ -152,6 +152,18 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     const { wentLiveAt } = await settings();
     expect(wentLiveAt).toBeInstanceOf(Date);
     expect(await connections.isLive(property)).toBe(true);
+    // VAY-2550: each time it goes on is `live_since`; on again while on keeps it.
+    const liveSince = async () =>
+      (
+        await admin.query<{ liveSince: Date | null }>(
+          `SELECT live_since AS "liveSince" FROM booking.concierge_settings WHERE property_id = $1`,
+          [property],
+        )
+      ).rows[0]!.liveSince;
+    const firstOn = await liveSince();
+    expect(firstOn).toEqual(wentLiveAt);
+    expect(await connections.setLive(property, true, actor)).toBe(true);
+    expect(await liveSince()).toEqual(firstOn);
 
     // Disconnecting turns it off; reconnecting doesn't turn it on; going live again keeps the
     // first go-live time.
@@ -165,6 +177,11 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     expect(await connections.isLive(property)).toBe(false);
     expect(await connections.setLive(property, true, actor)).toBe(true);
     expect(await settings()).toEqual({ live: true, wentLiveAt, updatedBy: actor });
+    const { rows: moved } = await admin.query(
+      "SELECT live_since > went_live_at AS moved FROM booking.concierge_settings WHERE property_id = $1",
+      [property],
+    );
+    expect(moved).toEqual([{ moved: true }]);
 
     // So do connecting another account and Meta's app removal.
     await connections.connect({ ...input(property), externalUserId: person });
@@ -354,9 +371,16 @@ describe.skipIf(!url)("Concierge connections (VAY-2539)", () => {
     });
     // A resume for a connection reconnected since changes nothing.
     expect(await connections.resumeAfterReconnect(failed.connection)).toBe(false);
+    const beforeResume = new Date();
     expect(await reconnect(first)).toBe(true);
     expect(await connections.isLive(property)).toBe(true);
     expect(await note()).toBeNull();
+    // VAY-2550: back on after the outage, so older offers get no reminders.
+    const { rows: resumed } = await admin.query<{ liveSince: Date }>(
+      `SELECT live_since AS "liveSince" FROM booking.concierge_settings WHERE property_id = $1`,
+      [property],
+    );
+    expect(resumed[0]!.liveSince.getTime()).toBeGreaterThanOrEqual(beforeResume.getTime() - 1000);
 
     // The hotel turned it off meanwhile: it stays off.
     await lose();

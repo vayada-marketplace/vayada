@@ -737,17 +737,6 @@ describe("target booking date-change lifecycle", () => {
     });
 
     await expect(
-      adapter.previewChangeRequest("hotel", bookingId, {
-        guestEmail: "guest@example.test",
-        checkIn: "2026-08-15",
-        checkOut: "2026-08-17",
-      }),
-    ).resolves.toMatchObject({
-      blocked: true,
-      blockReason: "Paid bookings require a payment adjustment and cannot be changed online yet.",
-    });
-
-    await expect(
       adapter.acceptChangeRequest(propertyId, bookingId, changeId, {
         ...decisionCommand({
           bookingId,

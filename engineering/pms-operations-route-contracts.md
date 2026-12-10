@@ -429,6 +429,16 @@ VAY-2373/2374 add the step-by-step check-in's data, outside `pmsOperations.ts`:
   it. Once either changed, the command answers 409 `version_conflict` and records nothing. An AI
   change must send both and also needs `pms.reservation.read`, since its card shows the booking.
   Staff requests may leave both out and are otherwise unchanged.
+- Since VAY-2532 (D1), `accept` also takes `expectedAmount` (a decimal amount) and
+  `expectedCurrency` (a 3-letter code), both or neither: what accepting charges as the reservation
+  read showed it, which is a card request's held amount (its `cardHold`), else the booking's total.
+  The check runs with the booking row locked, before any Stripe call. Once either changed, the
+  command answers 409 `version_conflict`, accepts nothing and moves no money. An AI change must
+  send both and also needs `pms.reservation.read`, since its card shows the booking. Staff requests
+  may leave both out and are otherwise unchanged.
+- Since VAY-2532 (D1), a reservation read has `cardHold` (`amountDecimal`, `currency`) while a card
+  is authorized for the booking: the amount accepting the request captures. A deposit request
+  (VAY-2205) holds only the deposit. The field is absent otherwise.
 
 VAY-2420 adds guest profiles (`routes/pmsGuestProfiles.ts`, `booking.guest_profiles` and
 `booking.guest_notes`, migration 0527). A background job links every booking guest to one profile

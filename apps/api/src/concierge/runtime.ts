@@ -21,6 +21,11 @@ import { createConciergeIntake } from "./intake.js";
 import { createPgConciergeOffers } from "./offers.js";
 import { createInstagramChannel } from "./instagram.js";
 import { createMetaGraph } from "./metaGraph.js";
+import {
+  CONCIERGE_REMINDER_INTERVAL_MS,
+  createPgReminderStore,
+  createReminders,
+} from "./reminders.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
 import { createRulesResponder } from "./rulesResponder.js";
 import { createPgRulesSources } from "./rulesSources.js";
@@ -144,6 +149,7 @@ export function createConciergeRuntime(options: {
   const offers = createPgConciergeOffers(pool);
   const search = (input: LiveStaySearch) => liveStaySearch.search(input);
   const inbox = createPgConciergeInbox(pool);
+  const rulesSources = createPgRulesSources(pool);
   const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
   const openToken = (
     connection: Pick<ActiveConnection, "propertyId" | "id" | "tokenRevision" | "token">,
@@ -162,7 +168,7 @@ export function createConciergeRuntime(options: {
     openToken,
     // VAY-2544, rules first: strict reading, the live stay search and offer links; no AI.
     // Only while the hotel is live.
-    responder: createRulesResponder({ hotelName, search, offers, ...createPgRulesSources(pool) }),
+    responder: createRulesResponder({ hotelName, search, offers, ...rulesSources }),
     async connectionLost(connection) {
       try {
         if (await connections.lose(connection, new Date()))
@@ -203,6 +209,27 @@ export function createConciergeRuntime(options: {
     ? startBookingConfirmationWorker({
         run: (stopped) => bookingConfirmations.run(50, stopped),
         logger: options.log,
+      })
+    : null;
+  // VAY-2550: up to two reminders in the chat for an offer the guest went quiet on.
+  const reminders = createReminders({
+    reminders: createPgReminderStore(pool),
+    offers,
+    store,
+    search,
+    bookingPage: rulesSources.bookingPage,
+    send: core.send,
+  });
+  const reminderWorker = options.backgroundWorkers
+    ? startConciergeWorker({
+        run: (stopped) => reminders.run(20, stopped),
+        intervalMs: CONCIERGE_REMINDER_INTERVAL_MS,
+        done(run) {
+          if (run.handled > 0) options.log.info(run, "Concierge handled offer reminders");
+        },
+        failed(error) {
+          options.log.error({ err: error }, "Concierge's offer reminders failed");
+        },
       })
     : null;
   // VAY-2552: a daily check that each connection's token still works.
@@ -284,6 +311,7 @@ export function createConciergeRuntime(options: {
     async close() {
       await Promise.all([
         confirmationWorker?.close(),
+        reminderWorker?.close(),
         tokenCheckWorker?.close(),
         hotelAlertWorker?.close(),
       ]);

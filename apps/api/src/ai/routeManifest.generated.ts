@@ -416,8 +416,6 @@ export const ROUTE_MANIFEST = [
   "POST /api/booking-web/events",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/cancel",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/cancel-preview",
-  "POST /api/booking-web/hotels/:slug/bookings/:bookingId/change-request",
-  "POST /api/booking-web/hotels/:slug/bookings/:bookingId/change-request/preview",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/extras-request",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/stay",
   "POST /api/booking-web/hotels/:slug/bookings/:bookingId/withdraw",

@@ -192,29 +192,8 @@ export const bookingService = {
     );
   },
 
-  // Guest-initiated booking change requests (VAY-379)
-  async previewChangeRequest(
-    slug: string,
-    bookingId: string,
-    payload: ChangeRequestPayload,
-  ): Promise<ChangeRequestPreview> {
-    return bookingWebPublic.post(
-      `/api/booking-web/hotels/${encodeURIComponent(slug)}/bookings/${encodeURIComponent(bookingId)}/change-request/preview`,
-      payload,
-    );
-  },
-
-  async submitChangeRequest(
-    slug: string,
-    bookingId: string,
-    payload: ChangeRequestPayload,
-  ): Promise<BookingChangeRequest> {
-    return bookingWebPublic.post(
-      `/api/booking-web/hotels/${encodeURIComponent(slug)}/bookings/${encodeURIComponent(bookingId)}/change-request`,
-      payload,
-    );
-  },
-
+  // A booking's change request, shown on the confirmation page (VAY-379). Guests no longer ask for
+  // a date change online (VAY-2645): they contact the hotel.
   async getChangeRequest(
     slug: string,
     bookingId: string,
@@ -226,25 +205,6 @@ export const bookingService = {
     );
   },
 };
-
-export interface ChangeRequestPayload {
-  guestEmail: string;
-  checkIn: string;
-  checkOut: string;
-  addonIds: string[];
-  addonQuantities: Record<string, number>;
-  addonDates: Record<string, string[]>;
-}
-
-export interface ChangeRequestPreview {
-  oldTotal: number;
-  newTotal: number;
-  priceDifference: number;
-  currency: string;
-  blocked: boolean;
-  blockReason: string | null;
-  available: boolean;
-}
 
 export interface BookingChangeRequest {
   id: string;

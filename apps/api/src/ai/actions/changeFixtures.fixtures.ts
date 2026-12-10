@@ -174,6 +174,10 @@ const opsRepository = {
     opsCommands.push(command);
     return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
   },
+  async acceptBooking(command: { guestBookingId: string }) {
+    opsCommands.push(command);
+    return { ok: true, reservation: changedReservation(command.guestBookingId), commandMeta };
+  },
   async executeCheckOutCommand(command: { guestBookingId: string }) {
     opsCommands.push(command);
     return {
@@ -723,6 +727,17 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       guestBookingId: BOOKING,
       settlementMethod: "cash",
       expectedBalanceAmount: "1545000.00",
+      expectedCurrency: "IDR",
+    }),
+    commands: () => opsCommands,
+  },
+  {
+    action: "booking_request_accept@1",
+    appOptions: () => ({ ...pmsRoutes(), pmsOperationsCommandRepository: opsRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      expectedAmount: "1545000.00",
       expectedCurrency: "IDR",
     }),
     commands: () => opsCommands,

@@ -17,6 +17,9 @@ import { parseLiveStaySearch, type LiveStaySearchResult } from "../domains/liveS
  *
  * Whoever sends offers (the responder, VAY-2544) creates one only once its turn is claimed, so an
  * offer that is never sent can't replace the one the guest has.
+ *
+ * VAY-2550: reminder 2 sends the offer again with a second link (`reminder_token_hash`), as the
+ * first can't be sent again. Either link opens and books the same offer.
  */
 export const OFFER_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 export const OFFER_ROOMS_MAX = 3;
@@ -75,6 +78,11 @@ export function newOfferToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
+/** The offer page on the hotel's booking page (https origin). */
+export function offerLink(bookingPage: string, token: string): string {
+  return `${bookingPage}/en/offer/${encodeURIComponent(token)}`;
+}
+
 /** The stored hash of a link's secret; null when it isn't one. */
 export function offerTokenHash(token: unknown): string | null {
   return typeof token === "string" && TOKEN.test(token)
@@ -124,7 +132,11 @@ function checkNewOffer(offer: NewOffer): void {
   if (!valid) throw new Error("Invalid Concierge offer");
 }
 
-const READ = `
+/** Either of the offer's links (VAY-2550). */
+export const OFFER_LINK_IS = (hash: string) =>
+  `(o.token_hash = ${hash} OR o.reminder_token_hash = ${hash})`;
+
+const READ = (where: string) => `
   SELECT o.id, c.property_id AS "propertyId", c.guest_display_name AS "guestName",
          k.username AS "instagramUsername",
          o.check_in::text AS "checkIn", o.check_out::text AS "checkOut", o.adults,
@@ -141,13 +153,13 @@ const READ = `
     LEFT JOIN booking.guest_bookings b
       ON b.id = o.booking_id AND b.property_id = c.property_id
      AND b.lifecycle_status NOT IN (${ENDED_BOOKING_STATES})
-   WHERE o.token_hash = $1`;
+   WHERE ${where}`;
 
 // Only a current, unexpired offer counts as opened, and only the first time.
 const MARK_OPENED = `
   UPDATE booking.concierge_offers o SET opened_at = now()
     FROM booking.concierge_conversations c
-   WHERE o.token_hash = $1 AND c.id = o.conversation_id AND c.property_id = $2
+   WHERE ${OFFER_LINK_IS("$1")} AND c.id = o.conversation_id AND c.property_id = $2
      AND o.opened_at IS NULL AND o.replaced_at IS NULL AND o.expires_at > now()
   RETURNING o.id`;
 
@@ -155,6 +167,8 @@ export type ConciergeOffers = {
   /** The new offer and its link's secret; null when the conversation is gone or anonymous. */
   create(offer: NewOffer, now: Date): Promise<{ offerId: string; token: string } | null>;
   read(token: string): Promise<StoredOffer | null>;
+  /** VAY-2550: the offer a reminder is for. */
+  readById(offerId: string): Promise<StoredOffer | null>;
   /** True the first time a current offer of this hotel is opened. */
   markOpened(token: string, propertyId: string): Promise<boolean>;
 };
@@ -222,7 +236,11 @@ export function createPgConciergeOffers(pool: pg.Pool): ConciergeOffers {
     async read(token) {
       const hash = offerTokenHash(token);
       if (!hash) return null;
-      const { rows } = await pool.query<StoredOffer>(READ, [hash]);
+      const { rows } = await pool.query<StoredOffer>(READ(OFFER_LINK_IS("$1")), [hash]);
+      return rows[0] ?? null;
+    },
+    async readById(offerId) {
+      const { rows } = await pool.query<StoredOffer>(READ("o.id = $1"), [offerId]);
       return rows[0] ?? null;
     },
     async markOpened(token, propertyId) {

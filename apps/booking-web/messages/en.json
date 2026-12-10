@@ -642,27 +642,6 @@
     },
     "perkIncluded": "Included with your offer"
   },
-  "requestChange": {
-    "title": "Request Booking Changes",
-    "subtitle": "Choose new stay dates. We'll verify availability and price before we review your request.",
-    "loading": "Loading…",
-    "loadError": "Could not load this booking.",
-    "missingEmail": "This page must be opened from the booking confirmation link.",
-    "pendingExists": "A change request is already pending approval for this booking. Please wait for us to respond.",
-    "newDates": "New dates",
-    "checkIn": "Check-in",
-    "checkOut": "Check-out",
-    "summary": "Summary",
-    "currentDates": "Current dates",
-    "requestedDates": "Requested dates",
-    "oldTotal": "Old total",
-    "newTotal": "New total",
-    "priceDifference": "Price difference",
-    "submit": "Submit Change Request",
-    "submitting": "Submitting…",
-    "submitError": "We couldn't send your change request. Please try again.",
-    "previewUnavailable": "We couldn't verify these dates. Choose different dates or try again."
-  },
   "error": {
     "unableToLoad": "Unable to Load Hotel",
     "tryAgainLater": "We couldn't fetch the hotel data. Please try again later.",

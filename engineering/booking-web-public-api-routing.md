@@ -73,8 +73,8 @@ Booking Web
 | `bookingService.withdraw`             | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/withdraw`               | Booking/checkout                        | `POST /api/booking-web/hotels/{slug}/bookings/{bookingId}/withdraw`                            |
 | `bookingService.cancelPreview`        | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/cancel-preview`         | Booking/checkout plus Finance           | `POST /api/booking-web/hotels/{slug}/bookings/{bookingId}/cancel-preview`                      |
 | `bookingService.cancel`               | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/cancel`                 | Booking/checkout plus Finance/PMS sink  | `POST /api/booking-web/hotels/{slug}/bookings/{bookingId}/cancel`                              |
-| `bookingService.previewChangeRequest` | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/change-request/preview` | Booking/checkout plus Distribution      | `POST /api/booking-web/hotels/{slug}/bookings/{bookingId}/change-request/preview`              |
-| `bookingService.submitChangeRequest`  | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/change-request`         | Booking/checkout plus PMS sink          | `POST /api/booking-web/hotels/{slug}/bookings/{bookingId}/change-request`                      |
+| `bookingService.previewChangeRequest` | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/change-request/preview` | Booking/checkout plus Distribution      | Retired (VAY-2645): guests contact the hotel to change dates                                   |
+| `bookingService.submitChangeRequest`  | PMS API             | `POST /api/hotels/{slug}/bookings/{bookingId}/change-request`         | Booking/checkout plus PMS sink          | Retired (VAY-2645): guests contact the hotel to change dates                                   |
 | `bookingService.getChangeRequest`     | PMS API             | `GET /api/hotels/{slug}/bookings/{bookingId}/change-request`          | Booking/checkout                        | `GET /api/booking-web/hotels/{slug}/bookings/{bookingId}/change-request`                       |
 | `trackEvent`                          | Booking API         | `POST /api/events`                                                    | Jobs/events/audit via Booking telemetry | `POST /api/booking-web/events`; no legacy Booking forwarding                                   |
 
@@ -189,8 +189,6 @@ stay available until Booking Web has target API parity:
 - `POST /api/hotels/{slug}/bookings/{bookingId}/cancel`
 - `GET /api/hotels/{slug}/bookings/status`
 - `POST /api/hotels/{slug}/bookings/lookup`
-- `POST /api/hotels/{slug}/bookings/{bookingId}/change-request/preview`
-- `POST /api/hotels/{slug}/bookings/{bookingId}/change-request`
 - `GET /api/hotels/{slug}/bookings/{bookingId}/change-request`
 
 Compatibility rules:
