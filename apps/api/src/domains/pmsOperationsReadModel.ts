@@ -253,6 +253,9 @@ export type PmsOperationalReservation = {
   /** Pricing-v2 bank transfer or PayPal waiting for the payment, which the hotel confirms with
    * mark-paid; there is no separate accept step (VAY-2139). Present only when true. */
   awaitingHotelPaymentConfirmation?: true;
+  /** VAY-2532 D1: the guest's card amount held while the booking waits (a request the hotel
+   * hasn't answered): what accepting it captures. Present only while a card is authorized. */
+  cardHold?: PmsMoney;
   /** VAY-2545: booked from a Concierge offer: the chat's channel and the offer's perk, which the
    * hotel gives free (decision 272, 4A). Present only for such bookings. */
   conciergeOffer?: { channel: "instagram"; perk: string | null };
@@ -1005,6 +1008,8 @@ type TargetPmsOperationalReservationRow = {
   paymentBreakdown: unknown;
   hostResponseDeadlineAt: string | null;
   awaitingHotelPaymentConfirmation?: boolean;
+  /** The booking's card payment as accepting it would capture it (VAY-2532 D1). */
+  cardPayment?: unknown;
   conciergeOffer?: unknown;
 };
 
@@ -1172,6 +1177,18 @@ function pmsOperationalReservationSelectSql(
     AND booking.booking_metadata ->> 'targetSource' = 'pricing_quote_draft'
     AND booking.booking_metadata ->> 'paymentMethod' IN ('bank_transfer', 'paypal')
   ) AS "awaitingHotelPaymentConfirmation",
+  -- VAY-2532 D1: the card payment accepting captures (the accept command's own choice of it).
+  (SELECT jsonb_build_object('amountDecimal', card.amount::text, 'currency', card.currency,
+            'status', card.status)
+     FROM finance.payments card
+    WHERE card.property_id = booking.property_id
+      AND card.guest_booking_id = booking.id
+      AND card.payment_method = 'card'
+      AND (booking.active_card_payment_id IS NULL OR booking.active_card_payment_id = card.id)
+      AND card.payment_metadata->>'supersededByEdit' IS DISTINCT FROM 'true'
+      AND card.provider_payment_intent_id IS NOT NULL
+    ORDER BY card.created_at DESC, card.id DESC
+    LIMIT 1) AS "cardPayment",
   booking.booking_metadata -> 'conciergeOffer' AS "conciergeOffer",
   COALESCE(assignments.items, '[]'::jsonb) AS "assignments",
   COALESCE(addons.items, '[]'::jsonb) AS "addOns",
@@ -1712,8 +1729,18 @@ function toPmsOperationalReservation(
     ...(row.awaitingHotelPaymentConfirmation === true
       ? { awaitingHotelPaymentConfirmation: true as const }
       : {}),
+    ...cardHold(row.cardPayment),
     ...conciergeOfferMark(row.conciergeOffer),
   };
+}
+
+/** VAY-2532 D1: the card amount held for the booking, only while the card is authorized. */
+function cardHold(value: unknown): Pick<PmsOperationalReservation, "cardHold"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const { amountDecimal, currency, status } = value as Record<string, unknown>;
+  if (status !== "authorized" || typeof currency !== "string") return {};
+  if (typeof amountDecimal !== "string" && typeof amountDecimal !== "number") return {};
+  return { cardHold: { amountDecimal: toDecimalString(amountDecimal), currency } };
 }
 
 const MADE_BY_AI_EVENTS: Readonly<Record<string, PmsMadeByAiChange["change"]>> = {

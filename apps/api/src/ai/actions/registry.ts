@@ -15,6 +15,7 @@ import { bookingCheckIn, bookingCheckInReverse, bookingCheckOut } from "./bookin
 import { bookingConfirmationEmailSend } from "./bookingConfirmationEmailSend.js";
 import { bookingCreate } from "./bookingCreate.js";
 import { bookingMarkPaid } from "./bookingMarkPaid.js";
+import { bookingRequestAccept } from "./bookingRequestAccept.js";
 import { bookingPagePublish } from "./bookingPagePublish.js";
 import { bookingNoteDelete } from "./bookingNoteDelete.js";
 import { bookingRoomMove } from "./bookingRoomMove.js";
@@ -108,6 +109,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.
     bookingMarkPaid,
+    // VAY-2532 D1: a booking request accepted (a card request's card charged), only for the
+    // amount on the card.
+    bookingRequestAccept,
     // VAY-2527: a reply draft, saved without a Yes (decision 250); only Undo discards it.
     inboxReplyDraftSave,
     inboxReplyDraftDiscard,

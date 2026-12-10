@@ -507,6 +507,7 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "prices_change",
           "booking_confirmation_email_send",
           "booking_mark_paid",
+          "booking_request_accept",
           "review_reply_publish",
           "inbox_message_send",
           "booking_change_accept",

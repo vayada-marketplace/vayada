@@ -339,6 +339,179 @@ function baseCheckOutCommand(overrides: Partial<PmsCheckOutCommand> = {}): PmsCh
   };
 }
 
+/** The SQL a pay-at-property request's acceptance runs (EUR 600.00 total). */
+function requestPayAtPropertySql(): QueryHandler {
+  return (text) => {
+    if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return ok();
+    if (text.includes("FROM platform.idempotency_keys")) return ok();
+    if (text.includes("INSERT INTO platform.idempotency_keys")) {
+      return ok([{ id: "idem" }], 1);
+    }
+    if (text.includes("FROM booking.guest_bookings booking") && text.includes("FOR UPDATE")) {
+      return ok([
+        {
+          guestBookingId,
+          propertyId,
+          publicReference: "BK-REQUEST-PAY-AT",
+          lifecycleStatus: "pending_payment",
+          paymentStatus: "unpaid",
+          paymentMethod: "pay_at_property",
+          checkIn: "2026-08-20",
+          checkOut: "2026-08-23",
+          totalAmount: "600.00",
+          balanceAmount: "600.00",
+          currency: "EUR",
+          ...directRevenueFields,
+          bookingMetadata: {
+            ...directRevenueFields.bookingMetadata,
+            acceptanceMode: "request",
+          },
+        },
+      ]);
+    }
+    if (text.includes("WITH booking_update AS")) return ok([{ id: guestBookingId }], 1);
+    if (text.includes('SELECT room_count AS "roomCount"')) return ok([{ roomCount: 1 }]);
+    if (
+      text.includes("FROM booking.nightly_revenue_evidence") &&
+      text.includes("GROUP BY room_type_id,line_position")
+    )
+      return ok();
+    if (text.includes("WITH booking_scope AS")) return ok();
+    if (text.includes("INSERT INTO platform.product_audit_events")) return ok([], 1);
+    if (text.includes("UPDATE platform.idempotency_keys")) return ok([], 1);
+    throw new Error(`Unhandled SQL: ${text}`);
+  };
+}
+
+/** VAY-2532 D1: a fake Stripe for a card request, recording each capture's idempotency key. */
+function requestCardStripe(
+  retrieveStatus = "requires_capture",
+  capture: string | Error = "succeeded",
+) {
+  const captures: string[] = [];
+  const retrieves: string[] = [];
+  const unused = async (): Promise<never> => {
+    throw new Error("not used");
+  };
+  const provider: StripeBookingPaymentProvider = {
+    createPaymentIntent: unused,
+    async retrievePaymentIntent(paymentIntentId) {
+      retrieves.push(paymentIntentId);
+      return requestCardIntent(retrieveStatus);
+    },
+    async capturePaymentIntent(paymentIntentId, providerAccountRef, idempotencyKey) {
+      expect(paymentIntentId).toBe("pi_request_card");
+      expect(providerAccountRef).toBe("acct_request_card");
+      captures.push(idempotencyKey);
+      if (capture instanceof Error) throw capture;
+      return requestCardIntent(capture);
+    },
+    createRefund: unused,
+    listRefunds: unused,
+    retrieveRefund: unused,
+    cancelPaymentIntent: unused,
+  };
+  return { provider, captures, retrieves };
+}
+
+/** The SQL a card request's acceptance runs (EUR 600.00 held); `booking` changes its locked row. */
+function requestCardSql(booking: Record<string, unknown> = {}): QueryHandler {
+  return (text) => {
+    if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return ok();
+    if (text.includes("FROM platform.idempotency_keys")) return ok();
+    if (text.includes("INSERT INTO platform.idempotency_keys")) {
+      return ok([{ id: "idem" }], 1);
+    }
+    if (text.includes("FROM booking.guest_bookings booking") && text.includes("FOR UPDATE")) {
+      return ok([
+        {
+          guestBookingId,
+          propertyId,
+          publicReference: "BK-REQUEST-CARD",
+          lifecycleStatus: "pending_payment",
+          paymentStatus: "authorized",
+          paymentMethod: "card",
+          checkIn: "2026-08-20",
+          checkOut: "2026-08-23",
+          totalAmount: "600.00",
+          balanceAmount: "600.00",
+          currency: "EUR",
+          sourceSystem: "booking",
+          bookingMetadata: {
+            ...directRevenueFields.bookingMetadata,
+            acceptanceMode: "request",
+          },
+          providerPaymentIntentId: "pi_request_card",
+          providerAccountRef: "acct_request_card",
+          chargeType: "direct",
+          cardAmount: "600.00",
+          cardCurrency: "EUR",
+          cardStatus: "authorized",
+          ...booking,
+        },
+      ]);
+    }
+    if (text.includes("FOR UPDATE OF payment, booking")) {
+      return ok([
+        {
+          paymentId: "f6855900-0000-0000-0000-000000000006",
+          paymentStatus: "authorized",
+          propertyId,
+          guestBookingId,
+          amount: "600.00",
+          currency: "EUR",
+          lifecycleStatus: "pending_payment",
+          bookingPaymentStatus: "authorized",
+          publicReference: "BK-REQUEST-CARD",
+          checkIn: "2026-08-20",
+          checkOut: "2026-08-23",
+          adults: 2,
+          children: 0,
+          roomCount: 1,
+          totalAmount: "600.00",
+          bookingMetadata: {
+            ...directRevenueFields.bookingMetadata,
+            acceptanceMode: "request",
+          },
+        },
+      ]);
+    }
+    if (text.includes("UPDATE booking.guest_bookings") && text.includes("RETURNING id")) {
+      return ok([{ id: guestBookingId }], 1);
+    }
+    if (text.includes('from_status AS "fromStatus"')) {
+      return ok([{ fromStatus: "pending_payment", toStatus: "confirmed" }]);
+    }
+    if (text.includes('AS "hostEmail"')) {
+      return ok([
+        {
+          propertyId,
+          guestBookingId,
+          bookingReference: "BK-REQUEST-CARD",
+          guestEmail: "guest@example.test",
+          guestName: "Alex Guest",
+          hostEmail: "host@example.test",
+          propertyName: "Hotel Alpenrose",
+          checkIn: "2026-08-20",
+          checkOut: "2026-08-23",
+          totalAmount: "600.00",
+          balanceAmount: "0.00",
+          currency: "EUR",
+          paymentMethod: "card",
+          bookingMetadata: { acceptanceMode: "request" },
+        },
+      ]);
+    }
+    if (text.includes("INSERT INTO platform.domain_events"))
+      return ok([{ eventId: "event-1" }], 1);
+    if (text.includes("INSERT INTO platform.jobs"))
+      return text.includes('AS "jobId"') ? ok([{ jobId: "job-1", replay: false }], 1) : ok([], 1);
+    if (text.includes("INSERT INTO platform.product_audit_events")) return ok([], 1);
+    if (text.includes("UPDATE platform.idempotency_keys")) return ok([], 1);
+    return ok();
+  };
+}
+
 function createRepository(
   handler: QueryHandler,
   stripePaymentProvider?: StripeBookingPaymentProvider,
@@ -635,46 +808,7 @@ function successfulCheckoutHandler(
 
 describe("target PMS operations command repository", () => {
   it("accepts request-mode pay-at-property bookings without marking them paid", async () => {
-    const { client, repository } = createRepository((text) => {
-      if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return ok();
-      if (text.includes("FROM platform.idempotency_keys")) return ok();
-      if (text.includes("INSERT INTO platform.idempotency_keys")) {
-        return ok([{ id: "idem" }], 1);
-      }
-      if (text.includes("FROM booking.guest_bookings booking") && text.includes("FOR UPDATE")) {
-        return ok([
-          {
-            guestBookingId,
-            propertyId,
-            publicReference: "BK-REQUEST-PAY-AT",
-            lifecycleStatus: "pending_payment",
-            paymentStatus: "unpaid",
-            paymentMethod: "pay_at_property",
-            checkIn: "2026-08-20",
-            checkOut: "2026-08-23",
-            totalAmount: "600.00",
-            balanceAmount: "600.00",
-            currency: "EUR",
-            ...directRevenueFields,
-            bookingMetadata: {
-              ...directRevenueFields.bookingMetadata,
-              acceptanceMode: "request",
-            },
-          },
-        ]);
-      }
-      if (text.includes("WITH booking_update AS")) return ok([{ id: guestBookingId }], 1);
-      if (text.includes('SELECT room_count AS "roomCount"')) return ok([{ roomCount: 1 }]);
-      if (
-        text.includes("FROM booking.nightly_revenue_evidence") &&
-        text.includes("GROUP BY room_type_id,line_position")
-      )
-        return ok();
-      if (text.includes("WITH booking_scope AS")) return ok();
-      if (text.includes("INSERT INTO platform.product_audit_events")) return ok([], 1);
-      if (text.includes("UPDATE platform.idempotency_keys")) return ok([], 1);
-      throw new Error(`Unhandled SQL: ${text}`);
-    });
+    const { client, repository } = createRepository(requestPayAtPropertySql());
 
     const result = await repository.acceptBooking(baseBookingLifecycleCommand());
     expect(result).toMatchObject({ ok: true, commandMeta: { sideEffects: ["audit_event"] } });
@@ -687,130 +821,15 @@ describe("target PMS operations command repository", () => {
   });
 
   it("captures request-mode cards only inside host acceptance", async () => {
-    let captureCalls = 0;
-    const provider: StripeBookingPaymentProvider = {
-      async createPaymentIntent() {
-        throw new Error("not used");
-      },
-      async retrievePaymentIntent() {
-        return requestCardIntent("requires_capture");
-      },
-      async capturePaymentIntent(paymentIntentId, providerAccountRef, idempotencyKey) {
-        captureCalls += 1;
-        expect(paymentIntentId).toBe("pi_request_card");
-        expect(providerAccountRef).toBe("acct_request_card");
-        expect(idempotencyKey).toContain(`pms-booking-capture:${propertyId}:${guestBookingId}:`);
-        return requestCardIntent("succeeded");
-      },
-      async createRefund() {
-        throw new Error("not used");
-      },
-      async listRefunds() {
-        throw new Error("not used");
-      },
-      async retrieveRefund() {
-        throw new Error("not used");
-      },
-      async cancelPaymentIntent() {
-        throw new Error("not used");
-      },
-    };
-    const { client, repository } = createRepository((text) => {
-      if (text === "BEGIN" || text === "COMMIT" || text === "ROLLBACK") return ok();
-      if (text.includes("FROM platform.idempotency_keys")) return ok();
-      if (text.includes("INSERT INTO platform.idempotency_keys")) {
-        return ok([{ id: "idem" }], 1);
-      }
-      if (text.includes("FROM booking.guest_bookings booking") && text.includes("FOR UPDATE")) {
-        return ok([
-          {
-            guestBookingId,
-            propertyId,
-            publicReference: "BK-REQUEST-CARD",
-            lifecycleStatus: "pending_payment",
-            paymentStatus: "authorized",
-            paymentMethod: "card",
-            checkIn: "2026-08-20",
-            checkOut: "2026-08-23",
-            totalAmount: "600.00",
-            balanceAmount: "600.00",
-            currency: "EUR",
-            sourceSystem: "booking",
-            bookingMetadata: {
-              ...directRevenueFields.bookingMetadata,
-              acceptanceMode: "request",
-            },
-            providerPaymentIntentId: "pi_request_card",
-            providerAccountRef: "acct_request_card",
-            chargeType: "direct",
-          },
-        ]);
-      }
-      if (text.includes("FOR UPDATE OF payment, booking")) {
-        return ok([
-          {
-            paymentId: "f6855900-0000-0000-0000-000000000006",
-            paymentStatus: "authorized",
-            propertyId,
-            guestBookingId,
-            amount: "600.00",
-            currency: "EUR",
-            lifecycleStatus: "pending_payment",
-            bookingPaymentStatus: "authorized",
-            publicReference: "BK-REQUEST-CARD",
-            checkIn: "2026-08-20",
-            checkOut: "2026-08-23",
-            adults: 2,
-            children: 0,
-            roomCount: 1,
-            totalAmount: "600.00",
-            bookingMetadata: {
-              ...directRevenueFields.bookingMetadata,
-              acceptanceMode: "request",
-            },
-          },
-        ]);
-      }
-      if (text.includes("UPDATE booking.guest_bookings") && text.includes("RETURNING id")) {
-        return ok([{ id: guestBookingId }], 1);
-      }
-      if (text.includes('from_status AS "fromStatus"')) {
-        return ok([{ fromStatus: "pending_payment", toStatus: "confirmed" }]);
-      }
-      if (text.includes('AS "hostEmail"')) {
-        return ok([
-          {
-            propertyId,
-            guestBookingId,
-            bookingReference: "BK-REQUEST-CARD",
-            guestEmail: "guest@example.test",
-            guestName: "Alex Guest",
-            hostEmail: "host@example.test",
-            propertyName: "Hotel Alpenrose",
-            checkIn: "2026-08-20",
-            checkOut: "2026-08-23",
-            totalAmount: "600.00",
-            balanceAmount: "0.00",
-            currency: "EUR",
-            paymentMethod: "card",
-            bookingMetadata: { acceptanceMode: "request" },
-          },
-        ]);
-      }
-      if (text.includes("INSERT INTO platform.domain_events"))
-        return ok([{ eventId: "event-1" }], 1);
-      if (text.includes("INSERT INTO platform.jobs"))
-        return text.includes('AS "jobId"') ? ok([{ jobId: "job-1", replay: false }], 1) : ok([], 1);
-      if (text.includes("INSERT INTO platform.product_audit_events")) return ok([], 1);
-      if (text.includes("UPDATE platform.idempotency_keys")) return ok([], 1);
-      return ok();
-    }, provider);
+    const { provider, captures } = requestCardStripe();
+    const { client, repository } = createRepository(requestCardSql(), provider);
 
     const result = await repository.acceptBooking(baseBookingLifecycleCommand());
     expect(result).toMatchObject({ ok: true, commandMeta: { sideEffects: ["audit_event"] } });
 
     expect(client.calls.some(({ text }) => text.includes("SET status = 'paid'"))).toBe(true);
-    expect(captureCalls).toBe(1);
+    expect(captures).toHaveLength(1);
+    expect(captures[0]).toContain(`pms-booking-capture:${propertyId}:${guestBookingId}:`);
     expect(client.calls.some(({ text }) => text.includes("nightly_revenue_evidence"))).toBe(true);
     expect(
       client.calls.some(
@@ -821,6 +840,106 @@ describe("target PMS operations command repository", () => {
     expect(
       client.calls.some(({ values }) => values.some((value) => String(value).includes("email."))),
     ).toBe(true);
+  });
+
+  describe("an AI change's Accept (VAY-2532 D1)", () => {
+    const aiAccept = (overrides: Partial<PmsBookingLifecycleCommand> = {}) =>
+      baseBookingLifecycleCommand({
+        idempotencyKey: "op_ai-accept-0001",
+        expectedAmount: "600.00",
+        expectedCurrency: "EUR",
+        ...overrides,
+      });
+    const accepted = (client: RecordingCommandClient) =>
+      client.calls.some(({ text }) => text.includes("'guest_booking.accepted'"));
+
+    it("charges the held card once, for the amount on the card", async () => {
+      const first = requestCardStripe();
+      const one = createRepository(requestCardSql(), first.provider);
+      expect(await one.repository.acceptBooking(aiAccept())).toMatchObject({ ok: true });
+      expect(first.captures).toHaveLength(1);
+      expect(accepted(one.client)).toBe(true);
+
+      // The executor retries with the same key: Stripe gets the same capture key, so it answers
+      // with the first capture instead of charging again.
+      const retry = requestCardStripe();
+      await createRepository(requestCardSql(), retry.provider).repository.acceptBooking(aiAccept());
+      expect(retry.captures).toEqual(first.captures);
+      expect(first.captures[0]).toContain(
+        `pms-booking-capture:${propertyId}:${guestBookingId}:${createHash("sha256").update("op_ai-accept-0001").digest("hex")}`,
+      );
+    });
+
+    it("never captures again a card an earlier attempt already charged", async () => {
+      const stripe = requestCardStripe("succeeded");
+      const { client, repository } = createRepository(requestCardSql(), stripe.provider);
+      expect(await repository.acceptBooking(aiAccept())).toMatchObject({ ok: true });
+      expect(stripe.retrieves).toHaveLength(1);
+      expect(stripe.captures).toHaveLength(0);
+      expect(accepted(client)).toBe(true);
+    });
+
+    it.each([
+      ["the held amount changed", { cardAmount: "650.00" }, {}],
+      ["another currency", {}, { expectedCurrency: "IDR" }],
+      ["the card isn't held any more", { cardStatus: "canceled" }, {}],
+    ] as const)(
+      "accepts nothing and moves no money when %s",
+      async (_, booking, command) => {
+        const stripe = requestCardStripe();
+        const { client, repository } = createRepository(requestCardSql(booking), stripe.provider);
+        expect(await repository.acceptBooking(aiAccept(command))).toMatchObject({
+          ok: false,
+          statusCode: 409,
+          code: "version_conflict",
+        });
+        expect(stripe.retrieves).toHaveLength(0);
+        expect(stripe.captures).toHaveLength(0);
+        expect(accepted(client)).toBe(false);
+        expect(client.calls.some(({ text }) => text.includes("SET status = 'paid'"))).toBe(false);
+      },
+    );
+
+    it("leaves the request waiting when Stripe refuses the charge", async () => {
+      // Stripe's refusal (a 4xx, e.g. the hold expired) reaches the route as that 4xx, so the
+      // card ends "Couldn't make it"; the transaction rolls back and nothing is accepted.
+      const refusal = Object.assign(new Error("This PaymentIntent could not be captured."), {
+        statusCode: 400,
+      });
+      const stripe = requestCardStripe("requires_capture", refusal);
+      const { client, repository } = createRepository(requestCardSql(), stripe.provider);
+      await expect(repository.acceptBooking(aiAccept())).rejects.toBe(refusal);
+      expect(stripe.captures).toHaveLength(1);
+      expect(client.calls.map(({ text }) => text)).toContain("ROLLBACK");
+      expect(client.calls.map(({ text }) => text)).not.toContain("COMMIT");
+    });
+
+    it("leaves a person's Accept as it was: no amount, no check", async () => {
+      // The held amount differs from any amount an AI change could have named: a person's Accept
+      // (no expectedAmount) still accepts and captures, as before.
+      const stripe = requestCardStripe();
+      const { client, repository } = createRepository(
+        requestCardSql({ cardAmount: "650.00" }),
+        stripe.provider,
+      );
+      expect(await repository.acceptBooking(baseBookingLifecycleCommand())).toMatchObject({
+        ok: true,
+      });
+      expect(stripe.captures).toHaveLength(1);
+      expect(accepted(client)).toBe(true);
+    });
+
+    it("accepts a pay-at-property request for its total and never calls Stripe", async () => {
+      const stripe = requestCardStripe();
+      const ok = createRepository(requestPayAtPropertySql(), stripe.provider);
+      expect(await ok.repository.acceptBooking(aiAccept())).toMatchObject({ ok: true });
+      const changed = createRepository(requestPayAtPropertySql(), stripe.provider);
+      expect(
+        await changed.repository.acceptBooking(aiAccept({ expectedAmount: "650.00" })),
+      ).toMatchObject({ ok: false, code: "version_conflict" });
+      expect(stripe.retrieves).toHaveLength(0);
+      expect(stripe.captures).toHaveLength(0);
+    });
   });
 
   it("enqueues bank instructions for private delivery after host acceptance", async () => {
