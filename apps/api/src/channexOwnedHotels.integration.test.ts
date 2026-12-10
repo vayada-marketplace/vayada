@@ -7,7 +7,7 @@ if (URL && !/(^|[_-])(test|verify)([_-]|$)/i.test(new globalThis.URL(URL).pathna
   throw new Error("Refusing non-test database");
 
 // One hotel per case: handover, self-serve (degraded), enable (Airbnb import), a released claim,
-// a disconnected binding, and a reserved external id.
+// a disconnected binding, a reserved external id, and a claim on another binding.
 const hotels = {
   handover: [
     "26540000-0000-4000-8000-000000000001",
@@ -51,6 +51,14 @@ const hotels = {
     "active",
     "connected",
   ],
+  // The claim names another Channex property than the connection does.
+  otherBinding: [
+    "26540000-0000-4000-8000-000000000007",
+    "chx-2654-claimed",
+    "handover",
+    "active",
+    "connected",
+  ],
 } as const;
 const ids = Object.values(hotels).map(([id]) => id);
 
@@ -77,7 +85,7 @@ describe.skipIf(!URL)("Channex owned hotels from claims (VAY-2654, PostgreSQL)",
         await client.query(
           `INSERT INTO pms.channel_connections(property_id,provider,connection_status,external_property_id)
            VALUES($1,'channex',$2,$3)`,
-          [id, status, external],
+          [id, status, name === "otherBinding" ? "chx-2654-connected" : external],
         );
       }
       await client.query("COMMIT");
@@ -118,7 +126,13 @@ describe.skipIf(!URL)("Channex owned hotels from claims (VAY-2654, PostgreSQL)",
           hotels.selfServe[0],
         ]),
       );
-      for (const excluded of [hotels.enable, hotels.released, hotels.disconnected, hotels.reserved])
+      for (const excluded of [
+        hotels.enable,
+        hotels.released,
+        hotels.disconnected,
+        hotels.reserved,
+        hotels.otherBinding,
+      ])
         expect(owned.ids()).not.toContain(excluded[0]);
     } finally {
       await owned.close();

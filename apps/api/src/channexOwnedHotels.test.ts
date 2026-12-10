@@ -27,6 +27,7 @@ describe("Channex owned hotels (VAY-2654)", () => {
   it("adds the database's self-serve and handover claims in claims mode, keeping the last set on a failure", async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ id: claimed }, { id: listed }] });
     const failed = vi.fn();
+    const changed = vi.fn();
     const owned = createChannexOwnedHotels({
       mode: "claims",
       list: [listed],
@@ -34,12 +35,14 @@ describe("Channex owned hotels (VAY-2654)", () => {
       pool: { query, end: vi.fn() } as never,
       refreshMs: 3_600_000,
       onRefreshFailed: failed,
+      onChange: changed,
     });
     closers.push(owned.close);
     // Before the first read finishes, the list alone is owned.
     expect(owned.ids()).toEqual([listed]);
     await owned.refresh();
     expect(owned.ids()).toEqual([listed, claimed]);
+    expect(changed).toHaveBeenCalledWith({ added: [claimed], removed: [] });
     expect(query).toHaveBeenCalledWith(CHANNEX_OWNED_HOTELS_SQL, [
       ["handover", "self_serve"],
       ["reserved"],
@@ -48,6 +51,11 @@ describe("Channex owned hotels (VAY-2654)", () => {
     await owned.refresh();
     expect(failed).toHaveBeenCalledTimes(1);
     expect(owned.ids()).toEqual([listed, claimed]);
+    // A claim that ends leaves the set, and the change is reported.
+    query.mockResolvedValueOnce({ rows: [] });
+    await owned.refresh();
+    expect(owned.ids()).toEqual([listed]);
+    expect(changed).toHaveBeenLastCalledWith({ added: [], removed: [claimed] });
   });
 
   it("needs a database in claims mode", () => {

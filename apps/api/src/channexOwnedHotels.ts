@@ -52,6 +52,8 @@ export function createChannexOwnedHotels(input: {
   pool?: Pick<pg.Pool, "query" | "end">;
   refreshMs?: number;
   onRefreshFailed?: (error: unknown) => void;
+  /** A hotel starts or stops being owned without a deploy, so every change is reported. */
+  onChange?: (change: { added: readonly string[]; removed: readonly string[] }) => void;
 }): ChannexOwnedHotels {
   const list = Object.freeze([...input.list]);
   if (input.mode === "list")
@@ -68,7 +70,11 @@ export function createChannexOwnedHotels(input: {
         [...input.excludedIds],
       ])
       .then((result) => {
-        current = Object.freeze([...new Set([...list, ...result.rows.map((row) => row.id)])]);
+        const next = Object.freeze([...new Set([...list, ...result.rows.map((row) => row.id)])]);
+        const added = next.filter((id) => !current.includes(id));
+        const removed = current.filter((id) => !next.includes(id));
+        current = next;
+        if (added.length || removed.length) input.onChange?.({ added, removed });
       })
       .catch((error: unknown) => input.onRefreshFailed?.(error))
       .finally(() => {

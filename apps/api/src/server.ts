@@ -1290,9 +1290,13 @@ const channexOwnedHotels =
         onRefreshFailed: (error) =>
           console.warn("Channex owned hotels could not be refreshed; keeping the last set.", {
             code: (error as { code?: unknown } | null)?.code,
+            message: error instanceof Error ? error.message.slice(0, 200) : undefined,
           }),
+        onChange: (change) => console.info("Channex owned hotels changed.", change),
       })
     : undefined;
+// The first read completes before any worker, schedule or route acts on the set.
+await channexOwnedHotels?.refresh();
 const channexOwnedIdsLive = channexOwnedHotels?.ids;
 const channexManagementDatabase = resolveChannexManagementDatabaseRouting({
   config: config.channexManagement,
