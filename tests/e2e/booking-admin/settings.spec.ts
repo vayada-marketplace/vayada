@@ -2612,6 +2612,44 @@ test("lets staff set how guests pay, but not turn bank transfer on or off", asyn
   await assertHealthy();
 });
 
+// VAY-2162: a staff role without Finance read is refused the payment settings and the plan (403). The page says so
+// in one neutral note, naming where the owner gives access, instead of the red load errors an outage shows.
+test("tells staff without Finance read they have no access, not that loading failed", async ({
+  page,
+}, testInfo) => {
+  const refused = [
+    BOOKING_ADMIN_FINANCE_PAYMENT_SETTINGS_PATH,
+    BOOKING_ADMIN_FINANCE_PLAN_STATUS_PATH,
+  ];
+  const assertHealthy = watchPageHealth(page, testInfo, {
+    expectedRefusedUrls: refused.map((path) => new RegExp(`${path.replace(/[/]/g, "\\/")}$`)),
+  });
+  await mockPaymentWrites(page, ["pay_at_property"]);
+  await page.route("**/api/identity/staff/self-access", (route) =>
+    route.fulfill({ json: staffAccess }),
+  );
+  for (const path of refused)
+    await page.route(`**${path}`, (route) =>
+      route.fulfill({ status: 403, json: { code: "forbidden", detail: "Forbidden" } }),
+    );
+  await page.goto("/settings/payments");
+  await expect(page.getByRole("note")).toHaveText(
+    "You don't have access to payments and billing for this property. The account owner can give you Financials access in the PMS, under Settings › Team & roles.",
+  );
+  await expect(page.getByText("Payment settings failed to load.")).toHaveCount(0);
+  await expect(page.getByText(/Stripe account status couldn't be confirmed/)).toHaveCount(0);
+  await expect(page.getByText("Billing plan failed to load.")).toHaveCount(0);
+  // No steps to fill in that can't load or save.
+  await expect(paymentMethods(page)).toHaveCount(0);
+  await expect(page.locator("#payment-provider")).toHaveCount(0);
+  await expect(page.getByTestId("payments-save-bar")).toHaveCount(0);
+  await testInfo.attach("settings-payments-no-finance-access", {
+    body: await page.screenshot({ fullPage: true }),
+    contentType: "image/png",
+  });
+  await assertHealthy();
+});
+
 test("tells staff that only the owner sees billing", async ({ page }, testInfo) => {
   test.skip(
     !PROD,

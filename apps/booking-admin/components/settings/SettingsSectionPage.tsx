@@ -29,7 +29,7 @@ import {
   type FinancePaymentSettingsResponse,
   type RatePaymentCoverage,
 } from "@/services/api/financePaymentSettingsClient";
-import { paymentSaveError } from "@/components/settings/paymentSaveError";
+import { isNoAccess, paymentSaveError } from "@/components/settings/paymentSaveError";
 import { describeRateMethods, rateCoverageNote } from "@/components/settings/rateCoverage";
 import { VayadaPayoutAccountPanel } from "@/components/settings/VayadaPayoutAccountPanel";
 import { PaymentMethodsStep } from "@/components/settings/PaymentMethodsStep";
@@ -427,6 +427,8 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
   >(null);
   const [billingPlanModal, setBillingPlanModal] = useState<"fixed" | "commission" | null>(null);
   const [billingPlanError, setBillingPlanError] = useState("");
+  // VAY-2162: Finance refused this person the payment settings or the plan (403): no access, not an outage.
+  const [paymentsNoAccess, setPaymentsNoAccess] = useState(false);
   const [billingPlanConfirmation, setBillingPlanConfirmation] = useState("");
 
   const fetchSettings = useCallback(async (): Promise<PropertySettings | null> => {
@@ -541,6 +543,7 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
     setPaymentCurrency(null);
     setPaymentBaseline(null);
     setPaymentsSaveStatus(null);
+    setPaymentsNoAccess(false);
     setBillingPlanLoading(true);
     setAcceptanceLoading(true);
     setAcceptanceMode(null);
@@ -612,8 +615,9 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
               setBillingPlanError("admin.paymentFailedPleaseTryAgainOrUseADifferentCard");
             }
             setFinancePlanStatus(plan.planStatus);
-          } catch {
-            setBillingPlanError("admin.billingPlanFailedToLoad");
+          } catch (error) {
+            if (isNoAccess(error)) setPaymentsNoAccess(true);
+            else setBillingPlanError("admin.billingPlanFailedToLoad");
           } finally {
             setBillingPlanLoading(false);
           }
@@ -629,11 +633,12 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
         }
         applyFinancePaymentSettings(paymentSettings);
       })
-      .catch(() => {
+      .catch((error) => {
         if (paymentSettingsVersion !== paymentSettingsLoadVersion.current) return;
         setPaymentSettingsLoaded(false);
         setBillingPlanLoading(false);
-        setPaymentError("admin.paymentSettingsFailedToLoad");
+        if (isNoAccess(error)) setPaymentsNoAccess(true);
+        else setPaymentError("admin.paymentSettingsFailedToLoad");
       });
   }, [
     applyFinancePaymentSettings,
@@ -1941,7 +1946,10 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
       {activeSection === "billing" && ownerFinance === false && (
         <OwnerOnlyNote className="mt-5">{t("settings.ownerOnly.billing")}</OwnerOnlyNote>
       )}
-      {activeSection === "billing" && ownerFinance !== false && (
+      {activeSection === "billing" && ownerFinance !== false && paymentsNoAccess && (
+        <OwnerOnlyNote className="mt-5">{t("settings.payments.noAccess")}</OwnerOnlyNote>
+      )}
+      {activeSection === "billing" && ownerFinance !== false && !paymentsNoAccess && (
         <div className="mt-5 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Commission Plan */}
@@ -2163,7 +2171,14 @@ export default function SettingsSectionPage({ section: activeSection }: { sectio
         </div>
       )}
 
-      {activeSection === "payments" && (
+      {/* VAY-2162: refused (403), not an outage: one neutral note instead of the steps and their errors. */}
+      {activeSection === "payments" && paymentsNoAccess && (
+        <div className="mt-4 space-y-4">
+          <OwnerOnlyNote>{t("settings.payments.noAccess")}</OwnerOnlyNote>
+          {localizationLoadError && localizationRetryCard}
+        </div>
+      )}
+      {activeSection === "payments" && !paymentsNoAccess && (
         <div className="mt-4 space-y-4">
           {ownerFinance === false && (
             <OwnerOnlyNote>{t("settings.ownerOnly.payouts")}</OwnerOnlyNote>

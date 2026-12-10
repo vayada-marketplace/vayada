@@ -7,7 +7,7 @@ import {
   buildFinancePaymentSettingsBody,
   FinancePaymentSettingsClientError,
 } from "@/services/api/financePaymentSettingsClient";
-import { paymentSaveError } from "./paymentSaveError";
+import { isNoAccess, paymentSaveError } from "./paymentSaveError";
 
 function financeError(statusCode: number, code: string, detail: string) {
   return new FinancePaymentSettingsClientError({
@@ -33,6 +33,29 @@ function validationError(draft: Partial<Parameters<typeof buildFinancePaymentSet
   }
   throw new Error("expected a validation error");
 }
+
+describe("isNoAccess (VAY-2162)", () => {
+  it("tells a refusal (403) from an outage", () => {
+    expect(isNoAccess(new ApiErrorResponse(403, { detail: "Forbidden" }))).toBe(true);
+    expect(isNoAccess(financeError(403, "forbidden", "Forbidden"))).toBe(true);
+    expect(isNoAccess(new ApiErrorResponse(503, { detail: "Unavailable" }))).toBe(false);
+    expect(isNoAccess(financeError(500, "internal", "Internal"))).toBe(false);
+    expect(isNoAccess(new TypeError("Failed to fetch"))).toBe(false);
+    expect(isNoAccess(null)).toBe(false);
+  });
+  it("has the note in every language", async () => {
+    for (const locale of ["de", "es", "fr", "id", "it", "ja", "nl", "ru", "zh"]) {
+      const messages = (await import(`@/messages/${locale}.json`)).default as Record<
+        string,
+        string
+      >;
+      expect(messages["settings.payments.noAccess"], locale).toMatch(/PMS/);
+    }
+    expect((en as Record<string, string>)["settings.payments.noAccess"]).toContain(
+      "Settings › Team & roles",
+    );
+  });
+});
 
 describe("paymentSaveError (VAY-2185)", () => {
   const cases: Array<[string, unknown, { message: string; retry: boolean }]> = [

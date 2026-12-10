@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "L’administrateur de votre compte peut les accepter.",
   "settings.privacy.agreements.loadFailed": "Impossible de charger les accords. Actualisez la page pour réessayer.",
   "settings.payments.subtitle": "Choisissez comment les clients peuvent payer. Si vous acceptez les cartes bancaires, connectez l'endroit où vous recevez l'argent.",
+  "settings.payments.noAccess": "Vous n’avez pas accès aux paiements ni à la facturation de cet établissement. Le propriétaire du compte peut vous donner l’accès à Financials dans le PMS, sous Parametres › Team & roles.",
   "settings.payments.step": "Étape {number}",
   "settings.payments.methodsTitle": "Comment les clients peuvent payer",
   "settings.payments.methodsDesc": "Activez chaque option que vous acceptez. Pour chacune, choisissez quand les clients peuvent la sélectionner, compté à partir de votre heure d'arrivée.",
