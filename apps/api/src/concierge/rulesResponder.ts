@@ -3,7 +3,7 @@ import { pricingCurrencyScale } from "@vayada/domain-pms";
 import type { LiveStaySearch, LiveStaySearchResult } from "../domains/liveStaySearch.js";
 import type { OfferCard, QuickReply } from "./channel.js";
 import type { ConciergeResponder, ConciergeTurn } from "./core.js";
-import { OFFER_ROOMS_MAX, type ConciergeOffers, type OfferRoom } from "./offers.js";
+import { OFFER_ROOMS_MAX, offerLink, type ConciergeOffers, type OfferRoom } from "./offers.js";
 import { parseGuestText, type ParsedStay } from "./requestParser.js";
 import type { ConciergeRequest, ConversationState } from "./store.js";
 
@@ -242,7 +242,8 @@ const weekdayRange = (from: string, to: string, month: "short" | "long") => [
   fmt(from, { weekday: "short", day: "numeric", ...(sameMonth(from, to) ? {} : { month }) }),
   fmt(to, { weekday: "short", day: "numeric", month }),
 ];
-const shortRange = (from: string, to: string) =>
+/** "12–15 Dec", "30 Dec–2 Jan". */
+export const shortRange = (from: string, to: string) =>
   sameMonth(from, to)
     ? `${fmt(from, { day: "numeric" })}–${fmt(to, { day: "numeric", month: "short" })}`
     : `${fmt(from, { day: "numeric", month: "short" })}–${fmt(to, { day: "numeric", month: "short" })}`;
@@ -264,8 +265,39 @@ const partyText = (adults: number, children: number) =>
     plural(adults, "adult", "adults"),
     ...(children ? [plural(children, "child", "children")] : []),
   ].join(", ");
+/**
+ * The offer's cards, one per room in order: "Villa Five · 12–15 Dec", "3 nights · 2 adults ·
+ * US$1,140 total" (board chat 2). VAY-2550: reminder 2 sends them again with its own link, at the
+ * total the offer page shows now; when that differs from the one first shown, the card says so as
+ * the page does: "US$1,200 total (was US$1,140)". Instagram cuts a subtitle at 80 characters, so a
+ * line too long for that leaves out the party rather than the old total.
+ */
+export function offerCards(
+  stay: { checkIn: string; checkOut: string; adults: number; children: number; currency: string },
+  rooms: readonly { name: string; totalMinor: string; wasMinor?: string | null }[],
+  url: string,
+): OfferCard[] {
+  const nights = Math.round((Date.parse(stay.checkOut) - Date.parse(stay.checkIn)) / 86_400_000);
+  const night = plural(nights, "night", "nights");
+  const party = partyText(stay.adults, stay.children);
+  return rooms.map((room) => {
+    const total = `${money(room.totalMinor, stay.currency)} total`;
+    const was =
+      room.wasMinor && room.wasMinor !== room.totalMinor
+        ? ` (was ${money(room.wasMinor, stay.currency)})`
+        : "";
+    const subtitle = `${night} · ${party} · ${total}${was}`;
+    return {
+      title: `${room.name} · ${shortRange(stay.checkIn, stay.checkOut)}`.slice(0, 80),
+      subtitle: subtitle.length <= 80 ? subtitle : `${night} · ${total}${was}`,
+      imageUrl: null,
+      url,
+      buttonLabel: RULES_TEXTS.cardButton,
+    };
+  });
+}
 /** "Anna" from "Anna Berger": a plain first word only, else no name. */
-const firstName = (name: string | null) => {
+export const firstName = (name: string | null) => {
   const word = name?.trim().split(/\s+/)[0] ?? "";
   return /^\p{L}[\p{L}'-]{0,29}$/u.test(word) ? word : null;
 };
@@ -507,14 +539,12 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       const currency = best.currency;
       const nights = result.nights;
       const [from, to] = weekdayRange(result.checkIn, result.checkOut, "short");
-      const cards = (url: string): OfferCard[] =>
-        picked.map(({ room }) => ({
-          title: `${room.name} · ${shortRange(result.checkIn, result.checkOut)}`.slice(0, 80),
-          subtitle: `${plural(nights, "night", "nights")} · ${guests} · ${money(room.totalMinor, currency)} total`,
-          imageUrl: null,
+      const cards = (url: string) =>
+        offerCards(
+          { ...dates, adults, children: childAges.length, currency },
+          picked.map((entry) => entry.room),
           url,
-          buttonLabel: RULES_TEXTS.cardButton,
-        }));
+        );
       const offerText = (name: string | null) =>
         say(
           [
@@ -558,7 +588,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
             now(),
           );
           if (!created) return null;
-          const url = `${bookingPage}/en/offer/${encodeURIComponent(created.token)}`;
+          const url = offerLink(bookingPage, created.token);
           return [
             { kind: "text", text: offerText(firstName(await deps.guestName(conversation.id))) },
             { kind: "offer_cards", cards: cards(url) },

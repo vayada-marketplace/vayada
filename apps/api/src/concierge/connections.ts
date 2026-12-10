@@ -94,6 +94,8 @@ const PAUSE_LOST = `
 const RESUME = `
   UPDATE booking.concierge_settings s
      SET live = s.live OR s.settings ->> 'resumeAccountId' = k.external_account_id,
+         live_since = CASE WHEN NOT s.live AND s.settings ->> 'resumeAccountId' = k.external_account_id
+           THEN now() ELSE s.live_since END,
          settings = s.settings - 'resumeAccountId', updated_at = now()
     FROM booking.concierge_connections k
    WHERE k.id = $1 AND k.token_revision = $2 AND k.status = 'active'
@@ -248,19 +250,23 @@ export function createPgConciergeConnections(
 
     /**
      * Turns the hotel's switch on or off. On only with an active connection: false, and nothing
-     * changed, without one. The first time it goes on is when the hotel went live.
+     * changed, without one. The first time it goes on is when the hotel went live. VAY-2550: each
+     * time it goes on is `live_since`, so a pause ends the reminders of older offers.
      */
     async setLive(propertyId: string, live: boolean, actorUserId: string | null) {
       const { rowCount } = await pool.query(
         `INSERT INTO booking.concierge_settings AS s
-           (property_id, live, went_live_at, updated_by_user_id)
-         SELECT $1, $2::boolean, CASE WHEN $2::boolean THEN now() END, $3
+           (property_id, live, went_live_at, live_since, updated_by_user_id)
+         SELECT $1, $2::boolean, CASE WHEN $2::boolean THEN now() END,
+                CASE WHEN $2::boolean THEN now() END, $3
           WHERE NOT $2::boolean
              OR EXISTS (SELECT 1 FROM booking.concierge_connections c
                          WHERE c.property_id = $1 AND c.channel = 'instagram' AND c.status = 'active')
          ON CONFLICT (property_id) DO UPDATE
             SET live = EXCLUDED.live,
                 went_live_at = COALESCE(s.went_live_at, EXCLUDED.went_live_at),
+                live_since = CASE WHEN EXCLUDED.live AND NOT s.live THEN now()
+                  ELSE s.live_since END,
                 -- The hotel's own choice wins over turning back on after a reconnect.
                 settings = s.settings - 'resumeAccountId',
                 updated_by_user_id = EXCLUDED.updated_by_user_id, updated_at = now()`,
