@@ -643,9 +643,23 @@ describe("PMS Channex management command routes", () => {
       {
         commandId: "command-1",
         idempotencyKey: "key-1",
-        operationType: "enable",
+        operationType: "sync_bookings",
       },
     );
+  });
+
+  it("refuses enable, even for the owner with the connection capability on (VAY-2653)", async () => {
+    const harness = await testApp();
+    app = harness.app;
+    const response = await app.inject({
+      method: "POST",
+      url: `/properties/${propertyId}/channex/commands`,
+      headers: { authorization: "Bearer valid" },
+      payload: { commandId: "c-enable", idempotencyKey: "k-enable", operationType: "enable" },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: "channex_enable_closed" });
+    expect(harness.enqueue).not.toHaveBeenCalled();
   });
 
   it("queues only an explicit, scoped published-offer provisioning request", async () => {
@@ -762,7 +776,7 @@ describe("PMS Channex management command routes", () => {
     expect(wrongScope.enqueue).not.toHaveBeenCalled();
   });
 
-  it("refuses disable in the connection-only scope while still queueing enable", async () => {
+  it("refuses disable in the connection-only scope while still queueing other commands", async () => {
     const harness = await testApp({}, mutating, undefined, false, false, propertyId, true);
     app = harness.app;
 
@@ -858,7 +872,7 @@ describe("PMS Channex management command routes", () => {
   });
 
   it("fails closed for observe-only capabilities and invalid payloads", async () => {
-    const harness = await testApp({}, { ...mutating, connection: "observe_only" });
+    const harness = await testApp({}, { ...mutating, bookingSync: "observe_only" });
     app = harness.app;
 
     expect((await command(app)).json()).toEqual({ code: "channex_capability_not_mutating" });
@@ -1197,6 +1211,6 @@ function command(app: ReturnType<typeof Fastify>) {
     method: "POST",
     url: `/properties/${propertyId}/channex/commands`,
     headers: { authorization: "Bearer valid" },
-    payload: { commandId: "command-1", idempotencyKey: "key-1", operationType: "enable" },
+    payload: { commandId: "command-1", idempotencyKey: "key-1", operationType: "sync_bookings" },
   });
 }

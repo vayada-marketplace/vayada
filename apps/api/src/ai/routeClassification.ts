@@ -307,6 +307,10 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Airbnb import",
   ),
+  "POST /api/hotel-setup/properties/:propertyId/airbnb-import/prepare": askLater(
+    "channel_connection",
+    "Airbnb import",
+  ),
   "GET /api/hotel-setup/properties/:propertyId/airbnb-import/sources/:sourceId": askLater(
     "channel_connection",
     "Airbnb import",

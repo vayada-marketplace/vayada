@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import type { RequestContext } from "@vayada/backend-auth";
+import type { PmsChannexManagementCommandResult } from "../domains/pmsChannexManagementCommands.js";
 import type { PropertyAccessRepository } from "@vayada/backend-authorization";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import type { PreparedHotelImport } from "@vayada/domain-hotels";
@@ -28,7 +30,17 @@ export type AirbnbImportRoutesOptions = {
     attempt: { state: string; sourceId: string; propertyId: string },
   ): Promise<string>;
   readListings(binding: Binding, channelId: string): Promise<PreparedHotelImport>;
+  /**
+   * VAY-2653: creates the hotel's Channex property for the import (the durable `enable`
+   * operation, with its guards and creation evidence). Absent while Channex connection isn't mutating.
+   */
+  prepare?(
+    context: RequestContext,
+    propertyId: string,
+    input: { commandId: string; idempotencyKey: string },
+  ): Promise<PmsChannexManagementCommandResult>;
 };
+const preparation = z.strictObject({ commandId: z.uuid() });
 const completion = z.strictObject({
   state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   channelId: z.uuid(),
@@ -45,6 +57,7 @@ export async function registerAirbnbImportRoutes(
   options: AirbnbImportRoutesOptions,
 ) {
   const scopes = new WeakMap<FastifyRequest, Scope>();
+  const contexts = new WeakMap<FastifyRequest, RequestContext>();
   app.addHook("onClose", async () => options.repository.close());
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -82,8 +95,24 @@ export async function registerAirbnbImportRoutes(
       organizationId: context.selectedOrganization.organizationId,
       actorUserId: context.actor.internalUserId,
     });
+    contexts.set(request, context);
   });
   const path = "/properties/:propertyId/airbnb-import";
+  // VAY-2653: the import's Channex property, prepared here rather than through the generic
+  // Channex command route (closed for `enable`). Same owner policy and origin check as /start.
+  app.post(path + "/prepare", { bodyLimit: 2048 }, async (request, reply) => {
+    const body = preparation.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ code: "invalid_import_request" });
+    if (!options.prepare) return reply.code(503).send({ code: "channex_commands_unavailable" });
+    const scope = scopes.get(request)!;
+    const result = await options.prepare(contexts.get(request)!, scope.propertyId, {
+      commandId: body.data.commandId,
+      idempotencyKey: `airbnb-prepare:${scope.propertyId}:${body.data.commandId}`,
+    });
+    return result.ok
+      ? reply.code(202).send(result.operation)
+      : reply.code(409).send({ code: result.code, message: result.message });
+  });
   app.post(path + "/start", { bodyLimit: 2048 }, async (request, reply) => {
     if (!z.strictObject({}).safeParse(request.body).success)
       return reply.code(400).send({ code: "invalid_import_request" });

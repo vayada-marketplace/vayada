@@ -2240,7 +2240,20 @@ const app = buildApp({
         },
       }
     : {}),
-  airbnbImports: airbnbImportRuntime?.routes,
+  airbnbImports: airbnbImportRuntime && {
+    ...airbnbImportRuntime.routes,
+    // VAY-2653: the import prepares its own Channex property while Channex connection is mutating.
+    ...(pmsChannexManagementCommandPort &&
+    config.channexManagement.capabilityModes.connection === "mutating"
+      ? {
+          prepare: (context, propertyId, input) =>
+            pmsChannexManagementCommandPort.enqueue(context, propertyId, {
+              ...input,
+              operationType: "enable",
+            }),
+        }
+      : {}),
+  },
   ...(conciergeRuntime
     ? {
         concierge: {

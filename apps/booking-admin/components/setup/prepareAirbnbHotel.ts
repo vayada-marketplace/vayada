@@ -64,7 +64,7 @@ export async function prepareAirbnbHotel(
   }
 }
 
-/** Reuse the durable enable command; link creation still requires verified creation evidence. */
+/** The import's prepare route runs the durable enable operation; link creation still requires verified creation evidence. */
 async function runPreparation(
   client: Pick<typeof sharedSetupClient, "get" | "post">,
   propertyId: string,
@@ -82,13 +82,10 @@ async function runPreparation(
     snapshot.connection.status !== "disconnected"
   )
     throw new AirbnbPreparationError("airbnb.error.existingConnection");
+  // VAY-2653: the import's own route creates the Channex property (the generic command is closed).
   let operation = await client.post<Operation>(
-    `${path}/commands`,
-    {
-      commandId,
-      idempotencyKey: `airbnb-prepare:${propertyId}:${commandId}`,
-      operationType: "enable",
-    },
+    `/api/hotel-setup/properties/${propertyId}/airbnb-import/prepare`,
+    { commandId },
     { signal },
   );
   const operationId = operation.operationId;
