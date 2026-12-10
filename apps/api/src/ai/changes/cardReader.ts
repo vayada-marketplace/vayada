@@ -5,8 +5,14 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
 import { HIDDEN_GUEST_CONTACT } from "../../domains/bookingGuestContactAccess.js";
+import { normalizeEmail } from "../../jobs/bookingEmails.js";
 import { parsePricesChangeBasis } from "../actions/pricesChange.js";
-import { CardReadError, type CardReader } from "./changeCard.js";
+import {
+  CardReadError,
+  type CardBookedTerms,
+  type CardHostActionPreview,
+  type CardReader,
+} from "./changeCard.js";
 
 const money = z.object({ amountDecimal: z.string(), currency: z.string() });
 const rooms = z.object({
@@ -106,6 +112,8 @@ const booking = z.object({
         assignmentStatus: z.string(),
         version: z.string().optional(),
         stay: z.object({ checkIn: z.string(), checkOut: z.string() }).optional(),
+        // Read on its own: terms vayada can't word leave the card without them, not unreadable.
+        bookedCancellation: z.unknown().optional(),
       }),
     ),
     addOns: z.array(z.object({ selectionId: z.string(), addonId: z.string(), name: z.string() })),
@@ -120,6 +128,67 @@ const booking = z.object({
     cardHold: money.optional(),
   }),
 });
+
+// The booking page's publication review (VAY-2532 F): what is live, the latest publication and the
+// setup's readiness.
+const publicationOperation = z.object({
+  operationId: z.string(),
+  status: z.enum(["pending", "succeeded", "failed", "unknown"]),
+  resultContentRevisionId: z.string().nullable(),
+  failureCode: z.string().nullable(),
+  completedAt: z.string().nullable(),
+});
+const publicationReview = z.object({
+  activeContentRevisionId: z.string().nullable(),
+  latestOperation: publicationOperation.nullable(),
+  readiness: z.object({
+    outcome: z.string(),
+    status: z.string(),
+    evaluatedAt: z.string(),
+    sourceManifestHash: z.string().optional(),
+    readinessHash: z.string().optional(),
+  }),
+});
+const setupStatus = z.object({
+  propertySelection: z.object({
+    availableProperties: z.array(
+      z.object({ propertyId: z.string(), displayName: z.string().nullable() }),
+    ),
+  }),
+});
+
+// A stay's booked cancellation terms (VAY-2560), as the reservation read gives them.
+const days = z.number().int().min(0);
+const bookedCancellation = z.union([
+  z.object({ kind: z.literal("non_refundable") }),
+  z.object({
+    kind: z.literal("flexible"),
+    terms: z.object({
+      freeCancellationDeadlineDays: days,
+      flexibleCancellationType: z.string().optional(),
+      partialRefundTiers: z
+        .array(z.object({ minDaysBeforeCheckIn: days, refundPercent: z.number().min(0).max(100) }))
+        .optional(),
+    }),
+  }),
+]);
+
+/** The terms as a cancel follows them (bookedCancellationOutcome.ts); null when unreadable. */
+function bookedTermsOf(value: unknown): CardBookedTerms | null {
+  const parsed = bookedCancellation.safeParse(value);
+  if (!parsed.success) return null;
+  const terms = parsed.data;
+  if (terms.kind === "non_refundable") return { kind: "non_refundable" };
+  if (terms.terms.flexibleCancellationType !== "partial_refund")
+    return { kind: "free", days: terms.terms.freeCancellationDeadlineDays };
+  return {
+    kind: "partial",
+    tiers: (terms.terms.partialRefundTiers ?? []).map((tier) => ({
+      days: tier.minDaysBeforeCheckIn,
+      percent: tier.refundPercent,
+    })),
+  };
+}
 
 // A booking's latest date change request (VAY-2532 E); null when it has none.
 const changeRequest = z
@@ -137,6 +206,28 @@ const changeRequest = z
   })
   .nullable();
 
+// A booking's extras requests (VAY-2532 E3/E4), answered or not.
+const extrasRequests = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      status: z.string(),
+      items: z.array(
+        z.object({
+          name: z.string(),
+          pricingModel: z.string(),
+          unitMinor: z.string(),
+          currency: z.string(),
+          guests: z.number(),
+          nights: z.number(),
+        }),
+      ),
+      totalMinor: z.string(),
+      currency: z.string(),
+    }),
+  ),
+});
+
 // The published prices a bulk price change is planned from (VAY-2526), as prices_change@1 reads them.
 const pricesChangeBasis = z.unknown().transform((value, context) => {
   const basis = parsePricesChangeBasis(value);
@@ -146,6 +237,79 @@ const pricesChangeBasis = z.unknown().transform((value, context) => {
   }
   return basis;
 });
+
+/** A booking action's stored preview (VAY-2532 D2): what was asked and what applying it does. */
+const hostActionPreview = z.object({
+  expiresAt: z.string(),
+  request: z.object({
+    action: z.string(),
+    reason: z.string(),
+    guestMessage: z.string().nullish(),
+    cancellationKind: z.string().nullish(),
+  }),
+  impact: z.object({
+    payment: z.string(),
+    inventory: z.string(),
+    currency: z.string(),
+    // The stay after the action, and its total before and after (VAY-2560 date changes).
+    checkIn: z.string(),
+    checkOut: z.string(),
+    totalAmount: z.string(),
+    newTotalAmount: z.string(),
+    cancellationPolicy: z
+      .object({
+        type: z.string(),
+        previousDeadline: z.string().nullish(),
+        newDeadline: z.string().nullish(),
+        timezone: z.string().nullish(),
+        lines: z
+          .array(
+            z.object({
+              roomName: z.string(),
+              roomCount: z.number().int().positive().nullish(),
+              type: z.string(),
+              previousDeadline: z.string().nullish(),
+              newDeadline: z.string().nullish(),
+            }),
+          )
+          .nullish(),
+      })
+      .nullish(),
+    cardRefund: z
+      .object({ paidMinor: z.string(), refundMinor: z.string(), currency: z.string() })
+      .nullish(),
+    cancellationOutcome: z
+      .object({
+        daysBeforeCheckIn: z.number(),
+        totalMinor: z.string(),
+        retainedMinor: z.string(),
+      })
+      .nullish(),
+  }),
+});
+
+/** A booking's cancellation deadlines before and after a date change, per room when they differ. */
+function termsOf(
+  policy: z.infer<typeof hostActionPreview>["impact"]["cancellationPolicy"],
+): CardHostActionPreview["terms"] {
+  if (!policy) return null;
+  const line = (each: {
+    type: string;
+    previousDeadline?: string | null;
+    newDeadline?: string | null;
+  }) => ({
+    type: each.type,
+    before: each.previousDeadline ?? null,
+    after: each.newDeadline ?? null,
+  });
+  return policy.lines
+    ? policy.lines.map((each) => ({
+        roomName: each.roomName,
+        roomCount: each.roomCount ?? null,
+        ...line(each),
+      }))
+    : [{ roomName: null, roomCount: null, ...line(policy) }];
+}
 
 const property = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
 
@@ -319,6 +483,101 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
         }
       );
     },
+    async extrasRequests(propertyId, bookingId) {
+      const value = await get(
+        `${property(propertyId)}/reservations/${encodeURIComponent(bookingId)}/extras-request`,
+        extrasRequests,
+      );
+      return (value?.items ?? []).map((request) => ({
+        id: request.id,
+        status: request.status,
+        extras: request.items.map(
+          ({ name, pricingModel, unitMinor, currency, guests, nights }) => ({
+            name,
+            pricingModel,
+            unitMinor,
+            currency,
+            guests,
+            nights,
+          }),
+        ),
+        totalMinor: request.totalMinor,
+        currency: request.currency,
+      }));
+    },
+    async hostActionPreview(propertyId, guestBookingId, previewId) {
+      const value = await get(
+        `${property(propertyId)}/reservations/${encodeURIComponent(guestBookingId)}` +
+          `/host-actions/preview/${encodeURIComponent(previewId)}`,
+        hostActionPreview,
+      );
+      return (
+        value && {
+          action: value.request.action,
+          reason: value.request.reason,
+          guestMessage: value.request.guestMessage ?? null,
+          cancellationKind: value.request.cancellationKind ?? null,
+          payment: value.impact.payment,
+          inventory: value.impact.inventory,
+          currency: value.impact.currency,
+          stay: { checkIn: value.impact.checkIn, checkOut: value.impact.checkOut },
+          total: { before: value.impact.totalAmount, after: value.impact.newTotalAmount },
+          terms: termsOf(value.impact.cancellationPolicy),
+          timezone: value.impact.cancellationPolicy?.timezone ?? null,
+          cardRefund: value.impact.cardRefund ?? null,
+          cancellationOutcome: value.impact.cancellationOutcome ?? null,
+          expiresAt: value.expiresAt,
+        }
+      );
+    },
+    async bookingPublication(propertyId) {
+      const value = await list(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking`,
+        publicationReview,
+      );
+      // The setup can't be checked now: the card can't be shown, it isn't "changed" (a 404 here
+      // is no hotel name: the card says "this hotel", the same on every read).
+      if (value.readiness.outcome !== "evaluated") throw new CardReadError("unavailable");
+      const setup = await get("/api/hotel-setup/status", setupStatus);
+      const latest = value.latestOperation;
+      const name = setup?.propertySelection.availableProperties.find(
+        (item) => item.propertyId.toLowerCase() === propertyId.toLowerCase(),
+      )?.displayName;
+      const ready = value.readiness.outcome === "evaluated" && value.readiness.status === "ready";
+      return {
+        propertyName: name ?? null,
+        activeContentRevisionId: value.activeContentRevisionId,
+        // The live version's time only when its latest publication is what made it live.
+        liveSince:
+          latest?.status === "succeeded" &&
+          value.activeContentRevisionId !== null &&
+          latest.resultContentRevisionId === value.activeContentRevisionId
+            ? latest.completedAt
+            : null,
+        // "unknown" is a publication the publisher can't confirm: still open, as the repository
+        // treats it.
+        inProgress: latest?.status === "pending" || latest?.status === "unknown",
+        readiness: {
+          ready,
+          evaluatedAt: value.readiness.evaluatedAt,
+          sourceManifestHash: value.readiness.sourceManifestHash ?? null,
+          readinessHash: value.readiness.readinessHash ?? null,
+        },
+      };
+    },
+    async publicationOperation(propertyId, operationId) {
+      const value = await get(
+        `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/publications/booking/operations/${encodeURIComponent(operationId)}`,
+        publicationOperation,
+      );
+      return (
+        value && {
+          status: value.status,
+          completedAt: value.completedAt,
+          failureCode: value.failureCode,
+        }
+      );
+    },
     async booking(propertyId, guestBookingId) {
       const value = await get(
         `${property(propertyId)}/reservations/${encodeURIComponent(guestBookingId)}`,
@@ -342,6 +601,7 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
             status: room.assignmentStatus,
             version: room.version ?? null,
             stay: room.stay ? { checkIn: room.stay.checkIn, checkOut: room.stay.checkOut } : null,
+            terms: bookedTermsOf(room.bookedCancellation),
           })),
           addOns: value.item.addOns.map(({ selectionId, addonId, name }) => ({
             selectionId,
@@ -363,6 +623,11 @@ export function createCardReader(app: FastifyInstance, authorization: string): C
               }
             : {}),
           ...(value.item.bookedOffer ? { roomName: value.item.bookedOffer.roomName } : {}),
+          // An address vayada's emails go to (VAY-2532 E3/E4); hidden from a person who can't read
+          // guest contacts, it is still there.
+          guestHasEmail:
+            value.item.primaryGuest.email === HIDDEN_GUEST_CONTACT ||
+            normalizeEmail(value.item.primaryGuest.email) !== null,
         }
       );
     },

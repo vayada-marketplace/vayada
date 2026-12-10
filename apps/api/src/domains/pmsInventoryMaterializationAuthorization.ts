@@ -1,6 +1,8 @@
 import { PMS_OPERATING_CALENDAR_AUTHORIZATION } from "@vayada/domain-pms";
 import type { QueryResult, QueryResultRow } from "pg";
 
+import { lockStaffPropertyPermission } from "./memberPermissions.js";
+
 import type { PmsInventoryMaterializationAuthorizationPort } from "./pmsInventoryMaterializationRepository.js";
 
 export type PmsInventoryMaterializationAuthorizationPool = {
@@ -16,7 +18,7 @@ export function createPgPmsInventoryMaterializationAuthorizationPort(options: {
   pool: PmsInventoryMaterializationAuthorizationPool;
 }): PmsInventoryMaterializationAuthorizationPort {
   return Object.freeze({
-    async authorizeInventoryMaterialization(input) {
+    async authorizeInventoryMaterialization(input, access) {
       if (
         !UUID_PATTERN.test(input.organizationId) ||
         !UUID_PATTERN.test(input.propertyId) ||
@@ -43,13 +45,86 @@ export function createPgPmsInventoryMaterializationAuthorizationPort(options: {
           ],
           query_timeout: AUTHORIZATION_TIMEOUT_MS,
         });
-        return result.rows.length === 1 && result.rows[0]?.authorized === true;
+        if (result.rows.length === 1 && result.rows[0]?.authorized === true) return true;
+        if (!access) return false;
+        // VAY-2617: a room change's follow-up also passes with the staff permission that allowed
+        // it, for a hotel whose PMS entitlement is active (read only: no transaction here).
+        const query = <Row extends QueryResultRow>(text: string, values?: readonly unknown[]) =>
+          options.pool.query<Row>({
+            text,
+            values: [...(values ?? [])],
+            query_timeout: AUTHORIZATION_TIMEOUT_MS,
+          });
+        const member = {
+          organizationId: input.organizationId.toLowerCase(),
+          propertyId: input.propertyId.toLowerCase(),
+          actorUserId: input.audit.actor.userId.toLowerCase(),
+        };
+        if (
+          !(await lockStaffPropertyPermission(
+            { query },
+            { ...member, resource: PMS_OPERATING_CALENDAR_AUTHORIZATION.resource },
+            access.staffPermission,
+            { readOnly: true },
+          ))
+        )
+          return false;
+        const entitled = await query<{ entitled: boolean }>(ENTITLEMENT_SQL, [
+          member.organizationId,
+          member.propertyId,
+          PMS_OPERATING_CALENDAR_AUTHORIZATION.entitlement.product,
+          PMS_OPERATING_CALENDAR_AUTHORIZATION.entitlement.key,
+          PMS_OPERATING_CALENDAR_AUTHORIZATION.resource.product,
+          PMS_OPERATING_CALENDAR_AUTHORIZATION.resource.resourceType,
+          input.audit.requestedAt,
+        ]);
+        return entitled.rows[0]?.entitled === true;
       } catch {
         return false;
       }
     },
   });
 }
+
+/** The PMS entitlement as AUTHORIZATION_SQL checks it: one applicable active, none suspended. */
+const ENTITLEMENT_SQL = `
+  SELECT EXISTS (
+      SELECT 1
+      FROM identity.product_entitlements entitlement
+      WHERE entitlement.organization_id = $1::uuid
+        AND entitlement.product = $3
+        AND entitlement.entitlement_key = $4
+        AND entitlement.status = 'active'
+        AND (entitlement.starts_at IS NULL OR entitlement.starts_at <= $7::timestamptz)
+        AND (entitlement.expires_at IS NULL OR entitlement.expires_at > $7::timestamptz)
+        AND (
+          entitlement.resource_product IS NULL
+          OR (
+            entitlement.resource_product = $5
+            AND entitlement.resource_type = $6
+            AND entitlement.resource_id = $2::uuid::text
+          )
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM identity.product_entitlements entitlement
+      WHERE entitlement.organization_id = $1::uuid
+        AND entitlement.product = $3
+        AND entitlement.entitlement_key = $4
+        AND entitlement.status = 'suspended'
+        AND (entitlement.starts_at IS NULL OR entitlement.starts_at <= $7::timestamptz)
+        AND (entitlement.expires_at IS NULL OR entitlement.expires_at > $7::timestamptz)
+        AND (
+          entitlement.resource_product IS NULL
+          OR (
+            entitlement.resource_product = $5
+            AND entitlement.resource_type = $6
+            AND entitlement.resource_id = $2::uuid::text
+          )
+        )
+    ) AS entitled
+`;
 
 const AUTHORIZATION_SQL = `
   SELECT true AS authorized

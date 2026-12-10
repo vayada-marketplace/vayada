@@ -585,6 +585,8 @@ const TARGET_PLATFORM_BOOKINGS_SQL = `WITH booking_rows AS (
     SELECT event.occurred_at
     FROM booking.booking_status_events event
     WHERE event.guest_booking_id = booking.id
+      -- VAY-2560: an AI change's "Made by AI" mark is not a response to the booking.
+      AND event.event_type <> 'guest_booking.ai_change'
     ORDER BY event.occurred_at DESC, event.id
     LIMIT 1
   ) latest_status ON TRUE

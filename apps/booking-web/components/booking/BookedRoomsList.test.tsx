@@ -73,8 +73,10 @@ it.each([
       room({ kind: "free_until_days_before_arrival", days: 3 }),
     ]);
     expect(passed).toBe(`${messages.confirmation.noMeals} · ${choice.refundsEnded}`);
-    expect(open).toContain(choice.partialRefundTerms);
-    expect(unknownDay).toContain(choice.partialRefundTerms);
+    // After booking the line has no "next step" to point to (VAY-2434).
+    expect(open).toBe(`${messages.confirmation.noMeals} · ${choice.partialRefundBooked}`);
+    expect(unknownDay).toBe(`${messages.confirmation.noMeals} · ${choice.partialRefundBooked}`);
+    expect([open, unknownDay].join()).not.toContain(choice.partialRefundTerms);
     expect(free).toBe(`${messages.confirmation.noMeals} · ${choice.freeEnded}`);
   },
 );

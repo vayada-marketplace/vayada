@@ -6,8 +6,9 @@ import {
 import { injectJson } from "@vayada/backend-test";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { buildApp } from "./app.js";
+import { buildApp, PRODUCTION_TRUST_PROXY } from "./app.js";
 import { agencyPropertyAccessRepository } from "./testAuthorization.js";
+import { clientAddressHash } from "./routes/identityPrivacy.js";
 import type {
   CookieConsentResponse,
   GdprDeletionRequestResponse,
@@ -208,23 +209,161 @@ describe("identity privacy routes", () => {
 
     expect(status.body.download_token).toBe(response.body.download_token);
   });
+
+  describe("VAY-2430: where a privacy request came from", () => {
+    const key = "test-privacy-client-address-key-0123456789abcdef";
+    // The load balancer appends the address it saw; a client may put anything before it.
+    const forged = "6.6.6.6";
+    const seen = "203.0.113.9";
+    const requests = [
+      {
+        method: "PUT" as const,
+        url: "/api/identity/consent/me",
+        payload: { marketing_consent: true },
+      },
+      { method: "POST" as const, url: "/api/identity/gdpr/export-request" },
+      { method: "POST" as const, url: "/api/identity/gdpr/delete-request" },
+      { method: "POST" as const, url: "/api/identity/gdpr/delete-cancel" },
+    ];
+    const send = async (target: ReturnType<typeof buildApp>) => {
+      for (const request of requests) {
+        const response = await target.inject({
+          ...request,
+          headers: {
+            authorization: "Bearer valid-token",
+            "x-forwarded-for": `${forged}, ${seen}`,
+            "user-agent": "vitest",
+          },
+        });
+        expect(response.statusCode, request.url).toBeLessThan(300);
+      }
+    };
+
+    it("stores a keyed hash of the address the load balancer saw, never a forged or raw one", async () => {
+      const { repository, writes } = recordingRepository();
+      app = buildAuthedPrivacyApp(repository, { clientAddressKey: key });
+      await send(app);
+      expect(writes.map((entry) => entry.write)).toEqual([
+        "updateMarketingConsent",
+        "createGdprExportRequest",
+        "createGdprDeletionRequest",
+        "cancelGdprDeletionRequest",
+      ]);
+      const expected = clientAddressHash(seen, key);
+      expect(expected).toMatch(/^hmac-sha256:v1:[0-9a-f]{64}$/);
+      for (const { input } of writes) {
+        expect(input["clientAddressHash"]).toBe(expected);
+        expect(input).not.toHaveProperty("ipAddress");
+        const text = JSON.stringify(input);
+        expect(text).not.toContain(forged);
+        expect(text).not.toContain(seen);
+      }
+      expect(expected).not.toBe(clientAddressHash(forged, key));
+    });
+
+    it("logs no address for these requests, and still logs a failure", async () => {
+      const { repository } = recordingRepository();
+      repository.createGdprExportRequest = async () => {
+        throw new Error("injected export failure");
+      };
+      const logs = { text: "" };
+      app = buildApp({
+        logger: { level: "info", stream: { write: (chunk: string) => (logs.text += chunk) } },
+        identityPrivacyRepository: repository,
+        trustProxy: PRODUCTION_TRUST_PROXY,
+        identityPrivacyClientAddressKey: key,
+        auth: authedPrivacyAuth(),
+      });
+      const headers = {
+        authorization: "Bearer valid-token",
+        "x-forwarded-for": `${forged}, ${seen}`,
+      };
+      for (const request of requests) await app.inject({ ...request, headers });
+      await app.inject({
+        method: "OPTIONS",
+        url: "/api/identity/gdpr/delete-request",
+        headers: { ...headers, origin: "https://admin.booking.localhost" },
+      });
+      expect(logs.text).toContain("injected export failure");
+      expect(logs.text).not.toContain(seen);
+      expect(logs.text).not.toContain(forged);
+      expect(logs.text).not.toContain("127.0.0.1");
+    });
+
+    it("stores no address at all without a key", async () => {
+      const { repository, writes } = recordingRepository();
+      app = buildAuthedPrivacyApp(repository, {});
+      await send(app);
+      expect(writes).toHaveLength(4);
+      for (const { input } of writes) expect(input["clientAddressHash"]).toBeNull();
+    });
+
+    it("hashes with the key: the same address under another key, or none, gives no match", () => {
+      expect(clientAddressHash(seen, key)).toBe(clientAddressHash(` ${seen} `, key));
+      expect(clientAddressHash(seen, key)).not.toBe(clientAddressHash(seen, `${key}-other`));
+      expect(clientAddressHash(undefined, key)).toBeNull();
+      expect(clientAddressHash("", key)).toBeNull();
+      expect(clientAddressHash(seen, undefined)).toBeNull();
+      expect(clientAddressHash("2001:DB8::1", key)).toBe(clientAddressHash("2001:db8::1", key));
+    });
+  });
 });
 
-function buildAuthedPrivacyApp(repository: IdentityPrivacyRepository): ReturnType<typeof buildApp> {
+function buildAuthedPrivacyApp(
+  repository: IdentityPrivacyRepository,
+  production: { clientAddressKey?: string } | null = null,
+): ReturnType<typeof buildApp> {
   return buildApp({
     logger: false,
     identityPrivacyRepository: repository,
-    auth: {
-      verifier: createFakeVerifier(new Map([["valid-token", session]])),
-      repository: identityRepository,
-      propertyAccessRepository: agencyPropertyAccessRepository,
-      rolePermissionRepository: {
-        async findPermissionsForRole() {
-          return [];
-        },
+    auth: authedPrivacyAuth(),
+    ...(production
+      ? {
+          trustProxy: PRODUCTION_TRUST_PROXY,
+          identityPrivacyClientAddressKey: production.clientAddressKey,
+        }
+      : {}),
+  });
+}
+
+function authedPrivacyAuth() {
+  return {
+    verifier: createFakeVerifier(new Map([["valid-token", session]])),
+    repository: identityRepository,
+    propertyAccessRepository: agencyPropertyAccessRepository,
+    rolePermissionRepository: {
+      async findPermissionsForRole() {
+        return [];
       },
     },
-  });
+  };
+}
+
+/** The memory repository, recording what each write was given (VAY-2430). */
+function recordingRepository() {
+  const inner = createMemoryIdentityPrivacyRepository();
+  const writes: Array<{ write: string; input: Record<string, unknown> }> = [];
+  const write = (name: string, input: object) => writes.push({ write: name, input: { ...input } });
+  const repository: IdentityPrivacyRepository = {
+    ...inner,
+    updateMarketingConsent: (input) => {
+      write("updateMarketingConsent", input);
+      return inner.updateMarketingConsent(input);
+    },
+    createGdprExportRequest: (input) => {
+      write("createGdprExportRequest", input);
+      return inner.createGdprExportRequest(input);
+    },
+    createGdprDeletionRequest: (input) => {
+      write("createGdprDeletionRequest", input);
+      return inner.createGdprDeletionRequest(input);
+    },
+    cancelGdprDeletionRequest: (input) => {
+      write("cancelGdprDeletionRequest", input);
+      return inner.cancelGdprDeletionRequest(input);
+    },
+  };
+  return { repository, writes };
 }
 
 function createMemoryIdentityPrivacyRepository(): IdentityPrivacyRepository {

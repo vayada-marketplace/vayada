@@ -38,9 +38,11 @@ function todayIn(timeZone?: string): string {
   }
 }
 
-/** Pending or confirmed, with check-in today or later: the page offers withdraw or cancel. */
-const offersCancel = (booking: Pick<BookingLookupResponse, "status" | "checkIn">) =>
+/** Pending or confirmed, with check-in today or later: the page offers withdraw or cancel. Never for
+ * a stay the API says has ended (VAY-2183). */
+const offersCancel = (booking: Pick<BookingLookupResponse, "status" | "checkIn" | "stayEnded">) =>
   (booking.status === "pending" || booking.status === "confirmed") &&
+  booking.stayEnded !== true &&
   booking.checkIn >= new Date().toISOString().slice(0, 10);
 
 /** The whole card payment goes back: decided on the amounts, never on a rounded percentage. */
@@ -232,9 +234,12 @@ export default function MyBookingPageClient() {
     expired: t("expired"),
     no_show: t("pastStay"),
   };
-  // VAY-2163: the API keeps "confirmed" after check-out unless the hotel checked the guest out,
-  // and for no-shows, so a stay whose check-out date has passed gets a neutral name.
-  const isPastStay = isConfirmed && !!booking && booking.checkOut < todayIn(hotel.timezone);
+  // VAY-2163/2183: a no-show, or a confirmed stay whose check-out day is over though nobody checked
+  // the guest out, gets a neutral name. The API says so (stayEnded); the date check stays only for an
+  // older answer without it.
+  const isPastStay =
+    booking?.status === "no_show" ||
+    (isConfirmed && !!booking && (booking.stayEnded ?? booking.checkOut < todayIn(hotel.timezone)));
 
   // VAY-2360 D7: the meal in plain words ("No meals included"); a group lists each room's below.
   const meal = booking
@@ -296,7 +301,8 @@ export default function MyBookingPageClient() {
             </button>
           </div>
 
-          {error && (
+          {/* VAY-2164: while the cancel dialog is open, its own error line says it (not twice). */}
+          {error && !showConfirmDialog && (
             <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
               {error}
             </div>

@@ -71,6 +71,9 @@ type RulesRequest = {
   asked?: Asked | "offer";
   /** The nearest free dates that question named; one turn only. */
   nearest?: Stay;
+  /** The guest's own stay that was full (dates or nights in a month), kept with that question for
+   * the handover's "Asked about" (VAY-2552); one turn only. */
+  wanted?: ParsedStay;
   /** The stay and party of the last offer sent, so the same one is never sent again. */
   offered?: Stay & Party;
 };
@@ -95,19 +98,21 @@ const agesOf = (v: unknown) =>
     ? (v as number[])
     : null;
 
+/** Exact dates, or a number of nights in a month. */
+function parsedStayOf(v: unknown): ParsedStay | null {
+  const r = record(v);
+  if (stayOf(r)) return stayOf(r);
+  if (r && typeof r.month === "string" && /^\d{4}-\d{2}$/.test(r.month) && int(r.nights, 30))
+    return { month: r.month, nights: r.nights as number };
+  return null;
+}
+
 /** The stored request, read defensively: anything it doesn't recognise is dropped. */
 function readRequest(value: ConciergeRequest | null): RulesRequest {
   const v = record(value) ?? {};
   const out: RulesRequest = {};
-  const stay = record(v.stay);
-  if (stayOf(stay)) out.stay = stayOf(stay)!;
-  else if (
-    stay &&
-    typeof stay.month === "string" &&
-    /^\d{4}-\d{2}$/.test(stay.month) &&
-    int(stay.nights, 30)
-  )
-    out.stay = { month: stay.month, nights: stay.nights as number };
+  const stay = parsedStayOf(v.stay);
+  if (stay) out.stay = stay;
   if (int(v.nights, 30)) out.nights = v.nights as number;
   if (typeof v.checkIn === "string" && DAY.test(v.checkIn)) out.checkIn = v.checkIn;
   if (int(v.adults, 30)) out.adults = v.adults as number;
@@ -117,6 +122,8 @@ function readRequest(value: ConciergeRequest | null): RulesRequest {
   if (["dates", "guests", "both", "ages", "offer"].includes(v.asked as string))
     out.asked = v.asked as RulesRequest["asked"];
   if (stayOf(v.nearest)) out.nearest = stayOf(v.nearest)!;
+  const wanted = parsedStayOf(v.wanted);
+  if (wanted) out.wanted = wanted;
   const offered = record(v.offered);
   if (stayOf(offered) && int(offered!.adults, 30) && agesOf(offered!.childAges))
     out.offered = {
@@ -142,6 +149,7 @@ function merge(prior: RulesRequest, text: string, today: string) {
   const next: RulesRequest = { ...prior };
   delete next.asked;
   delete next.nearest;
+  delete next.wanted;
   let stayChanged = false;
   const known = next.stay && "checkIn" in next.stay ? next.stay : null;
   if (parsed.stay) {
@@ -334,17 +342,32 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         messages: [{ kind: "text", text: say(message), ...(quickReplies ? { quickReplies } : {}) }],
         update: { ...update, request: update.request as ConciergeRequest },
       });
-      const handover = (message: string, reason: string) =>
+      const handover = (message: string, reason: string, request: RulesRequest = next) =>
         turn(message, {
           status: "handed_over",
           statusReason: reason,
           questionsAsked: conversation.questionsAsked,
-          request: next,
+          request,
         });
+      // What Concierge knew before this message, without the last turn's question.
+      const before = (): RulesRequest => {
+        const out = { ...prior };
+        delete out.asked;
+        delete out.nearest;
+        delete out.wanted;
+        return out;
+      };
       // At most 3 questions per chat (the table's limit too), then the team has it.
       const ask = (kind: Asked, message?: string, request: RulesRequest = next): ConciergeTurn =>
         conversation.questionsAsked >= QUESTIONS_MAX
-          ? handover(RULES_TEXTS.handover, "unclear")
+          ? handover(
+              RULES_TEXTS.handover,
+              "unclear",
+              // Right after "Shall I send you an offer?": the guest's full dates stay for the team.
+              !request.stay && prior.asked === "offer" && prior.wanted
+                ? { ...request, stay: prior.wanted }
+                : request,
+            )
           : turn(
               message ??
                 {
@@ -361,17 +384,35 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
               },
             );
 
+      // The guest asked for a person (the privacy page's promise): the team has the chat at once,
+      // with what the guest asked about (after an offer, what was offered; right after "Shall I
+      // send you an offer?", the guest's own dates).
+      if (parsed.wantsPerson)
+        return handover(
+          RULES_TEXTS.handover,
+          "asked_for_person",
+          afterOffer
+            ? before()
+            : prior.asked === "offer" && prior.wanted && !next.stay
+              ? { ...next, stay: prior.wanted }
+              : next,
+        );
       // Not a booking request: the holding reply, and the team has the chat (decision 248).
       if (first && !parsed.bookingIntent) return handover(RULES_TEXTS.holding, "not_a_request");
       if (yes) next.stay = prior.nearest!;
       // "No thanks" to the nearest dates, or anything but a new stay or party after an offer
       // ("Thanks!", "Is breakfast included?"): the team answers, and the guest's offer stays.
       else if (prior.asked === "offer" && !changed)
-        return handover(RULES_TEXTS.handover, "declined_nearest");
+        // The guest's own dates stay with the handover, for the team's "Asked about".
+        return handover(RULES_TEXTS.handover, "declined_nearest", {
+          ...next,
+          ...(prior.wanted ? { stay: prior.wanted } : {}),
+        });
       // After an offer only new dates or a party named in words ("3 adults", not "for 2?") is a new
       // request; anything else ("Thanks!", "Is breakfast included for 2?") the team answers.
       else if (afterOffer && !(stayChanged || (changed && parsed.partyNamed)))
-        return handover(RULES_TEXTS.handover, "after_offer");
+        // What was offered stays the request: not a count the reply didn't take as a new party.
+        return handover(RULES_TEXTS.handover, "after_offer", before());
       if (parsed.unclear) return ask(missing(next) ?? "dates");
       const need = missing(next);
       if (need) return ask(need);
@@ -424,8 +465,9 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       if (result.status === "unavailable") {
         if (group) return handover(RULES_TEXTS.handoverGroup, "group");
         if (!result.nearestFree) return handover(RULES_TEXTS.handover, "nothing_free");
+        // The dates are full and there's no question left to offer the nearest free ones.
         if (conversation.questionsAsked >= QUESTIONS_MAX)
-          return handover(RULES_TEXTS.handover, "unclear");
+          return handover(RULES_TEXTS.handover, "full_no_questions_left");
         const from = sameMonth(result.checkIn, result.checkOut)
           ? fmt(result.checkIn, { day: "numeric" })
           : fmt(result.checkIn, { day: "numeric", month: "long" });
@@ -441,7 +483,13 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
             status: "asking",
             statusReason: null,
             questionsAsked: conversation.questionsAsked + 1,
-            request: { ...shown(withoutStay()), asked: "offer", nearest: result.nearestFree },
+            request: {
+              ...shown(withoutStay()),
+              asked: "offer",
+              nearest: result.nearestFree,
+              // As the guest asked: dates, or nights in a month.
+              wanted: stay,
+            },
           },
           [{ title: RULES_TEXTS.sendOfferButton, payload: SEND_OFFER_PAYLOAD }],
         );

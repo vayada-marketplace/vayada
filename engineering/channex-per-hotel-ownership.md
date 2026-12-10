@@ -19,6 +19,20 @@ briefly degraded or disconnected keeps its receipts, and the jobs re-check the c
 below) adds a production next-api env allowlist on top, so a hotel also has to be named there.
 The global capability modes stay as kill switches; they never select hotels.
 
+**Ownership from claims (VAY-2654).** `PMS_CHANNEX_OWNERSHIP` decides how next-api reads the owned hotels:
+
+- `list`, the default, means exactly `PMS_CHANNEX_OWNED_PROPERTY_IDS`.
+- `claims` means that list plus every hotel with an active `handover` or `self_serve` claim whose
+  connection on the same external id is `connected` or `degraded` and whose ids aren't reserved.
+  next-api reads them from the database at start and every minute, and logs each hotel that joins
+  or leaves (`apps/api/src/channexOwnedHotels.ts`). `enable` claims, from Booking Admin's Airbnb
+  import, never count.
+
+Under `claims`, an `attach` alone makes a hotel owned within a minute: its ARI syncs, feed pulls and
+offer provisioning start. So finish the booking copy before full ARI exactly as below. Before
+switching to `claims`, run `CHANNEX_OWNED_HOTELS_SQL` read-only in production and confirm it returns
+only the hotels meant to be owned.
+
 | Path                                                                     | Where                                                                                 |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
 | Webhook routing (booking, message, alert, alteration), active claim only | `platform/providerWebhooks.ts` `resolveChannexPropertyId`                             |

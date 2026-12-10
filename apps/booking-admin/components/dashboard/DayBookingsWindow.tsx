@@ -149,7 +149,7 @@ export function DayBookingsWindow({ date, days, locale, t, onNavigate, onClose }
         aria-label={t("dashboard.dayWindow.close")}
         tabIndex={-1}
         onClick={onClose}
-        className="fixed inset-0 z-50 cursor-default bg-[rgba(17,24,39,0.32)]"
+        className="fixed inset-0 z-50 !m-0 cursor-default bg-[rgba(17,24,39,0.32)]"
       />
       <div
         ref={dialogRef}

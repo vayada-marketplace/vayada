@@ -11259,35 +11259,6 @@ describe("vayada-api", () => {
     expect(readCount).toBe(1);
   });
 
-  it("authorizes the PMS property profile for an assigned manager", async () => {
-    app = buildAuthenticatedApp({
-      permissions: ["pms.settings.read"],
-      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
-      roleKey: "hotel_manager",
-      linkedPmsRelationship: "operator",
-      propertyScope: {
-        mode: "assigned",
-        roleKey: "hotel_manager",
-        accessOrigin: "agency",
-        assignedPropertyIds: [pmsPropertyId],
-      },
-    });
-
-    const response = await injectJson(app, {
-      method: "GET",
-      url: `/api/pms/properties/${pmsPropertyId}/profile`,
-      headers: { authorization: "Bearer valid-token" },
-    });
-
-    expect(response.statusCode).toBe(500);
-    expect(response.body).toEqual({
-      statusCode: 500,
-      code: "read_model_unavailable",
-      category: "read_model",
-      message: "PMS property profile read model is unavailable.",
-    });
-  });
-
   it("updates Booking-owned acceptance mode for an assigned manager", async () => {
     let updateCount = 0;
     let publishCount = 0;
@@ -11557,7 +11528,7 @@ describe("vayada-api", () => {
         },
       });
       const propertyId = candidate.propertyId ?? pmsPropertyId;
-      for (const route of ["booking-acceptance", "profile"]) {
+      for (const route of ["booking-acceptance", "same-day-booking"]) {
         const assertionName = `${candidate.name}: ${route}`;
         const response = await injectJson(app, {
           method: "GET",
@@ -12070,9 +12041,11 @@ describe("vayada-api", () => {
     }
   });
 
-  it("rejects retired PMS Web property listing when PMS read permission is missing", async () => {
+  it("answers 404 for the retired PMS Web property list and profile, never 500", async () => {
+    // These placeholders answered 500 read_model_unavailable to every signed-in user (VAY-2515
+    // daily check, 2026-12-09). Nothing calls them; they are gone.
     app = buildAuthenticatedApp({
-      permissions: [],
+      permissions: ["pms.operations.read", "pms.operations.manage", "pms.settings.read"],
       entitlements: [
         {
           product: "pms",
@@ -12082,23 +12055,21 @@ describe("vayada-api", () => {
       ],
       pmsOperationsAllowedOrigins: ["https://pms.localhost"],
     });
+    const headers = { authorization: "Bearer valid-token", origin: "https://pms.localhost" };
 
-    const response = await app.inject({
-      method: "GET",
-      url: "/api/pms/properties",
-      headers: {
-        authorization: "Bearer valid-token",
-        origin: "https://pms.localhost",
-      },
-    });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.headers["access-control-allow-origin"]).toBe("https://pms.localhost");
-    expect(response.json()).toMatchObject({
-      code: "missing_permission",
-      category: "authorization",
-      message: "Missing required PMS operations permission.",
-    });
+    for (const [method, url] of [
+      ["GET", "/api/pms/properties"],
+      ["GET", `/api/pms/properties/${pmsPropertyId}/profile`],
+      ["PATCH", `/api/pms/properties/${pmsPropertyId}/profile`],
+    ] as const) {
+      const response = await app.inject({
+        method,
+        url,
+        headers,
+        payload: method === "PATCH" ? {} : undefined,
+      });
+      expect([method, url, response.statusCode]).toEqual([method, url, 404]);
+    }
   });
 
   it("manages room-packing settings and paginates its audit log", async () => {
@@ -12620,26 +12591,6 @@ describe("vayada-api", () => {
       "x-hotel-id": "legacy-booking-hotel-should-be-ignored",
     };
 
-    const properties = await app.inject({
-      method: "GET",
-      url: "/api/pms/properties",
-      headers: targetHeaders,
-    });
-    const profile = await app.inject({
-      method: "GET",
-      url: `/api/pms/properties/${pmsPropertyId}/profile`,
-      headers: targetHeaders,
-    });
-    const profilePatch = await app.inject({
-      method: "PATCH",
-      url: `/api/pms/properties/${pmsPropertyId}/profile`,
-      headers: targetHeaders,
-      payload: {
-        timezone: "Europe/Vienna",
-        country: "AT",
-        instant_book: true,
-      },
-    });
     const paymentSettings = await app.inject({
       method: "PATCH",
       url: `/api/pms/properties/${pmsPropertyId}/payment-settings`,
@@ -12672,14 +12623,7 @@ describe("vayada-api", () => {
       headers: targetHeaders,
     });
 
-    for (const response of [
-      properties,
-      profile,
-      profilePatch,
-      calendarSettingsRead,
-      calendarSettings,
-      unread,
-    ]) {
+    for (const response of [calendarSettingsRead, calendarSettings, unread]) {
       expect(response.statusCode).toBe(500);
       expect(response.headers["access-control-allow-origin"]).toBe("https://pms.localhost");
       expect(response.json()).toMatchObject({
@@ -12689,15 +12633,6 @@ describe("vayada-api", () => {
     }
 
     expect(paymentSettings.statusCode).toBe(404);
-    expect(properties.json()).toMatchObject({
-      message: "PMS property summary read model is unavailable.",
-    });
-    expect(profile.json()).toMatchObject({
-      message: "PMS property profile read model is unavailable.",
-    });
-    expect(profilePatch.json()).toMatchObject({
-      message: "PMS property profile write model is unavailable.",
-    });
     expect(calendarSettingsRead.json()).toMatchObject({
       message: "PMS calendar settings read model is unavailable.",
     });

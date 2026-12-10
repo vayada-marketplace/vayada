@@ -1,6 +1,7 @@
 import { createPublicPricingOfferCatalog } from "../domains/publicPricingOfferCatalog.js";
 import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "../domains/guestSendText.js";
 import { isAskedFirstAiChange } from "./aiChangeRequest.js";
+import { recordAiBookingChange } from "../domains/aiBookingChangeMark.js";
 import {
   activeBookingPublicationGateConfig,
   hotelAddressSql,
@@ -1352,6 +1353,8 @@ export type TargetBookingRow = QueryResultRow & {
   bookingMetadata: unknown;
   expectedPaymentMethod?: string | null;
   operationalStatus?: string | null;
+  /** VAY-2183: the check-out day is over in the hotel's time zone. */
+  checkOutPassed?: boolean | null;
   assignedRoomTypeName?: string | null;
   unitNames?: unknown;
   /** VAY-2320: the accepted quote's terms and priced rooms, and the booked room types' names. */
@@ -1651,22 +1654,26 @@ export function createTargetBookingWebCheckoutAdapter(
     );
 
   /**
-   * VAY-2532 E: an AI change answers a request only as the ask-first change of this request that a
-   * person said Yes to, now running, for this hotel account, property and person.
+   * VAY-2532 E: an AI change answers a guest's request (a date change, or extras) only as the
+   * ask-first change of this request that a person said Yes to, now running, for this hotel
+   * account, property and person.
    */
   async function assertAskedFirst(
     propertyId: string,
-    changeRequestId: string,
+    request: { kind: "change"; changeRequestId: string } | { kind: "extras"; requestId: string },
     action: "accept" | "decline",
     context: BookingHotelChangeDecisionContext,
   ) {
     if (!context.aiChange) return;
     const asked = await isAskedFirstAiChange(pool, context.aiChange.operationId, {
-      action: `booking_change_${action}`,
+      action: `booking_${request.kind}_${action}`,
       organizationId: context.aiChange.organizationId,
       propertyId,
       userId: context.actorUserId,
-      argument: { name: "changeRequestId", value: changeRequestId },
+      argument:
+        request.kind === "change"
+          ? { name: "changeRequestId", value: request.changeRequestId }
+          : { name: "requestId", value: request.requestId },
     });
     if (!asked)
       throw createHttpError(
@@ -1676,6 +1683,23 @@ export function createTargetBookingWebCheckoutAdapter(
       );
   }
 
+  /** Whether the extras answer stored is this person's, with this reason (VAY-2532 E3/E4). */
+  async function sameExtrasDecision(
+    client: Pick<pg.PoolClient, "query">,
+    requestId: string,
+    actorUserId: string,
+    note: string | null,
+  ): Promise<boolean> {
+    const result = await client.query<{ same: boolean }>(
+      `SELECT decision_actor_user_id = $2::uuid AND decision_note IS NOT DISTINCT FROM $3::text
+                AS same
+         FROM booking.booking_change_requests
+        WHERE id = $1::uuid AND request_type = 'addon_change'`,
+      [requestId, actorUserId, note],
+    );
+    return result.rows[0]?.same === true;
+  }
+
   async function providerDecision(
     propertyId: string,
     bookingId: string,
@@ -1683,7 +1707,7 @@ export function createTargetBookingWebCheckoutAdapter(
     action: "accept" | "decline",
     context: BookingHotelChangeDecisionContext,
   ) {
-    await assertAskedFirst(propertyId, changeRequestId, action, context);
+    await assertAskedFirst(propertyId, { kind: "change", changeRequestId }, action, context);
     if (
       !config.airbnbAlterations ||
       (config.airbnbAlterations.propertyIds &&
@@ -1904,6 +1928,15 @@ export function createTargetBookingWebCheckoutAdapter(
         );
         const accepted = await loadChangeRequestById(client, changeRequest.id);
         if (!accepted) throw createHttpError(409, "Booking change request status changed.");
+        // VAY-2560: the booking says who said Yes to the AI's answer ("Made by AI").
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: booking.guestBookingId,
+            action: "booking_change_accept",
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         const body = serializeTargetChangeRequest(accepted);
         await completeTargetBookingChangeDecision(client, {
           propertyId,
@@ -1993,6 +2026,14 @@ export function createTargetBookingWebCheckoutAdapter(
         );
         const declined = result.rows[0];
         if (!declined) throw createHttpError(409, "Booking change request status changed.");
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: declined.guestBookingId,
+            action: "booking_change_decline",
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         const body = serializeTargetChangeRequest(declined);
         await completeTargetBookingChangeDecision(client, {
           propertyId,
@@ -2744,16 +2785,25 @@ export function createTargetBookingWebCheckoutAdapter(
           context,
         );
         if (reservation.status === "replay") return reservation.body;
+        const guestEmail = requireGuestEmail(request.guestEmail ?? request.guest_email);
+        const found = await loadTargetBooking(client, property.propertyId, bookingId, guestEmail);
+        // One request at a time: a second press waits for this lock and then finds the first.
+        await lockTargetBookingChangeRequests(client, found);
+        // VAY-2434: read the booking again now that its row is held. A date change (or cancel) that
+        // held the row while this waited has moved the stay, and the extras are offered and priced
+        // for the stay as it is now, never for the nights it had before.
         const booking = await loadTargetBooking(
           client,
           property.propertyId,
-          bookingId,
-          requireGuestEmail(request.guestEmail ?? request.guest_email),
+          found.guestBookingId,
+          guestEmail,
         );
         const ids = { propertyId: property.propertyId, guestBookingId: booking.guestBookingId };
         if (
           publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus) !==
             "confirmed" ||
+          // VAY-2183: nothing to add once the stay has ended.
+          publicStayEnded(booking) ||
           objectValue(booking.bookingMetadata)["targetSource"] !== "pricing_quote_draft"
         )
           throw createHttpError(
@@ -2761,8 +2811,6 @@ export function createTargetBookingWebCheckoutAdapter(
             "Extras can be asked for on a confirmed booking only.",
             "EXTRAS_UNAVAILABLE",
           );
-        // One request at a time: a second press waits for this lock and then finds the first.
-        await lockTargetBookingChangeRequests(client, booking);
         if ((await loadExtrasRequests(client, ids)).some((item) => item.status === "pending"))
           throw createHttpError(
             409,
@@ -2803,13 +2851,15 @@ export function createTargetBookingWebCheckoutAdapter(
         throw createHttpError(404, "Extras request not found.");
       const status = decision === "accept" ? "accepted" : "declined";
       const ids = { propertyId, guestBookingId: bookingId };
+      await assertAskedFirst(propertyId, { kind: "extras", requestId }, decision, context);
+      const decidedNote = decision === "decline" ? note : null;
       return withTargetCheckoutTransaction(pool, async (client) => {
         const decided = await decideExtrasRequest(client, {
           ...ids,
           requestId,
           decision: status,
           actorUserId: context.actorUserId,
-          note: decision === "decline" ? note : null,
+          note: decidedNote,
           at: context.occurredAt,
         });
         if (!decided) {
@@ -2819,7 +2869,16 @@ export function createTargetBookingWebCheckoutAdapter(
             (item) => item.id === requestId,
           );
           if (!current) throw createHttpError(404, "Extras request not found.");
-          if (current.status === status) return current;
+          if (
+            current.status === status &&
+            // VAY-2532 E3/E4: an AI change's retry gets back only its own answer, not one a person
+            // gave meanwhile (that person's reason reached the guest, not the card's).
+            (!context.aiChange ||
+              (await sameExtrasDecision(client, requestId, context.actorUserId, decidedNote)))
+          )
+            return current;
+          if (current.status === status)
+            throw createHttpError(409, "This extras request has been answered already.");
           throw createHttpError(
             409,
             current.status === "pending"
@@ -2827,6 +2886,26 @@ export function createTargetBookingWebCheckoutAdapter(
               : "This extras request has been answered already.",
           );
         }
+        // VAY-2532 E3/E4: an AI app's reason reaches the guest by email, so it is checked again
+        // here, before the email; a refusal rolls the answer back.
+        if (context.aiChange && decidedNote) {
+          const refusal = await guestSendTextRefusal(client, {
+            propertyId,
+            threadId: null,
+            texts: [decidedNote],
+            public: false,
+          });
+          if (refusal) throw createHttpError(422, GUEST_SEND_TEXT_REFUSALS[refusal], refusal);
+        }
+        // VAY-2560: the booking says who said Yes to the AI's answer ("Made by AI").
+        if (context.aiChange)
+          await recordAiBookingChange(client, {
+            guestBookingId: bookingId,
+            action: `booking_extras_${decision}`,
+            operationId: context.aiChange.operationId,
+            approvedByUserId: context.actorUserId,
+            occurredAt: context.occurredAt,
+          });
         await enqueueExtrasEmail(
           client,
           ids,
@@ -4028,7 +4107,18 @@ export async function loadTargetBooking(
        b.balance_amount AS "balanceAmount",
        b.booking_metadata AS "bookingMetadata",
        b.expected_payment_method AS "expectedPaymentMethod",
-       primary_assignment.assignment_status AS "operationalStatus",
+       -- VAY-2183: a PMS no-show releases the assignment and marks it in the payload.
+       CASE
+         WHEN primary_assignment.assignment_status = 'released'
+           AND primary_assignment.assignment_payload->>'operationalStatus' = 'no_show'
+         THEN 'no_show'
+         ELSE primary_assignment.assignment_status
+       END AS "operationalStatus",
+       -- VAY-2183: the stay's check-out day is over in the hotel's time zone.
+       b.check_out < (clock_timestamp() AT TIME ZONE COALESCE(
+         (SELECT location.timezone FROM hotel_catalog.property_locations location
+          WHERE location.property_id = b.property_id),
+         'Etc/UTC'))::date AS "checkOutPassed",
        assigned_room_type.name AS "assignedRoomTypeName",
        assigned_units.unit_names AS "unitNames",
        cancellation.occurred_at AS "cancelledAt",
@@ -4046,7 +4136,7 @@ export async function loadTargetBooking(
        ON booker.guest_booking_id = b.id
       AND booker.guest_role = 'booker'
      LEFT JOIN LATERAL (
-       SELECT assignment.assignment_status, assignment.room_type_id
+       SELECT assignment.assignment_status, assignment.room_type_id, assignment.assignment_payload
        FROM pms.operational_booking_assignments assignment
        WHERE assignment.guest_booking_id = b.id
          AND assignment.property_id = b.property_id
@@ -4242,6 +4332,7 @@ export function serializeTargetBooking(booking: TargetBookingRow): Record<string
     guestLastName: booking.guestLastName ?? "",
     guestEmail: booking.guestEmail ?? "",
     status: publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus),
+    stayEnded: publicStayEnded(booking),
     paymentStatus: booking.paymentStatus,
     checkIn: dateOnly(booking.checkIn),
     checkOut: dateOnly(booking.checkOut),
@@ -4425,15 +4516,27 @@ function publicBookingLifecycleStatus(status: string, operationalStatus?: string
     return "checked_in";
   }
   if (operationalStatus === "checked_out") return "checked_out";
+  // VAY-2183: the hotel marked the guest a no-show in the PMS.
+  if (status === "confirmed" && operationalStatus === "no_show") return "no_show";
   if (status === "canceled") return "cancelled";
   if (status === "pending_payment") return "pending";
   return status;
+}
+
+/** VAY-2183: a confirmed stay whose check-out day is over (hotel time zone) though nobody checked the
+ * guest out: it stays "confirmed", and the guest's pages show it as a past stay. */
+function publicStayEnded(booking: TargetBookingRow): boolean {
+  return (
+    publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus) ===
+      "confirmed" && booking.checkOutPassed === true
+  );
 }
 
 function serializeTargetBookingStatus(booking: TargetBookingRow): Record<string, unknown> {
   return {
     bookingReference: booking.publicReference,
     status: publicBookingLifecycleStatus(booking.lifecycleStatus, booking.operationalStatus),
+    stayEnded: publicStayEnded(booking),
     paymentStatus: booking.paymentStatus,
     checkIn: dateOnly(booking.checkIn),
     checkOut: dateOnly(booking.checkOut),

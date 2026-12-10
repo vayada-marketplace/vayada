@@ -6,12 +6,14 @@ import type { PropertyPlanReadModel } from "@vayada/domain-finance";
 import { parseFlexibleCancellationTerms, type FlexibleCancellationTerms } from "@vayada/domain-pms";
 import type { BookedCancellationOutcome } from "@vayada/domain-booking";
 import pg from "pg";
+import { bookedAddonQuantitySql } from "./bookedAddonLines.js";
 
 import {
   BOOKING_HAS_EVER_BEEN_ACCEPTED_SQL,
   guestContactForPropertyPlan,
   HIDDEN_GUEST_CONTACT,
 } from "./bookingGuestContactAccess.js";
+import { AI_BOOKING_CHANGE_EVENT } from "./aiBookingChangeMark.js";
 import { readPropertyPlan } from "./propertyPlanReadModel.js";
 import { readPublishedRatePlans, type PublishedRatePlan } from "./pmsPricingReadModel.js";
 
@@ -221,6 +223,12 @@ export type PmsOperationalReservation = {
    * day, it was never free to cancel (VAY-2392). Right for PMS manual bookings, the only ones the
    * reservation's cancellation panel shows; a booking-page stay's row predates its acceptance. */
   bookedAt?: PmsUtcDateTime;
+  /**
+   * VAY-2560: the booking's cancellation, decline and date changes that an AI asked for and a
+   * person said Yes to, oldest first (Booking Detail only): "Made by AI · <name> said yes".
+   * `approvedBy` is null when that person's name isn't known. Present only when there are any.
+   */
+  madeByAi?: PmsMadeByAiChange[];
   mealDescription?: string | null;
   bookedOffer?: { roomTypeId: string; roomName: string };
   roomLines?: ReturnType<typeof projectBookingRoomSelection>["roomLines"];
@@ -251,6 +259,20 @@ export type PmsOperationalReservation = {
   /** VAY-2545: booked from a Concierge offer: the chat's channel and the offer's perk, which the
    * hotel gives free (decision 272, 4A). Present only for such bookings. */
   conciergeOffer?: { channel: "instagram"; perk: string | null };
+};
+
+export type PmsMadeByAiChange = {
+  change:
+    | "cancelled"
+    | "declined"
+    | "dates_changed"
+    | "change_request_approved"
+    | "change_request_declined"
+    | "extras_accepted"
+    | "extras_declined"
+    | "marked_paid";
+  approvedBy: string | null;
+  at: PmsUtcDateTime;
 };
 
 export type PmsReservationListFilters = {
@@ -971,6 +993,7 @@ type TargetPmsOperationalReservationRow = {
   cancellationOutcome?: unknown;
   cardRefund?: unknown;
   bookedAt?: Date | string | null;
+  madeByAi?: unknown;
   bookedRoomTypeId: string;
   selectedRoomOffer?: unknown;
   bookedRoomName: string;
@@ -1065,6 +1088,26 @@ export const CARD_REFUND_SQL = `(
   LIMIT 1
 )`;
 
+// VAY-2560: the status events an AI change a person said Yes to wrote (bookingHostActions.ts).
+const MADE_BY_AI_SQL = `(
+  SELECT jsonb_agg(jsonb_build_object(
+           'eventType', event.event_type,
+           'action', event.event_payload ->> 'action',
+           'approvedBy', (SELECT users.name FROM identity.users users
+                          WHERE users.id = CASE
+                            WHEN event.event_payload #>> '{madeByAi,approvedByUserId}'
+                                 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                            THEN (event.event_payload #>> '{madeByAi,approvedByUserId}')::uuid
+                          END),
+           'at', event.occurred_at
+         ) ORDER BY event.occurred_at, event.id)
+  FROM booking.booking_status_events event
+  WHERE event.guest_booking_id = booking.id
+    AND event.event_payload ? 'madeByAi'
+    AND event.event_type IN ('guest_booking.canceled', 'guest_booking.declined',
+                             'guest_booking.host_dates_updated', '${AI_BOOKING_CHANGE_EVENT}')
+)`;
+
 const CANCELLATION_OUTCOME_SQL = `(
   SELECT event.event_payload->'cancellationOutcome'
   FROM booking.booking_status_events event
@@ -1157,7 +1200,8 @@ function pmsOperationalReservationSelectSql(
   COALESCE(additional_guests.guest_count, 0) AS "additionalGuestCount",
   ${bookedCancellation ? CANCELLATION_OUTCOME_SQL : "NULL::jsonb"} AS "cancellationOutcome",
   ${bookedCancellation ? CARD_REFUND_SQL : "NULL::jsonb"} AS "cardRefund",
-  ${bookedCancellation ? "booking.created_at" : "NULL::timestamptz"} AS "bookedAt"
+  ${bookedCancellation ? "booking.created_at" : "NULL::timestamptz"} AS "bookedAt",
+  ${bookedCancellation ? MADE_BY_AI_SQL : "NULL::jsonb"} AS "madeByAi"
 FROM booking.guest_bookings booking
 LEFT JOIN booking.quote_sessions quote
   ON quote.id = booking.quote_session_id
@@ -1296,7 +1340,8 @@ LEFT JOIN LATERAL (
              'selectionId', item.selection_id::text,
              'addonId', item.addon_key,
              'name', item.addon_name,
-             'quantity', item.quantity,
+             -- A per-guest extra counts its guests, as checkout showed it (VAY-2434).
+             'quantity', ${bookedAddonQuantitySql("item", "active_selection")},
              'serviceDates', item.service_dates
            ) ORDER BY item.created_at, active_selection.addon_definition_id, item.selection_id,
              item.item_ordinality
@@ -1656,6 +1701,7 @@ function toPmsOperationalReservation(
     ...(toIsoDateTimeOrNull(row.bookedAt ?? null)
       ? { bookedAt: toIsoDateTimeOrNull(row.bookedAt ?? null)! }
       : {}),
+    ...madeByAiChanges(row.madeByAi),
     ...(bookedRoomTypeId && bookedRoomName
       ? { bookedOffer: { roomTypeId: bookedRoomTypeId, roomName: bookedRoomName } }
       : {}),
@@ -1695,6 +1741,36 @@ function cardHold(value: unknown): Pick<PmsOperationalReservation, "cardHold"> {
   if (status !== "authorized" || typeof currency !== "string") return {};
   if (typeof amountDecimal !== "string" && typeof amountDecimal !== "number") return {};
   return { cardHold: { amountDecimal: toDecimalString(amountDecimal), currency } };
+}
+
+const MADE_BY_AI_EVENTS: Readonly<Record<string, PmsMadeByAiChange["change"]>> = {
+  "guest_booking.canceled": "cancelled",
+  "guest_booking.declined": "declined",
+  "guest_booking.host_dates_updated": "dates_changed",
+};
+
+/** The AI changes that record their own mark on a booking (aiBookingChangeMark.ts). */
+const MADE_BY_AI_ACTIONS: Readonly<Record<string, PmsMadeByAiChange["change"]>> = {
+  booking_change_accept: "change_request_approved",
+  booking_change_decline: "change_request_declined",
+  booking_extras_accept: "extras_accepted",
+  booking_extras_decline: "extras_declined",
+  booking_mark_paid: "marked_paid",
+};
+
+/** VAY-2560: the AI changes a person said Yes to, as their status events record them. */
+function madeByAiChanges(value: unknown): Pick<PmsOperationalReservation, "madeByAi"> {
+  const changes = toRecordArray(value).flatMap((item): PmsMadeByAiChange[] => {
+    const change =
+      item.eventType === AI_BOOKING_CHANGE_EVENT
+        ? MADE_BY_AI_ACTIONS[String(item.action)]
+        : MADE_BY_AI_EVENTS[String(item.eventType)];
+    const at = toIsoDateTimeOrNull(typeof item.at === "string" ? item.at : null);
+    if (!change || !at) return [];
+    const name = typeof item.approvedBy === "string" ? item.approvedBy.trim() : "";
+    return [{ change, approvedBy: name || null, at }];
+  });
+  return changes.length > 0 ? { madeByAi: changes } : {};
 }
 
 /** VAY-2545: what booking_metadata.conciergeOffer says, for the hotel. */

@@ -374,7 +374,13 @@ export function PaymentsStep(props: AdaptiveSetupStepComponentProps) {
     }, advance);
   }
   if (loadError)
-    return <AdaptiveSaveError message={loadError} onRetry={() => setRetry((value) => value + 1)} />;
+    return (
+      <AdaptiveSaveError
+        title="Payment settings couldn't be loaded"
+        message={loadError}
+        onRetry={() => setRetry((value) => value + 1)}
+      />
+    );
   if (!snapshot) return <AdaptiveStepSkeleton columns />;
   return (
     <div className="mx-auto max-w-5xl space-y-6">

@@ -187,6 +187,7 @@ import {
   type IdentityAdminUserRoutesOptions,
 } from "./routes/identityAdminUsers.js";
 import {
+  IDENTITY_PRIVACY_RECORD_PATH,
   registerIdentityPrivacyRoutes,
   type IdentityPrivacyRepository,
 } from "./routes/identityPrivacy.js";
@@ -612,6 +613,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
    */
   aiLimits?: AiCallLimits;
   identityPrivacyAllowedOrigins?: string[];
+  /** VAY-2430: keys the stored hash of a privacy request's address; without it none is stored. */
+  identityPrivacyClientAddressKey?: string;
   bookingWebCheckoutAdapter?: BookingWebCheckoutAdapter;
   bookingWebAttributionSink?: BookingWebAttributionSink;
   bookingWebPublicNow?: BookingWebPublicRoutesOptions["now"];
@@ -709,7 +712,11 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       // VAY-2543: and Concierge's offer page.
       CONCIERGE_OFFER_PATH.test(request.url.split("?", 1)[0] ?? "") ||
       (request.url.startsWith("/api/pms/properties/") &&
-        request.url.split("?", 1)[0]?.endsWith("/messaging/threads") === true),
+        request.url.split("?", 1)[0]?.endsWith("/messaging/threads") === true) ||
+      // VAY-2430: a privacy or consent record keeps only a keyed hash of the address; an access
+      // line (preflight included: Booking Admin calls these cross-origin) would pair the hash with
+      // the address by its time.
+      IDENTITY_PRIVACY_RECORD_PATH.test(request.url.split("?", 1)[0] ?? ""),
   });
 
   app.setErrorHandler(handleApiError);
@@ -1104,6 +1111,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       prefix: "/api/identity",
       repository: options.identityPrivacyRepository,
       allowedOrigins: options.identityPrivacyAllowedOrigins,
+      clientAddressKey: options.identityPrivacyClientAddressKey,
     });
   }
   if (options.identityLifecycleCommandBus) {

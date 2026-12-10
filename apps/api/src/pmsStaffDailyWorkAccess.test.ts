@@ -8,6 +8,7 @@ import type { BookingGuestPiiPort } from "@vayada/domain-booking";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 
+import type { PmsLinkedInventoryGroupCommandRepository } from "./domains/pmsLinkedInventoryGroupRepository.js";
 import {
   registerPmsOperationsRoutes,
   type PmsOperationsCommandRepository,
@@ -22,6 +23,8 @@ const actorId = "84980000-0000-4000-8000-000000000004";
 const itemId = "84980000-0000-4000-8000-000000000005";
 const otherPropertyId = "84980000-0000-4000-8000-000000000007";
 const reservation = `/properties/${propertyId}/reservations/${bookingId}`;
+const roomType = `/properties/${propertyId}/room-types/84980000-0000-4000-8000-000000000008`;
+const linkedGroup = `/properties/${propertyId}/linked-inventory-groups/84980000-0000-4000-8000-000000000009`;
 
 type Actor = { roleKey: string; permissions: readonly PermissionKey[] };
 // The account admin holds the old broad keys and every staff key (0002 and 0109 grants).
@@ -51,7 +54,12 @@ const without = (actor: Actor, key: PermissionKey): Actor => ({
   permissions: actor.permissions.filter((permission) => permission !== key),
 });
 
-type Route = { method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; url: string };
+type Route = {
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  url: string;
+  /** The request body; `{ retainedCharges: [] }` when left out. */
+  body?: Record<string, unknown>;
+};
 const dailyWork: (Route & { key: PermissionKey })[] = [
   { method: "POST", url: `${reservation}/check-in`, key: "pms.reservation.update" },
   { method: "POST", url: `${reservation}/check-out`, key: "pms.reservation.update" },
@@ -140,6 +148,20 @@ const dailyWork: (Route & { key: PermissionKey })[] = [
     url: `/properties/${propertyId}/rooms/reorder`,
     key: "pms.rooms_rates.manage",
   },
+  // VAY-2617: room types (their location, duplicate, delete) and linked inventory too.
+  { method: "PATCH", url: roomType, key: "pms.rooms_rates.manage" },
+  { method: "POST", url: `${roomType}/duplicate`, key: "pms.rooms_rates.manage" },
+  { method: "GET", url: `${roomType}/retirement-impact`, key: "pms.rooms_rates.manage" },
+  { method: "DELETE", url: roomType, key: "pms.rooms_rates.manage" },
+  {
+    method: "POST",
+    url: `/properties/${propertyId}/linked-inventory-groups`,
+    key: "pms.rooms_rates.manage",
+  },
+  { method: "PUT", url: linkedGroup, key: "pms.rooms_rates.manage" },
+  { method: "DELETE", url: linkedGroup, key: "pms.rooms_rates.manage" },
+  // The room-type form's photo limit.
+  { method: "GET", url: `/properties/${propertyId}/plan-limits`, key: "pms.rooms_rates.read" },
 ];
 // Refunds, price corrections and setup stay with the account admin: no staff key opens them.
 const ownerOnly: Route[] = [
@@ -147,8 +169,84 @@ const ownerOnly: Route[] = [
   { method: "POST", url: `${reservation}/correct-prices` },
   { method: "PUT", url: `/properties/${propertyId}/check-in-checklist` },
   { method: "PUT", url: `/properties/${propertyId}/check-out-inspection` },
-  { method: "PATCH", url: `/properties/${propertyId}/profile` },
+  // VAY-2617: a room type's cancellation terms are money: Rooms & Rates edit doesn't open them.
+  { method: "PATCH", url: roomType, body: { cancellationPolicy: "flexible" } },
 ];
+
+describe("Calendar rows without Rooms & Rates (VAY-2618)", () => {
+  let app: Awaited<ReturnType<typeof testApp>> | undefined;
+  afterEach(async () => {
+    await app?.close();
+    app = undefined;
+  });
+  const get = (url: string) =>
+    app!.inject({ method: "GET", url, headers: { authorization: "Bearer valid" } });
+
+  it("gives a Calendar-only member the room types and rooms, and never a money field", async () => {
+    app = await testApp(calendarOnly, { calls: [] }, {}, {}, calendarReads);
+    const roomTypes = await get(`/properties/${propertyId}/room-types`);
+    expect(roomTypes.statusCode).toBe(200);
+    const { items } = roomTypes.json();
+    expect(items).toEqual([
+      {
+        roomTypeId: suite.roomTypeId,
+        version: "room-type-v3",
+        name: "Garden Suite",
+        description: "Two rooms facing the garden",
+        category: "suite",
+        occupancyLimits: { total: 3, adults: 2, children: 1 },
+        attributes: { size: 42 },
+        amenities: ["wifi"],
+        media: [],
+        active: true,
+        sortOrder: 0,
+        roomCount: 2,
+      },
+    ]);
+    // No price, currency or rate terms anywhere in the answer, however deep.
+    expect(
+      keysOf(roomTypes.json()).filter((key) => /amount|currency|price|rate/i.test(key)),
+    ).toEqual([]);
+    expect(roomTypes.body).not.toMatch(/184\.50|199\.00|EUR|Flexible|FLEX/);
+    const rooms = await get(`/properties/${propertyId}/rooms`);
+    expect([rooms.statusCode, rooms.json().items]).toEqual([200, [suiteRoom]]);
+  });
+
+  it("keeps the prices for a member who may read Rooms & Rates, and for the owner", async () => {
+    for (const actor of [frontDesk, owner]) {
+      app = await testApp(actor, { calls: [] }, {}, {}, calendarReads);
+      const roomTypes = await get(`/properties/${propertyId}/room-types`);
+      expect([roomTypes.statusCode, roomTypes.json().items]).toEqual([200, [suite]]);
+      await app.close();
+      app = undefined;
+    }
+  });
+
+  it("still opens rooms with Room status read alone", async () => {
+    app = await testApp(
+      { roleKey: "hotel_custom", permissions: ["pms.room_status.read"] },
+      { calls: [] },
+      {},
+      {},
+      calendarReads,
+    );
+    expect((await get(`/properties/${propertyId}/rooms`)).statusCode).toBe(200);
+    expect((await get(`/properties/${propertyId}/room-types`)).statusCode).toBe(403);
+  });
+
+  it("refuses both to a member with neither Calendar nor Rooms & Rates, before any read", async () => {
+    const state = { calls: [] as string[] };
+    app = await testApp(
+      { roleKey: "hotel_custom", permissions: ["pms.dashboard.read", "pms.reservation.read"] },
+      state,
+    );
+    for (const url of [`/properties/${propertyId}/room-types`, `/properties/${propertyId}/rooms`]) {
+      const response = await get(url);
+      expect([response.statusCode, response.json().code]).toEqual([403, "missing_permission"]);
+    }
+    expect(state.calls).toEqual([]);
+  });
+});
 
 describe("PMS daily work for staff roles (VAY-2498)", () => {
   let app: Awaited<ReturnType<typeof testApp>> | undefined;
@@ -513,11 +611,77 @@ async function send(app: Awaited<ReturnType<typeof testApp>>, route: Route) {
       authorization: "Bearer valid",
       ...(route.method === "GET" ? {} : { "content-type": "application/json" }),
     },
-    ...(route.method === "GET" ? {} : { payload: JSON.stringify({ retainedCharges: [] }) }),
+    ...(route.method === "GET"
+      ? {}
+      : { payload: JSON.stringify(route.body ?? { retainedCharges: [] }) }),
   });
 }
 
 /** Any other repository call is recorded and fails, so an allowed request ends after the check. */
+// VAY-2618: the Calendar's rows for a member who may read the Calendar but not Rooms & Rates.
+const calendarOnly: Actor = {
+  roleKey: "hotel_custom",
+  permissions: ["pms.dashboard.read", "pms.calendar.read", "pms.reservation.read"],
+};
+const suite = {
+  roomTypeId: "84980000-0000-4000-8000-000000000011",
+  version: "room-type-v3",
+  name: "Garden Suite",
+  description: "Two rooms facing the garden",
+  category: "suite",
+  occupancyLimits: { total: 3, adults: 2, children: 1 },
+  attributes: { size: 42 },
+  amenities: ["wifi"],
+  media: [],
+  baseRate: { amountDecimal: "184.50", currency: "EUR" },
+  active: true,
+  sortOrder: 0,
+  ratePlans: [
+    {
+      ratePlanId: "84980000-0000-4000-8000-000000000012",
+      pricingContractVersion: "pricing.v2",
+      code: "FLEX",
+      name: "Flexible",
+      rateType: "flexible",
+      mealPlan: "breakfast",
+      baseRate: { amountDecimal: "199.00", currency: "EUR" },
+      cancellationPolicySnapshot: { kind: "flexible", terms: { freeCancellationDeadlineDays: 7 } },
+      active: true,
+    },
+  ],
+  rateRulesSummary: {
+    minStayNights: 2,
+    maxStayNights: null,
+    closedToArrival: false,
+    closedToDeparture: false,
+    activeRuleCount: 1,
+  },
+  roomCount: 2,
+};
+const suiteRoom = {
+  roomId: "84980000-0000-4000-8000-000000000013",
+  roomTypeId: suite.roomTypeId,
+  roomNumber: "G1",
+  floor: "0",
+  status: "available",
+  sortOrder: 0,
+  metadata: {},
+};
+const calendarReads = {
+  async listRoomTypesByPropertyId() {
+    return { items: [suite], sourceFreshness: {} };
+  },
+  async listRoomsByPropertyId() {
+    return { items: [suiteRoom], sourceFreshness: {} };
+  },
+};
+/** Every key in a JSON value, however deep. */
+function keysOf(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(keysOf);
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, inner]) => [key, ...keysOf(inner)]);
+}
+
 function recordingStub<T>(calls: string[], overrides: Record<string, unknown> = {}): T {
   return new Proxy(overrides, {
     get(target, name) {
@@ -537,6 +701,7 @@ async function testApp(
   state: { calls: string[]; contactReads?: boolean[] },
   scope: { assignedPropertyIds?: string[]; delegation?: "read" | "change" } = {},
   commandOverrides: Record<string, unknown> = {},
+  readOverrides: Record<string, unknown> = {},
 ) {
   const app = Fastify({ logger: false });
   app.decorateRequest("authContext", null);
@@ -590,7 +755,7 @@ async function testApp(
   });
   const guest = { displayName: "Ada", email: "ada@example.test", phone: "+43 1 234" };
   await app.register(registerPmsOperationsRoutes, {
-    repository: recordingStub<PmsOperationsReadRepository>(state.calls),
+    repository: recordingStub<PmsOperationsReadRepository>(state.calls, readOverrides),
     commandRepository: recordingStub<PmsOperationsCommandRepository>(state.calls, {
       ...commandOverrides,
       async executeOperationalStatusCommand(command: { commandId: string }) {
@@ -605,6 +770,10 @@ async function testApp(
         };
       },
     }),
+    // VAY-2617: linked inventory writes are Rooms & Rates work.
+    linkedInventoryGroupCommandRepository: recordingStub<PmsLinkedInventoryGroupCommandRepository>(
+      state.calls,
+    ),
     bookingGuestPiiPort: recordingStub<BookingGuestPiiPort>(state.calls, {
       async listGuestPiiForPmsOperations(input: { canReadGuestContact: boolean }) {
         state.contactReads?.push(input.canReadGuestContact);

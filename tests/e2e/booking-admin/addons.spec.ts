@@ -192,7 +192,8 @@ test.describe("booking-admin add-ons settings cutover", () => {
     await page.getByLabel("Partner commission (%)").fill("12.5000");
     await page.getByRole("button", { name: "Create Add-on" }).click();
     await expect(page.getByText("Spa ritual")).toBeVisible();
-    await expect(page.getByText("Partner · 12.5000%")).toBeVisible();
+    // The stored rate is shown as people write it (VAY-2162): "12.5", not "12.5000".
+    await expect(page.getByText("Partner · 12.5%")).toBeVisible();
 
     await page.getByRole("button", { name: "Edit Spa ritual" }).click();
     await page.getByLabel("Name").fill("Spa ritual deluxe");

@@ -1,10 +1,17 @@
 import { PMS_OPERATING_CALENDAR_AUTHORIZATION } from "@vayada/domain-pms";
 import type { DistributionBookingPublicationTransaction } from "./distributionBookingPublicationProjection.js";
+import { lockStaffPropertyPermission } from "./memberPermissions.js";
 
+/**
+ * The owner key for the hotel's calendar and rooms. With `staffPermission`, a member whose real
+ * permissions hold it passes too (VAY-2617): only for what that permission allows, e.g. the
+ * calendar following a room change made with Rooms & Rates edit. Calendar edits never pass it.
+ */
 export async function lockPmsManageScope(
   client: DistributionBookingPublicationTransaction,
   command: { organizationId: string; propertyId: string; actorUserId: string },
   at: Date,
+  staffPermission?: "pms.rooms_rates.manage",
 ): Promise<boolean> {
   const scope = await client.query(
     `SELECT resource.id
@@ -36,7 +43,18 @@ export async function lockPmsManageScope(
       PMS_OPERATING_CALENDAR_AUTHORIZATION.permission,
     ],
   );
-  if ((scope.rowCount ?? 0) < 1) return false;
+  if (
+    (scope.rowCount ?? 0) < 1 &&
+    !(
+      staffPermission &&
+      (await lockStaffPropertyPermission(
+        client,
+        { ...command, resource: PMS_OPERATING_CALENDAR_AUTHORIZATION.resource },
+        staffPermission,
+      ))
+    )
+  )
+    return false;
   const entitlements = await client.query<{
     status: string;
     startsAt: Date | string | null;

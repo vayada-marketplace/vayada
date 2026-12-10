@@ -51,7 +51,15 @@ export type ChangeCard = {
   effects: readonly string[];
   /** A bulk price change's every price, while it waits for the answer (VAY-2526). */
   priceTable?: ChangeCardPriceTable;
+  /**
+   * After it ran, what it started is still finishing (a booking page publish going live, VAY-2532
+   * F): the card reads differently soon, so whoever shows it reads it again.
+   */
+  settling?: true;
 };
+
+/** Cards written from what their run left (`CardInput.result`): rewritten after the Yes runs. */
+export const CARDS_FROM_RESULT: ReadonlySet<string> = new Set(["booking_page_publish@1"]);
 
 /** One price of a bulk price change: before and after, or why it stays as it is (and its price). */
 export type ChangeCardPriceCell =
@@ -81,11 +89,42 @@ export type ChangeCardPriceTable = Readonly<{
 }>;
 
 /** The records a card names, read as the person who answers (their own rights). */
+/** The booking page's publication as the person reads it (VAY-2532 F). */
+export type CardPublication = {
+  /** The property's public name; null while it has none. */
+  propertyName: string | null;
+  /** The version live now; null before the first publish. */
+  activeContentRevisionId: string | null;
+  /** When the live version was published, when the review says (its latest publication made it). */
+  liveSince: string | null;
+  /** A publication is running now. */
+  inProgress: boolean;
+  /** The setup's checks: ready to publish, and what a Publish binds to. */
+  readiness: {
+    ready: boolean;
+    evaluatedAt: string;
+    sourceManifestHash: string | null;
+    readinessHash: string | null;
+  };
+};
+/** One publication's status (VAY-2532 F): live once it succeeded. */
+export type CardPublicationOperation = {
+  status: "pending" | "succeeded" | "failed" | "unknown";
+  completedAt: string | null;
+  failureCode: string | null;
+};
 export type CardReader = {
   rooms(propertyId: string): Promise<readonly CardRoom[]>;
   roomTypeNames(propertyId: string): Promise<ReadonlyMap<string, string>>;
   /** Null when the block is gone. */
   roomBlock(propertyId: string, blockId: string): Promise<CardRoomBlock | null>;
+  /** The booking page's publication (VAY-2532 F); a reader without it can't write that card. */
+  bookingPublication?(propertyId: string): Promise<CardPublication>;
+  /** One publication's status, null when it isn't the property's (VAY-2532 F). */
+  publicationOperation?(
+    propertyId: string,
+    operationId: string,
+  ): Promise<CardPublicationOperation | null>;
   /** Other room types that share rooms with this one (linked inventory). */
   linkedRoomTypeIds(propertyId: string, roomTypeId: string): Promise<readonly string[]>;
   /** Null when the conversation is gone. */
@@ -99,6 +138,20 @@ export type CardReader = {
    * it can't write the change request cards.
    */
   changeRequest?(propertyId: string, bookingId: string): Promise<CardChangeRequest | null>;
+  /**
+   * The booking's extras requests, answered or not (VAY-2532 E3/E4); a reader without it can't
+   * write the extras cards.
+   */
+  extrasRequests?(propertyId: string, bookingId: string): Promise<readonly CardExtrasRequest[]>;
+  /**
+   * A booking action's preview the person made (VAY-2532 D2), until it expires: null after, or
+   * when it is someone else's. A reader without it can't write the booking request cards.
+   */
+  hostActionPreview?(
+    propertyId: string,
+    guestBookingId: string,
+    previewId: string,
+  ): Promise<CardHostActionPreview | null>;
   /**
    * The booking card's reads (VAY-2525); a reader without them can't write that card. The name of
    * an active published rate plan of the room type, null when it is none.
@@ -181,6 +234,8 @@ export type CardBooking = {
   rooms: readonly CardBookingRoom[];
   /** The booking's add-on lines: an add-on on several days has one selection per day. */
   addOns: readonly CardBookingAddOn[];
+  /** Whether the booking has the guest's email address, though hidden from the person (E3/E4). */
+  guestHasEmail?: boolean;
   /** Its amounts and payment (VAY-2532 B2), when the read gives them. */
   payment?: CardBookingPayment;
   /** The room type the guest booked, by name (VAY-2532 D1), when the read gives it. */
@@ -219,9 +274,80 @@ export type CardChangeRequest = {
   priceDifference: number;
   currency: string;
 };
+/** A guest's extras request from their booking page (VAY-2360 part 3; VAY-2532 E3/E4). */
+export type CardExtrasRequest = {
+  id: string;
+  /** "pending" while it waits for an answer, then "accepted", "declined", "canceled" or "expired". */
+  status: string;
+  extras: readonly {
+    name: string;
+    pricingModel: string;
+    unitMinor: string;
+    currency: string;
+    /** What a per guest and a per night price counts, as the PMS booking shows it. */
+    guests: number;
+    nights: number;
+  }[];
+  /** What the hotel charges at check-in for all of them, in minor units. */
+  totalMinor: string;
+  currency: string;
+};
+/** What applying a booking action's preview does, as Preview impact showed it (VAY-2532 D2). */
+export type CardHostActionPreview = {
+  action: string;
+  /** For the hotel's team only. */
+  reason: string;
+  /** What the guest's email says, as it is sent; null for none. */
+  guestMessage: string | null;
+  /** A cancel's "property" (the hotel cancels, no fee) or "guest_request" (VAY-2560); else null. */
+  cancellationKind: string | null;
+  /** "no_payment_received", "authorization_void" (a card hold released) or "card_refund". */
+  payment: string;
+  /** "release": the nights are free again. */
+  inventory: string;
+  /** The booking's currency. */
+  currency: string;
+  /** The stay after the action (a date change's new dates; else the booking's own). */
+  stay: { checkIn: string; checkOut: string };
+  /** The booking's total before and after the action, in currency units ("1545000.00"). */
+  total: { before: string; after: string };
+  /**
+   * The cancellation deadlines (property-local dates) before and after a date change, one line
+   * per room type when they differ; "non_refundable" has none. Null when the preview has none.
+   */
+  terms:
+    | readonly {
+        roomName: string | null;
+        /** How many rooms of that type the line covers ("2 × Deluxe Double"). */
+        roomCount?: number | null;
+        type: string;
+        before: string | null;
+        after: string | null;
+      }[]
+    | null;
+  /** The hotel's time zone, which the deadlines are days of. */
+  timezone?: string | null;
+  /** What was paid by card online and what goes back to the card, in minor units. */
+  cardRefund: { paidMinor: string; refundMinor: string; currency: string } | null;
+  /** A guest's cancel under the booked terms: the fee they keep of the total, in minor units. */
+  cancellationOutcome: {
+    daysBeforeCheckIn: number;
+    totalMinor: string;
+    retainedMinor: string;
+  } | null;
+  expiresAt: string;
+};
 /** One add-on line of a booking. */
 export type CardBookingAddOn = { selectionId: string; addonId: string; name: string };
 /** One room of a booking (an assignment). */
+/**
+ * A room's cancellation terms as it was booked (VAY-2560), which a guest's cancellation follows:
+ * free until `days` before check-in, or a refund percent per notice step (most notice first wins).
+ */
+export type CardBookedTerms =
+  | { kind: "non_refundable" }
+  | { kind: "free"; days: number }
+  | { kind: "partial"; tiers: readonly { days: number; percent: number }[] };
 export type CardBookingRoom = {
   assignmentId: string;
   roomTypeId: string;
@@ -232,6 +358,8 @@ export type CardBookingRoom = {
   version: string | null;
   /** The room's own nights, when they differ from the booking's or are known exactly. */
   stay: { checkIn: string; checkOut: string } | null;
+  /** Its booked cancellation terms; null when the booking doesn't record them. */
+  terms?: CardBookedTerms | null;
 };
 
 /** A record the change names is gone, or no longer what the change was asked for. */
@@ -262,6 +390,8 @@ type CardInput = {
    * "changed". After the answer the card is only its title.
    */
   waiting: boolean;
+  /** After it ran: what its route answered, as the change's allow-list keeps it (VAY-2532 F). */
+  result?: unknown;
 };
 type CardWriter = (input: CardInput) => Promise<ChangeCard>;
 
@@ -1338,6 +1468,565 @@ const bookingChangeDecline: CardWriter = async (input) => {
   };
 };
 
+/** An extra's price as the PMS booking shows it: per stay, night, guest, or guest and night. */
+const EXTRA_PRICING: Readonly<Record<string, string>> = {
+  per_stay: "per stay",
+  per_night: "per night",
+  per_guest: "per guest",
+  per_guest_night: "per guest per night",
+};
+
+/** The booking and the extras request the change answers. */
+async function extrasRequestOf(input: CardInput) {
+  const read = input.reader.extrasRequests;
+  if (!read) throw new CardTargetMissingError();
+  const bookingId = str(input.arguments.bookingId);
+  const [booking, requests] = await Promise.all([
+    input.reader.booking(input.propertyId, bookingId),
+    read(input.propertyId, bookingId),
+  ]);
+  const request = requests.find((item) => sameId(item.id, str(input.arguments.requestId)));
+  if (!booking || !request) throw new CardTargetMissingError();
+  // A cancelled stay's request lapses: the route answers it no more.
+  if (
+    input.waiting &&
+    (request.status !== "pending" || !LIVE_BOOKING_STATUSES.includes(booking.status))
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const name = booking.guestName.trim();
+  const lines = request.extras.map((extra) => {
+    const price = minorMoneyText(BigInt(extra.unitMinor), extra.currency);
+    const per = Object.hasOwn(EXTRA_PRICING, extra.pricingModel)
+      ? ` ${EXTRA_PRICING[extra.pricingModel]}`
+      : "";
+    // The counts the price is for, as on the PMS booking: "· 2 guests · 3 nights".
+    const guests = /guest/.test(extra.pricingModel) ? [plural(extra.guests, "guest")] : [];
+    const nights = /night/.test(extra.pricingModel) ? [plural(extra.nights, "night")] : [];
+    return [
+      `${extra.name.replace(/\s+/g, " ").trim()} · ${price}${per}`,
+      ...guests,
+      ...nights,
+    ].join(" · ");
+  });
+  return {
+    booking,
+    request,
+    extras: { label: "Extras", value: lines.join("\n") },
+    guest: name || "the guest",
+    Guest: name || "The guest",
+  };
+}
+
+/** Accept extras on the PMS booking: the booking's total stays, the hotel charges at check-in. */
+const bookingExtrasAccept: CardWriter = async (input) => {
+  const { booking, request, extras, guest, Guest } = await extrasRequestOf(input);
+  const total = minorMoneyText(BigInt(request.totalMinor), request.currency);
+  return {
+    question: `Accept the extras ${guest} asked for?`,
+    doneTitle: `Accepted the extras ${guest} asked for`,
+    yesLabel: "Yes, accept the extras",
+    details: [
+      { label: "Booking", value: bookingText(booking, input.now).value },
+      extras,
+      { label: "To charge", value: `${total} at check-in` },
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email.`,
+      "The booking total doesn't change: charge the extras at check-in.",
+    ],
+  };
+};
+
+/** Decline extras on the PMS booking: the guest gets an email, with the reason. */
+const bookingExtrasDecline: CardWriter = async (input) => {
+  const { booking, extras, guest, Guest } = await extrasRequestOf(input);
+  const reason = str(input.arguments.reason).trim();
+  return {
+    question: `Decline the extras ${guest} asked for?`,
+    doneTitle: `Declined the extras ${guest} asked for`,
+    yesLabel: "Yes, decline them",
+    details: [
+      { label: "Booking", value: bookingText(booking, input.now).value },
+      extras,
+      ...(reason ? [{ label: "Reason", value: reason }] : []),
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email${reason ? " with the reason" : ""}.`,
+    ],
+  };
+};
+
+/**
+ * Reject request in Booking actions (VAY-2532 D2). The card shows the preview vayada made when the
+ * AI asked, as Preview impact shows it to a person, and the Yes applies exactly that preview: it is
+ * refused once the booking or what rejecting it does changed. While the card waits, a preview that
+ * is gone closes it as changed; after the answer only the booking is read.
+ */
+const bookingRequestReject: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const name = booking.guestName.trim();
+  const request = name ? `${name}'s booking request` : `booking request ${booking.reference}`;
+  const base = {
+    question: `Reject ${request}?`,
+    doneTitle: `Rejected ${request}`,
+    yesLabel: "Yes, reject it",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Answered, cancelled or expired meanwhile: the Yes would only find the preview stale.
+  if (booking.status !== "pending_payment") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (!preview || preview.action !== "reject") throw new CardTargetMissingError();
+  const card = name ? `${name}'s card` : "the guest's card";
+  const Guest = name || "The guest";
+  const payment =
+    preview.payment === "authorization_void"
+      ? `The hold on ${card} is released. Nothing is charged.`
+      : preview.payment === "card_refund" && preview.cardRefund
+        ? `${minorMoneyText(BigInt(preview.cardRefund.refundMinor), preview.cardRefund.currency)} ` +
+          `goes back to ${card}. Stripe keeps its fee.`
+        : preview.payment === "no_payment_received"
+          ? "Nothing was paid, so no money moves."
+          : null;
+  // A payment the card can't name: what the Yes does is not what it would show.
+  if (!payment) throw new CardTargetMissingError();
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      payment,
+      ...(preview.inventory === "release" ? ["The nights are free again."] : []),
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email that the request was declined` +
+          `${preview.guestMessage ? ", with the message above" : ""}.`,
+      "Only your team sees the reason; the guest never does.",
+    ],
+  };
+};
+
+/** vayada's words for why a publication didn't go live (BOOKING_PUBLICATION_FAILURE_CODES). */
+const PUBLICATION_FAILURES: Readonly<Record<string, string>> = {
+  source_content_changed: "The setup changed while it was being published.",
+  projection_failed: "vayada couldn't build the new version of the page.",
+  external_result_unconfirmed: "vayada couldn't confirm that the new version went online.",
+};
+
+/**
+ * Publish the booking page (VAY-2532 F). While it waits, the card shows the setup's checks and what
+ * is live now, and closes once the setup or the live version is no longer what vayada checked when
+ * the AI asked (the Publish refuses it then). Afterwards it reads the publication this Yes started,
+ * so it never says "published" before the page is live.
+ */
+const bookingPagePublish: CardWriter = async (input) => {
+  const read = input.reader.bookingPublication;
+  if (!read) throw new CardReadError("unavailable");
+  const page = await read.call(input.reader, input.propertyId);
+  const hotel = page.propertyName?.trim() || "this hotel";
+  // Never "published" unless the publication says so: only after the run is that known.
+  const base = {
+    question: `Publish the booking page of ${hotel}?`,
+    doneTitle: `Asked vayada to publish the booking page of ${hotel}`,
+    yesLabel: "Yes, publish it",
+  };
+  const hotelRow = { label: "Hotel", value: hotel };
+  if (!input.waiting) {
+    const operationId = str(record(input.result).operationId);
+    const status = input.reader.publicationOperation;
+    const ran =
+      operationId && status ? await status.call(input.reader, input.propertyId, operationId) : null;
+    // Not known whether it is live: say only what vayada did.
+    if (!ran) return { ...base, details: [hotelRow], effects: [] };
+    if (ran.status === "succeeded")
+      return {
+        ...base,
+        doneTitle: `Published the booking page of ${hotel}`,
+        details: [
+          hotelRow,
+          {
+            label: "Live",
+            value: ran.completedAt ? `Since ${dateTimeText(ran.completedAt, input.now)}` : "Yes",
+          },
+        ],
+        effects: [],
+      };
+    if (ran.status === "failed")
+      return {
+        ...base,
+        doneTitle: `The booking page of ${hotel} wasn't published`,
+        details: [
+          hotelRow,
+          {
+            label: "Why",
+            value: PUBLICATION_FAILURES[ran.failureCode ?? ""] ?? "vayada couldn't publish it.",
+          },
+        ],
+        effects: ["Nothing changed for guests. Publish it again in vayada."],
+      };
+    if (ran.status === "unknown")
+      return {
+        ...base,
+        details: [
+          hotelRow,
+          {
+            label: "Status",
+            value: "vayada can't confirm yet whether it is live. Check it in vayada.",
+          },
+        ],
+        effects: [],
+      };
+    return {
+      ...base,
+      doneTitle: `Publishing the booking page of ${hotel}`,
+      details: [hotelRow, { label: "Status", value: "Publishing: live within a minute" }],
+      effects: [],
+      settling: true,
+    };
+  }
+  // The Publish binds to what vayada checked when the AI asked: anything else is "changed since".
+  const { readiness } = page;
+  if (
+    page.inProgress ||
+    !readiness.ready ||
+    readiness.sourceManifestHash !== input.arguments.expectedSourceManifestHash ||
+    readiness.readinessHash !== input.arguments.expectedReadinessHash ||
+    (page.activeContentRevisionId?.toLowerCase() ?? null) !==
+      (input.arguments.expectedActiveContentRevisionId ?? null)
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const live = page.activeContentRevisionId !== null;
+  return {
+    ...base,
+    details: [
+      hotelRow,
+      // No time: the checks run on every read, and the card must read the same at the Yes.
+      { label: "Checks", value: "Ready: every setup check passed" },
+      {
+        label: "Live now",
+        value: !live
+          ? "Not published yet"
+          : page.liveSince
+            ? `Published ${dateTimeText(page.liveSince, input.now)}`
+            : "Published",
+      },
+    ],
+    effects: live
+      ? [
+          "Guests see the new version within a minute and can book from it.",
+          "The version live now is replaced.",
+          "vayada can't undo a publish. To change it again, edit the setup and publish again.",
+        ]
+      : [
+          "The booking page goes online within a minute: guests can find it and book.",
+          "vayada can't undo a publish.",
+        ],
+  };
+};
+
+/**
+ * Cancel booking in Booking actions (VAY-2560), as booking_request_reject: the card shows the
+ * preview vayada made when the AI asked, and the Yes applies exactly it. Who asked decides the
+ * money: the hotel cancels with no fee, a guest's request follows the booked terms.
+ */
+/**
+ * Booked terms in the booking page's words: "Free cancellation until Fri 4 Dec, then 50% back
+ * until Tue 8 Dec, then no refund". Each date is the last day its step still applies, as the
+ * cancel counts them from the booking's check-in.
+ */
+function bookedTermsText(terms: CardBookedTerms, checkIn: string, now: Date): string {
+  const lastDay = (days: number) =>
+    dayText(new Date(dayOf(checkIn).getTime() - days * DAY_MS), now, true);
+  if (terms.kind === "non_refundable") return "Non-refundable";
+  if (terms.kind === "free")
+    return `Free cancellation until ${lastDay(terms.days)}, then no refund`;
+  const steps = terms.tiers
+    .filter((tier) => tier.percent > 0)
+    .sort((a, b) => b.days - a.days)
+    .map((tier, index) => {
+      const what =
+        tier.percent < 100
+          ? `${tier.percent}% back`
+          : index === 0
+            ? "Free cancellation"
+            : "Full refund";
+      return `${what} until ${lastDay(tier.days)}`;
+    });
+  return steps.length === 0 ? "Non-refundable" : [...steps, "no refund"].join(", then ");
+}
+
+/** The booking's terms, one line per room type when they differ. */
+function bookedTermsRow(booking: CardBooking, names: ReadonlyMap<string, string>, now: Date) {
+  const lines = booking.rooms.map((room) => ({
+    room: names.get(room.roomTypeId) ?? "Room",
+    text: room.terms
+      ? bookedTermsText(room.terms, booking.checkIn, now)
+      : "Not recorded on this booking",
+  }));
+  const texts = [...new Set(lines.map((line) => line.text))];
+  const value =
+    texts.length <= 1
+      ? (texts[0] ?? "Not recorded on this booking")
+      : [...new Set(lines.map((line) => `${line.room}: ${line.text}`))].join("\n");
+  return { label: "Terms", value };
+}
+
+const bookingCancel: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const { whose } = bookingText(booking, input.now);
+  const name = booking.guestName.trim();
+  const atRequest = input.arguments.cancellationKind === "guest_request";
+  const base = {
+    question: `Cancel ${whose}${atRequest ? (name ? " at their request" : " at the guest's request") : ""}?`,
+    doneTitle: `Cancelled ${whose}`,
+    yesLabel: "Yes, cancel it",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Cancelled, checked in or otherwise moved on meanwhile: the Yes would find the preview stale.
+  if (booking.status !== "confirmed") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (
+    !preview ||
+    preview.action !== "cancel" ||
+    (preview.cancellationKind ?? "property") !== (atRequest ? "guest_request" : "property") ||
+    // A guest's request always has what the booked terms keep; the hotel's cancel never does.
+    atRequest !== (preview.cancellationOutcome !== null)
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const card = name ? `${name}'s card` : "the guest's card";
+  const Guest = name || "The guest";
+  const money = (minor: string) => minorMoneyText(BigInt(minor), preview.currency);
+  const outcome = preview.cancellationOutcome;
+  const fee = outcome
+    ? {
+        label: "Fee",
+        value:
+          `${money(outcome.retainedMinor)} of ${money(outcome.totalMinor)} ` +
+          `(${plural(outcome.daysBeforeCheckIn, "day")} before check-in)`,
+      }
+    : null;
+  const refund = preview.cardRefund;
+  let payment: { label: string; value: string }[];
+  let moves: string;
+  let unpaidFee: string[] = [];
+  if (preview.payment === "card_refund" && refund) {
+    const back = BigInt(refund.refundMinor);
+    // A card deposit below what the terms keep: the rest of the fee is recorded, never charged.
+    const rest = outcome ? BigInt(outcome.retainedMinor) - BigInt(refund.paidMinor) : 0n;
+    if (rest > 0n) {
+      unpaidFee = [
+        `The rest of the fee, ${money(rest.toString())}, is recorded on the booking, not ` +
+          "charged automatically.",
+      ];
+    }
+    payment = [
+      { label: "Paid", value: `${money(refund.paidMinor)} by card online` },
+      {
+        label: "Refund",
+        value: back > 0n ? `${money(refund.refundMinor)} back to the card` : "Nothing",
+      },
+    ];
+    moves =
+      back > 0n
+        ? `vayada asks Stripe to refund ${money(refund.refundMinor)} to ${card} right after ` +
+          "your Yes. Stripe keeps its processing fee."
+        : "Nothing goes back to the card: the booked terms keep what was paid.";
+    if (back > 0n) {
+      base.yesLabel = `Yes, cancel and refund ${money(refund.refundMinor)}`;
+    }
+  } else if (preview.payment === "no_payment_received") {
+    payment = [{ label: "Payment", value: "Nothing paid yet" }];
+    moves = outcome
+      ? `Nothing is charged: the fee is recorded on the booking, not charged automatically.`
+      : "Nothing is charged or refunded: no payment was received.";
+  } else {
+    // A payment the card can't name: what the Yes does is not what it would show.
+    throw new CardTargetMissingError();
+  }
+  const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
+  const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  const names = new Map(roomTypes.map((id, index) => [id, roomNames[index]!]));
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      ...(roomNames.length > 0 ? [{ label: "Room", value: roomNames.join(", ") }] : []),
+      {
+        label: "Asked by",
+        value: atRequest
+          ? `${name || "The guest"}: the booked cancellation terms apply`
+          : "The hotel: no cancellation fee",
+      },
+      // The terms the guest's cancellation follows (the hotel's own cancel has no fee).
+      ...(atRequest ? [bookedTermsRow(booking, names, input.now)] : []),
+      ...(fee ? [fee] : []),
+      ...payment,
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      moves,
+      ...unpaidFee,
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email that the booking was cancelled` +
+          `${preview.guestMessage ? ", with the message above" : ""}.`,
+      ...(preview.inventory === "release" ? ["The nights are free again."] : []),
+      "Only your team sees the reason; the guest never does.",
+      "vayada can't undo a cancellation.",
+    ],
+  };
+};
+
+/** The hotel's date today (YYYY-MM-DD) in its time zone; UTC's when the zone is unknown. */
+function hotelToday(now: Date, timezone: string | null): string {
+  try {
+    if (timezone)
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+  } catch {
+    // An unknown zone: UTC's date below.
+  }
+  return now.toISOString().slice(0, 10);
+}
+
+/** "Fri 19 – Mon 22 Feb": a stay's dates, the month once when it is the same. */
+function dashRange(checkIn: string, checkOut: string, now: Date): string {
+  const from = dayOf(checkIn);
+  const to = dayOf(checkOut);
+  if (!(to.getTime() > from.getTime())) throw new CardTargetMissingError();
+  const sameMonth =
+    from.getUTCMonth() === to.getUTCMonth() && from.getUTCFullYear() === to.getUTCFullYear();
+  return `${dayText(from, now, !sameMonth)} – ${dayText(to, now, true)}`;
+}
+
+/**
+ * Edit stay dates in Booking actions (VAY-2560), as booking_cancel: the card shows the preview
+ * vayada made when the AI asked (the new dates, total and terms), and the Yes applies exactly it.
+ */
+const bookingDatesChange: CardWriter = async (input) => {
+  const bookingId = str(input.arguments.guestBookingId);
+  const booking = await input.reader.booking(input.propertyId, bookingId);
+  if (!booking) throw new CardTargetMissingError();
+  const name = booking.guestName.trim();
+  const stay = name ? `${name}'s stay` : `the stay of booking ${booking.reference}`;
+  const checkIn = str(input.arguments.checkIn);
+  const checkOut = str(input.arguments.checkOut);
+  const range = dashRange(checkIn, checkOut, input.now);
+  const base = {
+    question: `Move ${stay} to ${range}?`,
+    doneTitle: `Moved ${stay} to ${range}`,
+    yesLabel: "Yes, change the dates",
+  };
+  const bookingRow = { label: "Booking", value: bookingText(booking, input.now).value };
+  if (!input.waiting) return { ...base, details: [bookingRow], effects: [] };
+  // Cancelled, checked in or otherwise moved on meanwhile: the Yes would find the preview stale.
+  if (booking.status !== "confirmed") throw new CardTargetMissingError();
+
+  const read = input.reader.hostActionPreview;
+  if (!read) throw new CardReadError("unavailable");
+  const preview = await read.call(
+    input.reader,
+    input.propertyId,
+    bookingId,
+    str(input.arguments.previewId),
+  );
+  if (
+    !preview ||
+    preview.action !== "edit_dates" ||
+    preview.stay.checkIn !== checkIn ||
+    preview.stay.checkOut !== checkOut ||
+    preview.inventory !== "replace" ||
+    // Only an unpaid pay-at-hotel booking moves: a payment is not what the card would say.
+    preview.payment !== "no_payment_received"
+  ) {
+    throw new CardTargetMissingError();
+  }
+  const Guest = name || "The guest";
+  const money = (amountDecimal: string) => moneyText({ amountDecimal, currency: preview.currency });
+  const roomTypes = [...new Set(booking.rooms.map((room) => room.roomTypeId))];
+  const roomNames = await Promise.all(roomTypes.map((id) => typeNameOf(input, id)));
+  // Each deadline is the last free day, as the booking page says it ("until Sat 5 Dec"). One
+  // that is already behind the hotel's today leaves the new stay no free cancellation.
+  const today = hotelToday(input.now, preview.timezone ?? null);
+  const deadline = (date: string | null) => (date ? dayText(dayOf(date), input.now, true) : "?");
+  const newDeadline = (date: string | null) =>
+    date && date < today ? `already past (${deadline(date)})` : deadline(date);
+  const terms = (preview.terms ?? []).map((line) => {
+    const words =
+      line.type === "non_refundable"
+        ? "Non-refundable"
+        : `Free cancellation until ${deadline(line.before)} → ${newDeadline(line.after)}`;
+    const rooms = line.roomCount ? `${line.roomCount} × ${line.roomName}` : line.roomName;
+    return rooms ? `${rooms}: ${words}` : words;
+  });
+  return {
+    ...base,
+    details: [
+      bookingRow,
+      { label: "Now", value: stayText(booking.checkIn, booking.checkOut, input.now) },
+      { label: "New", value: stayText(checkIn, checkOut, input.now) },
+      ...(roomNames.length > 0
+        ? [{ label: "Room", value: `${roomNames.join(", ")}, booked again for the new dates` }]
+        : []),
+      {
+        label: "Total",
+        value: `${money(preview.total.before)} → ${money(preview.total.after)}`,
+      },
+      { label: "Payment", value: "Pay at the hotel, nothing paid yet" },
+      ...(terms.length > 0 ? [{ label: "Terms", value: terms.join("\n") }] : []),
+      { label: "Reason", value: preview.reason },
+      { label: "Message", value: preview.guestMessage ?? "No message" },
+    ],
+    effects: [
+      booking.guestHasEmail === false
+        ? "No email goes to the guest: the booking has no email address."
+        : `${Guest} gets an email with the new dates` +
+          `${preview.guestMessage ? " and the message above" : ""}.`,
+      "The rooms are freed for the old nights and booked for the new ones. Room numbers are " +
+        "cleared: assign them again.",
+      `No payment is taken: ${name || "the guest"} pays ${money(preview.total.after)} at the hotel.`,
+      "Only your team sees the reason; the guest never does.",
+      "vayada can't undo a date change. To go back, ask for another one.",
+    ],
+  };
+};
+
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1910,6 +2599,12 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "inbox_message_send@1": inboxMessageSend,
   "booking_change_accept@1": bookingChangeAccept,
   "booking_change_decline@1": bookingChangeDecline,
+  "booking_extras_accept@1": bookingExtrasAccept,
+  "booking_extras_decline@1": bookingExtrasDecline,
+  "booking_request_reject@1": bookingRequestReject,
+  "booking_cancel@1": bookingCancel,
+  "booking_dates_change@1": bookingDatesChange,
+  "booking_page_publish@1": bookingPagePublish,
   "review_reply_draft_save@1": reviewReplyDraftSave,
   "review_reply_draft_discard@1": reviewReplyDraftDiscard,
   "review_reply_publish@1": reviewReplyPublish,
@@ -1947,6 +2642,9 @@ export function changeArgumentProblem(
     if (nights > BOOKING_CREATE_MAX_NIGHTS) {
       return `stays[0].checkOut: at most ${BOOKING_CREATE_MAX_NIGHTS} nights`;
     }
+  }
+  if (actionKey === "booking_dates_change@1" && !(str(args.checkOut) > str(args.checkIn))) {
+    return "checkOut: must be after checkIn";
   }
   if (actionKey === "promo_code_create@1") {
     if (args.validFrom && args.validUntil && str(args.validUntil) < str(args.validFrom)) {

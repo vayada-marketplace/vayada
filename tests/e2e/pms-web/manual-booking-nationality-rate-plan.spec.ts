@@ -42,7 +42,8 @@ test("defaults the rate plan, falls back to Custom, and submits nationality as I
       json: {
         membershipId: "test-owner",
         roleKey: "hotel_owner",
-        permissions: ["pms.operations.read", "pms.operations.manage"],
+        // An owner also holds the staff keys (0109); New Booking shows with Reservations edit (VAY-2618).
+        permissions: ["pms.operations.read", "pms.operations.manage", "pms.reservation.update"],
       },
     }),
   );

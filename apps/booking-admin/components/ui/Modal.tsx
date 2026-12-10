@@ -72,7 +72,7 @@ export function Modal({
 
   return (
     <div
-      className={`fixed inset-0 ${zIndexClasses[zIndex]} flex items-center justify-center p-4 ${backdropClasses[backdropOpacity]} ${blur ? "backdrop-blur-sm" : ""} overflow-y-auto`}
+      className={`fixed inset-0 !m-0 ${zIndexClasses[zIndex]} flex items-center justify-center p-4 ${backdropClasses[backdropOpacity]} ${blur ? "backdrop-blur-sm" : ""} overflow-y-auto`}
       onClick={handleBackdropClick}
     >
       <div

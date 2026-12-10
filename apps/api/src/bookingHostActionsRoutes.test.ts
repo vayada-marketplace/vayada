@@ -56,6 +56,7 @@ it.each(
       retryCardRefund: requestEmail as never,
       close: async () => {},
       findAction: async () => "cancel",
+      findPreview: async () => null,
     },
     propertyAccessRepository: {
       findMembershipPropertyScope: async () => ({
@@ -106,6 +107,7 @@ it.each([
       retryCardRefund: vi.fn() as never,
       close: async () => {},
       findAction: async () => "reject",
+      findPreview: async () => null,
     },
     propertyAccessRepository: {
       findMembershipPropertyScope: async () => ({
@@ -146,6 +148,194 @@ it.each([
     payload: { action: "cancel", reason: "Guest asked" },
   });
   expect(cancelled.statusCode).toBe(only ? 403 : 200);
+  await app.close();
+});
+
+// VAY-2532 D2: an AI change applies a preview only through the executor's request for a card, and
+// only for a person who may still read the booking; the domain checks it is that card's change.
+const OPERATION = "93000000-0000-4000-8000-0000000000a1";
+it.each([
+  ["the executor's request for a card", `op_${OPERATION}`, "change", true, 200],
+  ["a read delegation's request", `op_${OPERATION}`, "read", true, 403],
+  ["another AI request", "call_1", "change", true, 403],
+  ["a person who may no longer read the booking", `op_${OPERATION}`, "change", false, 403],
+] as const)(
+  "applies for %s only as the AI change",
+  async (_who, toolCallId, access, reads, status) => {
+    const app = Fastify();
+    const apply = vi.fn(async () => ({ bookingId: propertyId, lifecycleStatus: "declined" }));
+    app.decorateRequest("authContext", null);
+    app.addHook("onRequest", async (request) => {
+      request.authContext = {
+        ...context({
+          permissions: [
+            "pms.reservation.update",
+            ...(reads ? ["pms.reservation.read" as const] : []),
+          ],
+        }),
+        delegation: { channel: "mcp", connectionId: "c1", toolCallId, access },
+      };
+    });
+    await app.register(registerBookingHostActionRoutes, {
+      actions: {
+        preview: vi.fn() as never,
+        apply: apply as never,
+        retryCardRefund: vi.fn() as never,
+        close: async () => {},
+        findAction: async () => "reject",
+        findPreview: vi.fn() as never,
+      },
+      propertyAccessRepository: {
+        findMembershipPropertyScope: async () => ({
+          mode: "all",
+          roleKey: "operator",
+          accessOrigin: "agency",
+          assignedPropertyIds: [],
+        }),
+      },
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/properties/${propertyId}/reservations/${propertyId}/host-actions/apply`,
+      payload: { previewId: propertyId, idempotencyKey: "key" },
+    });
+    expect(response.statusCode).toBe(status);
+    if (status === 200) {
+      expect(apply).toHaveBeenCalledWith(
+        { propertyId, bookingId: propertyId, actorUserId },
+        propertyId,
+        "key",
+        { requestsOnly: true },
+        { operationId: OPERATION, organizationId },
+      );
+    } else {
+      expect(apply).not.toHaveBeenCalled();
+      if (reads) expect(response.json()).toMatchObject({ code: "delegation_refused" });
+    }
+    await app.close();
+  },
+);
+
+// VAY-2532 D2: when an AI app asks, vayada's preview takes only a request waiting for the hotel's
+// answer, also for a person who may cancel; a person's own preview is unchanged.
+it.each([
+  ["an AI app's ask", true, false, [{ requestsOnly: true, waitingRequestsOnly: true }]],
+  [
+    "an AI app's ask for a person who may cancel",
+    true,
+    true,
+    [{ requestsOnly: false, waitingRequestsOnly: true }],
+  ],
+  ["a person who may cancel", false, true, []],
+] as const)("previews for %s", async (_who, delegated, cancels, rest) => {
+  const app = Fastify();
+  const preview = vi.fn(async () => ({ previewId: propertyId }));
+  app.decorateRequest("authContext", null);
+  app.addHook("onRequest", async (request) => {
+    request.authContext = {
+      ...context({
+        permissions: [
+          "pms.reservation.update",
+          ...(cancels ? ["pms.reservation.cancel" as const] : []),
+        ],
+      }),
+      ...(delegated
+        ? {
+            delegation: {
+              channel: "mcp" as const,
+              connectionId: "c1",
+              toolCallId: "call_1",
+              access: "read" as const,
+            },
+          }
+        : {}),
+    };
+  });
+  await app.register(registerBookingHostActionRoutes, {
+    actions: {
+      preview: preview as never,
+      apply: vi.fn() as never,
+      retryCardRefund: vi.fn() as never,
+      close: async () => {},
+      findAction: async () => "reject",
+      findPreview: async () => null,
+    },
+    propertyAccessRepository: {
+      findMembershipPropertyScope: async () => ({
+        mode: "all",
+        roleKey: "operator",
+        accessOrigin: "agency",
+        assignedPropertyIds: [],
+      }),
+    },
+  });
+  const response = await app.inject({
+    method: "POST",
+    url: `/properties/${propertyId}/reservations/${propertyId}/host-actions/preview`,
+    payload: { action: "reject", reason: " Fully booked " },
+  });
+  expect(response.statusCode).toBe(200);
+  expect(preview).toHaveBeenCalledWith(
+    { propertyId, bookingId: propertyId, actorUserId },
+    { action: "reject", reason: "Fully booked" },
+    ...rest,
+  );
+  await app.close();
+});
+
+// VAY-2532 D2: a person's own preview again, until it expires, for an AI change's card.
+it("shows a person their own preview of the booking until it expires", async () => {
+  const app = Fastify();
+  const PREVIEW = "93000000-0000-4000-8000-0000000000b1";
+  const stored = {
+    previewId: PREVIEW,
+    expiresAt: "2026-09-05T00:10:00.000Z",
+    impact: { action: "reject" },
+    request: { action: "reject", reason: "Fully booked" },
+  };
+  const findPreview = vi.fn(async (_scope: unknown, previewId: string) =>
+    previewId === PREVIEW ? stored : null,
+  );
+  let permissions: PermissionKey[] = ["pms.reservation.update"];
+  app.decorateRequest("authContext", null);
+  app.addHook("onRequest", async (request) => {
+    request.authContext = context({ permissions });
+  });
+  await app.register(registerBookingHostActionRoutes, {
+    actions: {
+      preview: vi.fn() as never,
+      apply: vi.fn() as never,
+      retryCardRefund: vi.fn() as never,
+      close: async () => {},
+      findAction: async () => "reject",
+      findPreview: findPreview as never,
+    },
+    propertyAccessRepository: {
+      findMembershipPropertyScope: async () => ({
+        mode: "all",
+        roleKey: "operator",
+        accessOrigin: "agency",
+        assignedPropertyIds: [],
+      }),
+    },
+  });
+  const url = (previewId: string) =>
+    `/properties/${propertyId}/reservations/${propertyId}/host-actions/preview/${previewId}`;
+  const shown = await app.inject({ method: "GET", url: url(PREVIEW.toUpperCase()) });
+  expect(shown.statusCode).toBe(200);
+  expect(shown.json()).toEqual(stored);
+  expect(findPreview).toHaveBeenCalledWith(
+    { propertyId, bookingId: propertyId, actorUserId },
+    PREVIEW,
+  );
+  // Expired, someone else's or never made.
+  const gone = await app.inject({ method: "GET", url: url(propertyId) });
+  expect(gone.statusCode).toBe(404);
+  expect(gone.json()).toMatchObject({ code: "stale_preview" });
+  expect((await app.inject({ method: "GET", url: url("not-a-preview") })).statusCode).toBe(400);
+  // It needs what making the preview needed.
+  permissions = ["pms.reservation.read"];
+  expect((await app.inject({ method: "GET", url: url(PREVIEW) })).statusCode).toBe(403);
   await app.close();
 });
 

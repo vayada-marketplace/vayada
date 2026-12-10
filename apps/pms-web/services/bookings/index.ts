@@ -83,8 +83,26 @@ export type BookingCardRefund = {
   paidAmount?: string | null;
 };
 
+/** VAY-2560: a status change an AI asked for and a person said Yes to. */
+export type BookingMadeByAi = {
+  change:
+    | "cancelled"
+    | "declined"
+    | "dates_changed"
+    | "change_request_approved"
+    | "change_request_declined"
+    | "extras_accepted"
+    | "extras_declined"
+    | "marked_paid";
+  /** Who said yes; null when their name isn't known. */
+  approvedBy: string | null;
+  at: string;
+};
+
 export interface Booking {
   mealDescription?: string | null;
+  /** Its cancellation, decline or date changes made by AI, oldest first (Booking Detail only). */
+  madeByAi?: BookingMadeByAi[];
   /** Recorded when the guest's cancellation applied the booked terms. */
   cancellationOutcome?: BookingCancellationOutcome | null;
   cardRefund?: BookingCardRefund | null;
@@ -423,6 +441,8 @@ type PmsOperationalReservation = {
   cardRefund?: BookingCardRefund;
   /** When the booking was made; Booking Detail only (VAY-2392). */
   bookedAt?: string;
+  /** VAY-2560: AI changes a person said Yes to; Booking Detail only, when there are any. */
+  madeByAi?: BookingMadeByAi[];
   mealDescription?: string | null;
   bookedOffer?: { roomTypeId: string; roomName: string };
   roomLines?: Array<{
@@ -1614,6 +1634,7 @@ function toBooking(
     hostResponseDeadline: reservation.hostResponseDeadlineAt ?? null,
     awaitingPaymentConfirmation: reservation.awaitingHotelPaymentConfirmation === true,
     ...(reservation.conciergeOffer && { conciergeOffer: reservation.conciergeOffer }),
+    ...(reservation.madeByAi?.length ? { madeByAi: reservation.madeByAi } : {}),
     cancellationOutcome: reservation.cancellationOutcome ?? null,
     cardRefund: reservation.cardRefund ?? null,
     bookedAt: reservation.bookedAt ?? null,

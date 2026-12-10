@@ -787,7 +787,7 @@ function DepartureQuickView({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-gray-950/30 md:items-center"
+      className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-gray-950/30 md:items-center"
       role="dialog"
       aria-modal="true"
       onClick={onClose}

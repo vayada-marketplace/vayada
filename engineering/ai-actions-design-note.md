@@ -606,7 +606,10 @@ these actions, plus daily caps.
 
 Starting values: Just-do-it changes 100 a day per user in-app, 50 a day per MCP connection;
 Ask-first actions 20 a day per user in-app, 10 a day per MCP connection; cancellations and refunds
-5 a day per MCP connection. Counted from the tool-call log ([§7.1](#71-tool-call-log)).
+5 a day per MCP connection. Counted from the tool-call log ([§7.1](#71-tool-call-log)). Built
+(`changeCaps.ts`): per MCP connection, 50 a day of changes that run at once, 10 a day that ask
+first, 10 waiting at once, and 5 a day of cancellations and date changes together (VAY-2560; no
+AI tool refunds on its own).
 
 ## 5. Delegation: acting as the user
 
@@ -654,7 +657,12 @@ The action calls the existing route in-process with Fastify `app.inject()` insid
   a read sends neither. Only routes that read the header use that key: a route that takes its key
   from the body, or has none, is made retry-safe by its action (VAY-2524, VAY-2523). The route gate
   still allows only the routes of registered actions, so no write route is reachable until a change
-  action is registered.
+  action is registered. One exception (VAY-2532 D2): a **preview** (`injectAsDelegate`'s
+  `preview: true`) is a POST with a JSON body and no `Idempotency-Key` that may run on a read
+  delegation, but only on a route the gate's `allowsPreview` names. Those are the `PREVIEW_ROUTES`
+  of `defineChangeAction.ts`, each one only storing the person's preview of a change for a while
+  (today the booking actions' Preview impact, kept 10 minutes). The app's write check holds a
+  preview to exactly one change's fixed values and the AI's own fields.
 - **Limits inside the transaction (VAY-2522).** A command that checks the user's rights again inside
   its transaction reads them from the database, which knows nothing of the delegation. So the route
   passes `authorityNarrowing(context)` (`{ access, propertyIds }`, null for a person's request) in
@@ -736,7 +744,19 @@ write can not escape a delegation narrowed to fewer properties). Beside the read
   (`not_found`), unless the change that a retry would join made it go (a block it released): then
   the retry gets that run. One the person can't read is `not_allowed`, and a read that can't answer
   is `unavailable`; nothing is stored. The delegation gate allows these read routes for that, and
-  their answers never reach the model or the log. While the change waits, the card compares the
+  their answers never reach the model or the log. A change may read its precondition from a
+  **preview** instead (VAY-2532 D2, `currentState.preview`): vayada sends the preview route the
+  AI's own fields (kept with the change, never sent with it) and a fixed action, and keeps the
+  preview's id. The change's route then applies exactly that stored preview, and refuses it
+  atomically once the booking or its impact changed or the preview expired (`stale_preview`,
+  shown as `changed`). The card shows the stored preview, and its answer window ends at least a
+  minute before the preview expires (`answerBy`), so a Yes never applies more than the card showed.
+  A retry of the ask makes a new preview, so it closes the old card as `changed` and asks anew.
+  A change whose route only starts the work (VAY-2532 F, `booking_page_publish`: the publisher
+  makes the page live within a minute, or fails) keeps that work's id in its output allow-list, and
+  its card and `change_status` read the work's own status afterwards (publishing, live or failed,
+  "unconfirmed" when vayada can't tell): "done" means vayada took the request, never that the page
+  is live. While the change waits, the card compares the
   record's version again, so one a person changed before the Yes closes as `changed`; between the
   Yes and the run the route itself refuses it (`*_conflict`, also `changed`);
 - `authoritySites`: every rights check inside the transaction, from
@@ -750,7 +770,13 @@ sends it with the user's change delegation. On the server, the delegation gate l
 reach only a change's route, and the app then holds every delegated write to that change before the
 route runs (`delegatedWriteProblem`, a `preValidation` hook): no query, no field the change does not
 let the AI send, the retry key bound to the change and, for body keys, the request's own. One route
-has at most one change.
+has at most one change, except changes that each apply a stored preview (VAY-2560: Booking actions'
+Apply serves `booking_request_reject`, `booking_cancel` and `booking_dates_change`). The retry key's `:<change name>` then
+picks the change, and the route checks in its transaction that the preview's action is the one that
+change applies (`AI_HOST_ACTIONS`), so a Yes to one card never applies another kind of preview.
+Such an Apply also writes `madeByAi: { operationId, approvedByUserId }` on the booking's status
+event (cancelled, declined, dates changed), and Booking Detail reads it as "Made by AI · <name> said
+yes", in Booking Admin's words for AI promo codes. A person's own Booking actions write no mark.
 
 The first batch (plan row 50): `booking_note_add`, `room_block_create`, `room_block_release`,
 `room_status_set`, `thread_mark_done`, `thread_follow_up`, `thread_reopen`. No surface offers them

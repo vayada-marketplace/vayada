@@ -124,6 +124,8 @@ export type ChangeCard = {
   effects: readonly string[];
   /** A bulk price change's every price, while it waits (VAY-2526). */
   priceTable?: ChangeCardPriceTable;
+  /** After it ran, what it started is still finishing (a publish going live): read it again. */
+  settling?: true;
 };
 
 /** Why a price stays as it is, as vayada planned the change. */

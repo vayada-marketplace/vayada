@@ -17,6 +17,7 @@ import {
 } from "@/components/pricing/newRoomPrices";
 import { errorText } from "@/components/pricing/pricingAmounts";
 import { useTranslation } from "@/lib/i18n";
+import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 
 /** The guest numbers the room is created with, or null while the form's are not valid. */
 function formCapacity(form: RoomTypeCreate) {
@@ -32,6 +33,10 @@ function formCapacity(form: RoomTypeCreate) {
 
 export default function NewRoomPage() {
   const { t } = useTranslation();
+  // Adding a room type takes Rooms & Rates edit, or the owner key (VAY-2617).
+  const roomsRatesManage = useHasPmsPermission("pms.rooms_rates.manage");
+  const ownerKey = useHasPmsPermission("pms.operations.manage");
+  const canManageRooms = roomsRatesManage || ownerKey;
   const router = useRouter();
   const searchParams = useSearchParams();
   const onboarding = searchParams.get("onboarding");
@@ -150,6 +155,23 @@ export default function NewRoomPage() {
 
   const createLabel = isOnboarding ? t("rooms.new.finishSetup") : t("rooms.new.submitLabel");
   const busyLabel = t(step === "prices" ? "rooms.new.savingPrices" : "rooms.new.creatingRoom");
+
+  if (!canManageRooms) {
+    return (
+      <div className="max-w-5xl p-4 md:p-6">
+        <Link
+          href="/rooms"
+          className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-900"
+        >
+          <ArrowLeftIcon className="h-4 w-4" />
+          {t("rooms.title")}
+        </Link>
+        <p role="note" className="mt-4 text-sm text-gray-600">
+          {t("rooms.new.notAllowed")}
+        </p>
+      </div>
+    );
+  }
 
   if (setupComplete) {
     return (

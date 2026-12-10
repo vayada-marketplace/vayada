@@ -1,4 +1,5 @@
 import pg from "pg";
+import type { PmsChannexManagementCommandPort } from "./domains/pmsChannexManagementCommands.js";
 import type { AirbnbImportRoutesOptions } from "./routes/airbnbImports.js";
 import { createPgAirbnbImportSourceRepository } from "./domains/airbnbImportSourceRepository.js";
 import { createPgAirbnbImportApplicationRepository } from "./domains/airbnbImportApplicationRepository.js";
@@ -66,4 +67,17 @@ export function createAirbnbImportRuntime(options: {
     },
     close: () => database.end(),
   };
+}
+
+/**
+ * VAY-2653: the import prepares its own Channex property (the durable `enable` operation) while
+ * Channex connection is mutating; without it, /prepare answers 503.
+ */
+export function airbnbImportPrepare(
+  commandPort: Pick<PmsChannexManagementCommandPort, "enqueue"> | undefined,
+  connectionMode: string,
+): AirbnbImportRoutesOptions["prepare"] {
+  if (!commandPort || connectionMode !== "mutating") return undefined;
+  return (context, propertyId, input) =>
+    commandPort.enqueue(context, propertyId, { ...input, operationType: "enable" });
 }

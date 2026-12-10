@@ -307,6 +307,10 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "Airbnb import",
   ),
+  "POST /api/hotel-setup/properties/:propertyId/airbnb-import/prepare": askLater(
+    "channel_connection",
+    "Airbnb import",
+  ),
   "GET /api/hotel-setup/properties/:propertyId/airbnb-import/sources/:sourceId": askLater(
     "channel_connection",
     "Airbnb import",
@@ -355,7 +359,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/hotel-setup/properties/:propertyId/public-profile": later(),
   "PUT /api/hotel-setup/properties/:propertyId/public-profile": later(),
   "GET /api/hotel-setup/properties/:propertyId/publications/booking": later(),
-  "POST /api/hotel-setup/properties/:propertyId/publications/booking": later(),
+  "GET /api/hotel-setup/properties/:propertyId/publications/booking/operations/:operationId":
+    later(),
   "GET /api/hotel-setup/properties/:propertyId/route": later(),
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId": later(),
   "POST /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId/reset": later(),
@@ -369,13 +374,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     notForAi("file_link"),
   "POST /api/media/upload-sessions": notForAi("file_link", "upload sessions"),
   "POST /api/media/upload-sessions/:sessionId/finalize": notForAi("file_link", "upload sessions"),
-  "GET /api/pms/properties": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request": later(),
   "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request": later(),
-  "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept":
-    later(),
-  "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline":
-    later(),
   "GET /api/pms/properties/:propertyId/booking-acceptance": notForAi(
     "duplicate",
     "second writer; Booking Admin settings/booking-acceptance owns it",
@@ -543,8 +543,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     notForAi("side_effect_read", PRICING_LOCK),
   "PUT /api/pms/properties/:propertyId/pricing-v2/rooms/:roomTypeId/offers/:offerId/terms":
     notForAi("broken", "always answers 403; the draft terms route owns it"),
-  "GET /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
-  "PATCH /api/pms/properties/:propertyId/profile": notForAi("broken", "always answers 500"),
   "GET /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "POST /api/pms/properties/:propertyId/reservations/:bookingId/no-show-report": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/additional-guests": notForAi(
@@ -575,10 +573,11 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "side_effect_read",
     "writes guest profiles",
   ),
-  "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply": later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/card-refund-retry":
     later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview": later(),
+  "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview/:previewId":
+    later(),
   "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/no-show": later(),
   "GET /api/pms/properties/:propertyId/reservations/:guestBookingId/notes": later(),
   "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/notes/:noteId": later(),

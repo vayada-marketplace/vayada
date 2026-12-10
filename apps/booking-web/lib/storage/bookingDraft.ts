@@ -144,6 +144,7 @@ const BOOKING_STATUSES: Booking["status"][] = [
   "draft",
   "checked_in",
   "checked_out",
+  "no_show",
 ];
 
 const PAYMENT_METHODS = [
@@ -207,10 +208,9 @@ function nightsBetween(checkIn: string, checkOut: string): number {
 function bookingStatus(value: unknown): Booking["status"] | null {
   if (value === "canceled") return "cancelled";
   if (value === "pending_payment") return "pending";
-  // Migrated legacy rows (VAY-2163): "completed" is a checked-out stay, and a no-show reads as
-  // confirmed, the way the API reports no-shows marked in the PMS.
+  // Migrated legacy rows (VAY-2163): "completed" is a checked-out stay. A no-show stays one: the
+  // pages show it as a past stay (VAY-2183).
   if (value === "completed") return "checked_out";
-  if (value === "no_show") return "confirmed";
   return BOOKING_STATUSES.includes(value as Booking["status"])
     ? (value as Booking["status"])
     : null;
@@ -368,6 +368,8 @@ export function toConfirmationBooking(
     cardLast4: cardLast4(source.cardLast4) ?? cardLast4(context.cardLast4),
     hostResponseDeadline:
       nonEmptyString(source.hostResponseDeadline) ?? nonEmptyString(context.hostResponseDeadline),
+    // VAY-2183: only the server says a stay has ended.
+    ...(source.stayEnded === true && { stayEnded: true }),
     createdAt: nonEmptyString(source.createdAt) ?? nonEmptyString(context.createdAt) ?? "",
   };
 }

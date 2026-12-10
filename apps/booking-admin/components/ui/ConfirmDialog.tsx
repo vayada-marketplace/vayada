@@ -29,7 +29,7 @@ export function ConfirmDialog({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className="fixed inset-0 z-50 !m-0 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/40" onClick={loading ? undefined : onCancel} />
       <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-sm mx-4">
         <div className="flex items-center justify-between p-4 border-b border-gray-200">

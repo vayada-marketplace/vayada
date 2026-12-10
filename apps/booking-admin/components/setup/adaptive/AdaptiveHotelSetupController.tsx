@@ -497,7 +497,7 @@ export function AdaptiveHotelSetupController({
         />
       }
       currentStep={activeStep?.position ?? 1}
-      totalSteps={route?.steps.length ?? 1}
+      totalSteps={route?.steps.length ?? 0}
       title={activeCopy?.title ?? "Set up your hotel"}
       subtitle={activeCopy?.subtitle ?? "Loading the steps for your selected products."}
       onBack={handleBack}

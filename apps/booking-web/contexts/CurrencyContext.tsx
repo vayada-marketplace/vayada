@@ -196,20 +196,6 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
     [convertPrice, selectedCurrency, baseCurrency, rates],
   );
 
-  // A booking amount always shows what is charged, in its own currency, then any approximation.
-  const formatPrice = useCallback(
-    (amount: number, fromCurrency: string): string => {
-      const exact = new Intl.NumberFormat("en-GB", {
-        style: "currency",
-        currency: fromCurrency,
-        minimumFractionDigits: 0,
-      }).format(amount);
-      const approx = approximate(amount, fromCurrency);
-      return approx ? `${exact} (${approx})` : exact;
-    },
-    [approximate],
-  );
-
   const converts = useCallback(
     (fromCurrency: string): boolean =>
       fromCurrency !== selectedCurrency &&
@@ -219,7 +205,10 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
   const chargedPrice = useCallback((amount: number, currency: string): string => {
     // Cents only when it has them, as many as pricing keeps for the currency (KWD 52.425,
     // HUF 20,000.50), as quoteMoneyAmount reads them.
-    const digits = Number.isInteger(amount) ? 0 : (pricingCurrencyScale(currency) ?? 2);
+    // Rounded to that scale first, so float noise from adding amounts (129.99999999999997) is
+    // still a whole amount, not "130.00".
+    const scale = pricingCurrencyScale(currency) ?? 2;
+    const digits = Number.isInteger(Number(amount.toFixed(scale))) ? 0 : scale;
     return new Intl.NumberFormat("en-GB", {
       style: "currency",
       currency,
@@ -227,6 +216,16 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
       maximumFractionDigits: digits,
     }).format(amount);
   }, []);
+  // A booking amount always shows what is charged, in its own currency, then any approximation.
+  // Cents as charged: "€382.50", never "€382.5" (VAY-2164).
+  const formatPrice = useCallback(
+    (amount: number, fromCurrency: string): string => {
+      const exact = chargedPrice(amount, fromCurrency);
+      const approx = approximate(amount, fromCurrency);
+      return approx ? `${exact} (${approx})` : exact;
+    },
+    [approximate, chargedPrice],
+  );
   const displayPrice = useCallback(
     (amount: number, fromCurrency: string): string =>
       converts(fromCurrency)

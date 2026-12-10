@@ -26,6 +26,7 @@ import { PrimaryActionButton, ToggleSwitch } from "@/components/ui";
 import type { AddonItem, AddonSettings } from "@/services/settings";
 import { cn, formatCurrency } from "@/lib/utils";
 import { PageHeader } from "@/components/layout/PageLayout";
+import { commissionRateText } from "./commissionRate";
 
 const PRICING_MODEL_LABELS: Record<string, string> = {
   "false:false": "addons.editor.flatFee",
@@ -80,7 +81,7 @@ function toDraft(addon: AddonItem, currency: string): AddonItemFormValues {
         null,
       ),
     bookableWeekdays: addon.bookableWeekdays ?? [...ADDON_WEEKDAYS],
-    partnerCommissionRate: addon.partnerCommissionRate ?? "",
+    partnerCommissionRate: commissionRateText(addon.partnerCommissionRate),
     photos:
       addon.photos ??
       (addon.image
@@ -510,7 +511,9 @@ export default function AddonsTab({
                       {notice ? <li>{t(notice)}</li> : addon.leadTime && <li>{addon.leadTime}</li>}
                       {addon.ownershipKind === "partner" && (
                         <li>
-                          {t("admin.partnerRate", { rate: addon.partnerCommissionRate ?? "" })}
+                          {t("admin.partnerRate", {
+                            rate: commissionRateText(addon.partnerCommissionRate),
+                          })}
                         </li>
                       )}
                     </ul>

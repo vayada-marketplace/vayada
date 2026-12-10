@@ -144,6 +144,49 @@ describe("the daily email's lines (no guest data)", () => {
         reason: "Maria Keller can't move",
       }),
     ).toBe("Declined the change the guest asked for on booking TEST-1038");
+    expect(title("booking_extras_accept@1", { bookingId: BOOKING_38, requestId: "x" })).toBe(
+      "Accepted the extras the guest asked for on booking TEST-1038",
+    );
+    expect(
+      title("booking_extras_decline@1", {
+        bookingId: BOOKING_38,
+        requestId: "x",
+        reason: "Maria Keller's driver is off",
+      }),
+    ).toBe("Declined the extras the guest asked for on booking TEST-1038");
+    expect(
+      title("booking_request_reject@1", {
+        guestBookingId: BOOKING_38,
+        previewId: "x",
+        reason: "Maria Keller's room is closed",
+        guestMessage: "Dear Maria Keller, we are sorry.",
+      }),
+    ).toBe("Rejected the request for booking TEST-1038");
+    // VAY-2532 F: what was asked for; whether it went live is the card's and change_status's.
+    expect(
+      title("booking_page_publish@1", {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: "sha256:x",
+        expectedReadinessHash: "sha256:y",
+      }),
+    ).toBe("Asked to publish the booking page");
+    expect(
+      title("booking_cancel@1", {
+        guestBookingId: BOOKING_38,
+        previewId: "x",
+        cancellationKind: "property",
+        reason: "Maria Keller's room is flooded",
+      }),
+    ).toBe("Cancelled booking TEST-1038");
+    expect(
+      title("booking_dates_change@1", {
+        guestBookingId: BOOKING_38,
+        previewId: "x",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        reason: "Maria Keller asked",
+      }),
+    ).toBe("Changed the dates of booking TEST-1038");
     expect(
       title("booking_note_add@1", {
         guestBookingId: BOOKING_38,

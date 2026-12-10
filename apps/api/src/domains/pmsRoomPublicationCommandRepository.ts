@@ -28,6 +28,7 @@ import {
 } from "@vayada/domain-pms";
 import pg, { type QueryResult, type QueryResultRow } from "pg";
 
+import { lockStaffPropertyPermission } from "./memberPermissions.js";
 import { readPropertyPlan } from "./propertyPlanReadModel.js";
 
 export type PmsRoomPublicationCommandClient = {
@@ -396,6 +397,13 @@ export function createPgPmsRoomPublicationCommandRepository(
   };
 }
 
+/** The property link the owner check above requires, for the staff fallback (VAY-2617). */
+const ROOM_TYPE_RESOURCE = {
+  product: "pms",
+  resourceType: "pms_property",
+  allowedRelationships: ["owner", "operator", "front_desk"],
+} as const;
+
 async function lockAuthorizedScope(
   client: PmsRoomPublicationCommandClient,
   command: AnyCommand,
@@ -432,7 +440,22 @@ async function lockAuthorizedScope(
      FOR KEY SHARE OF permission_grant`,
     [command.organizationId, command.propertyId, command.audit.actor.userId, MANAGE_PERMISSION],
   );
-  if ((scope.rowCount ?? 0) < 1) return false;
+  // Room-type work is Rooms & Rates edit too (VAY-2617): the owner key above, else a member whose
+  // real permissions hold it.
+  if (
+    (scope.rowCount ?? 0) < 1 &&
+    !(await lockStaffPropertyPermission(
+      client,
+      {
+        organizationId: command.organizationId,
+        propertyId: command.propertyId,
+        actorUserId: command.audit.actor.userId,
+        resource: ROOM_TYPE_RESOURCE,
+      },
+      "pms.rooms_rates.manage",
+    ))
+  )
+    return false;
 
   const entitlements = await client.query<{
     status: string;

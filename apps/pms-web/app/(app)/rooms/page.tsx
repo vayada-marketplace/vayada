@@ -332,20 +332,22 @@ function RoomTypeCard({
           </div>
           <div className="ml-auto flex shrink-0 items-center justify-end gap-2 lg:ml-0 lg:w-[240px]">
             <RoomPricesLink roomTypeId={room.id} publication={prices?.publication} />
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                void onDuplicate(room.id);
-              }}
-              disabled={duplicating}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
-              title={duplicating ? t("rooms.duplicatingRoomType") : t("rooms.duplicateRoomType")}
-              aria-label={
-                duplicating ? t("rooms.duplicatingRoomType") : t("rooms.duplicateRoomType")
-              }
-            >
-              <DocumentDuplicateIcon className="h-4 w-4" />
-            </button>
+            {canManageRooms && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onDuplicate(room.id);
+                }}
+                disabled={duplicating}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+                title={duplicating ? t("rooms.duplicatingRoomType") : t("rooms.duplicateRoomType")}
+                aria-label={
+                  duplicating ? t("rooms.duplicatingRoomType") : t("rooms.duplicateRoomType")
+                }
+              >
+                <DocumentDuplicateIcon className="h-4 w-4" />
+              </button>
+            )}
             {/* A document navigation, so the room page's unsaved-prices warning also covers the browser's back button. */}
             <a
               href={`/rooms/${room.id}`}
@@ -582,8 +584,9 @@ import { resolveSelectedPmsPropertyId } from "@/services/api/pmsPropertyClient";
 export default function RoomsPage() {
   const { t } = useTranslation();
   const router = useRouter();
-  // Room changes take Rooms & Rates edit; linked inventory and the Airbnb import stay with whoever
-  // may set up the hotel. Without the right, they are not offered or not read (VAY-2612).
+  // Room and room-type changes and linked inventory take Rooms & Rates edit (VAY-2612, VAY-2617);
+  // the Airbnb import stays with whoever may set up the hotel. Without the right, they are not
+  // offered.
   const roomsRatesManage = useHasPmsPermission("pms.rooms_rates.manage");
   const ownerKey = useHasPmsPermission("pms.operations.manage");
   const canSetUpHotel = useHasPmsPermission("hotel_catalog.setup.manage");
@@ -711,14 +714,16 @@ export default function RoomsPage() {
         subtitle={!loading && !(loadFailed && rooms.length === 0) ? summary : undefined}
         actions={
           <>
-            <Link
-              href="/rooms/new"
-              className="inline-flex h-10 items-center gap-1.5 px-3 md:px-4 bg-primary-600 text-white text-sm font-semibold rounded-lg hover:bg-primary-700 transition-colors"
-            >
-              <PlusIcon className="w-4 h-4" />
-              <span className="hidden md:inline">{t("rooms.addRoomType")}</span>
-              <span className="md:hidden">{t("common.add")}</span>
-            </Link>
+            {canManageRooms && (
+              <Link
+                href="/rooms/new"
+                className="inline-flex h-10 items-center gap-1.5 px-3 md:px-4 bg-primary-600 text-white text-sm font-semibold rounded-lg hover:bg-primary-700 transition-colors"
+              >
+                <PlusIcon className="w-4 h-4" />
+                <span className="hidden md:inline">{t("rooms.addRoomType")}</span>
+                <span className="md:hidden">{t("common.add")}</span>
+              </Link>
+            )}
             {/* Set up once and rarely touched: the Airbnb import, linked inventory and room order (VAY-2338). */}
             <RoomsMenu
               buttonRef={menuButton}
@@ -797,13 +802,15 @@ export default function RoomsPage() {
             </svg>
           </div>
           <p className="text-gray-500 text-sm mb-4">{t("rooms.noRoomTypes")}</p>
-          <Link
-            href="/rooms/new"
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary-600 text-white text-sm font-medium rounded-lg hover:bg-primary-700 transition-colors"
-          >
-            <PlusIcon className="w-4 h-4" />
-            {t("rooms.addRoomType")}
-          </Link>
+          {canManageRooms && (
+            <Link
+              href="/rooms/new"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary-600 text-white text-sm font-medium rounded-lg hover:bg-primary-700 transition-colors"
+            >
+              <PlusIcon className="w-4 h-4" />
+              {t("rooms.addRoomType")}
+            </Link>
+          )}
         </div>
       ) : (
         <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
@@ -837,7 +844,7 @@ export default function RoomsPage() {
         <LinkedInventoryDrawer onClose={() => setLinkedOpen(false)} returnFocus={menuButton}>
           {linkedGroups ? (
             <LinkedInventoryGroupsPanel
-              canEdit={ownerKey}
+              canEdit={canManageRooms}
               groups={linkedGroups}
               roomTypes={rooms}
               onChange={(update) => setLinkedGroups((groups) => (groups ? update(groups) : groups))}

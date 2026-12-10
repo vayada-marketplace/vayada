@@ -107,6 +107,7 @@ import {
 } from "./bookingAddonRevenueEvidence.js";
 import {
   ManualStayCorrectionEvidenceError,
+  ManualStayCorrectionExtrasError,
   ManualStayCorrectionStateError,
 } from "./bookingPmsManualStayCorrection.js";
 import {
@@ -150,6 +151,7 @@ import {
   settleStripeBookingPayment,
 } from "./stripeBookingSettlement.js";
 import { stripeAmountMinor } from "./stripeMoney.js";
+import { recordAiBookingChange } from "./aiBookingChangeMark.js";
 
 export type PmsOperationsCommandClient = {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -3544,7 +3546,8 @@ async function retireRoomTypeWithCleanup(
           actorUserId: actor.userId,
         }
       : null;
-  if (!scope || !(await lockPmsManageScope(client, scope, at))) {
+  // Deleting a room type is Rooms & Rates work (VAY-2617): the owner key, or Rooms & Rates edit.
+  if (!scope || !(await lockPmsManageScope(client, scope, at, "pms.rooms_rates.manage"))) {
     await client.query("ROLLBACK");
     return {
       ok: false,
@@ -6251,6 +6254,28 @@ async function applyBookingMarkPaidCommandMutation(
   command: PmsBookingLifecycleCommand,
   acceptedAt: string,
 ): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
+  const result = await recordBookingPaidMutation(client, command, acceptedAt);
+  // VAY-2560: an AI's mark-paid a person said Yes to, whichever way it was recorded: the booking
+  // says who ("Made by AI").
+  if (result.ok && command.aiOperationId && command.audit.actor.kind === "user") {
+    const booking = await loadBookingPaymentLifecycle(client, command);
+    if (booking)
+      await recordAiBookingChange(client, {
+        guestBookingId: booking.guestBookingId,
+        action: "booking_mark_paid",
+        operationId: command.aiOperationId,
+        approvedByUserId: command.audit.actor.userId,
+        occurredAt: acceptedAt,
+      });
+  }
+  return result;
+}
+
+async function recordBookingPaidMutation(
+  client: PmsOperationsCommandClient,
+  command: PmsBookingLifecycleCommand,
+  acceptedAt: string,
+): Promise<{ ok: true } | Exclude<PmsOperationalCommandResult, { ok: true }>> {
   const booking = await loadBookingPaymentLifecycle(client, command);
   if (!booking) return reservationNotFound(command.guestBookingId);
   if (jsonObject(booking.bookingMetadata)["airbnbMoneyStatus"] === "unverified") {
@@ -6850,6 +6875,8 @@ async function applyManualStayCorrectionCommandMutation(
   } catch (error) {
     if (error instanceof ManualStayCorrectionAvailabilityError)
       return operationalConflict("room_unavailable", error.message);
+    if (error instanceof ManualStayCorrectionExtrasError)
+      return operationalConflict("stay_has_extras", error.message);
     if (
       error instanceof ManualStayCorrectionScopeError ||
       error instanceof ManualStayCorrectionEvidenceError
@@ -7997,7 +8024,8 @@ function operationalConflict(
     | "idempotency_conflict"
     | "room_unavailable"
     | "bank_transfer_unavailable"
-    | "stay_ended",
+    | "stay_ended"
+    | "stay_has_extras",
   message: string,
 ): Exclude<PmsOperationalCommandResult, { ok: true }> {
   return {
@@ -8349,6 +8377,8 @@ function operationalCommandFingerprint(command: PmsOperationalCommand): unknown 
   // VAY-2575: who may confirm a remote payment is not part of what the request asked for.
   const { audit: _audit, ...fingerprint } = command;
   if ("allowRemoteConfirmation" in fingerprint) delete fingerprint.allowRemoteConfirmation;
+  // VAY-2560: which AI change ran it is kept on the booking, not part of what was asked.
+  if ("aiOperationId" in fingerprint) delete fingerprint.aiOperationId;
   return fingerprint;
 }
 

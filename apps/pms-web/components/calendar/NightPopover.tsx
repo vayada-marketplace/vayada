@@ -27,6 +27,7 @@ export default function NightPopover({
   anchor,
   currency,
   pricesFailed,
+  prices = true,
   nightRates,
   names,
   bookings,
@@ -46,6 +47,8 @@ export default function NightPopover({
   currency: string | null;
   /** The prices could not be read (not "none published yet"). */
   pricesFailed: boolean;
+  /** False for a user who may not read prices (VAY-2618): no price section and no link to the prices. */
+  prices?: boolean;
   /** This room type's open rates per night, cheapest first. */
   nightRates: Record<string, NightRate[]> | undefined;
   names: Record<string, string>;
@@ -53,8 +56,10 @@ export default function NightPopover({
   blocks: readonly CalendarBlock[];
   /** The last night the calendar has loaded bookings for. */
   lastDay: string;
+  /** Each is left out for a user whose role may not do it (VAY-2618): New Booking needs Reservations edit,
+   * Block Room needs Calendar edit. Without either, the popover has no actions. */
   onNewBooking?: () => void;
-  onBlockRoom: () => void;
+  onBlockRoom?: () => void;
   onClose: () => void;
 }) {
   const { locale, t } = useTranslation();
@@ -133,45 +138,47 @@ export default function NightPopover({
       onClose={onClose}
     >
       <div className="px-4 py-3 space-y-3 text-sm text-gray-700">
-        <section>
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-              {t(single ? "calendar.popover.pricePerNight" : "calendar.popover.lowestPerNight")}
-            </h3>
-            {single && lowest && (
-              <span className="text-[11px] text-gray-500 bg-gray-100 rounded px-1.5 py-0.5">
-                {t("calendar.popover.season", {
-                  name: lowest.season ?? t("calendar.popover.seasonStandard"),
-                })}
-              </span>
-            )}
-          </div>
-          {!currency ? (
-            <p className="text-gray-500">
-              {t(pricesFailed ? "calendar.popover.pricesFailed" : "calendar.popover.noPrices")}
-            </p>
-          ) : single ? (
-            first.length ? (
-              <ul>{first.map(rateRow)}</ul>
+        {prices && (
+          <section>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                {t(single ? "calendar.popover.pricePerNight" : "calendar.popover.lowestPerNight")}
+              </h3>
+              {single && lowest && (
+                <span className="text-[11px] text-gray-500 bg-gray-100 rounded px-1.5 py-0.5">
+                  {t("calendar.popover.season", {
+                    name: lowest.season ?? t("calendar.popover.seasonStandard"),
+                  })}
+                </span>
+              )}
+            </div>
+            {!currency ? (
+              <p className="text-gray-500">
+                {t(pricesFailed ? "calendar.popover.pricesFailed" : "calendar.popover.noPrices")}
+              </p>
+            ) : single ? (
+              first.length ? (
+                <ul>{first.map(rateRow)}</ul>
+              ) : (
+                <p className="text-gray-500">{t("calendar.popover.notForSale")}</p>
+              )
             ) : (
-              <p className="text-gray-500">{t("calendar.popover.notForSale")}</p>
-            )
-          ) : (
-            <ul className="max-h-32 overflow-y-auto">
-              {dates.map((date) => {
-                const cheapest = nightRates?.[date]?.[0];
-                return (
-                  <li key={date} className="flex items-center justify-between gap-2 py-0.5">
-                    <span>{day(date, true)}</span>
-                    <span className="tabular-nums">
-                      {cheapest ? price(cheapest.totalMinor) : "—"}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+              <ul className="max-h-32 overflow-y-auto">
+                {dates.map((date) => {
+                  const cheapest = nightRates?.[date]?.[0];
+                  return (
+                    <li key={date} className="flex items-center justify-between gap-2 py-0.5">
+                      <span>{day(date, true)}</span>
+                      <span className="tabular-nums">
+                        {cheapest ? price(cheapest.totalMinor) : "—"}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
         {currency && totals.length > 0 && (
           <section>
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 mb-1">
@@ -224,27 +231,31 @@ export default function NightPopover({
           </div>
         )}
       </div>
-      <div className="p-1 border-t border-gray-100">
-        {onNewBooking && (
-          <PopoverAction
-            tone="primary"
-            icon={PLUS_ICON}
-            label={
-              single
-                ? t("calendar.newBooking").replace(/^\+\s*/, "")
-                : t("calendar.popover.newBookingNights", { nights: nightsLabel(nights) })
-            }
-            onClick={onNewBooking}
-          />
-        )}
-        <PopoverAction
-          tone="red"
-          icon={BLOCK_ICON}
-          label={t("calendar.blockRoom")}
-          onClick={onBlockRoom}
-        />
-      </div>
-      {single && (
+      {(onNewBooking || onBlockRoom) && (
+        <div className="p-1 border-t border-gray-100">
+          {onNewBooking && (
+            <PopoverAction
+              tone="primary"
+              icon={PLUS_ICON}
+              label={
+                single
+                  ? t("calendar.newBooking").replace(/^\+\s*/, "")
+                  : t("calendar.popover.newBookingNights", { nights: nightsLabel(nights) })
+              }
+              onClick={onNewBooking}
+            />
+          )}
+          {onBlockRoom && (
+            <PopoverAction
+              tone="red"
+              icon={BLOCK_ICON}
+              label={t("calendar.blockRoom")}
+              onClick={onBlockRoom}
+            />
+          )}
+        </div>
+      )}
+      {single && prices && (
         <div className="px-4 py-2.5 border-t border-gray-100 text-right">
           <Link
             href={`/rooms/${room.roomTypeId}?tab=prices&date=${startDate}`}

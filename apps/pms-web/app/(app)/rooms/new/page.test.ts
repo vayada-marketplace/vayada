@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("next/link", () => ({ default: "a" }));
+// VAY-2617: these tests are the owner's; the room-type pages read the permissions.
+const access = vi.hoisted(() => ({ manage: true }));
+vi.mock("@/lib/settings/PmsAccessContext", () => ({
+  useHasPmsPermission: () => access.manage,
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
   useSearchParams: () => new URLSearchParams(mocks.search),
@@ -93,6 +98,19 @@ const openPrices = async (take: () => unknown) => {
 };
 const submit = () => act(async () => mocks.form.onSubmit({ preventDefault: () => undefined }));
 const text = () => JSON.stringify(view.toJSON());
+
+it("offers no room-type form without Rooms & Rates edit (VAY-2617)", async () => {
+  access.manage = false;
+  try {
+    await act(async () => {
+      view = create(createElement(NewRoomPage));
+    });
+    expect(text()).toContain("rooms.new.notAllowed");
+    expect(mocks.form).toEqual({});
+  } finally {
+    access.manage = true;
+  }
+});
 
 it("creates the room as before when no prices are typed (VAY-2147)", async () => {
   await mount();

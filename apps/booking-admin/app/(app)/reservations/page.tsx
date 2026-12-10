@@ -263,9 +263,7 @@ export default function ReservationsPage() {
             </div>
             <div className="flex flex-col gap-3 border-t border-gray-200 px-3 py-3 text-[13px] text-gray-500 sm:flex-row sm:items-center sm:justify-between">
               <span>
-                {t("admin.showing")}
-                {pageRange} {t("admin.of")}
-                {bookings.total.toLocaleString()}
+                {t("admin.showing")} {pageRange} {t("admin.of")} {bookings.total.toLocaleString()}
               </span>
               <div className="flex gap-2">
                 <button

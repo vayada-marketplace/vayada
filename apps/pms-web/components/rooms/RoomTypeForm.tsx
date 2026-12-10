@@ -156,6 +156,8 @@ interface RoomTypeFormProps {
   // Prices tab and its own messages outside this form, where remounting the form cannot drop their state.
   tab?: RoomTab;
   onTabChange?: (tab: RoomTab) => void;
+  /** Without Rooms & Rates edit (VAY-2617): every field is shown but can't be changed or saved. */
+  readOnly?: boolean;
 }
 
 /** The room tabs. Every message sits under this bar, so switching tabs never moves it (VAY-2337). */
@@ -228,6 +230,7 @@ export default function RoomTypeForm({
   propertyPlan,
   tab,
   onTabChange,
+  readOnly = false,
 }: RoomTypeFormProps) {
   const { t } = useTranslation();
   const translateRoomOption = (value: string): string => {
@@ -304,7 +307,14 @@ export default function RoomTypeForm({
   };
 
   return (
-    <form onSubmit={onSubmit}>
+    <form
+      onSubmit={onSubmit}
+      // Read-only: the browser makes every field and photo control inert (React 18 has no prop).
+      ref={(element) => {
+        element?.toggleAttribute("inert", readOnly);
+      }}
+      data-read-only={readOnly || undefined}
+    >
       {!onTabChange && <RoomTabBar tab={activeTab} onTabChange={setOwnTab} prices={false} />}
       {error && activeTab !== "prices" && (
         <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-700 font-medium">
@@ -1214,8 +1224,13 @@ export default function RoomTypeForm({
         />
       )}
 
+      {readOnly && activeTab !== "prices" && (
+        <p role="note" className="mt-4 text-[12px] text-gray-500">
+          {t("rooms.edit.readOnly")}
+        </p>
+      )}
       {/* Submit / Cancel — sticky, with its own background so the form scrolls under it (VAY-2184) */}
-      {activeTab !== "prices" && (
+      {!readOnly && activeTab !== "prices" && (
         <div className={`flex-wrap ${actionBar}`}>
           {actionNote && (
             <p className="w-full text-[11px] text-gray-500 md:mr-auto md:w-auto">{actionNote}</p>

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@vayada/domain-hotels";
 
 export const PMS_CALENDAR_AUTO_OPEN_CONTRACT_VERSION = "pms-calendar-auto-open.v1" as const;
 export const PMS_CALENDAR_AUTO_OPEN_SOURCE_CONTRACT_VERSION =
@@ -238,7 +238,7 @@ export function createPmsCalendarAutoOpenSource(
 }
 
 export function fingerprintPmsCalendarAutoOpenSource(source: PmsCalendarAutoOpenSource): string {
-  return createHash("sha256").update(JSON.stringify(source)).digest("hex");
+  return sha256Hex(JSON.stringify(source));
 }
 
 function byRoomTypeId(left: { roomTypeId: string }, right: { roomTypeId: string }): number {

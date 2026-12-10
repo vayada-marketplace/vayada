@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPgPmsChannexManagementCommandPort } from "../domains/pmsChannexManagementCommandStore.js";
 import { createPgPmsChannexManagementReadRepository } from "../domains/pmsChannexManagementReadModel.js";
+import { guestSendTextRefusal } from "../domains/guestSendText.js";
 import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import {
   clearChannexAssignmentFixture,
@@ -203,9 +204,70 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     });
     expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
     expect(await bookings("bk-unmapped")).toBe(1);
+    // VAY-2644: the import keeps the OTA's own reservation number with the booking's link.
+    expect(await otaCodes("bk-unmapped")).toEqual([refused.attributes["ota_reservation_code"]]);
     expect((await alerts("bk-unmapped"))[0]).toMatchObject({ resolved: true });
     expect(calls).toContain(`POST ${API}/api/v1/booking_revisions/${refused.id}/ack`);
     feed = [];
+  });
+
+  it("stores the OTA reservation number and keeps it when a later revision has none (VAY-2644)", async () => {
+    await job(revision("bk-ota-code", { reference: "4012345678" }));
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345678"]);
+    // Channex may send the number as a JSON number.
+    const numeric = revision("bk-ota-code", { status: "modified" });
+    numeric.attributes["ota_reservation_code"] = 4012345679;
+    await job(numeric);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345679"]);
+    const without = revision("bk-ota-code", { status: "modified" });
+    delete without.attributes["ota_reservation_code"];
+    await job(without);
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    expect(await otaCodes("bk-ota-code")).toEqual(["4012345679"]);
+  });
+
+  // VAY-2644: the message text check reads the number where this import keeps it, so a message in
+  // the booking's conversation may name it, as the runtime login, and no other number.
+  it("lets a message name the number the import kept, and no other (VAY-2644)", async () => {
+    await job(revision("bk-ota-message", { reference: "4012345680" }));
+    expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
+    const booking = (
+      await db.query<{ id: string }>(
+        "SELECT id::text FROM booking.guest_bookings WHERE source_booking_id=$1",
+        [`channex:${P}:bk-ota-message`],
+      )
+    ).rows[0]!.id;
+    const thread = (
+      await db.query<{ id: string }>(
+        `INSERT INTO pms.message_threads
+           (property_id, guest_booking_id, source, source_thread_id, provider_channel,
+            attention_state, delivery_channel, conversation_context_state, version)
+         VALUES ($1::uuid, $2::uuid, 'channex', 'vay2644-ota-message', 'booking.com',
+                 'needs_attention', 'ota', 'linked', 1)
+         RETURNING id::text`,
+        [P, booking],
+      )
+    ).rows[0]!.id;
+    const login = await createHotelSetupOrdinaryLoginFixture(db, URL!);
+    const runtime = new pg.Pool({ connectionString: login.connectionString, max: 1 });
+    try {
+      const message = (text: string) =>
+        guestSendTextRefusal(runtime, {
+          propertyId: P,
+          threadId: thread,
+          texts: [text],
+          public: false,
+        });
+      await expect(message("Your reservation 4012345680 is confirmed.")).resolves.toBeNull();
+      await expect(message("Your reservation 4012345681 is confirmed.")).resolves.toBe(
+        "message_contact",
+      );
+    } finally {
+      await runtime.end();
+      await login.drop();
+    }
   });
 
   // VAY-2622: under the claimed scope the booking worker serves only its owned hotels; Retry
@@ -721,6 +783,17 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     ).rows[0]?.unit;
   }
 
+  async function otaCodes(bookingId: string) {
+    return (
+      await db.query<{ code: string | null }>(
+        `SELECT DISTINCT m.mapping_metadata->>'otaReservationCode' AS code FROM pms.channel_booking_mappings m
+         JOIN booking.guest_bookings b ON b.id=m.guest_booking_id
+         WHERE b.source_booking_id=$1 AND m.sync_status='active'`,
+        [`channex:${P}:${bookingId}`],
+      )
+    ).rows.map((row) => row.code);
+  }
+
   async function bookings(bookingId: string) {
     return (
       await db.query<{ n: number }>(
@@ -784,6 +857,7 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
         `DELETE FROM platform.job_attempts WHERE job_id IN (${jobs})`,
         `DELETE FROM platform.jobs WHERE id IN (${jobs})`,
         `DELETE FROM pms.channel_booking_revision_tombstones WHERE property_id='${P}'`,
+        `DELETE FROM pms.message_threads WHERE property_id='${P}'`,
         `DELETE FROM pms.channel_booking_mappings WHERE property_id='${P}'`,
         `DELETE FROM finance.ota_commission_evidence WHERE property_id='${P}'`,
         `DELETE FROM booking.booking_guests WHERE guest_booking_id IN (SELECT id FROM booking.guest_bookings WHERE property_id='${P}')`,

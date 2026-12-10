@@ -289,9 +289,10 @@ export async function registerPmsRoomFactsRoutes(
 function authorizeRequest(
   request: FastifyRequest,
   reply: FastifyReply,
+  // Room types are Rooms & Rates work (VAY-2617): its read and edit, or the owner keys.
   permission: PermissionKey = request.method === "GET"
-    ? "pms.operations.read"
-    : "pms.operations.manage",
+    ? firstHeldPermission(request, ["pms.rooms_rates.read", "pms.operations.read"])
+    : firstHeldPermission(request, ["pms.rooms_rates.manage", "pms.operations.manage"]),
 ): AuthorizedScope | null {
   try {
     const baseContext = enforceRoutePolicy(request, { permission });

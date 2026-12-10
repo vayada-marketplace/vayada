@@ -565,6 +565,8 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
           guestUsername: "lukas.travels",
           // A name that tries to turn the line around keeps to one plain line.
           guestName: "Lukas\u202eBerger\n",
+          // What Concierge read (VAY-2544).
+          request: { stay: { checkIn: "2027-01-02", checkOut: "2027-01-06" }, adults: 2 },
         },
       ],
       conciergeConnections: [
@@ -615,18 +617,29 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
         guestName: "Lukas Berger",
         reason: "templates_only",
         accessEndsAt: null,
+        askedAbout: {
+          checkIn: "2027-01-02",
+          checkOut: "2027-01-06",
+          month: null,
+          nights: null,
+          adults: 2,
+          children: null,
+          guests: null,
+        },
       },
       {
         username: "kalanivillas",
         guestName: null,
         reason: "data_access_expired",
         accessEndsAt: null,
+        askedAbout: null,
       },
       {
         username: "kalanivillas",
         guestName: null,
         reason: null,
         accessEndsAt: accessEndsAt.toISOString(),
+        askedAbout: null,
       },
     ]);
     expect(feed.unread).toEqual({ all: 3, bookings: 0, needsAction: 3, updates: 0 });
@@ -677,6 +690,7 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
       reason: "templates_only",
       guestUsername: null,
       guestName: null,
+      request: null,
     }));
     const feed = buildHostNotificationFeed(
       sources({ bookingEvents: [missed], conciergeHandovers }),

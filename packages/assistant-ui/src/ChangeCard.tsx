@@ -60,6 +60,8 @@ export const changeTitle = (view: PendingActionView): string =>
 /** When to read a change again: while it is made, and once a waiting one has expired. */
 export function nextReadIn(view: PendingActionView, polls: number, now = Date.now()) {
   if (view.state === "running") return polls < FAST_POLLS ? CHANGE_POLL_MS : SLOW_POLL_MS;
+  // VAY-2532 F: done, and what it started is still finishing (a publish going live).
+  if (view.state === "done" && view.card?.settling) return SLOW_POLL_MS;
   if (view.state !== "needs_answer" || !view.answerBy) return undefined;
   const due = Date.parse(view.answerBy) - now + 1_000;
   if (Number.isNaN(due)) return undefined;

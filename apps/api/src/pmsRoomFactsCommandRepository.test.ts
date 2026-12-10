@@ -537,6 +537,10 @@ class RecordingClient implements PmsRoomFactsCommandClient {
     if (sql.includes("SELECT property.id") && sql.includes("FROM hotel_catalog.properties")) {
       return result<T>(this.options.authorized === false ? [] : [{ id: propertyId }]);
     }
+    // VAY-2617: the staff fallback's check of the account's property link: none here.
+    if (sql.startsWith("SELECT resource.id") && sql.includes("FROM identity.organizations")) {
+      return result<T>([]);
+    }
     if (sql.includes("FROM identity.product_entitlements")) {
       return result<T>(
         this.options.entitlementRows ?? [{ status: "active", startsAt: null, expiresAt: null }],

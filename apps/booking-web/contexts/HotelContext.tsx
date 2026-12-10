@@ -252,11 +252,9 @@ export function HotelProvider({
           <p className="text-sm text-gray-600 mb-4">
             {offline ? t("checkBackLater") : t("tryAgainLater")}
           </p>
+          {/* VAY-2164: guests get the message and Retry, never the API's raw error text. */}
           {!offline && (
             <>
-              <div className="bg-red-50 rounded-lg p-3 mb-6">
-                <p className="text-sm text-red-700 font-mono break-all">{error}</p>
-              </div>
               <button
                 onClick={() => window.location.reload()}
                 className="px-6 py-2.5 bg-gray-900 text-white font-semibold rounded-full hover:bg-gray-800 transition-colors text-sm"

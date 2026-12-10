@@ -250,6 +250,37 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
     expect(snapshot.rooms).toEqual([expect.objectContaining({ roomTypeId, amenities: saved })]);
   });
 
+  it("lets a Hotel Admin with Rooms & Rates edit confirm amenities, not one without it (VAY-2617)", async () => {
+    const roomTypeId = await createFactsRoom("admin-amenities", "Admin Suite");
+    await seedActiveUnit(roomTypeId);
+    const agencyManager = (
+      await admin.query(
+        "SELECT id FROM identity.organization_roles WHERE organization_id=$1 AND preset_key='agency_manager'",
+        [organizationId],
+      )
+    ).rows[0].id as string;
+    const member = (set: string, values: unknown[] = []) =>
+      admin.query(
+        `UPDATE identity.organization_memberships SET ${set} WHERE organization_id=$1 AND user_id=$2`,
+        [organizationId, actorUserId, ...values],
+      );
+    await member(
+      `role_key='hotel_manager', role_definition_id=$3, property_access_mode='all',
+       permission_overrides='{"grant":[],"deny":["pms.rooms_rates.manage"]}'::jsonb`,
+      [agencyManager],
+    );
+    await expect(
+      repository.confirmRoomTypeAmenities(amenitiesCommand("admin-denied", roomTypeId, 1, ["wifi"])),
+    ).resolves.toMatchObject({ ok: false });
+    await member("permission_overrides=NULL");
+    await expect(
+      repository.confirmRoomTypeAmenities(amenitiesCommand("admin-allowed", roomTypeId, 1, ["wifi"])),
+    ).resolves.toMatchObject({
+      ok: true,
+      response: { roomAmenities: { roomAmenitiesRevision: 2, reviewed: true } },
+    });
+  });
+
   it("serializes concurrent amenity confirms and never lets a stale set overwrite the winner", async () => {
     const roomTypeId = await createFactsRoom("concurrent", "Concurrent Suite");
     const first = amenitiesCommand("amenities-first", roomTypeId, 1, ["balcony"]);

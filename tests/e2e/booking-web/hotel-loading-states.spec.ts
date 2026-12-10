@@ -31,7 +31,9 @@ test("shows a spinning segment while the hotel loads", async ({ page }, testInfo
     .toBe(true);
 });
 
-test("wraps a long error detail when the hotel cannot load", async ({ page }, testInfo) => {
+test("shows a calm message and Retry, not the raw error, when the hotel cannot load", async ({
+  page,
+}, testInfo) => {
   await routeHotel(page, (route) =>
     route.fulfill({ status: 503, json: { detail: "Hotel profile unavailable" } }),
   );
@@ -40,7 +42,8 @@ test("wraps a long error detail when the hotel cannot load", async ({ page }, te
   const heading = page.getByRole("heading", { name: "Unable to Load Hotel" });
   await expect(heading).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("hotel-error.png") });
-  await expect(heading.locator("..").locator("p.font-mono")).toHaveCSS("word-break", "break-all");
+  // VAY-2164: the API's own text stays out of the guest's page.
+  await expect(page.getByText("Hotel profile unavailable")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
 });
 

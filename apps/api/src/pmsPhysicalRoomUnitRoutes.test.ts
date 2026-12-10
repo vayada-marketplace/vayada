@@ -679,18 +679,23 @@ describe("physical-room management authorization and conflicts", () => {
       app = null;
     }
   });
-  it("keeps room counts and the label route on the owner key (VAY-2612)", async () => {
-    const permissions: PermissionKey[] = ["pms.rooms_rates.read", "pms.rooms_rates.manage"];
-    const units = fakePort();
-    app = await testApp(units.options, { permissions });
-    expect(await request(app)).toMatchObject({ statusCode: 403 });
-    expect(units.calls).toEqual([]);
-    await app.close();
+  it("opens room counts and room labels to Rooms & Rates edit, not read (VAY-2617)", async () => {
+    for (const [permissions, allowed] of [
+      [["pms.rooms_rates.read", "pms.rooms_rates.manage"], true],
+      [["pms.rooms_rates.read"], false],
+    ] as const) {
+      const units = fakePort();
+      app = await testApp(units.options, { permissions: [...permissions] });
+      expect((await request(app)).statusCode === 403).toBe(!allowed);
+      expect(units.calls.length > 0).toBe(allowed);
+      await app.close();
 
-    const labels = labelPort();
-    app = await labelApp(labels.options, { permissions });
-    expect(await labelRequest(app)).toMatchObject({ statusCode: 403 });
-    expect(labels.calls).toEqual([]);
+      const labels = labelPort();
+      app = await labelApp(labels.options, { permissions: [...permissions] });
+      expect((await labelRequest(app)).statusCode === 403).toBe(!allowed);
+      expect(labels.calls.length > 0).toBe(allowed);
+      await app.close();
+    }
   });
   it("passes only scoped versioned commands and reports repository blockers", async () => {
     const calls: unknown[] = [];

@@ -17,6 +17,7 @@ import {
   INTERNAL_ACTIONS,
   ROUTE_ACTIONS,
 } from "./registry.js";
+import { bookingCancel, bookingRequestReject } from "./bookingRequests.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
 import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { roomStatusSet } from "./roomStatusSet.js";
@@ -122,7 +123,7 @@ describe("defineChangeAction (VAY-2522)", () => {
     ],
     [
       "preconditions read outside the property",
-      { currentState: { ...base.currentState, route: "GET /api/pms/properties" } },
+      { currentState: { ...base.currentState, route: "GET /api/hotel-setup/property-types" } },
     ],
     [
       "preconditions read with a parameter the change does not have",
@@ -296,7 +297,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         /read takes :changeRequestId/,
       ],
       [
-        { currentState: { route: "GET /api/pms/properties", pick: () => ({}) } },
+        { currentState: { route: "GET /api/hotel-setup/property-types", pick: () => ({}) } },
         /read is on the property/,
       ],
       // The text is checked before vayada reads the preconditions, so the AI names its conversation.
@@ -345,6 +346,111 @@ describe("defineChangeAction (VAY-2522)", () => {
         guestText: { fields: ["expectedVersion"] },
       }),
     ).toThrow(/not a field the AI sends/);
+  });
+
+  it("reads a precondition from a preview: the AI's fields go to the preview, not the change (VAY-2532 D2)", () => {
+    const action = bookingRequestReject;
+    expect(action).toMatchObject({
+      bodyFields: ["previewId"],
+      previewFields: ["reason", "guestMessage"],
+    });
+    const ask = {
+      propertyId: PROPERTY,
+      guestBookingId: BLOCK,
+      reason: "Room closed for repairs",
+      guestMessage: "Dear guest,\nwe are sorry.",
+    };
+    expect(action.input.safeParse(ask).success).toBe(true);
+    // vayada reads the preview; the AI never names one.
+    expect(action.input.safeParse({ ...ask, previewId: BLOCK }).success).toBe(false);
+    for (const [field, value] of [
+      ["reason", ""],
+      ["reason", "   "],
+      ["reason", "x".repeat(1001)],
+      ["reason", "closed\u0007"],
+      ["guestMessage", ""],
+      ["guestMessage", "x".repeat(5001)],
+    ] as const)
+      expect(action.input.safeParse({ ...ask, [field]: value }).success, field).toBe(false);
+    const { guestMessage: _none, ...noMessage } = ask;
+    expect(action.input.safeParse(noMessage).success).toBe(true);
+    // The change keeps the AI's fields with the preview's id, and sends only the id.
+    const stored = { ...ask, previewId: ROOM };
+    expect(action.requestInput.safeParse(stored).success).toBe(true);
+    expect(action.routeInput.safeParse(stored).success).toBe(false);
+    const built = changeRequest(action, stored, KEY);
+    expect(built).toMatchObject({
+      ok: true,
+      request: {
+        method: "POST",
+        url: `/api/pms/properties/${PROPERTY}/reservations/${BLOCK}/host-actions/apply`,
+        body: { previewId: ROOM, idempotencyKey: `${KEY}:booking_request_reject` },
+      },
+    });
+    expect(built.ok && Object.keys(built.request.body).sort()).toEqual([
+      "idempotencyKey",
+      "previewId",
+    ]);
+  });
+
+  it("allows a preview read only from the preview routes, with a time it holds until (VAY-2532 D2)", () => {
+    const reject = {
+      ...base,
+      name: "test_reject",
+      route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
+      pathParams: { guestBookingId: z.uuid() },
+      body: z.strictObject({ previewId: z.uuid() }),
+      idempotency: { in: "body", fields: ["idempotencyKey"] },
+      preconditions: ["previewId"],
+      groupAfterUndo: "ask",
+      currentState: {
+        route:
+          "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+        preview: { fields: z.strictObject({ reason: z.string() }), fixed: { action: "reject" } },
+        pick: () => ({ previewId: ROOM }),
+        answerBy: () => "2026-12-01T09:10:00.000Z",
+      },
+    } as const;
+    expect(defineChangeAction(reject)).toMatchObject({ previewFields: ["reason"] });
+    const preview = reject.currentState.preview;
+    for (const [currentState, reason] of [
+      // A write that is not a preview, or a preview from a GET.
+      [
+        { route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/no-show" },
+        /only previews/,
+      ],
+      [
+        { route: "GET /api/pms/properties/:propertyId/reservations/:guestBookingId" },
+        /only previews/,
+      ],
+      // A POST without the preview's body.
+      [{ preview: undefined }, /with a GET route/],
+      [{ answerBy: undefined }, /until when it holds/],
+      [{ answerBy: "soon" }, /until when it holds/],
+      [{ refused: "no" }, /refused must be a function/],
+      [{ preview: { ...preview, fields: z.strictObject({ previewId: z.string() }) } }, /clashes/],
+      [
+        { preview: { ...preview, fields: z.strictObject({ guestBookingId: z.string() }) } },
+        /clashes/,
+      ],
+      [
+        { preview: { ...preview, fields: z.strictObject({ idempotencyKey: z.string() }) } },
+        /may not send/,
+      ],
+      [{ preview: { ...preview, fixed: { reason: "x" } } }, /is fixed/],
+      [{ preview: { ...preview, fixed: { action: 1 } } }, /not a plain value/],
+      [{ preview: { ...preview, fields: z.looseObject({ reason: z.string() }) } }, /unknown keys/],
+    ] as const)
+      expect(() =>
+        defineChangeAction({
+          ...reject,
+          currentState: { ...reject.currentState, ...currentState },
+        } as never),
+      ).toThrow(reason);
+    // A text to a guest may be a preview field.
+    expect(defineChangeAction({ ...reject, guestText: { fields: ["reason"] } })).toMatchObject({
+      guestText: { fields: ["reason"] },
+    });
   });
 
   it("asks to publish only a response the route can publish (VAY-2532)", () => {
@@ -524,9 +630,12 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2641 adds the Undo of a bulk price change (Undo only; its versions are read from the
     // bulk change's read). VAY-2532 B1 adds the booking confirmation again, and B2 marking a
     // booking paid (its version read is the reservation, read already). VAY-2532 E adds approving
-    // and declining a guest's change request and the request's read. VAY-2532 D1 adds accepting a
+    // and declining a guest's change request and the request's read. VAY-2532 E3/E4 adds
+    // accepting and declining the extras a guest asked for and their read. VAY-2532 D2 adds
+    // rejecting a booking request and the preview vayada makes for it. VAY-2532 F adds publishing
+    // the booking page and the publication review it is read from. VAY-2532 D1 adds accepting a
     // booking request (its version read is the reservation, read already).
-    expect(reachable).toHaveLength(47);
+    expect(reachable).toHaveLength(54);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -541,13 +650,27 @@ describe("the change registry (VAY-2522)", () => {
         "GET /api/pms/properties/:hotelId/reservations/:bookingId/change-request",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
+        "GET /api/pms/properties/:hotelId/reservations/:bookingId/extras-request",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept",
+        "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+        "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
       ]),
     );
+    // A read delegation may write nothing but the preview a change reads (VAY-2532 D2).
+    expect(
+      ROUTE_MANIFEST.filter((route) => {
+        const space = route.indexOf(" ");
+        return aiActionRouteGate.allowsPreview!(route.slice(0, space), route.slice(space + 1));
+      }),
+    ).toEqual([
+      "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+    ]);
   });
 
   it.each([
     ["not in the route list", "GET /api/pms/properties/:propertyId/made-up", /route list/],
-    ["not for the AI at all", "GET /api/pms/properties/:propertyId/profile", /broken/],
+    ["not for the AI at all", "GET /api/booking/hotels/:hotelId/policy-check", /no_caller/],
   ])("refuses a versions' read %s", (_label, route, reason) => {
     const action = defineChangeAction({
       ...base,
@@ -565,6 +688,27 @@ describe("the change registry (VAY-2522)", () => {
       pathParams: { roomTypeId: z.uuid(), roomUnitId: z.uuid() },
     });
     expect(() => assertChangeRegistry([roomStatusSet, twin], [])).toThrow(/second on its route/);
+  });
+
+  // VAY-2560: the reject and the cancel apply a stored preview each, on Booking actions' Apply.
+  it("lets changes that each apply a stored preview share a route, and no other change", () => {
+    expect(bookingCancel.route).toBe(bookingRequestReject.route);
+    expect(assertChangeRegistry([bookingRequestReject, bookingCancel], [])).toHaveLength(2);
+    const plain = defineChangeAction({
+      ...base,
+      name: "test_apply_without_preview",
+      route: bookingRequestReject.route,
+      pathParams: { guestBookingId: z.uuid() },
+      body: z.strictObject({ previewId: z.uuid() }),
+      idempotency: { in: "body", fields: ["idempotencyKey"] },
+      preconditions: ["previewId"],
+    });
+    for (const order of [
+      [bookingRequestReject, plain],
+      [plain, bookingCancel],
+    ]) {
+      expect(() => assertChangeRegistry(order, [])).toThrow(/second on its route/);
+    }
   });
 
   it("registers only changes defineChangeAction made", () => {
@@ -607,6 +751,15 @@ describe("the change registry (VAY-2522)", () => {
       ["inbox_message_send", ["mcp"], "ask"],
       ["booking_change_accept", ["mcp"], "ask"],
       ["booking_change_decline", ["mcp"], "ask"],
+      ["booking_extras_accept", ["mcp"], "ask"],
+      ["booking_extras_decline", ["mcp"], "ask"],
+      // VAY-2532 D2: rejecting a booking request always asks first.
+      ["booking_request_reject", ["mcp"], "ask"],
+      // VAY-2560: cancelling a booking always asks first, in the app too.
+      ["booking_cancel", ["mcp", "in_app"], "ask"],
+      ["booking_dates_change", ["mcp", "in_app"], "ask"],
+      // VAY-2532 F: publishing the booking page, from an AI app or Ask AI, always asks first.
+      ["booking_page_publish", ["mcp", "in_app"], "ask"],
     ]);
     // Undo's own inverses are offered to no AI.
     expect(
@@ -762,5 +915,143 @@ describe("delegatedWriteProblem: a delegated write is held to its change (VAY-25
     );
     const withoutKey = { expectedVersion: body.expectedVersion, commandId: release };
     expect(delegatedWriteProblem({ ...blockWrite, body: withoutKey })).toMatch(/retry key/);
+  });
+
+  it("holds a preview to what a change sends it, and the Apply to the preview's id (VAY-2532 D2)", () => {
+    const params = { propertyId: PROPERTY, guestBookingId: BLOCK };
+    const preview = (overrides: Record<string, unknown> = {}) => ({
+      method: "POST",
+      routeUrl: "/api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+      params,
+      query: {},
+      body: { action: "reject", reason: "Closed for repairs", guestMessage: "We are sorry." },
+      idempotencyKey: undefined,
+      ...overrides,
+    });
+    expect(delegatedWriteProblem(preview())).toBeNull();
+    expect(
+      delegatedWriteProblem(preview({ body: { action: "reject", reason: "Closed" } })),
+    ).toBeNull();
+    const notSent = /not what a change lets vayada send/;
+    for (const body of [
+      // Another action than the change's, or none.
+      { action: "cancel", reason: "Closed" },
+      { reason: "Closed" },
+      // A field no change sends the preview, or one it shapes otherwise.
+      { action: "reject", reason: "Closed", checkIn: "2027-02-12" },
+      { action: "reject", reason: "Closed", cancellationKind: "property" },
+      { action: "reject", reason: "" },
+    ])
+      expect(delegatedWriteProblem(preview({ body })), JSON.stringify(body)).toMatch(notSent);
+    expect(delegatedWriteProblem(preview({ idempotencyKey: KEY }))).toMatch(/no retry key/);
+    expect(delegatedWriteProblem(preview({ query: { x: "1" } }))).toMatch(/no query/);
+    expect(delegatedWriteProblem(preview({ body: [1] }))).toMatch(/malformed/);
+
+    // The Apply carries the preview's id and the retry key only.
+    const key = `${KEY}:booking_request_reject`;
+    const apply = (body: Record<string, unknown>) => ({
+      method: "POST",
+      routeUrl: bookingRequestReject.routeUrl,
+      params,
+      query: {},
+      body: { previewId: ROOM, idempotencyKey: key, ...body },
+      idempotencyKey: key,
+    });
+    expect(delegatedWriteProblem(apply({}))).toBeNull();
+    expect(delegatedWriteProblem(apply({ reason: "Closed" }))).toMatch(NOT_THIS_CHANGE);
+    expect(delegatedWriteProblem(apply({ previewId: undefined }))).toMatch(NOT_THIS_CHANGE);
+  });
+
+  it("holds a cancel's preview to who asked, and picks the Apply's change by its retry key (VAY-2560)", () => {
+    const params = { propertyId: PROPERTY, guestBookingId: BLOCK };
+    const preview = (body: Record<string, unknown>) => ({
+      method: "POST",
+      routeUrl: "/api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
+      params,
+      query: {},
+      body,
+      idempotencyKey: undefined,
+    });
+    for (const cancellationKind of ["property", "guest_request"]) {
+      expect(
+        delegatedWriteProblem(
+          preview({
+            action: "cancel",
+            cancellationKind,
+            reason: "Flooded",
+            guestMessage: "Sorry.",
+          }),
+        ),
+      ).toBeNull();
+    }
+    // A date change's preview takes the new dates (PR 2).
+    expect(
+      delegatedWriteProblem(
+        preview({
+          action: "edit_dates",
+          checkIn: "2027-02-19",
+          checkOut: "2027-02-22",
+          reason: "Later",
+        }),
+      ),
+    ).toBeNull();
+    const notSent = /not what a change lets vayada send/;
+    for (const body of [
+      // The AI always says who asked.
+      { action: "cancel", reason: "Flooded" },
+      { action: "cancel", cancellationKind: "guest", reason: "Flooded" },
+      // Dates are no cancel's.
+      { action: "cancel", cancellationKind: "property", reason: "Flooded", checkIn: "2027-02-12" },
+      // A date change needs both dates, as dates, and no cancellation kind.
+      { action: "edit_dates", reason: "Later", checkIn: "2027-02-19" },
+      { action: "edit_dates", reason: "Later", checkIn: "19 Feb", checkOut: "2027-02-22" },
+      {
+        action: "edit_dates",
+        reason: "Later",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        cancellationKind: "property",
+      },
+    ])
+      expect(delegatedWriteProblem(preview(body)), JSON.stringify(body)).toMatch(notSent);
+
+    // One Apply route, two changes: the retry key names the one the executor runs.
+    const apply = (key: string | undefined) => ({
+      method: "POST",
+      routeUrl: bookingCancel.routeUrl,
+      params,
+      query: {},
+      body: { previewId: ROOM, idempotencyKey: key },
+      idempotencyKey: key,
+    });
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_cancel`))).toBeNull();
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_request_reject`))).toBeNull();
+    expect(delegatedWriteProblem(apply(`${KEY}:booking_dates_change`))).toBeNull();
+    for (const key of [`${KEY}:room_block_release`, KEY, undefined])
+      expect(delegatedWriteProblem(apply(key)), String(key)).toMatch(/retry key/);
+    // The cancel's request is built as the reject's, with its own name in the key.
+    const built = changeRequest(
+      bookingCancel,
+      {
+        propertyId: PROPERTY,
+        guestBookingId: BLOCK,
+        cancellationKind: "guest_request",
+        reason: "Flight cancelled",
+        previewId: ROOM,
+      },
+      KEY,
+    );
+    expect(built).toMatchObject({
+      ok: true,
+      request: {
+        url: `/api/pms/properties/${PROPERTY}/reservations/${BLOCK}/host-actions/apply`,
+        body: { previewId: ROOM, idempotencyKey: `${KEY}:booking_cancel` },
+      },
+    });
+    expect(bookingCancel).toMatchObject({
+      previewFields: ["cancellationKind", "reason", "guestMessage"],
+      permission: "pms.reservation.cancel",
+      alsoNeeds: ["pms.reservation.update", "pms.reservation.read"],
+    });
   });
 });

@@ -9,14 +9,16 @@ import type {
 } from "@vayada/domain-pms";
 
 import type { buildApp } from "../../app.js";
+import type { BookingHostActions } from "../../domains/bookingHostActions.js";
 import type { PmsConfirmationEmails } from "../../domains/pmsConfirmationEmails.js";
 import type { PmsInboxReplyPort, PmsInboxTriagePort } from "../../domains/pmsInbox.js";
 import type { PmsInboxReplyDraftPort } from "../../domains/pmsInboxReplyDrafts.js";
 import type { BookingHotelChangeRequestRepository } from "../../routes/bookingChangeRequests.js";
 import type { BookingPromoCodesRepository } from "../../routes/bookingPromoCodes.js";
+import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublication.js";
 import type { PmsOperationsCommandRepository } from "../../routes/pmsOperations.js";
 import { ACTION_FIXTURES } from "./actionFixtures.fixtures.js";
-import { FORBIDDEN } from "./actionTestWorld.fixtures.js";
+import { FORBIDDEN, worldAuthorization } from "./actionTestWorld.fixtures.js";
 
 type AppOptions = NonNullable<Parameters<typeof buildApp>[0]>;
 
@@ -285,6 +287,64 @@ const changedReservation = (guestBookingId: string) => ({
 });
 
 // VAY-2527: promo codes made through the real Booking Admin route, on fake storage.
+// VAY-2532 F: the booking page's publication, ready to publish, never published before.
+const MANIFEST_HASH = `sha256:${"a".repeat(64)}`;
+const READINESS_HASH = `sha256:${"b".repeat(64)}`;
+const publicationCommands: unknown[] = [];
+const publicationRoutes = (): BookingPublicationRoutesOptions => ({
+  propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+  publicSiteServesPublications: true,
+  readinessProvider: {
+    async getBookingReadiness({ propertyId }) {
+      return {
+        outcome: "evaluated",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId,
+        product: "booking",
+        status: "ready",
+        sourceManifest: {},
+        groups: [],
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: MANIFEST_HASH,
+        readinessHash: READINESS_HASH,
+      } as unknown as Awaited<
+        ReturnType<BookingPublicationRoutesOptions["readinessProvider"]["getBookingReadiness"]>
+      >;
+    },
+  },
+  repository: {
+    async requestPublication(command) {
+      publicationCommands.push(command);
+      return {
+        ok: true,
+        operation: {
+          operationId: "eeeeeeee-0000-4000-8000-0000000000f1",
+          propertyId: command.propertyId,
+          status: "pending",
+          expectedActiveContentRevisionId: command.expectedActiveContentRevisionId,
+          resultContentRevisionId: null,
+          failureCode: null,
+          requestedAt: FORBIDDEN,
+          updatedAt: FORBIDDEN,
+          completedAt: null,
+        },
+      };
+    },
+    async getPublicationStatus() {
+      return null;
+    },
+    async getPublicationReview(input) {
+      return {
+        propertyId: input.propertyId,
+        activeContentRevisionId: null,
+        publishedUrl: null,
+        latestOperation: null,
+        recoveredOperation: null,
+      };
+    },
+  },
+});
+
 const promoCommands: unknown[] = [];
 const promoRepository: BookingPromoCodesRepository = {
   async listPromoCodesByHotelId() {
@@ -385,7 +445,6 @@ const replyPort: PmsInboxReplyPort = {
   },
 };
 
-/** VAY-2527: a guest review's response draft. */
 // VAY-2532 E: a guest's date change request, answered on the PMS booking.
 const CHANGE_REQUEST = "eeeeeeee-0000-4000-8000-00000000000d";
 const changeDecisions: unknown[] = [];
@@ -409,8 +468,67 @@ const changeRequestRepository: BookingHotelChangeRequestRepository = {
     changeDecisions.push({ propertyId, bookingId, changeRequestId, note, context });
     return changeRequestAnswer("declined");
   },
+  // VAY-2532 E3/E4: the extras a guest asked for after booking.
+  async findExtrasRequests() {
+    return [extrasRequestAnswer("pending")];
+  },
+  async decideExtrasRequest(propertyId, bookingId, requestId, decision, note, context) {
+    changeDecisions.push({ propertyId, bookingId, requestId, decision, note, context });
+    return extrasRequestAnswer(decision === "accept" ? "accepted" : "declined");
+  },
+};
+const EXTRAS_REQUEST = "eeeeeeee-0000-4000-8000-00000000000e";
+function extrasRequestAnswer(status: "pending" | "accepted" | "declined") {
+  return {
+    id: EXTRAS_REQUEST,
+    status,
+    items: [],
+    totalMinor: "35000000",
+    currency: "IDR",
+    createdAt: "2026-12-01T09:00:00.000Z",
+    decidedAt: null,
+    note: FORBIDDEN,
+  };
+}
+
+/** VAY-2532 D2: a booking request's reject preview and its Apply. */
+const PREVIEW = "eeeeeeee-0000-4000-8000-00000000000f";
+/** VAY-2560: a cancel's preview, applied on the same route as the reject's. */
+const CANCEL_PREVIEW = "eeeeeeee-0000-4000-8000-0000000000cf";
+const DATES_PREVIEW = "eeeeeeee-0000-4000-8000-0000000000df";
+const hostActionApplies: unknown[] = [];
+const hostActions: BookingHostActions = {
+  async preview() {
+    return {
+      previewId: PREVIEW,
+      expiresAt: "2026-12-01T09:10:00.000Z",
+      impact: FORBIDDEN as never,
+    };
+  },
+  async findAction(_scope, previewId) {
+    return previewId === PREVIEW
+      ? "reject"
+      : previewId === CANCEL_PREVIEW
+        ? "cancel"
+        : previewId === DATES_PREVIEW
+          ? "edit_dates"
+          : null;
+  },
+  async findPreview() {
+    return null;
+  },
+  // The domain checks that a person said Yes to this preview (its own test proves the refusals).
+  async apply(scope, previewId, idempotencyKey, permissions, aiChange) {
+    hostActionApplies.push({ scope, previewId, idempotencyKey, permissions, aiChange });
+    return { bookingId: scope.bookingId, lifecycleStatus: FORBIDDEN };
+  },
+  async retryCardRefund() {
+    throw new Error("not used");
+  },
+  async close() {},
 };
 
+/** VAY-2527: a guest review's response draft. */
 const REVIEW = "dddddddd-0000-4000-8000-0000000000e1";
 const reviewDraftCommands: unknown[] = [];
 const reviewPublishCommands: unknown[] = [];
@@ -646,6 +764,17 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     commands: () => bookingCommands,
   },
   {
+    action: "booking_page_publish@1",
+    appOptions: () => ({ bookingPublication: publicationRoutes() }),
+    input: (propertyId) => ({
+      propertyId,
+      expectedActiveContentRevisionId: null,
+      expectedSourceManifestHash: MANIFEST_HASH,
+      expectedReadinessHash: READINESS_HASH,
+    }),
+    commands: () => publicationCommands,
+  },
+  {
     action: "promo_code_create@1",
     appOptions: () => ({ bookingPromoCodesRepository: promoRepository }),
     input: (propertyId) => ({
@@ -736,6 +865,61 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       reason: "We are fully booked on Mon 15 Dec.",
     }),
     commands: () => changeDecisions,
+  },
+  {
+    action: "booking_extras_accept@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({ propertyId, bookingId: BOOKING, requestId: EXTRAS_REQUEST }),
+    commands: () => changeDecisions,
+  },
+  {
+    action: "booking_extras_decline@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingChangeRequestRepository: changeRequestRepository }),
+    input: (propertyId) => ({
+      propertyId,
+      bookingId: BOOKING,
+      requestId: EXTRAS_REQUEST,
+      reason: "No driver is free on Sat 12 Dec.",
+    }),
+    commands: () => changeDecisions,
+  },
+  {
+    action: "booking_request_reject@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: PREVIEW,
+      reason: "The room is closed for repairs.",
+      guestMessage: "We are sorry: the room is closed for repairs on these dates.",
+    }),
+    commands: () => hostActionApplies,
+  },
+  {
+    action: "booking_cancel@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: CANCEL_PREVIEW,
+      cancellationKind: "property",
+      reason: "Water damage in the room.",
+      guestMessage: "We are very sorry: a water leak means we can't host you on these dates.",
+    }),
+    commands: () => hostActionApplies,
+  },
+  {
+    action: "booking_dates_change@1",
+    appOptions: () => ({ ...pmsRoutes(), bookingHostActions: hostActions }),
+    input: (propertyId) => ({
+      propertyId,
+      guestBookingId: BOOKING,
+      previewId: DATES_PREVIEW,
+      checkIn: "2027-02-19",
+      checkOut: "2027-02-22",
+      reason: "Guest asked by phone to come a week later.",
+    }),
+    commands: () => hostActionApplies,
   },
   {
     action: "inbox_reply_draft_discard@1",

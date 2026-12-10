@@ -18,11 +18,12 @@ import { isLoggableUuid, type AiActionLog, type AiActionOutcome } from "../actio
 import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, findChangeAction, surfaceOf } from "../actions/registry.js";
-import type {
-  AiOperation,
-  AiOperationStatus,
-  AiOperationStore,
-  ProposedChange,
+import {
+  PENDING_ANSWER_MS,
+  type AiOperation,
+  type AiOperationStatus,
+  type AiOperationStore,
+  type ProposedChange,
 } from "../executor/operationStore.js";
 import { changeArgumentProblem, changeLimitProblem } from "./changeCard.js";
 import type { ChangeCaps } from "./changeCaps.js";
@@ -85,6 +86,11 @@ export type ProposeChangeResult =
       };
     };
 
+/** How long before a preview expires its card closes (VAY-2532 D2; at least a minute). */
+export const PREVIEW_MARGIN_MS = 60_000;
+/** A card with less time than this to answer is not worth asking. */
+const MIN_ANSWER_MS = 60_000;
+
 const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   unknown_action: "invalid",
   invalid_input: "invalid",
@@ -133,7 +139,7 @@ export function createAiChangeProposer(deps: {
   onLogFailure: (error: unknown) => void;
   /** Reads the preconditions of a change to a record that exists (currentState.ts). */
   readCurrentState: CurrentStateReader;
-  /** An AI app's daily and waiting caps (changeCaps.ts); none in the app yet. */
+  /** An AI app's daily and waiting caps, and Ask AI's cancellations and date changes (changeCaps.ts). */
   caps?: ChangeCaps;
   /**
    * Starts and runs a change saved without a Yes (a draft, decision 250): the executor's
@@ -384,6 +390,13 @@ export function createAiChangeProposer(deps: {
       if (action.preconditions.length > 0) asked.versions = current.values;
       // What the record was before, for the change's Undo (VAY-2559): read with the versions.
       if (current.undoState) asked.undoState = current.undoState;
+      // What vayada read holds only so long (a preview, VAY-2532 D2): the card closes a minute
+      // before, so a Yes always applies what the card shows; too little time left asks nothing.
+      if (current.answerBy !== undefined) {
+        const left = Date.parse(current.answerBy) - now().getTime() - PREVIEW_MARGIN_MS;
+        if (!(left >= MIN_ANSWER_MS)) return unavailable();
+        asked.expiresInMs = Math.min(asked.expiresInMs ?? PENDING_ANSWER_MS, Math.floor(left));
+      }
     }
 
     // A draft is saved at once, without a Yes (decision 250): nothing reaches a guest until a

@@ -607,7 +607,8 @@ export function PricingStep({
         {complete ? (
           <button
             type="button"
-            disabled={busy}
+            // VAY-2159: as the publish button, blocked while prices are in another currency.
+            disabled={busy || currencyMismatch}
             className={primaryButton}
             onClick={() => void run(saveAndContinue)}
           >

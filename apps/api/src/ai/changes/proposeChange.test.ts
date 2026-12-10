@@ -330,9 +330,14 @@ describe("an AI asking for a change (VAY-2524)", () => {
     });
   });
 
-  it("offers in the app only the changes made for it: a promo code (VAY-2527)", async () => {
+  it("offers in the app only the changes made for it: a promo code (VAY-2527), a cancel (VAY-2560)", async () => {
     const inTheApp = CHANGE_ACTIONS.filter((action) => action.surfaces.includes("in_app"));
-    expect(inTheApp.map((action) => action.key)).toEqual(["promo_code_create@1"]);
+    expect(inTheApp.map((action) => action.key)).toEqual([
+      "promo_code_create@1",
+      "booking_cancel@1",
+      "booking_dates_change@1",
+      "booking_page_publish@1",
+    ]);
     const notInTheApp = CHANGE_ACTIONS.filter((action) => !action.surfaces.includes("in_app"));
     const { propose, proposed, log } = setUp(CHANGE_ACTIONS);
     for (const action of notInTheApp) {
@@ -507,6 +512,12 @@ describe("an AI asking for a change (VAY-2524)", () => {
           "inbox_message_send",
           "booking_change_accept",
           "booking_change_decline",
+          "booking_extras_accept",
+          "booking_extras_decline",
+          "booking_request_reject",
+          "booking_cancel",
+          "booking_dates_change",
+          "booking_page_publish",
         ],
       ],
     ]);
@@ -1082,5 +1093,115 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
     expect(broken.proposed).toEqual([]);
     expect(broken.capped).toEqual([]);
     expect(broken.log.rows.at(-1)).toMatchObject({ outcome: "failed", errorCode: "read_failed" });
+  });
+});
+
+describe("a change read from a preview (VAY-2532 D2)", () => {
+  const BOOKING = "adadadad-0000-4000-8000-000000000001";
+  const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+  const reject = CHANGE_ACTIONS.find((action) => action.key === "booking_request_reject@1")!;
+  const RESERVATIONS = ["pms.reservation.update", "pms.reservation.read"] as const;
+  const ask = (guestMessage?: string) => ({
+    action: "booking_request_reject@1",
+    arguments: {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      reason: "Room closed for repairs",
+      ...(guestMessage ? { guestMessage } : {}),
+    },
+    client: "claude.ai",
+  });
+
+  function previewSetUp(current: CurrentState, expiresInMs?: number) {
+    const proposed: ProposedChange[] = [];
+    const checked: unknown[] = [];
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return null;
+        },
+        async propose(change) {
+          proposed.push(change);
+          return {
+            operation: { id: OP, status: "pending", expiresAt: null } as AiOperation,
+            created: true,
+          };
+        },
+      },
+      log: memoryAiActionLog(),
+      onLogFailure: () => {},
+      async readCurrentState() {
+        return current;
+      },
+      findAction: (key) => (key === reject.key ? reject : undefined),
+      now: () => NOW,
+      guestTextCheck: async (input) => {
+        checked.push(input);
+        return null;
+      },
+    });
+    const run = async (request = ask("We are sorry.")) =>
+      propose(await worldContext(OWNER, ORG_A, RESERVATIONS, "mcp"), {
+        ...request,
+        ...(expiresInMs !== undefined ? { expiresInMs } : {}),
+      });
+    return { run, proposed, checked };
+  }
+  const until = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+
+  it("closes the card a minute before the preview expires, and keeps the preview's id", async () => {
+    const { run, proposed, checked } = previewSetUp({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until(600_000),
+    });
+    await expect(run()).resolves.toMatchObject({ ok: true, pendingActionId: OP });
+    expect(proposed).toHaveLength(1);
+    expect(proposed[0]).toMatchObject({
+      arguments: {
+        propertyId: P1,
+        guestBookingId: BOOKING,
+        reason: "Room closed for repairs",
+        guestMessage: "We are sorry.",
+      },
+      versions: { previewId: PREVIEW },
+      expiresInMs: 540_000,
+    });
+    // The message reaches the guest: checked before the card, with every booking counting.
+    expect(checked).toEqual([
+      { propertyId: P1, threadId: null, texts: ["We are sorry."], public: false },
+    ]);
+  });
+
+  it("keeps a shorter window it was given, and asks nothing with too little time left", async () => {
+    const shorter = previewSetUp(
+      { ok: true, values: { previewId: PREVIEW }, answerBy: until(600_000) },
+      120_000,
+    );
+    await shorter.run();
+    expect(shorter.proposed[0]?.expiresInMs).toBe(120_000);
+    for (const left of [119_999, 60_000, -1]) {
+      const late = previewSetUp({
+        ok: true,
+        values: { previewId: PREVIEW },
+        answerBy: until(left),
+      });
+      await expect(late.run()).resolves.toMatchObject({
+        ok: false,
+        error: { code: "unavailable" },
+      });
+      expect(late.proposed, String(left)).toEqual([]);
+    }
+  });
+
+  it("tells the AI vayada's words when the preview says no", async () => {
+    const message = "vayada didn't ask: this stay has already started.";
+    const { run, proposed } = previewSetUp({
+      ok: false,
+      reason: "refused",
+      refusal: { code: "invalid_input", message },
+    });
+    await expect(run()).resolves.toEqual({ ok: false, error: { code: "invalid_input", message } });
+    expect(proposed).toEqual([]);
   });
 });

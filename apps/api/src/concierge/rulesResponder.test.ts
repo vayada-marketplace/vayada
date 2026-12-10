@@ -119,6 +119,41 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     expect(turn?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
   });
 
+  it("hands the chat to the team at once when the guest asks for a person", async () => {
+    const { responder, deps } = setup();
+    // First message: the greeting, then the team.
+    const first = await responder.respond({
+      conversation: conversation(),
+      event: message("Hi, can I talk to someone about 12-15 December for 2 adults?"),
+    });
+    expect(textOf(first)).toBe(`${GREETING}\n${RULES_TEXTS.handover}`);
+    expect(first?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      questionsAsked: 0,
+      request: { stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" }, adults: 2 },
+    });
+    // In the middle of the questions: no further question, and what's known stays.
+    const middle = await responder.respond({
+      conversation: conversation({
+        status: "asking",
+        questionsAsked: 1,
+        request: { adults: 2, asked: "dates" },
+      }),
+      event: message("Please call me back"),
+    });
+    expect(textOf(middle)).toBe(RULES_TEXTS.handover);
+    expect(middle?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      questionsAsked: 1,
+      request: { adults: 2 },
+    });
+    expect(middle?.update.request).not.toHaveProperty("asked");
+    expect(deps.search).not.toHaveBeenCalled();
+    expect(deps.offers.create).not.toHaveBeenCalled();
+  });
+
   it("asks for what's missing, one question per turn, and remembers the answers", async () => {
     const { responder, deps } = setup();
     const both = await responder.respond({
@@ -359,6 +394,16 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       });
       expect(textOf(next), text).toBe(RULES_TEXTS.handover);
     }
+    // Asking for a person after the offer: the team has it, with what was offered.
+    const person = await responder.respond({
+      conversation: sent,
+      event: message("Can I speak with a real person?"),
+    });
+    expect(person?.update).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      request: { stay: { checkIn: "2026-12-12", checkOut: "2026-12-15" }, adults: 2 },
+    });
     // The same stay and party again: no second offer that would replace the first.
     expect(
       (await responder.respond({ conversation: sent, event: message("12-15 Dec, 2 adults") }))
@@ -387,12 +432,13 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       request: offer!.update.request,
       offersSent: 1,
     });
-    for (const text of ["Is breakfast included for 2?", "Can we extend for 1 more night?"])
-      expect(
-        (await responder.respond({ conversation: sent, event: message(text) }))?.update
-          .statusReason,
-        text,
-      ).toBe("after_offer");
+    for (const text of ["Is breakfast included for 2?", "Can we extend for 1 more night?"]) {
+      const next = await responder.respond({ conversation: sent, event: message(text) });
+      expect(next?.update.statusReason, text).toBe("after_offer");
+      // The handover keeps what was offered, not the count it didn't take as a party.
+      expect(next?.update.request, text).toMatchObject({ adults: 4 });
+      expect(next?.update.request, text).not.toHaveProperty("total");
+    }
     // "4 adults" was shown, so children added later don't take from them.
     await responder.respond({
       conversation: sent,
@@ -430,7 +476,49 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(
       (await responder.respond({ conversation: asking, event: message("No thanks") }))?.update,
-    ).toMatchObject({ status: "handed_over", statusReason: "declined_nearest" });
+    ).toMatchObject({
+      status: "handed_over",
+      statusReason: "declined_nearest",
+      // The guest's own dates stay with the handover, for the team's "Asked about".
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    expect(
+      (
+        await responder.respond({
+          conversation: asking,
+          event: message("Can I talk to someone? We could do 4 nights"),
+        })
+      )?.update,
+    ).toMatchObject({
+      status: "handed_over",
+      statusReason: "asked_for_person",
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    // "Yes" or new dates end the kept dates: they last one turn.
+    deps.search.mockResolvedValueOnce(result({ checkIn: "2027-01-03", checkOut: "2027-01-06" }));
+    expect(
+      (await responder.respond({ conversation: asking, event: message("yes please") }))?.update
+        .request,
+    ).not.toHaveProperty("wanted");
+    // At the question limit right after that question, the guest's full dates stay too.
+    const atLimit = await responder.respond({
+      conversation: conversation({ ...asking, questionsAsked: 3 }),
+      event: message("We are 3 actually, not sure about dates"),
+    });
+    expect(atLimit?.update).toMatchObject({
+      status: "handed_over",
+      questionsAsked: 3,
+      request: { stay: { checkIn: "2026-12-24", checkOut: "2026-12-27" } },
+    });
+    // Full, and no question left to offer the nearest free dates: its own reason.
+    expect(
+      (
+        await responder.respond({
+          conversation: conversation({ status: "asking", questionsAsked: 3 }),
+          event: message("24 to 27 December for 2 adults"),
+        })
+      )?.update.statusReason,
+    ).toBe("full_no_questions_left");
     // Other dates instead: offered; a later "ok" no longer means the old nearest dates.
     deps.search.mockResolvedValueOnce(result({ checkIn: "2026-12-20", checkOut: "2026-12-23" }));
     const other = await responder.respond({
@@ -443,7 +531,8 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       event: message("Ok"),
     });
     expect(ok?.update.statusReason).toBe("after_offer");
-    expect(deps.search).toHaveBeenCalledTimes(2);
+    // No search for "Ok": the first ask, the yes, the full dates at the limit and the other dates.
+    expect(deps.search).toHaveBeenCalledTimes(4);
   });
 
   it("counts everyone together less the children, and reads ages written as a sentence", async () => {

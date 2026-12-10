@@ -5,6 +5,7 @@ import {
   BOOKING_HAS_EVER_BEEN_ACCEPTED_SQL,
   propertyCanAccessGuestContact,
 } from "./bookingGuestContactAccess.js";
+import { askedAbout, type AskedAbout } from "../concierge/askedAbout.js";
 import { readPropertyPlan } from "./propertyPlanReadModel.js";
 
 /** Booking Admin's notifications bell (VAY-2349): the selected property's last 30 days, built on each read
@@ -85,6 +86,8 @@ export type HostNotificationConcierge = {
   reason: string | null;
   /** When Meta's data access ends (reconnect only). */
   accessEndsAt: string | null;
+  /** What the guest asked about, as Concierge read it (handover only). */
+  askedAbout: AskedAbout | null;
 };
 
 export type HostNotification = {
@@ -249,6 +252,8 @@ export type ConciergeHandoverRow = {
   reason: string | null;
   guestUsername: string | null;
   guestName: string | null;
+  /** The conversation's request (dates and guests Concierge read). */
+  request: unknown;
 };
 
 export type ConciergeConnectionRow = {
@@ -537,6 +542,7 @@ function conciergeNotifications(
           guestName: oneLine(row.guestName),
           reason: row.reason,
           accessEndsAt: null,
+          askedAbout: askedAbout(row.request, row.reason),
         },
       ),
     ),
@@ -551,6 +557,7 @@ function conciergeNotifications(
               guestName: null,
               reason: row.reason,
               accessEndsAt: null,
+              askedAbout: null,
             },
           )
         : item(
@@ -562,6 +569,7 @@ function conciergeNotifications(
               guestName: null,
               reason: null,
               accessEndsAt: row.accessEndsAt?.toISOString() ?? null,
+              askedAbout: null,
             },
           ),
     ),
@@ -685,8 +693,10 @@ LEFT JOIN hotel_catalog.property_locations location ON location.property_id = pr
 WHERE property.id = $1::uuid`;
 
 // Booking-page bookings only (VAY-2349 D2): PMS-made and channel manager bookings come later (VAY-2351).
-// The person's own changes are left out (D7). Every status event writer also bumps the booking's
-// updated_at, so bookings untouched for 30 days are skipped through the (property_id, updated_at) index.
+// The person's own changes are left out (D7). Every status event writer of the types listed here also
+// bumps the booking's updated_at, so bookings untouched for 30 days are skipped through the
+// (property_id, updated_at) index. (VAY-2560's guest_booking.ai_change mark doesn't always: it is
+// not a booking event for the bell, so keep it out of this list.)
 // No row cap: the unread counts, the badge and "Mark all read" need every event in the window.
 const BOOKING_EVENTS_SQL = `
 SELECT event.id::text AS "eventId", event.event_type AS "eventType",
@@ -808,7 +818,7 @@ const CONCIERGE_WENT_LIVE = `
 // read starts from the property's own chats.
 const CONCIERGE_HANDOVERS_SQL = `
 SELECT c.id::text AS "conversationId", c.handed_over_at AS "handedOverAt", c.status_reason AS reason,
-  c.guest_username AS "guestUsername", c.guest_display_name AS "guestName"
+  c.guest_username AS "guestUsername", c.guest_display_name AS "guestName", c.request
 FROM booking.concierge_conversations c
 WHERE c.property_id = $1::uuid AND c.status = 'handed_over' AND c.anonymised_at IS NULL
   AND c.handed_over_at >= now() - make_interval(days => $2)

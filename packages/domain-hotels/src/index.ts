@@ -13,6 +13,7 @@
  */
 
 export * from "./adaptiveHotelSetup.js";
+export { sha256Hex } from "./sha256.js";
 export * from "./hotelAccountAgreements.js";
 export * from "./hotelCatalogCurrentOwnerEvidence.js";
 export * from "./hotelCatalogStep1.js";

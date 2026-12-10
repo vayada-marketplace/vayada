@@ -6,8 +6,16 @@ import type { PermissionKey } from "@vayada/backend-auth";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { buildApp } from "../../app.js";
+import {
+  HostActionError,
+  type BookingHostActions,
+  type HostActionPermissions,
+  type HostActionRequest,
+  type HostActionScope,
+} from "../../domains/bookingHostActions.js";
 import type { PmsInboxReadPort } from "../../domains/pmsInbox.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
+import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublication.js";
 import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
@@ -203,7 +211,98 @@ const changeRequests = {
   },
   acceptChangeRequest: async () => ({}),
   declineChangeRequest: async () => ({}),
+  // VAY-2532 E3/E4: the booking's extras requests, answered or not.
+  async findExtrasRequests() {
+    return extrasRequests;
+  },
+  decideExtrasRequest: async () => ({}),
 };
+const EXTRAS_REQUEST = "aeaeaeae-0000-4000-8000-000000000002";
+let extrasRequests: Record<string, unknown>[] = [];
+
+/** VAY-2532 D2: Preview impact of the booking actions, and what it was asked. */
+const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
+let previewAnswer: Record<string, unknown> | Error = {};
+const previews: {
+  scope: HostActionScope;
+  request: HostActionRequest;
+  permissions?: HostActionPermissions;
+}[] = [];
+const hostActions = {
+  async preview(
+    scope: HostActionScope,
+    request: HostActionRequest,
+    permissions?: HostActionPermissions,
+  ) {
+    previews.push({ scope, request, ...(permissions ? { permissions } : {}) });
+    if (previewAnswer instanceof Error) throw previewAnswer;
+    return previewAnswer;
+  },
+  async close() {},
+} as unknown as BookingHostActions;
+
+/** VAY-2532 F: the booking page's publication review and its setup checks, as the test sets them. */
+const MANIFEST = `sha256:${"a".repeat(64)}`;
+const CHECKS = `sha256:${"b".repeat(64)}`;
+let publicationState: {
+  readiness: "ready" | "blocked" | "pending" | "fails";
+  activeContentRevisionId: string | null;
+  publishing: boolean;
+} = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+const publications: string[] = [];
+const bookingPublication = (): BookingPublicationRoutesOptions => ({
+  propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+  publicSiteServesPublications: true,
+  readinessProvider: {
+    async getBookingReadiness({ propertyId }) {
+      if (publicationState.readiness === "fails") throw new Error("readiness down");
+      return {
+        outcome: "evaluated",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId,
+        product: "booking",
+        status: publicationState.readiness,
+        sourceManifest: {},
+        groups: [],
+        evaluatedAt: "2026-12-09T14:02:00.000Z",
+        sourceManifestHash: MANIFEST,
+        readinessHash: CHECKS,
+      } as unknown as Awaited<
+        ReturnType<BookingPublicationRoutesOptions["readinessProvider"]["getBookingReadiness"]>
+      >;
+    },
+  },
+  repository: {
+    async requestPublication() {
+      throw new Error("asking never publishes");
+    },
+    async getPublicationStatus() {
+      return null;
+    },
+    async getPublicationReview(input) {
+      publications.push(input.propertyId);
+      return {
+        propertyId: input.propertyId,
+        activeContentRevisionId: publicationState.activeContentRevisionId,
+        publishedUrl: null,
+        recoveredOperation: null,
+        latestOperation: publicationState.publishing
+          ? {
+              operationId: "f1f1f1f1-0000-4000-8000-000000000001",
+              propertyId: input.propertyId,
+              status: "pending",
+              expectedActiveContentRevisionId: null,
+              resultContentRevisionId: null,
+              failureCode: null,
+              requestedAt: "2026-12-09T14:01:00.000Z",
+              updatedAt: "2026-12-09T14:01:00.000Z",
+              completedAt: null,
+            }
+          : null,
+      };
+    },
+  },
+});
 
 let app: ReturnType<typeof buildApp> | undefined;
 afterEach(async () => {
@@ -228,6 +327,8 @@ async function read(
     pmsInboxReadPort: inbox,
     pmsReviewRepository: reviews,
     bookingChangeRequestRepository: changeRequests,
+    bookingHostActions: hostActions,
+    bookingPublication: bookingPublication(),
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -247,6 +348,65 @@ let unpublished = false;
 const status = { propertyId: P1, roomTypeId: DELUXE, roomUnitId: R12 };
 
 describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
+  it("binds a booking page publish to the setup and live version vayada checked (VAY-2532 F)", async () => {
+    const permissions: PermissionKey[] = [...READS, "booking.settings.manage"];
+    const ask = () => read("booking_page_publish@1", { propertyId: P1 }, { permissions });
+    publicationState = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+    expect(await ask()).toEqual({
+      ok: true,
+      values: {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: MANIFEST,
+        expectedReadinessHash: CHECKS,
+      },
+    });
+    const LIVE = "F0F0F0F0-0000-4000-8000-000000000001";
+    publicationState = { ...publicationState, activeContentRevisionId: LIVE };
+    expect(await ask()).toMatchObject({
+      ok: true,
+      values: { expectedActiveContentRevisionId: LIVE.toLowerCase() },
+    });
+    // Not ready, still checking, can't check, or already publishing: vayada's words, no card.
+    for (const [state, message] of [
+      [
+        { readiness: "blocked" },
+        "vayada didn't ask: the booking page isn't ready to publish. Some setup steps are missing; a person can see which in vayada's setup.",
+      ],
+      [
+        { readiness: "pending" },
+        "vayada didn't ask: a setup check is still running. Try again in a minute.",
+      ],
+      [
+        { readiness: "fails" },
+        "vayada didn't ask: vayada can't check the setup right now. Try again later, or publish in vayada.",
+      ],
+      [
+        { publishing: true },
+        "vayada didn't ask: the booking page is being published right now. Try again in a minute.",
+      ],
+    ] as const) {
+      const fresh = {
+        readiness: "ready",
+        activeContentRevisionId: null,
+        publishing: false,
+      } as const;
+      publicationState = { ...fresh, ...state };
+      expect(await ask(), JSON.stringify(state)).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Without the right to publish: refused before any read.
+    publicationState = { readiness: "ready", activeContentRevisionId: null, publishing: false };
+    const before = publications.length;
+    expect(await read("booking_page_publish@1", { propertyId: P1 })).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(publications).toHaveLength(before);
+  });
+
   it("reads every change to a record that exists from its own read route", async () => {
     expect(
       await read("room_status_set@1", { ...status, changes: { status: "maintenance" } }),
@@ -552,6 +712,275 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       }),
     ).toEqual({ ok: false, reason: "not_allowed" });
     expect(changeRequestReads.length).toBe(reads);
+  });
+
+  it("reads the extras request a guest's answer is for (VAY-2532 E3/E4)", async () => {
+    const input = { propertyId: P1, bookingId: BOOKING, reason: "No driver is free that day." };
+    const none = {
+      ok: false,
+      reason: "refused",
+      refusal: {
+        code: "invalid_input",
+        message: "vayada didn't ask: this booking has no extras request waiting for an answer.",
+      },
+    };
+    const extras = (id: string, status: string) => ({ id, status, items: [], totalMinor: "0" });
+    extrasRequests = [
+      extras("aeaeaeae-0000-4000-8000-0000000000e1", "declined"),
+      extras(EXTRAS_REQUEST.toUpperCase(), "pending"),
+    ];
+    for (const key of ["booking_extras_accept@1", "booking_extras_decline@1"]) {
+      expect(await read(key, input), key).toEqual({
+        ok: true,
+        values: { requestId: EXTRAS_REQUEST },
+      });
+    }
+    // None waiting (only answered ones), or two at once (a guest can't ask twice): nothing to answer.
+    for (const answered of [
+      [],
+      [
+        extras(EXTRAS_REQUEST, "accepted"),
+        extras("aeaeaeae-0000-4000-8000-0000000000e1", "canceled"),
+      ],
+      [
+        extras(EXTRAS_REQUEST, "pending"),
+        extras("aeaeaeae-0000-4000-8000-0000000000e1", "pending"),
+      ],
+    ]) {
+      extrasRequests = answered;
+      expect(await read("booking_extras_accept@1", input)).toEqual(none);
+    }
+    // No right to read reservations: not this person's to ask.
+    extrasRequests = [extras(EXTRAS_REQUEST, "pending")];
+    expect(
+      await read("booking_extras_decline@1", input, {
+        permissions: READS.filter((key) => key !== "pms.reservation.read"),
+      }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+  });
+
+  it("previews a booking request's reject as the person, and keeps the preview until it expires (VAY-2532 D2)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      reason: "Room closed for repairs",
+      guestMessage: "We are sorry.",
+    };
+    const permissions: PermissionKey[] = [...READS, "pms.reservation.update"];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW.toUpperCase(), expiresAt: until, impact: {} };
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    // The AI's fields and the action, for this booking, as the person, and only a request that
+    // waits for the hotel's answer (the route's rule for an AI app's ask, as for staff without
+    // the right to cancel bookings).
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "reject",
+        reason: "Room closed for repairs",
+        guestMessage: "We are sorry.",
+      },
+      permissions: { requestsOnly: true, waitingRequestsOnly: true },
+    });
+    const { guestMessage: _none, ...noMessage } = input;
+    await read("booking_request_reject@1", noMessage, { permissions });
+    expect(previews.at(-1)?.request).toEqual({
+      action: "reject",
+      reason: "Room closed for repairs",
+    });
+
+    // A booking that can't be rejected: vayada's words, and no card.
+    previewAnswer = new HostActionError("invalid_lifecycle", "The booking is not eligible.");
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: false,
+      reason: "refused",
+      refusal: {
+        code: "invalid_input",
+        message: "vayada didn't ask: this booking is not a request waiting for the hotel's answer.",
+      },
+    });
+    // Any other refusal, or a preview that says no expiry: vayada can't check it now.
+    previewAnswer = new HostActionError("inventory_unavailable", "No rooms.");
+    expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+      ok: false,
+      reason: "unavailable",
+    });
+    for (const answer of [
+      { previewId: PREVIEW, impact: {} },
+      { previewId: PREVIEW, expiresAt: "later", impact: {} },
+    ]) {
+      previewAnswer = answer;
+      expect(await read("booking_request_reject@1", input, { permissions })).toEqual({
+        ok: false,
+        reason: "unavailable",
+      });
+    }
+    // Without the right to change reservations the preview is refused: not this person's to ask.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(await read("booking_request_reject@1", input)).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(previews).toHaveLength(before);
+    // Another property than the delegation's: refused before any preview.
+    expect(
+      await read(
+        "booking_request_reject@1",
+        { ...input, propertyId: P2 },
+        { user: MEMBER, permissions },
+      ),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(previews).toHaveLength(before);
+  });
+
+  it("previews a booking's new dates as the person who may edit reservations (VAY-2560)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      checkIn: "2027-02-19",
+      checkOut: "2027-02-22",
+      reason: "Guest asked by phone",
+    };
+    const permissions: PermissionKey[] = [...READS, "pms.reservation.update"];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    // No right to cancel bookings needed, as Edit stay dates.
+    expect(await read("booking_dates_change@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "edit_dates",
+        checkIn: "2027-02-19",
+        checkOut: "2027-02-22",
+        reason: "Guest asked by phone",
+      },
+      permissions: { requestsOnly: false, waitingRequestsOnly: true },
+    });
+    // Dates that can't be had, or a booking that can't move: no card. What stops it on these dates
+    // (a closed rate, a minimum stay, too few rooms) is told in vayada's own words, so the AI can
+    // try other dates; the booking's own state in this change's words.
+    for (const [code, said, message] of [
+      [
+        "unsupported_edit",
+        "The new dates can't be priced: the rate may be closed or restricted on those dates.",
+        "vayada didn't ask: The new dates can't be priced: the rate may be closed or restricted " +
+          "on those dates.",
+      ],
+      [
+        "inventory_unavailable",
+        "The new dates are not available for every booked room.",
+        "vayada didn't ask: The new dates are not available for every booked room.",
+      ],
+      // No words of vayada's to pass on (none, or not plain text): this change's own.
+      [
+        "unsupported_edit",
+        "  ",
+        "vayada didn't ask: this booking can't be moved to these dates this way.",
+      ],
+      [
+        "inventory_unavailable",
+        "Too\u0007long",
+        "vayada didn't ask: these dates are unavailable for this booking.",
+      ],
+      [
+        "payment_adjustment_required",
+        "Date editing requires an unpaid pay-at-property booking without purchased add-ons.",
+        "vayada didn't ask: only an unpaid pay-at-hotel booking can have its dates changed this way.",
+      ],
+      [
+        "operational_stay_started",
+        "This stay has already started.",
+        "vayada didn't ask: this stay has already started.",
+      ],
+    ] as const) {
+      previewAnswer = new HostActionError(code, said);
+      expect(await read("booking_dates_change@1", input, { permissions }), code).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Without the right to edit reservations: refused before any preview.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(await read("booking_dates_change@1", input)).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    expect(previews).toHaveLength(before);
+  });
+
+  it("previews a booking's cancel as the person, with who asked, only for someone who may cancel (VAY-2560)", async () => {
+    const input = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      cancellationKind: "guest_request",
+      reason: "Flight cancelled",
+      guestMessage: "We are sorry to see you go.",
+    };
+    const permissions: PermissionKey[] = [
+      ...READS,
+      "pms.reservation.update",
+      "pms.reservation.cancel",
+    ];
+    const until = "2026-12-09T10:10:00.000Z";
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    expect(await read("booking_cancel@1", input, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+    });
+    expect(previews.at(-1)).toEqual({
+      scope: { propertyId: P1, bookingId: BOOKING, actorUserId: expect.any(String) },
+      request: {
+        action: "cancel",
+        cancellationKind: "guest_request",
+        reason: "Flight cancelled",
+        guestMessage: "We are sorry to see you go.",
+      },
+      permissions: { requestsOnly: false, waitingRequestsOnly: true },
+    });
+    // A booking that can't be cancelled this way: vayada's words, and no card.
+    for (const [code, message] of [
+      [
+        "invalid_lifecycle",
+        "vayada didn't ask: only a confirmed booking can be cancelled this way.",
+      ],
+      [
+        "channel_action_unavailable",
+        "vayada didn't ask: a booking from a booking channel is cancelled through that channel.",
+      ],
+      [
+        "unsupported_edit",
+        "vayada didn't ask: the booked cancellation terms can't be applied to this booking, so a " +
+          "person cancels it in vayada.",
+      ],
+    ] as const) {
+      previewAnswer = new HostActionError(code, "x");
+      expect(await read("booking_cancel@1", input, { permissions }), code).toEqual({
+        ok: false,
+        reason: "refused",
+        refusal: { code: "invalid_input", message },
+      });
+    }
+    // Someone who may change reservations but not cancel them: refused before any preview.
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    const before = previews.length;
+    expect(
+      await read("booking_cancel@1", input, {
+        permissions: [...READS, "pms.reservation.update"],
+      }),
+    ).toEqual({ ok: false, reason: "not_allowed" });
+    expect(previews).toHaveLength(before);
   });
 
   it("answers unavailable when the read fails or answers another shape", async () => {

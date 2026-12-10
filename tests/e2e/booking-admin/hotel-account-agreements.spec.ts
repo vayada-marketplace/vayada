@@ -130,6 +130,23 @@ test.describe("Settings › Privacy & data", () => {
     });
   });
 
+  // VAY-2341: nothing records a person's Terms or Privacy acceptance in this system, so the card no
+  // longer shows them as "Not accepted"; the marketing switch stays. The account's acceptance is on
+  // the Agreements card.
+  test("the person's consent card claims no Terms or Privacy acceptance", async ({ page }) => {
+    await mockHotelAccountAgreements(page, acceptedAgreementsStatus());
+    await page.goto("/settings/privacy");
+
+    await expect(page.getByRole("heading", { name: "Consent status" })).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Marketing communications" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    await expect(page.getByText("Terms of Service", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Privacy Policy", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Not accepted", { exact: true })).toHaveCount(0);
+  });
+
   test("shows who accepted which versions", async ({ page }, testInfo) => {
     const assertHealthy = watchPageHealth(page, testInfo);
     await mockHotelAccountAgreements(page, acceptedAgreementsStatus());

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@vayada/domain-hotels";
 
 import {
   createFinancePaymentMethodsSourceEntityRevision,
@@ -505,9 +505,8 @@ function createSourceFingerprint(
     recurringPricing: sources.recurringPricing,
   };
   try {
-    const digest = createHash(PMS_MANDATORY_CHARGE_PRICING_SOURCE_FINGERPRINT_ALGORITHM)
-      .update(serializePmsMandatoryChargePricingSourcePayload(input))
-      .digest("hex");
+    // The algorithm is sha256 (PMS_MANDATORY_CHARGE_PRICING_SOURCE_FINGERPRINT_ALGORITHM).
+    const digest = sha256Hex(serializePmsMandatoryChargePricingSourcePayload(input));
     const ownerParsed = parsePmsMandatoryChargePricingSourceFingerprint(digest);
     const bookingParsed = parseBookingPricingSourceFingerprint(ownerParsed);
     if (!bookingParsed) throw new TypeError();
@@ -539,15 +538,10 @@ function createEligibilityFingerprint(
           finance.source.revision,
         ]
       : [finance.status];
-  return createHash(BOOKING_PRICING_FINGERPRINT_ALGORITHM)
-    .update(
-      JSON.stringify([
-        BOOKING_PRICING_EVIDENCE_CONTRACT_VERSION,
-        sourceFingerprint,
-        financePayload,
-      ]),
-    )
-    .digest("hex") as BookingPricingEligibilityFingerprint;
+  // The algorithm is sha256 (BOOKING_PRICING_FINGERPRINT_ALGORITHM).
+  return sha256Hex(
+    JSON.stringify([BOOKING_PRICING_EVIDENCE_CONTRACT_VERSION, sourceFingerprint, financePayload]),
+  ) as BookingPricingEligibilityFingerprint;
 }
 
 function sourceDependenciesMatch(

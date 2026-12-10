@@ -39,6 +39,7 @@ import {
   ChannexRevenueEvidenceConflict,
   type ChannexRevenueRoom,
 } from "../domains/channexBookingNightlyRevenueEvidence.js";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 const QUEUE = "pms.channex.webhooks",
   TYPE = "channex.ingest-booking",
@@ -78,7 +79,7 @@ class LeaseLost extends Error{constructor(){super("lease_lost")}}
 // prettier-ignore
 export async function runChannexBookingJobs(
   connectionString: string,
-  options:{apiBaseUrl:string;apiKey:string;ownsMutation:()=>boolean;ownedPropertyIds?:readonly string[];fetch?:typeof fetch;workerId?:string;limit?:number;signal?:AbortSignal;applyAirbnbAlterations?:boolean;allowUnverifiedAirbnbAlterations?:boolean;airbnbAlterationPropertyIds?:readonly string[];airbnbFinanceSettings?:ChannexAirbnbFinanceSettingsPort;stagingImport?:StagingImportScope;onEvent?:(event:ChannexBookingWorkerEvent)=>void},
+  options:{apiBaseUrl:string;apiKey:string;ownsMutation:()=>boolean;ownedPropertyIds?:ChannexOwnedIds;fetch?:typeof fetch;workerId?:string;limit?:number;signal?:AbortSignal;applyAirbnbAlterations?:boolean;allowUnverifiedAirbnbAlterations?:boolean;airbnbAlterationPropertyIds?:readonly string[];airbnbFinanceSettings?:ChannexAirbnbFinanceSettingsPort;stagingImport?:StagingImportScope;onEvent?:(event:ChannexBookingWorkerEvent)=>void},
 ): Promise<Counters> {
   if (options.stagingImport && options.apiBaseUrl !== "https://staging.channex.io") throw new Error("staging_import_required");
   const pool = new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 5_000 }),
@@ -86,7 +87,7 @@ export async function runChannexBookingJobs(
   try {
     for (let index = 0; index < (options.limit ?? 25); index += 1) {
       if(options.signal?.aborted)break;
-      const claimed = await claim(pool, options.workerId ?? `channex-bookings:${process.pid}`, options.stagingImport, options.ownedPropertyIds);
+      const claimed = await claim(pool, options.workerId ?? `channex-bookings:${process.pid}`, options.stagingImport, channexOwnedIds(options.ownedPropertyIds));
       if (!claimed) break;
       if ("expired" in claimed) {
         counters.deadLettered += 1;
@@ -229,7 +230,11 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     const importedGuest=mappings[0]?.importedGuest??null,sentGuest:Record<string,string>={};
     for(const [key,value] of Object.entries({firstName:revision.firstName,lastName:revision.lastName,email:revision.email,phone:revision.phone}))if(value!==null)sentGuest[key]=createHash("sha256").update(`${job.channelBookingId}:${value}`).digest("hex");
     const guestChanged=(key:string)=>key in sentGuest&&importedGuest?.[key]!==sentGuest[key];
-    const replayed=mappings.some(row=>row.revisionId===revision.id),metadata=JSON.stringify({providerSource:mappings.length?mappings[0]!.providerSource:revision.providerSource,latestProviderSource:revision.providerSource,providerPropertyId:job.providerPropertyId,providerInsertedAt:revision.insertedAt,providerRevision:revision.semanticRevision,importedGuest:{...importedGuest,...sentGuest}});
+    // VAY-2644: the OTA's own reservation number (Booking.com, Airbnb), so an AI message may name the
+    // conversation's own booking. Read from the raw revision, never the parsed one: that one is
+    // fingerprinted. A revision without it keeps the number stored before.
+    const otaReservationCode=text(record(record(rawRevision).attributes).ota_reservation_code)??text(record(rawRevision).ota_reservation_code);
+    const replayed=mappings.some(row=>row.revisionId===revision.id),metadata=JSON.stringify({providerSource:mappings.length?mappings[0]!.providerSource:revision.providerSource,latestProviderSource:revision.providerSource,providerPropertyId:job.providerPropertyId,providerInsertedAt:revision.insertedAt,providerRevision:revision.semanticRevision,importedGuest:{...importedGuest,...sentGuest},...(otaReservationCode?{otaReservationCode}:{})});
     if(scope?.alertRecovery){
       if(await assertStagingAlertApproval(client,scope,scope.alertRecovery,job.id)!==revision.roomCount)throw new Failure("staging_alert_mapping_changed",false);
       if(!replayed || mappings.some(m=>m.revisionId!==revision.id || m.guestBookingId!==scope.alertRecovery!.canonicalBookingId))throw new Failure("staging_alert_mapping_changed",false);
@@ -248,6 +253,11 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
       await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});await client.query(`INSERT INTO pms.channel_booking_revision_tombstones(connection_id,property_id,binding_generation,external_booking_id,authoritative_revision_id,inserted_at) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::timestamptz) ON CONFLICT(connection_id,binding_generation,external_booking_id) DO UPDATE SET authoritative_revision_id=EXCLUDED.authoritative_revision_id,inserted_at=EXCLUDED.inserted_at,resolved_at=NULL,created_at=now(),retention_expires_at=now()+interval '90 days',updated_at=now()`,[connection[0]!.id,job.propertyId,connection[0]!.bindingGeneration,job.channelBookingId,revision.id,revision.insertedAt]);await recordHandled(client,job,revision,"ignored");return true}
     if(!guestBookingId&&revision.amount===null)throw new Failure("invalid_revision",false);
     const isModified=(text(record(record(rawRevision).attributes).status)??text(record(rawRevision).status))?.toLowerCase()==="modified";
+    // VAY-2647: once an OTA's rates moved to our offer plans, Channex sends a change to a booking made on an
+    // old plan with no rate plan (the OTA's rate code points to none). The change keeps the plan of the room
+    // it holds; a new booking, a changed room count or room type, or an Airbnb alteration the runtime applies
+    // itself stays refused. The parsed revision, and so its fingerprint, stays as Channex sent it.
+    const plannedRooms=revision.status==="canceled"||revision.rooms.every(room=>room.externalRatePlanId)?revision.rooms:await keepHeldRatePlans(client,job.propertyId,guestBookingId,revision.rooms,applyAlterations&&isModified);
     if(isAirbnb&&isModified&&guestBookingId&&!applyAlterations&&(await client.query(`SELECT 1 FROM booking.booking_change_requests WHERE guest_booking_id=$1 AND status='pending' AND requested_changes ? 'channex' LIMIT 1`,[guestBookingId])).rows.length)throw new Failure("alteration_runtime_disabled",true);
     const financialHistory=guestBookingId&&(await client.query(`SELECT 1 FROM finance.airbnb_provider_snapshots WHERE property_id=$1 AND guest_booking_id=$2 LIMIT 1`,[job.propertyId,guestBookingId])).rows.length;
     if(revision.amount===null&&!financialHistory&&!isAirbnb)throw new Failure("invalid_revision",false);
@@ -296,7 +306,7 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     // alerts close only when the stay was rewritten or canceled; a stay still on closed nights raises a new one.
     await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});
     const inventoryWarnings:ChannexInventoryWarning[]=[];
-    const rewritten=!alreadyCanceled&&!alterationApplied&&await persistChannexAssignments(client,{propertyId:job.propertyId,connectionId:connection[0]!.id,bookingId:guestBookingId,providerBookingId:job.channelBookingId,revisionId:revision.id,channel:canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource),canceled:revision.status==="canceled",rooms:assignmentRooms(revision.rooms),inventoryWarnings,...(scope?.catalogHash?{stagingCatalogBindingGeneration:scope.bindingGeneration,bootstrapHash:scope.catalogHash}:{})});
+    const rewritten=!alreadyCanceled&&!alterationApplied&&await persistChannexAssignments(client,{propertyId:job.propertyId,connectionId:connection[0]!.id,bookingId:guestBookingId,providerBookingId:job.channelBookingId,revisionId:revision.id,channel:canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource),canceled:revision.status==="canceled",rooms:assignmentRooms(plannedRooms),inventoryWarnings,...(scope?.catalogHash?{stagingCatalogBindingGeneration:scope.bindingGeneration,bootstrapHash:scope.catalogHash}:{})});
     if(rewritten)await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_on_closed_night"]});
     if(inventoryWarnings.length)await alertClosedNights(client,job,rawRevision,inventoryWarnings);
     if(financialHistory&&!alterationApplied){
@@ -444,7 +454,7 @@ function parseRevision(value:Record<string,unknown>,job:Pick<Job,"channelBooking
   const attributes=Object.keys(record(value.attributes)).length?record(value.attributes):value,id=text(value.id)??text(attributes.id),semanticRevision=text(attributes.revision)??text(attributes.revision_number),bookingId=text(attributes.booking_id),providerPropertyId=text(attributes.property_id),rawRooms=attributes.rooms,status=(text(attributes.status)??"").toLowerCase(),canceled=status==="cancelled"||status==="canceled",roomShape=(rawRooms===undefined&&canceled)||(Array.isArray(rawRooms)&&rawRooms.every(item=>isRecord(item)&&((rawRooms.length===1&&record(item).occupancy===undefined)||isRecord(record(item).occupancy)&&(rawRooms.length===1||record(item.occupancy).adults!==undefined)))),rooms=Array.isArray(rawRooms)&&rawRooms.every(isRecord)?rawRooms.map(record):[],topOccupancy=record(attributes.occupancy),date=(key:string)=>isoDate(attributes[key]),occupancy=(key:string,required:boolean)=>rooms.reduce((sum,room)=>{const local=record(room.occupancy),value=local[key]===undefined?(rooms.length===1?topOccupancy[key]:key==="children"?0:undefined):local[key];return sum+integer(value,required?null:0)},0),providerSource=text(attributes.ota_name),customer=record(attributes.customer),revision:Revision={rooms:[],id:id??"",semanticRevision,providerPropertyId:providerPropertyId??"",bookingId:bookingId??"",status:canceled?"canceled":"confirmed",checkIn:date("arrival_date"),checkOut:date("departure_date"),adults:rooms.length?occupancy("adults",true):0,children:rooms.length?occupancy("children",false):0,roomCount:rooms.length,currency:currency(attributes.currency),amount:canceled&&attributes.amount==null?null:amount(attributes.amount),retainedCharges:cancellationFees(attributes.services,canceled),providerSource,channel:canonicalChannel(providerSource),hasCustomer:Object.keys(customer).length>0,hasEmail:Object.hasOwn(customer,"mail"),hasPhone:Object.hasOwn(customer,"phone"),firstName:text(customer.name),lastName:text(customer.surname),email:contact(customer.mail),phone:contact(customer.phone),insertedAt:timestamp(attributes.inserted_at??value.inserted_at)};
   if(!roomShape||rooms.length>100||(!canceled&&!rooms.length)||(rooms.length&&revision.adults<1)||!revision.id||!revision.insertedAt||!["new","modified","confirmed","cancelled","canceled"].includes(status)||revision.bookingId!==job.channelBookingId||revision.providerPropertyId!==job.providerPropertyId||(job.revision!=="unknown"&&revision.id!==job.revision&&semanticRevision!==job.revision)||revision.checkIn>=revision.checkOut)throw new Failure("invalid_revision",false);
   revision.rooms=rooms.map(room=>{const checkIn=isoDate(room.checkin_date??attributes.arrival_date),checkOut=isoDate(room.checkout_date??attributes.departure_date);return{externalRoomTypeId:text(room.room_type_id)??"",externalRatePlanId:text(room.rate_plan_id)??"",checkIn,checkOut,adults:integer(record(room.occupancy).adults??(rooms.length===1?topOccupancy.adults:undefined),null),children:integer(record(room.occupancy).children??(rooms.length===1?topOccupancy.children:undefined),0),days:dailyPrices(room.days,checkIn,checkOut),...parentRatePlan(room)}});
-  if(!canceled&&revision.rooms.some(room=>!room.externalRoomTypeId||!room.externalRatePlanId||room.checkIn>=room.checkOut||room.checkIn<revision.checkIn||room.checkOut>revision.checkOut))throw new Failure("invalid_room_revision",false);
+  if(!canceled&&revision.rooms.some(room=>!room.externalRoomTypeId||room.checkIn>=room.checkOut||room.checkIn<revision.checkIn||room.checkOut>revision.checkOut))throw new Failure("invalid_room_revision",false);
   return revision;
 }
 
@@ -468,6 +478,14 @@ function active(options:Parameters<typeof runChannexBookingJobs>[1]){if(options.
 async function heartbeat(pool:pg.Pool,job:Job,options:Parameters<typeof runChannexBookingJobs>[1]){active(options);await transaction(pool,async client=>{await fence(client,job);if(options.stagingImport){await stagingBinding(client,options.stagingImport);if(options.stagingImport.alertRecovery)await assertStagingAlertApproval(client,options.stagingImport,options.stagingImport.alertRecovery,job.id)}})}
 // prettier-ignore
 async function fence(client:pg.PoolClient,job:Job){const locked=await client.query("UPDATE platform.jobs SET locked_at=now(),updated_at=now() WHERE id=$1::uuid AND attempts_count=$2 AND status='running' AND locked_by=$3 RETURNING id",[job.id,job.attempt,job.workerId]);if(!locked.rowCount)throw new LeaseLost()}
+// prettier-ignore
+async function keepHeldRatePlans(client:pg.PoolClient,propertyId:string,guestBookingId:string|undefined,rooms:readonly RevisionRoom[],alteration:boolean):Promise<readonly RevisionRoom[]>{
+  if(!guestBookingId||(alteration&&(await client.query(`SELECT 1 FROM booking.booking_change_requests WHERE guest_booking_id=$1 AND status='pending' AND requested_changes ? 'channex' LIMIT 1`,[guestBookingId])).rows.length))throw new Failure("invalid_room_revision",false);
+  // The rooms the booking holds now, checked in or out included, in the order the import saved them.
+  const held=(await client.query<{stay:Partial<ChannexRoomStay>|null}>(`SELECT assignment_payload->'channexStay' AS stay FROM pms.operational_booking_assignments WHERE property_id=$1::uuid AND guest_booking_id=$2::uuid AND assignment_status NOT IN ('canceled','released') ORDER BY position`,[propertyId,guestBookingId])).rows;
+  if(held.length!==rooms.length)throw new Failure("invalid_room_revision",false);
+  return rooms.map((room,index)=>{if(room.externalRatePlanId)return room;const stay=held[index]!.stay;if(!stay?.externalRatePlanId||stay.externalRoomTypeId!==room.externalRoomTypeId)throw new Failure("invalid_room_revision",false);return{...room,externalRatePlanId:stay.externalRatePlanId,...(stay.externalParentRatePlanId?{externalParentRatePlanId:stay.externalParentRatePlanId}:{})}});
+}
 // VAY-2108: the fingerprint leaves out externalParentRatePlanId, so a revision handled before intake
 // read meta.parent_rate_plan_id keeps its fingerprint when a retry handles it again.
 // prettier-ignore

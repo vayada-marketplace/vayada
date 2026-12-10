@@ -8,7 +8,12 @@ vi.mock("pg", () => ({
     },
   },
 }));
-import { createAirbnbImportRuntime, loadAirbnbImportConfig } from "./airbnbImportRuntime.js";
+import {
+  airbnbImportPrepare,
+  createAirbnbImportRuntime,
+  loadAirbnbImportConfig,
+} from "./airbnbImportRuntime.js";
+import type { RequestContext } from "@vayada/backend-auth";
 import { buildApp } from "./app.js";
 const env = {
   AIRBNB_IMPORT_ENABLED: "true",
@@ -158,4 +163,22 @@ it("mounts the enabled route with authentication enforced", async () => {
     await app.close();
     await runtime.close();
   }
+});
+
+it("prepares through the durable enable operation only while Channex connection is mutating (VAY-2653)", async () => {
+  const enqueue = vi.fn(async () => ({
+    ok: false as const,
+    code: "channex_binding_exists" as const,
+    message: "x",
+  }));
+  expect(airbnbImportPrepare(undefined, "mutating")).toBeUndefined();
+  expect(airbnbImportPrepare({ enqueue }, "observe_only")).toBeUndefined();
+  const prepare = airbnbImportPrepare({ enqueue }, "mutating")!;
+  const context = { actor: { internalUserId: "actor" } } as unknown as RequestContext;
+  await prepare(context, "property", { commandId: "c", idempotencyKey: "k" });
+  expect(enqueue).toHaveBeenCalledWith(context, "property", {
+    commandId: "c",
+    idempotencyKey: "k",
+    operationType: "enable",
+  });
 });

@@ -76,6 +76,7 @@ type Start = {
 
 function fake(start: Start = {}) {
   const calls: Array<[string, Record<string, unknown>]> = [];
+  const accesses: Array<[string, unknown]> = [];
   const status = start.current === undefined ? "stale" : start.current;
   const ports = {
     now,
@@ -124,14 +125,19 @@ function fake(start: Start = {}) {
       },
     },
     preview: {
-      previewOperatingCalendarImpact: async (command: Record<string, unknown>) => {
+      previewOperatingCalendarImpact: async (
+        command: Record<string, unknown>,
+        access?: unknown,
+      ) => {
         calls.push(["preview", command]);
+        accesses.push(["preview", access]);
         return start.preview ?? { ok: true, preview: { confirmation } };
       },
     },
     calendar: {
-      upsertOperatingCalendar: async (command: Record<string, unknown>) => {
+      upsertOperatingCalendar: async (command: Record<string, unknown>, access?: unknown) => {
         calls.push(["save", command]);
+        accesses.push(["save", access]);
         return (
           start.save ?? {
             ok: true,
@@ -146,14 +152,15 @@ function fake(start: Start = {}) {
       },
     },
     materialization: {
-      materializeInventory: async (command: Record<string, unknown>) => {
+      materializeInventory: async (command: Record<string, unknown>, access?: unknown) => {
         calls.push(["materialize", command]);
+        accesses.push(["materialize", access]);
         if (Array.isArray(start.materialize)) return start.materialize.shift() ?? { ok: true };
         return start.materialize ?? { ok: true };
       },
     },
   } as unknown as PmsOperatingCalendarRoomRefreshPorts;
-  return { ports, calls };
+  return { ports, calls, accesses };
 }
 
 describe("the calendar follows room changes (VAY-2469)", () => {
@@ -411,7 +418,7 @@ describe("room commands bring the calendar along (VAY-2469)", () => {
   };
 
   it("refreshes the calendar after a change and answers with the room command's own result", async () => {
-    const { ports, calls } = fake();
+    const { ports, calls, accesses } = fake();
     const log = vi.fn();
     const run = vi.fn(async () => ({ ok: true as const, response: { roomUnitsRevision: 6 } }));
     expect(await followRoomChangesInCalendar(run, ports, log)(command)).toEqual({
@@ -424,6 +431,13 @@ describe("room commands bring the calendar along (VAY-2469)", () => {
       requestId: "req-2",
       correlationId: "corr-2",
     });
+    // VAY-2617: each check also passes with the permission that allowed the room change.
+    const followUp = { staffPermission: "pms.rooms_rates.manage" };
+    expect(accesses).toEqual([
+      ["preview", followUp],
+      ["save", followUp],
+      ["materialize", followUp],
+    ]);
     expect(log).not.toHaveBeenCalled();
   });
 
@@ -526,7 +540,7 @@ describe("room commands bring the calendar along (VAY-2469)", () => {
 
 describe("the hourly repair (VAY-2469)", () => {
   it("refreshes each hotel behind its rooms as the last person who saved its calendar", async () => {
-    const { ports, calls } = fake({
+    const { ports, calls, accesses } = fake({
       candidates: [{ propertyId, organizationId, userId }],
     });
     expect(
@@ -545,6 +559,8 @@ describe("the hourly repair (VAY-2469)", () => {
       requestId: `pms.calendar-room-refresh.scheduler:run-1:${propertyId}`,
       correlationId: "run-1",
     });
+    // The repair runs as the owner who saved the calendar: only the owner key (VAY-2617).
+    expect(accesses.map(([, access]) => access)).toEqual([undefined, undefined, undefined]);
   });
 
   it("counts hotels it couldn't repair and carries on", async () => {

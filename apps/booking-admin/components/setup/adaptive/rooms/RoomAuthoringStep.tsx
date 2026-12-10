@@ -1447,7 +1447,7 @@ export function RoomAuthoringStep({
           </h2>
           <p className="mt-1 text-sm text-gray-600">
             {allRoomsComplete
-              ? "Add another room type or continue to room pricing."
+              ? "Add another room type or continue."
               : "Review the unfinished room before continuing."}
           </p>
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
@@ -1737,7 +1737,7 @@ function AccessibleDialog({
   };
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-gray-950/45 sm:items-center sm:p-6"
+      className="fixed inset-0 z-50 !m-0 flex items-end justify-center bg-gray-950/45 sm:items-center sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

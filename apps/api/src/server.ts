@@ -6,6 +6,7 @@ import { createBookingGuestTermsStore } from "./domains/bookingGuestTermsStore.j
 import { dispatchNextChannexClosedUpload } from "./domains/channexNextClosedUpload.js";
 import { advancePublishedChannexOfferCreates } from "./domains/channexPublishedOfferCreate.js";
 import { channexExcludedIds } from "./domains/channexOwnershipGate.js";
+import { createChannexOwnedHotels } from "./channexOwnedHotels.js";
 import { createPgChannexAriSchedule } from "./jobs/pmsChannexAriSchedule.js";
 import { activatePublishedChannexOffers } from "./domains/replacementPricingOfferOwners.js";
 import { reconcilePendingChannexUploads } from "./domains/channexPendingUploadReconciliation.js";
@@ -20,7 +21,7 @@ import { readChannexOfferPreview } from "./domains/channexOfferPreviewReader.js"
 import { createReplacementPricingCommands } from "./domains/replacementPricingCommands.js";
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
-import { createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
+import { airbnbImportPrepare, createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
 import { createPgConciergeGuestDeletion } from "./concierge/guestDeletion.js";
 import { createConciergeRuntime } from "./concierge/runtime.js";
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
@@ -1277,9 +1278,30 @@ const providerWebhookSecrets = {
 };
 const hasProviderWebhookSecret = Object.values(providerWebhookSecrets).some(Boolean);
 await preflightChannexManagementWorker(config.channexManagement, channexCommandsMutating);
+// VAY-2654: the claimed scope's owned hotels. `list` keeps exactly PMS_CHANNEX_OWNED_PROPERTY_IDS;
+// `claims` adds every self-serve or handover claim, read from the database each minute.
+const channexOwnedHotels =
+  config.channexManagement.scope === "claimed"
+    ? createChannexOwnedHotels({
+        mode: config.channexManagement.ownership ?? "list",
+        list: config.channexManagement.ownedPropertyIds ?? [],
+        excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
+        connectionString: targetDatabaseUrl,
+        onRefreshFailed: (error) =>
+          console.warn("Channex owned hotels could not be refreshed; keeping the last set.", {
+            code: (error as { code?: unknown } | null)?.code,
+            message: error instanceof Error ? error.message.slice(0, 200) : undefined,
+          }),
+        onChange: (change) => console.info("Channex owned hotels changed.", change),
+      })
+    : undefined;
+// The first read completes before any worker, schedule or route acts on the set.
+await channexOwnedHotels?.refresh();
+const channexOwnedIdsLive = channexOwnedHotels?.ids;
 const channexManagementDatabase = resolveChannexManagementDatabaseRouting({
   config: config.channexManagement,
   commandsMutating: channexCommandsMutating,
+  ownedPropertyIds: channexOwnedIdsLive,
 });
 
 const channexBookingRevisionStore = channexManagementDatabase.bookingRevisionStore
@@ -1755,9 +1777,7 @@ const channexManagementWorkerStore =
         connectionOnly:
           channexConnectionOnlyScope(config.channexManagement) ||
           (channexClaimedScope(config.channexManagement) && !channexClaimedAri),
-        claimedOwnedPropertyIds: channexClaimedAri
-          ? (config.channexManagement.ownedPropertyIds ?? [])
-          : undefined,
+        claimedOwnedPropertyIds: channexClaimedAri ? (channexOwnedIdsLive ?? []) : undefined,
         claimedEnableJobs: config.channexManagement.capabilityModes.connection === "mutating",
       })
     : undefined;
@@ -2218,13 +2238,35 @@ const app = buildApp({
                   pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"],
                   // VAY-2559: an AI app's Undo of its own change (undo_change).
                   undo: aiChanges.undo,
+                  // VAY-2532 F: whether a booking page publish an AI app asked for is live yet,
+                  // read as the person it ran for.
+                  ...(bookingPublicationRuntime
+                    ? {
+                        publication: (
+                          operation: { organizationId: string; propertyId: string; userId: string },
+                          publicationId: string,
+                        ) =>
+                          bookingPublicationRuntime.routes.repository.getPublicationStatus({
+                            organizationId: operation.organizationId,
+                            propertyId: operation.propertyId,
+                            operationId: publicationId,
+                            actorUserId: operation.userId,
+                          }),
+                      }
+                    : {}),
                 },
               }
             : {}),
         },
       }
     : {}),
-  airbnbImports: airbnbImportRuntime?.routes,
+  airbnbImports: airbnbImportRuntime && {
+    ...airbnbImportRuntime.routes,
+    prepare: airbnbImportPrepare(
+      pmsChannexManagementCommandPort,
+      config.channexManagement.capabilityModes.connection,
+    ),
+  },
   ...(conciergeRuntime
     ? {
         concierge: {
@@ -2463,12 +2505,8 @@ const app = buildApp({
           channexClaimedScope(config.channexManagement),
         publishedOfferProvisioningEnabled:
           config.channexManagement.stagingPublishedOffersEnabled === true || channexClaimedAri,
-        publishedOfferProvisioningPropertyIds: channexClaimedAri
-          ? config.channexManagement.ownedPropertyIds
-          : undefined,
-        claimedOwnedPropertyIds: channexClaimedAri
-          ? (config.channexManagement.ownedPropertyIds ?? [])
-          : undefined,
+        publishedOfferProvisioningPropertyIds: channexClaimedAri ? channexOwnedIdsLive : undefined,
+        claimedOwnedPropertyIds: channexClaimedAri ? (channexOwnedIdsLive ?? []) : undefined,
         // VAY-2622: the claimed booking worker (channexBookingWorkerEnabled below) imports each
         // owned hotel's jobs, a Retry import included.
         claimedBookingRecoveryPropertyIds:
@@ -2476,7 +2514,7 @@ const app = buildApp({
           config.channexManagement.capabilityModes.bookingSync === "mutating" &&
           config.channexManagement.bookingMutationOwner === "target" &&
           Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey)
-            ? (config.channexManagement.ownedPropertyIds ?? [])
+            ? (channexOwnedIdsLive ?? [])
             : undefined,
         publishedOfferProvisioningPropertyId:
           config.channexManagement.stagingRestrictionsPropertyId,
@@ -2877,6 +2915,7 @@ const app = buildApp({
     : undefined,
   staffInvitations: staffInvitationRuntime,
   identityPrivacyAllowedOrigins: config.identityPrivacyAllowedOrigins,
+  identityPrivacyClientAddressKey: config.authSession?.privacyClientAddressKey,
   publicHotelProfileRepository,
   aiActivityStore,
   aiConnections: {
@@ -3015,6 +3054,7 @@ app.addHook("onReady", async () => {
 
 app.addHook("onClose", async () => {
   await airbnbImportRuntime?.close();
+  await channexOwnedHotels?.close();
   await conciergeRuntime?.close();
 });
 app.addHook("onClose", async () => {
@@ -3128,10 +3168,7 @@ const channexBookingWorkerEnabled =
   Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey);
 // VAY-2108: the claimed scope ingests only its allowlisted hotels, even on a canary without
 // background workers (it shares the production database).
-const channexOwnedPropertyIds =
-  config.channexManagement.scope === "claimed"
-    ? (config.channexManagement.ownedPropertyIds ?? [])
-    : undefined;
+const channexOwnedPropertyIds = channexOwnedIdsLive;
 const runChannexBookings = () => {
   if (!config.backgroundWorkersEnabled && !channexOwnedPropertyIds) return;
   if (activeChannexBookingBatch || !channexBookingWorkerEnabled) return;

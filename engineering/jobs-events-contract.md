@@ -186,13 +186,13 @@ must still write event, job, attempt, idempotency, and audit records.
 
 Candidate priority for implementation tickets:
 
-| Candidate                              | Current legacy shape                                                     | First target job(s)                                                  | Why first                                  |
-| -------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------- | ------------------------------------------ |
-| Booking status change side effects     | `asyncio.create_task` in `apps/pms-api/app/routers/admin_bookings.py`    | `email.booking-status-changed`, `channex.push-availability`          | High customer impact and duplicate-risk.   |
-| Room block availability sync           | `asyncio.create_task` in `apps/pms-api/app/routers/admin_room_blocks.py` | `channex.push-ari`                                                   | Clear idempotency window by room/date.     |
-| Listing image import                   | Retired with PMS listing import                                          | None                                                                 | Route and background work no longer exist. |
-| Payout/payment reconciliation          | Synchronous/manual provider polling routes                               | `finance.reconcile-payout`, `payment.reconcile-status`               | Needs strict audit and idempotency.        |
-| Cancellation/change request follow-ups | Mixed inline updates and background notifications                        | `booking.cancellation-follow-up`, `booking.change-request-follow-up` | Multi-step side effects need visibility.   |
+| Candidate                              | Current legacy shape                                                     | First target job(s)                                                                                          | Why first                                  |
+| -------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| Booking status change side effects     | `asyncio.create_task` in `apps/pms-api/app/routers/admin_bookings.py`    | `email.booking-status-changed`, `channex.push-availability`                                                  | High customer impact and duplicate-risk.   |
+| Room block availability sync           | `asyncio.create_task` in `apps/pms-api/app/routers/admin_room_blocks.py` | `channex.sync_ari` (queued per property when a `pms.inventory.ari_changed` event is written, migration 0323) | Clear idempotency window by room/date.     |
+| Listing image import                   | Retired with PMS listing import                                          | None                                                                                                         | Route and background work no longer exist. |
+| Payout/payment reconciliation          | Synchronous/manual provider polling routes                               | `finance.reconcile-payout`, `payment.reconcile-status`                                                       | Needs strict audit and idempotency.        |
+| Cancellation/change request follow-ups | Mixed inline updates and background notifications                        | `booking.cancellation-follow-up`, `booking.change-request-follow-up`                                         | Multi-step side effects need visibility.   |
 
 Recommended first implementation ticket:
 

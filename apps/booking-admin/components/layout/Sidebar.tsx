@@ -34,7 +34,8 @@ interface NavItem {
 }
 
 const coreNavItems: NavItem[] = [
-  { labelKey: "layout.sidebar.dashboard", href: "/", icon: DashboardIcon },
+  // VAY-2162: the dashboard's own path, so it shows as current there ("/" only redirects to it).
+  { labelKey: "layout.sidebar.dashboard", href: "/dashboard", icon: DashboardIcon },
   { labelKey: "layout.sidebar.designStudio", href: "/design-studio", icon: DesignStudioIcon },
 ];
 
@@ -343,7 +344,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       {/* Navigation */}
       <nav aria-label="Main" className="flex-1 px-2 py-3 space-y-0.5 overflow-y-auto">
         {navItems.map((item) => {
-          const isActive = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+          const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
           const label = item.labelKey ? t(item.labelKey) : item.label || "";
           return (
             <Link

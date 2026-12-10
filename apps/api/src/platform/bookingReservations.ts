@@ -15,6 +15,7 @@ import {
   HIDDEN_GUEST_CONTACT,
   PROPERTY_ALWAYS_HAS_GUEST_CONTACT_SQL,
 } from "../domains/bookingGuestContactAccess.js";
+import { bookedAddonQuantitySql } from "../domains/bookedAddonLines.js";
 import { readPropertyPlan } from "../domains/propertyPlanReadModel.js";
 
 type BookingReservationsReadPool = {
@@ -312,7 +313,9 @@ export function createTargetBookingReservationsReadRepository(config: {
            ) assigned_types ON booking.room_count > 1
            LEFT JOIN LATERAL (
              WITH expanded AS (
-               SELECT item.*
+               -- A per-guest extra counts its guests, as checkout showed it (VAY-2434).
+               SELECT item.*,
+                 ${bookedAddonQuantitySql("item", "current_selection")} AS counted_quantity
                FROM booking.booking_addon_selection_items item
         JOIN booking.active_booking_addon_selections current_selection ON current_selection.id = item.selection_id
                WHERE item.guest_booking_id = booking.id
@@ -337,8 +340,9 @@ export function createTargetBookingReservationsReadRepository(config: {
                  MIN(source.addon_name) AS addon_name,
                  -- VAY-2409: a per-night extra is one line per night with the same quantity, which
                  -- counts once (as the PMS); lines that differ (older bookings) add up.
-                 CASE WHEN MIN(source.quantity) = MAX(source.quantity) THEN MIN(source.quantity)
-                   ELSE SUM(source.quantity) END AS quantity,
+                 CASE WHEN MIN(source.counted_quantity) = MAX(source.counted_quantity)
+                   THEN MIN(source.counted_quantity)
+                   ELSE SUM(source.counted_quantity) END AS quantity,
                  (
                    SELECT COALESCE(jsonb_agg(service_date.value ORDER BY service_date.value), '[]')
                    FROM expanded dated
