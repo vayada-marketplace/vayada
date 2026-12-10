@@ -119,6 +119,10 @@ const NAVIGATION_MODULE_BY_HREF: Record<string, string> = {
 };
 const NAVIGATION_MODULE_CACHE_PREFIX = "pms-navigation-modules:";
 
+/** Before the Feature Hub read (or this property's cached read): every switched item hidden, so
+ * a hotel that switched Guests off never sees it flash in (VAY-2423). */
+export const NAVIGATION_MODULES_BEFORE_READ: ReadonlySet<string> = new Set();
+
 export function visiblePmsNavigation(
   permissions: readonly string[],
   financialsAvailable = false,
@@ -171,10 +175,10 @@ export default function Sidebar({
   );
   const [inboxUnread, setInboxUnread] = useState(0);
   const [financialsAvailable, setFinancialsAvailable] = useState(false);
-  // Inbox and Reviews are hidden until read (or cached), Guests shows (on by default, VAY-2423); a
-  // failed read shows every item rather than hiding the Inbox.
+  // Inbox, Reviews and Guests are hidden until read (or cached); a failed read shows every item
+  // rather than hiding the Inbox.
   const [navigationModules, setNavigationModules] = useState<ReadonlySet<string> | null>(
-    () => new Set(["guests"]),
+    NAVIGATION_MODULES_BEFORE_READ,
   );
   const { t } = useTranslation();
   const switcherRef = useRef<HTMLDivElement>(null);
