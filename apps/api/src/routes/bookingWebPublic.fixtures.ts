@@ -14,8 +14,6 @@ export const unusedBookingWebCheckoutAdapter = {
   withdraw: rejectUnexpectedCall("withdraw"),
   cancelPreview: rejectUnexpectedCall("cancelPreview"),
   cancel: rejectUnexpectedCall("cancel"),
-  previewChangeRequest: rejectUnexpectedCall("previewChangeRequest"),
-  submitChangeRequest: rejectUnexpectedCall("submitChangeRequest"),
   getChangeRequest: rejectUnexpectedCall("getChangeRequest"),
   getStay: rejectUnexpectedCall("getStay"),
   requestExtras: rejectUnexpectedCall("requestExtras"),

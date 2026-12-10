@@ -277,101 +277,14 @@ test.describe("booking-web tenant smoke", () => {
     await assertHealthy();
   });
 
-  test("previews a date-only booking change without asking for add-ons", async ({
-    page,
-  }, testInfo) => {
-    const assertHealthy = watchPageHealth(page, testInfo);
+  // VAY-2645 (decision 276): guests no longer change their dates online; they contact the hotel.
+  test("has no online date-change page", async ({ page }) => {
     await mockBookingApis(page);
-
-    const booking = {
-      id: "booking-change-1",
-      bookingReference: "B-CHANGE-1",
-      hotelName: "Hotel Alpenrose",
-      roomName: "Alpine Suite",
-      guestFirstName: "Ada",
-      guestLastName: "Lovelace",
-      guestEmail: "guest@example.test",
-      checkIn: "2026-09-12",
-      checkOut: "2026-09-15",
-      nights: 3,
-      adults: 2,
-      children: 0,
-      numberOfRooms: 1,
-      nightlyRate: 240,
-      totalAmount: 720,
-      balanceAmount: 720,
-      currency: "EUR",
-      status: "confirmed",
-      paymentMethod: "pay_at_property",
-      paymentStatus: "unpaid",
-      createdAt: "2026-07-22T10:00:00.000Z",
-    };
-    let previewPayload: Record<string, unknown> | null = null;
-
-    await page.route(
-      `**/api/booking-web/hotels/${SEEDED_BOOKING_SLUG}/bookings/lookup`,
-      async (route) => {
-        await route.fulfill({ json: booking });
-      },
+    const response = await page.goto(
+      "/booking/B-CHANGE-1/request-change?email=guest%40example.test",
     );
-    await page.route(
-      `**/api/booking-web/hotels/${SEEDED_BOOKING_SLUG}/bookings/${booking.id}/change-request**`,
-      async (route) => {
-        const url = new URL(route.request().url());
-        if (route.request().method() === "GET") {
-          await route.fulfill({ json: null });
-          return;
-        }
-        if (url.pathname.endsWith("/preview")) {
-          previewPayload = route.request().postDataJSON() as Record<string, unknown>;
-          const hasNewDates =
-            previewPayload.checkIn === "2026-09-16" && previewPayload.checkOut === "2026-09-18";
-          await route.fulfill({
-            json: {
-              oldTotal: 720,
-              newTotal: hasNewDates ? 510 : 720,
-              priceDifference: hasNewDates ? -210 : 0,
-              currency: "EUR",
-              blocked: !hasNewDates,
-              blockReason: hasNewDates
-                ? null
-                : "Choose different dates before submitting a change request.",
-              available: hasNewDates,
-            },
-          });
-          return;
-        }
-        await route.fulfill({ status: 405, json: { detail: "Unexpected test request" } });
-      },
-    );
-
-    await page.goto("/booking/B-CHANGE-1/request-change?email=guest%40example.test");
-
-    await expect(page.getByRole("heading", { name: "Request Booking Changes" })).toBeVisible();
-    await expect(page.getByText("Add-ons", { exact: true })).toHaveCount(0);
-    const dateInputs = page.locator('input[type="date"]');
-    await expect(dateInputs).toHaveCount(2);
-    await expect(dateInputs.nth(0)).toHaveValue("2026-09-12");
-    await expect(dateInputs.nth(1)).toHaveValue("2026-09-15");
-    // The summary reads like the rest of the page: "Sat, 12 Sept 2026", not "2026-09-12".
-    await expect(page.getByText(/^Sat, 12 Sept? 2026 → Tue, 15 Sept? 2026$/)).toHaveCount(2);
-
-    await dateInputs.nth(0).fill("2026-09-16");
-    await dateInputs.nth(1).fill("2026-09-18");
-    await expect(page.getByText(/^Wed, 16 Sept? 2026 → Fri, 18 Sept? 2026$/)).toBeVisible();
-
-    await expect.poll(() => previewPayload?.checkIn).toBe("2026-09-16");
-    expect(previewPayload).toMatchObject({
-      checkIn: "2026-09-16",
-      checkOut: "2026-09-18",
-      addonIds: [],
-      addonQuantities: {},
-      addonDates: {},
-    });
-    await expect(page.getByText("€510", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Submit Change Request" })).toBeEnabled();
-
-    await assertHealthy();
+    expect(response?.status()).toBe(404);
+    await expect(page.getByRole("heading", { name: "Request Booking Changes" })).toHaveCount(0);
   });
 });
 

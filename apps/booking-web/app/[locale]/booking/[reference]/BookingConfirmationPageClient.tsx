@@ -850,7 +850,7 @@ export default function BookingConfirmationPageClient({
           <StepRow icon="calendar" title={t("addToCalendar")} onClick={addToCalendar} />
         )}
         {contact}
-        {/* No "Request changes": guest date changes can't be repriced online yet (VAY-2110). */}
+        {/* No "Request changes": guests change their dates by contacting the hotel (VAY-2645). */}
         {!isPastStay && (
           <StepRow
             icon="ticket"
