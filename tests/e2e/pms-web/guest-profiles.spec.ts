@@ -233,9 +233,11 @@ test("hides Guests everywhere when it is switched off in Feature Hub (VAY-2423)"
         },
       }),
   );
+  // The guest search API, not Next's prefetch of the /guests page (?_rsc=) that a production build
+  // sends for a link the sidebar shows until the switch is read.
   const guestSearches: string[] = [];
   page.on("request", (request) => {
-    if (/\/guests\?/.test(request.url())) guestSearches.push(request.url());
+    if (/\/properties\/[^/]+\/guests\?/.test(request.url())) guestSearches.push(request.url());
   });
   await page.goto("/bookings");
 
