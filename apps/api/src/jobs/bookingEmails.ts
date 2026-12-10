@@ -114,8 +114,8 @@ export type BookingLifecycleEmailInput = {
     bookingMetadata?: unknown;
     /** The property's address, arrival directions and pin, for "Where you'll stay" (VAY-2322). */
     propertyLocation?: StayPropertyLocation | null;
-    /** The booked room types with their saved locations, in booking order. */
-    bookedRooms?: Array<{ name: string; attributes: unknown }> | null;
+    /** The booked room types with their saved locations and how many of each, in booking order. */
+    bookedRooms?: Array<{ name: string; attributes: unknown; count?: number }> | null;
     /** VAY-2392: a pricing stay's booked terms, for the confirmation emails' cancellation line. */
     cancellation?: BookingEmailCancellation | null;
   };
@@ -397,7 +397,7 @@ type BookingNotificationSnapshot = QueryResultRow & {
   specialRequests: string | null;
   addons: string | null;
   propertyLocation: StayPropertyLocation | null;
-  bookedRooms: Array<{ name: string; attributes: unknown }>;
+  bookedRooms: Array<{ name: string; attributes: unknown; count?: number }>;
   cancellation?: BookingEmailCancellation | null;
 };
 
@@ -704,6 +704,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       text: [
         `${booking.guestName?.trim() || "Your guest"} asks for extras for their stay at ${property}, ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}:`,
         extrasList(extras),
+        ...hostRoomLine(booking),
         `To charge at check-in: ${minorMoney(extras.totalMinor, extras.currency)}`,
         "Accept or decline them on the booking in your PMS. Accepting doesn't change the booking's total: charge them at check-in.",
         `Booking reference: ${booking.bookingReference}`,
@@ -880,6 +881,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         `A guest booked and will pay by ${booking.paymentMethod === "paypal" ? "PayPal" : "bank transfer"}. The rooms are held until the payment deadline.`,
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostRoomLine(booking),
         ...hostPerkLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         `Payment deadline: ${deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone)}`,
@@ -896,6 +898,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         "A booking expired because its payment didn't arrive by the deadline. The rooms are available again.",
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostRoomLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         "If the guest's payment arrives after all, refund it or make a new booking for them.",
         `Booking reference: ${booking.bookingReference}`,
@@ -910,6 +913,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         "A guest canceled their booking on your booking page. The rooms are available again.",
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostRoomLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         ...(input.cancellationMoney ? hostRefundLines(input.cancellationMoney) : []),
         `Booking reference: ${booking.bookingReference}`,
@@ -924,6 +928,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         "A booking request expired before it was accepted. The rooms are available again.",
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostRoomLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         `Booking reference: ${booking.bookingReference}`,
       ].join("\n\n"),
@@ -947,6 +952,7 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         ...(reviewRequired && booking.propertyName ? [`Property: ${booking.propertyName}`] : []),
         `Guest: ${name}`,
         `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
+        ...hostRoomLine(booking),
         ...hostPerkLine(booking),
         `Total: ${money(booking.totalAmount, booking.currency)}`,
         `Booking reference: ${booking.bookingReference}`,
@@ -974,6 +980,29 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       "We look forward to welcoming you!",
     ].join("\n\n"),
   };
+}
+
+/** VAY-2651: the booked rooms in the hotel's emails, right after the stay: "Room: Villa Sunset", or "Rooms: 2 ×
+ * Deluxe Double, Villa Sunset" with a count only above 1. Without the booked room types (an email queued before
+ * them, or a type since deleted), what was booked by name, else nothing. Guest emails keep "Accommodation". */
+function hostRoomLine(
+  booking: Pick<
+    BookingLifecycleEmailInput["booking"],
+    "bookedRooms" | "accommodation" | "roomCount"
+  >,
+): string[] {
+  const rooms = (booking.bookedRooms ?? []).flatMap((room) => {
+    const name = typeof room.name === "string" ? room.name.trim() : "";
+    const count = Number.isInteger(room.count) && (room.count ?? 0) > 0 ? room.count! : 1;
+    return name ? [{ name, count }] : [];
+  });
+  if (rooms.length === 0) {
+    const booked = booking.accommodation?.trim();
+    return booked ? [`${(booking.roomCount ?? 1) > 1 ? "Rooms" : "Room"}: ${booked}`] : [];
+  }
+  const total = rooms.reduce((sum, room) => sum + room.count, 0);
+  const names = rooms.map((room) => (room.count > 1 ? `${room.count} × ${room.name}` : room.name));
+  return [`${total > 1 ? "Rooms" : "Room"}: ${names.join(", ")}`];
 }
 
 /** VAY-2545: the perk of the Concierge offer the booking came from, on one line; null without. */

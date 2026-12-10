@@ -109,6 +109,91 @@ describe("booking lifecycle email jobs", () => {
     expect(declined.text).toContain("Airport transfer, Breakfast");
     expect(declined.text).toContain("Message from us:\nThe shuttle is full that day.");
   });
+  it("names the booked rooms in every hotel email, right after the stay (VAY-2651)", async () => {
+    // Right after the Stay line (its month reads "Sep" or "Sept" depending on Node's locale data).
+    const afterStay = (line: string) =>
+      new RegExp(`\\nStay: [^\\n]+\\n\\n${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n\\n`);
+    const sent = async (
+      kind: BookingLifecycleEmailInput["kind"],
+      booking: Partial<BookingLifecycleEmailInput["booking"]>,
+    ): Promise<string> => {
+      const target = createTargetEmailStore();
+      const input = bookingEmailInput({
+        kind,
+        recipient: {
+          role: kind.startsWith("host_") ? "host" : "guest",
+          email: kind.startsWith("host_") ? "host@example.test" : "guest@example.test",
+        },
+        paymentDeadlineAt: "2026-09-02T10:00:00.000Z",
+        ...(kind === "host_extras_requested"
+          ? {
+              transition: {
+                eventType: "guest_booking.extras_request",
+                toStatus: "pending",
+                revision: "r1",
+              },
+              extras: {
+                items: [{ name: "Breakfast", amountMinor: "2400" }],
+                totalMinor: "2400",
+                currency: "EUR",
+              },
+            }
+          : {}),
+      });
+      Object.assign(input.booking, booking);
+      await enqueueBookingLifecycleEmailJob(target, input);
+      return String(
+        JSON.parse(String(target.requiredCall("INSERT INTO platform.jobs").values?.[8])).text,
+      );
+    };
+    const one = { bookedRooms: [{ name: "Villa Sunset", attributes: {}, count: 1 }] };
+    const several = {
+      roomCount: 3,
+      bookedRooms: [
+        { name: "Deluxe Double", attributes: {}, count: 2 },
+        { name: "Villa Sunset", attributes: {}, count: 1 },
+      ],
+    };
+    for (const kind of [
+      "host_new_booking",
+      "host_review_required",
+      "host_payment_pending",
+      "host_payment_expired",
+      "host_booking_canceled",
+      "host_request_expired",
+    ] as const) {
+      expect(await sent(kind, one)).toMatch(afterStay("Room: Villa Sunset"));
+      expect(await sent(kind, several)).toMatch(
+        afterStay("Rooms: 2 × Deluxe Double, Villa Sunset"),
+      );
+    }
+    // The extras email names the stay in its first sentence; the rooms follow the extras.
+    expect(await sent("host_extras_requested", several)).toContain(
+      "- Breakfast: 24.00 EUR\n\nRooms: 2 × Deluxe Double, Villa Sunset\n\n",
+    );
+    // An email queued before the counts: one room of each type.
+    expect(
+      await sent("host_new_booking", {
+        bookedRooms: [
+          { name: "Double", attributes: {} },
+          { name: "Twin", attributes: {} },
+        ],
+      }),
+    ).toMatch(afterStay("Rooms: Double, Twin"));
+    // Without the room types, what was booked by name; with nothing, no line.
+    expect(
+      await sent("host_new_booking", {
+        bookedRooms: [],
+        accommodation: "Garden Room",
+        roomCount: 1,
+      }),
+    ).toMatch(afterStay("Room: Garden Room"));
+    const none = await sent("host_new_booking", { bookedRooms: null, accommodation: null });
+    expect(none).not.toMatch(/^Rooms?: /m);
+    // Guest emails are unchanged: their rooms stay in "Accommodation".
+    for (const kind of ["final_confirmation", "request_received", "booking_canceled"] as const)
+      expect(await sent(kind, several)).not.toContain("Rooms: 2 × Deluxe Double");
+  });
   it("includes every accommodation name in confirmation email content", async () => {
     const target = createTargetEmailStore();
     const input = bookingEmailInput({ kind: "final_confirmation" });
