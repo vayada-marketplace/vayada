@@ -122,6 +122,15 @@ describe("target Channex management plans", () => {
         input: { ...job("provision").input, mealRatePlanId: "meal-1" },
       }),
     ).rejects.toThrow("Pricing is unavailable");
+    // VAY-2656: a taken-over hotel (handover claim) never gets room types this way.
+    await expect(
+      createPgChannexManagementPlanPort({
+        connectionString: "postgresql://target",
+        pool: new FakePool("provision"),
+        bookingRevisionHandoff: vi.fn(),
+        roomTypeProvisioning: true,
+      }).plan(job("provision")),
+    ).rejects.toMatchObject({ code: "CHANNEX_SELF_SERVE_REQUIRED" });
   });
 
   it.each([
@@ -206,6 +215,10 @@ class FakePool {
             externalPropertyId: "external-1",
             claimExternalPropertyId: "external-1",
             claimState: "active",
+            // VAY-2656: room types are provisioned only for a self-serve claim.
+            claimSource: ["multi_room", "stale_mapping"].includes(this.mode)
+              ? "self_serve"
+              : "handover",
           },
         ];
       else rows = [{ externalPropertyId: null, claimExternalPropertyId: null, claimState: null }];

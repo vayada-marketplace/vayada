@@ -192,17 +192,20 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    under the claimed DB scope (0519: new RLS helper, the pinned scope functions untouched, digests
    re-pinned) after the platform's claimed grant and preflight. It claims `sync_ari` and
    `provision` jobs only for the owned hotels that pass the gate, plus unbound `enable` jobs.
-   Provisioning (D7b) creates the missing Channex room types of a hotel that pressed "Enable
-   connection": rooms without any mapping row, looked up by exact provider title first. The
-   worker records each mapping through the 0580 insert policy (owned hotel, connected binding,
-   active room, insert only: 0408's lock-only policy still forbids edits) with the INSERT grant
-   from the platform's claimed grant mode. Order: 0580 first, then the grant, then an image
-   that asserts the claimed scope; the preflight refuses the grant without the policy
-   (`claimed_grant_before_policy`) and, once the scope is asserted, the policy without the grant
-   (`grant_missing`). A room whose only mapping is disabled or stale fails the job
+   Provisioning (D7b, VAY-2656) creates the missing Channex room types of a hotel that connected
+   itself (a `self_serve` claim, self-serve set-up only): rooms without any mapping row, looked up
+   by exact provider title first. It is dark until `PMS_CHANNEX_SELF_SERVE=true`: the worker then
+   claims plain provisioning jobs, and the plan runs only for a `self_serve` claim. A taken-over
+   hotel (handover) never gets room types this way; its rooms come from the reviewed manifest.
+   The worker records each mapping through the 0580 insert policy (self-serve hotel, connected
+   binding, active room, insert only: 0408's lock-only policy still forbids edits) with the
+   INSERT grant from the platform's self-serve grant mode. Order: an image that accepts the
+   post-0580 policies, then 0580, then the grant, then `PMS_CHANNEX_SELF_SERVE=true`. The
+   preflight refuses the grant without the policy (`claimed_grant_before_policy`) and, with the
+   switch on, the policy without the grant (`grant_missing`). Rollback: switch off, then revoke
+   the grant. A room whose only mapping is disabled or stale fails the job
    (`CHANNEX_MAPPING_REPAIR_REQUIRED`) instead of passing silently, because the worker cannot
-   refresh it. A taken-over hotel adopts its existing rooms through the attach step, so its plan
-   is empty. Rate plans come only from published offers, which the
+   refresh it. Rate plans come only from published offers, which the
    owned hotels provision through the published-offer route. The
    ARI schedule enqueues a full sync for each owned, claimed hotel whenever its pricing, rooms,
    mappings, inventory or closures change, or the local date moves. Then the initial offer ARI

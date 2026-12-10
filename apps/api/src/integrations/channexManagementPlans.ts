@@ -33,6 +33,7 @@ type BindingRow = {
   externalPropertyId: string | null;
   claimExternalPropertyId: string | null;
   claimState: string | null;
+  claimSource: string | null;
 };
 
 export type ChannexBookingRevisionHandoff = (input: {
@@ -177,6 +178,13 @@ async function basePlan(
     };
   }
   if (job.input.operationType === "provision") {
+    // VAY-2656: only a hotel that connected itself; a taken-over hotel's rooms come from its
+    // reviewed handover manifest, and creating them again would duplicate its Channex rooms.
+    if (roomTypeProvisioning && binding?.claimSource !== "self_serve")
+      throw Object.assign(
+        new Error("Channex room types are created only for hotels that connected themselves"),
+        { statusCode: 409, code: "CHANNEX_SELF_SERVE_REQUIRED" },
+      );
     return provisioningPlan(pool, job, externalPropertyId, roomTypeProvisioning);
   }
   if (job.input.operationType === "sync_ari" || job.input.operationType === "update_markups") {
@@ -268,7 +276,7 @@ type RoomRow = {
  * has no pricing to draw on. Rooms with an active mapping, including the adopted rooms of a
  * taken-over hotel, are left alone; a room is looked up by its exact provider title before it is
  * created, so a retried job never creates it twice. The worker records the mapping through the
- * 0580 insert policy (claimed hotel, connected binding, active room, no edits). */
+ * 0580 insert policy (self-serve hotel, connected binding, active room, no edits). */
 async function provisioningPlan(
   pool: Pool,
   job: ChannexManagementJob,
@@ -378,7 +386,8 @@ function providerTitle(title: string, identity: string) {
 async function connectionBinding(pool: Pool, propertyId: string): Promise<BindingRow | null> {
   const result = await pool.query<BindingRow>(
     `SELECT connection.external_property_id AS "externalPropertyId",
-       claim.external_property_id AS "claimExternalPropertyId", claim.claim_state AS "claimState"
+       claim.external_property_id AS "claimExternalPropertyId", claim.claim_state AS "claimState",
+       claim.claim_source AS "claimSource"
      FROM hotel_catalog.properties property
      LEFT JOIN pms.channel_connections connection
        ON connection.property_id = property.id AND connection.provider = 'channex'

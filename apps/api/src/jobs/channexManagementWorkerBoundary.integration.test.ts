@@ -795,12 +795,11 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
       await expect(boundary(true)).rejects.toThrow("channex_worker_claimed_scope_mismatch");
       await denied(`INSERT INTO ${claimedTable} VALUES('sync_ari')`);
       await owner.query(`INSERT INTO ${claimedTable} VALUES('sync_ari'),('provision')`);
-      // An image that does not ask for the claimed scope still starts after the grant. One that
-      // asks for it also needs the D7b mapping insert grant, which the fixture gives only with
-      // migration 0580's policy.
+      // An image that does not ask for the claimed scope still starts after the grant, and so does
+      // one that asks for it, before and after 0580: the D7b mapping insert is required only once
+      // self-serve set-up is on (VAY-2656), which the next test covers.
       await boundary(false);
-      if (await mappingInsertPolicy()) await boundary(true);
-      else await expect(boundary(true)).rejects.toThrow("channex_worker_grant_missing");
+      await boundary(true);
       await scans();
       // VAY-2108 (0542): a claimed hotel's claim and connection rows pass on the claimed branch,
       // so the worker's row checks never ask 0473's enable-job scope (and its platform.jobs
@@ -901,8 +900,9 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
       "INSERT INTO pms.room_types(id,property_id,name,active) VALUES($1,$2,'Owned room',true),($3,$2,'Retired room',false),($4,$5,'Unowned room',true)",
       [ownedRoom, owned, retiredRoom, unownedRoom, unowned],
     );
+    // VAY-2656: the owned hotel connected itself (self_serve); only such a claim gets room types.
     await owner.query(
-      "INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source) VALUES($1,'channex',$2,'active','repair'),($3,'channex',$4,'active','repair')",
+      "INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source) VALUES($1,'channex',$2,'active','self_serve'),($3,'channex',$4,'active','repair')",
       [owned, ownedExternal, unowned, unownedExternal],
     );
     await owner.query(
@@ -1029,6 +1029,21 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
         ).rows.map((row) => row.id),
       ).toEqual([ownedRoom]);
       expect(await insertMapping(owned, ownedConnection, ownedRoom)).toBe("allowed");
+      // VAY-2656: a taken-over hotel (handover claim) never gets a mapping this way.
+      await owner.query(
+        "UPDATE pms.channel_binding_claims SET claim_source='handover' WHERE property_id=$1",
+        [owned],
+      );
+      try {
+        expect(await insertMapping(owned, ownedConnection, retiredRoom)).toMatch(
+          /row-level security/,
+        );
+      } finally {
+        await owner.query(
+          "UPDATE pms.channel_binding_claims SET claim_source='self_serve' WHERE property_id=$1",
+          [owned],
+        );
+      }
       // A second insert of the same room is the ON CONFLICT DO NOTHING case, not a policy case.
       expect(await insertMapping(unowned, unownedConnection, unownedRoom)).toMatch(
         /row-level security/,

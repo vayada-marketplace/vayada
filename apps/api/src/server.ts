@@ -1780,6 +1780,7 @@ const channexManagementWorkerStore =
           (channexClaimedScope(config.channexManagement) && !channexClaimedAri),
         claimedOwnedPropertyIds: channexClaimedAri ? (channexOwnedIdsLive ?? []) : undefined,
         claimedEnableJobs: config.channexManagement.capabilityModes.connection === "mutating",
+        selfServeProvisioning: config.channexManagement.selfServe === true,
       })
     : undefined;
 const channexOfferSchedule = channexManagementDatabase.scheduler

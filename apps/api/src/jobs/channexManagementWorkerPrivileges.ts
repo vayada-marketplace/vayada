@@ -97,8 +97,8 @@ export const optionalChannexAvailabilityBatchRelations: ReadonlySet<string> = ne
   "pms.channex_room_availability_delivery_night_checks",
 ]);
 
-/** VAY-2108 D7b: grants that arrive with the platform's claimed grant mode. The boundary requires
- * them only under the claimed scope; an image may list them before the grant exists. */
+/** VAY-2108 D7b, VAY-2656: grants that arrive with the platform's self-serve grant mode. The boundary
+ * requires them only with PMS_CHANNEX_SELF_SERVE=true; an image may list them before the grant exists. */
 export const optionalChannexClaimedGrants: ReadonlyMap<string, readonly string[]> = new Map([
   ["pms.channel_room_type_mappings", ["INSERT"]],
 ]);

@@ -24,8 +24,8 @@ const POLICY_DIGESTS = new Set([
   "ed4d1b523dba2945ac5af65932049a941f4f8ecd5e8699f2c03d270655dd1b11",
   "bf98e7082e664d9dbc757bc282d212ad2989ebe36a5785197f24c9e3ad40ceba",
   // VAY-2656: after 0580 (the parked D7b: plain provisioning on the claimed jobs branch and the
-  // room-type mapping insert policy), on top of 0561. Local PG17 probe, 2026-12-10.
-  "054aa73e0311ec9773a90089cdec2c45ddbe818ecb42d0f339d60261633d9319",
+  // room-type mapping insert policy for self-serve claims), on top of 0561. Local PG17 probe, 2026-12-10.
+  "1c5dfbc7295a78164988655b5dabd7f0bde8a0f722dc990169d179255346c157",
 ]);
 // Shared trigger catalog over the privilege-matrix relations plus the pinned helpers: with 0519
 // and 0520 (the delivery tables' guard triggers are attested through the matrix), and with 0521's
