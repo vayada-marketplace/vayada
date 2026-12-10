@@ -641,27 +641,6 @@
     },
     "perkIncluded": "Incluido con tu oferta"
   },
-  "requestChange": {
-    "title": "Solicitar un cambio de reserva",
-    "subtitle": "Elige nuevas fechas. Comprobaremos la disponibilidad y el precio antes de revisar tu solicitud.",
-    "loading": "Cargando…",
-    "loadError": "No se pudo cargar esta reserva.",
-    "missingEmail": "Abre esta página desde el enlace de confirmación de tu reserva.",
-    "pendingExists": "Ya hay una solicitud de cambio pendiente para esta reserva.",
-    "newDates": "Nuevas fechas",
-    "checkIn": "Llegada",
-    "checkOut": "Salida",
-    "summary": "Resumen",
-    "currentDates": "Fechas actuales",
-    "requestedDates": "Fechas solicitadas",
-    "oldTotal": "Total anterior",
-    "newTotal": "Nuevo total",
-    "priceDifference": "Diferencia de precio",
-    "submit": "Enviar solicitud de cambio",
-    "submitting": "Enviando…",
-    "submitError": "No se pudo enviar la solicitud de cambio. Inténtalo de nuevo.",
-    "previewUnavailable": "No pudimos comprobar estas fechas. Elige otras o inténtalo de nuevo."
-  },
   "error": {
     "unableToLoad": "No se pudo cargar el hotel",
     "tryAgainLater": "No pudimos obtener los datos del hotel. Por favor, inténtalo de nuevo más tarde.",

@@ -641,27 +641,6 @@
     },
     "perkIncluded": "Termasuk dalam penawaran Anda"
   },
-  "requestChange": {
-    "title": "Ajukan Perubahan Pemesanan",
-    "subtitle": "Pilih tanggal menginap baru. Kami akan memeriksa ketersediaan dan harga sebelum meninjau permintaan Anda.",
-    "loading": "Memuat…",
-    "loadError": "Pemesanan ini tidak dapat dimuat.",
-    "missingEmail": "Buka halaman ini dari tautan konfirmasi pemesanan Anda.",
-    "pendingExists": "Permintaan perubahan untuk pemesanan ini masih menunggu peninjauan.",
-    "newDates": "Tanggal baru",
-    "checkIn": "Check-in",
-    "checkOut": "Check-out",
-    "summary": "Ringkasan",
-    "currentDates": "Tanggal saat ini",
-    "requestedDates": "Tanggal yang diminta",
-    "oldTotal": "Total sebelumnya",
-    "newTotal": "Total baru",
-    "priceDifference": "Selisih harga",
-    "submit": "Kirim Permintaan Perubahan",
-    "submitting": "Mengirim…",
-    "submitError": "Permintaan perubahan tidak dapat dikirim. Silakan coba lagi.",
-    "previewUnavailable": "Kami tidak dapat memeriksa tanggal ini. Pilih tanggal lain atau coba lagi."
-  },
   "error": {
     "unableToLoad": "Tidak Dapat Memuat Hotel",
     "tryAgainLater": "Kami tidak dapat mengambil data hotel. Silakan coba lagi nanti.",

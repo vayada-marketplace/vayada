@@ -351,18 +351,6 @@ export type BookingWebCheckoutAdapter = {
     request: BookingWebGuestActionRequest,
     context?: BookingWebCheckoutCommandContext,
   ): Promise<unknown>;
-  previewChangeRequest(
-    slug: string,
-    bookingId: string,
-    request: BookingWebChangeRequest,
-    context?: BookingWebCheckoutCommandContext,
-  ): Promise<unknown>;
-  submitChangeRequest(
-    slug: string,
-    bookingId: string,
-    request: BookingWebChangeRequest,
-    context?: BookingWebCheckoutCommandContext,
-  ): Promise<unknown>;
   getChangeRequest(
     slug: string,
     bookingId: string,
@@ -919,52 +907,6 @@ export async function registerBookingWebPublicRoutes(
       );
       reply.header("Cache-Control", "no-store");
       reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-booking-cancel");
-      reply.header("X-Robots-Tag", "noindex");
-      return response;
-    },
-  );
-
-  app.post<{ Params: BookingWebBookingIdParams; Body: BookingWebChangeRequest }>(
-    "/hotels/:slug/bookings/:bookingId/change-request/preview",
-    async (request, reply) => {
-      const body = normalizeChangeRequest(request.body ?? {});
-      const response = await checkoutAdapter.previewChangeRequest(
-        request.params.slug,
-        request.params.bookingId,
-        body,
-        checkoutCommandContext(
-          request,
-          "booking-change-preview",
-          `${request.params.slug}:${request.params.bookingId}`,
-          body,
-          now,
-        ),
-      );
-      reply.header("Cache-Control", "no-store");
-      reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-change-request-preview");
-      reply.header("X-Robots-Tag", "noindex");
-      return response;
-    },
-  );
-
-  app.post<{ Params: BookingWebBookingIdParams; Body: BookingWebChangeRequest }>(
-    "/hotels/:slug/bookings/:bookingId/change-request",
-    async (request, reply) => {
-      const body = normalizeChangeRequest(request.body ?? {});
-      const response = await checkoutAdapter.submitChangeRequest(
-        request.params.slug,
-        request.params.bookingId,
-        body,
-        checkoutCommandContext(
-          request,
-          "booking-change-submit",
-          `${request.params.slug}:${request.params.bookingId}`,
-          body,
-          now,
-        ),
-      );
-      reply.header("Cache-Control", "no-store");
-      reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-change-request-submit");
       reply.header("X-Robots-Tag", "noindex");
       return response;
     },
@@ -2620,77 +2562,6 @@ export function createTargetBookingWebCheckoutAdapter(
         },
         config.stripePaymentProvider,
       );
-    },
-    async previewChangeRequest(slug, bookingId, request, context) {
-      return withCommand(slug, context, async () => {
-        const property = await resolveTargetHistoricalBookingProperty(pool, slug);
-        const booking = await loadTargetBooking(
-          pool,
-          property.propertyId,
-          bookingId,
-          requireGuestEmail(request.guestEmail ?? request.guest_email),
-        );
-        const preview = await previewTargetDateChange(
-          pool,
-          config.inventoryReservationPort,
-          property,
-          booking,
-          normalizeChangeRequest(request),
-          context?.occurredAt ?? new Date(),
-        );
-        return {
-          propertyId: property.propertyId,
-          resourceType: "guest_booking",
-          resourceId: booking.guestBookingId,
-          body: serializeTargetDateChangePreview(preview),
-        };
-      });
-    },
-    async submitChangeRequest(slug, bookingId, request, context) {
-      if (!context) {
-        throw createHttpError(400, "Checkout command context is required.");
-      }
-      return withTargetCheckoutTransaction(pool, async (client) => {
-        const property = await resolveTargetHistoricalBookingProperty(client, slug);
-        const reservation = await reserveTargetCheckoutCommand(
-          client,
-          property.propertyId,
-          context,
-        );
-        if (reservation.status === "replay") return reservation.body;
-        const booking = await loadTargetBooking(
-          client,
-          property.propertyId,
-          bookingId,
-          requireGuestEmail(request.guestEmail ?? request.guest_email),
-        );
-        await lockTargetBookingChangeRequests(client, booking);
-        const pending = await loadPendingTargetChangeRequest(client, booking.guestBookingId);
-        if (pending) {
-          throw createHttpError(409, "A booking change request is already pending.");
-        }
-        const preview = await previewTargetDateChange(
-          client,
-          config.inventoryReservationPort,
-          property,
-          booking,
-          normalizeChangeRequest(request),
-          context.occurredAt,
-        );
-        if (preview.blocked) {
-          throw createHttpError(409, preview.blockReason ?? "The requested dates are unavailable.");
-        }
-        const changeRequest = await insertTargetChangeRequest(client, booking, preview);
-        const body = serializeTargetChangeRequest(changeRequest);
-        await recordTargetCheckoutCommand(client, {
-          propertyId: property.propertyId,
-          context,
-          resourceType: "booking_change_request",
-          resourceId: changeRequest.id,
-          body,
-        });
-        return body;
-      });
     },
     async getChangeRequest(slug, bookingId, query, context) {
       return withCommand(slug, context, async () => {
@@ -4846,55 +4717,6 @@ export async function targetInventoryAvailabilityCredit(
   return { checkIn, checkOut, roomCount };
 }
 
-async function loadPendingTargetChangeRequest(
-  pool: BookingWebQueryExecutor,
-  guestBookingId: string,
-): Promise<TargetChangeRequestRow | null> {
-  const result = await pool.query<TargetChangeRequestRow>(
-    `SELECT
-       id::text AS id,
-       guest_booking_id::text AS "guestBookingId",
-       status,
-       requested_changes AS "requestedChanges",
-       decision_note AS "decisionNote",
-       decided_at AS "decidedAt",
-       created_at AS "createdAt"
-     FROM booking.booking_change_requests
-     WHERE guest_booking_id = $1::uuid
-       AND request_type = 'date_change'
-       AND status = 'pending'
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [guestBookingId],
-  );
-  return result.rows[0] ?? null;
-}
-
-async function insertTargetChangeRequest(
-  pool: BookingWebQueryExecutor,
-  booking: TargetBookingRow,
-  preview: TargetDateChangePreview,
-): Promise<TargetChangeRequestRow> {
-  const result = await pool.query<TargetChangeRequestRow>(
-    `INSERT INTO booking.booking_change_requests
-       (guest_booking_id, request_type, requested_by, status, requested_changes)
-     VALUES
-       ($1::uuid, 'date_change', 'guest', 'pending', $2::jsonb)
-     RETURNING
-       id::text AS id,
-       guest_booking_id::text AS "guestBookingId",
-       status,
-       requested_changes AS "requestedChanges",
-       decision_note AS "decisionNote",
-       decided_at AS "decidedAt",
-       created_at AS "createdAt"`,
-    [booking.guestBookingId, JSON.stringify(preview)],
-  );
-  const changeRequest = result.rows[0];
-  if (!changeRequest) throw createHttpError(409, "Booking change request could not be saved.");
-  return changeRequest;
-}
-
 function serializeChangeRequest(
   row: TargetChangeRequestRow,
   externalChanges: ExternalChangePresentationPort,
@@ -4938,13 +4760,6 @@ function publicTargetChangeRequestStatus(status: string): string {
   if (status === "accepted") return "approved";
   if (status === "canceled") return "cancelled";
   return status;
-}
-
-function serializeTargetDateChangePreview(
-  preview: TargetDateChangePreview,
-): Record<string, unknown> {
-  const { pricingSnapshot: _pricingSnapshot, ...publicPreview } = preview;
-  return { ...publicPreview, ...projectBookingRoomSelection(_pricingSnapshot?.["selectedOffer"]) };
 }
 
 /** `"no_key"` locks the row FOR NO KEY UPDATE: it still serializes changes to the booking, but
@@ -6034,17 +5849,6 @@ function normalizeGuestActionRequest(request: BookingWebGuestActionRequest): {
   return {
     guest_email: request.guest_email ?? request.guestEmail,
     ...(typeof fee === "string" ? { expected_cancellation_fee_minor: fee } : {}),
-  };
-}
-
-function normalizeChangeRequest(request: BookingWebChangeRequest): BookingWebChangeRequest {
-  return {
-    guestEmail: request.guestEmail ?? request.guest_email,
-    checkIn: request.checkIn,
-    checkOut: request.checkOut,
-    addonIds: Array.isArray(request.addonIds) ? request.addonIds : [],
-    addonQuantities: request.addonQuantities ?? {},
-    addonDates: request.addonDates ?? {},
   };
 }
 

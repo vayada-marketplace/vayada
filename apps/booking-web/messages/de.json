@@ -642,27 +642,6 @@
     },
     "perkIncluded": "Inklusive mit Ihrem Angebot"
   },
-  "requestChange": {
-    "title": "Buchungsänderung anfragen",
-    "subtitle": "Wählen Sie neue Reisedaten. Wir prüfen Verfügbarkeit und Preis, bevor wir Ihre Anfrage bearbeiten.",
-    "loading": "Wird geladen…",
-    "loadError": "Diese Buchung konnte nicht geladen werden.",
-    "missingEmail": "Öffnen Sie diese Seite über den Link in Ihrer Buchungsbestätigung.",
-    "pendingExists": "Für diese Buchung wird bereits eine Änderungsanfrage geprüft.",
-    "newDates": "Neue Reisedaten",
-    "checkIn": "Anreise",
-    "checkOut": "Abreise",
-    "summary": "Zusammenfassung",
-    "currentDates": "Aktuelle Reisedaten",
-    "requestedDates": "Gewünschte Reisedaten",
-    "oldTotal": "Bisheriger Gesamtpreis",
-    "newTotal": "Neuer Gesamtpreis",
-    "priceDifference": "Preisdifferenz",
-    "submit": "Änderung anfragen",
-    "submitting": "Wird gesendet…",
-    "submitError": "Die Änderungsanfrage konnte nicht gesendet werden. Bitte versuchen Sie es erneut.",
-    "previewUnavailable": "Diese Reisedaten konnten nicht geprüft werden. Wählen Sie andere Daten oder versuchen Sie es erneut."
-  },
   "error": {
     "unableToLoad": "Hotel konnte nicht geladen werden",
     "tryAgainLater": "Die Hoteldaten konnten nicht abgerufen werden. Bitte versuchen Sie es später erneut.",
