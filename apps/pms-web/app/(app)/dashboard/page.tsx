@@ -37,7 +37,11 @@ import {
   isNotCheckedInDeparture,
 } from "@/lib/dashboardBookings";
 import { useTranslation } from "@/lib/i18n";
-import { useHasPmsPermission, usePmsAccess } from "@/lib/settings/PmsAccessContext";
+import {
+  useCanReadPropertyProfile,
+  useHasPmsPermission,
+  usePmsAccess,
+} from "@/lib/settings/PmsAccessContext";
 import { useGuestStayTimes } from "@/lib/settings/useGuestStayTimes";
 import { pmsSetupExitPropertyId } from "@vayada/product-onboarding";
 import {
@@ -93,6 +97,9 @@ type InventoryLoadStatus = "loading" | "ready" | "error";
 export default function DashboardPage() {
   const { locale, t } = useTranslation();
   const showFinance = canSeeDashboardFinance(usePmsAccess().permissions);
+  // VAY-2661: the hotel's time zone comes from its profile; without the keys "today" is this browser's, as
+  // after a failed read, and nothing is asked.
+  const canReadProfile = useCanReadPropertyProfile();
   // The check-out time guests see on the booking page; none when this member can't read it (VAY-2455).
   const checkOutTime = useGuestStayTimes()?.checkOutTime ?? null;
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -154,7 +161,7 @@ export default function DashboardPage() {
             return null;
           })
         : null,
-      pmsSettingsService.getHotelDetails().catch(() => null),
+      canReadProfile ? pmsSettingsService.getHotelDetails().catch(() => null) : null,
     ])
       .then(([bookingsList, settingsRes, hotelRes]) => {
         setBookings(bookingsList);
@@ -167,7 +174,7 @@ export default function DashboardPage() {
       })
       .catch(console.error)
       .finally(() => setLoading(false));
-  }, [showFinance]);
+  }, [showFinance, canReadProfile]);
 
   const forecastStart = addPropertyDays(today, weekOffset * 7);
   const forecastEnd = addPropertyDays(forecastStart, FORECAST_WINDOW_DAYS - 1);

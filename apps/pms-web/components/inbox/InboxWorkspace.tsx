@@ -35,6 +35,7 @@ import {
 
 import Modal from "@/components/Modal";
 import { cn } from "@/lib/utils";
+import { useCanReadPropertyProfile } from "@/lib/settings/PmsAccessContext";
 import { getPmsStaffRoster, type PmsStaffMember } from "@/services/api/pmsStaffClient";
 import {
   getPmsPropertyProfile,
@@ -133,6 +134,7 @@ const ASSISTANCE_LANGUAGES = [
 
 export default function InboxWorkspace() {
   const { t } = useTranslation();
+  const canReadProfile = useCanReadPropertyProfile();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -348,6 +350,11 @@ export default function InboxWorkspace() {
     setCurrentUserEmail(
       getAuthSessionUser()?.email ?? window.localStorage.getItem("userEmail") ?? "",
     );
+    // VAY-2661: without the profile keys the Inbox uses this browser's zone, as after a failed read.
+    if (!canReadProfile) {
+      setPropertyTimezone(browserTimeZone());
+      return;
+    }
     void getPmsPropertyProfile()
       .then((profile) => {
         const timeZone = profile.timezone || browserTimeZone();
@@ -355,7 +362,7 @@ export default function InboxWorkspace() {
         setFollowUpAt(defaultFollowUpTime(timeZone));
       })
       .catch(() => setPropertyTimezone(browserTimeZone()));
-  }, [propertyId]);
+  }, [propertyId, canReadProfile]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setServerSearch(search.trim()), 300);

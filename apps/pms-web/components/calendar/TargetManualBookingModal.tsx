@@ -42,7 +42,7 @@ const PREVIEW_LOADING_DELAY_MS = 1_000;
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 // prettier-ignore
-type Props = { roomTypes: CalendarRoomType[]; rooms: CalendarRoom[]; onSubmit: (input: PmsManualBookingCreateInput) => Promise<PmsManualBookingCreateResult>; onClose: () => void; initialRoomId?: string; initialCheckIn?: string; initialCheckOut?: string; canRecordPaidPayment?: boolean; };
+type Props = { roomTypes: CalendarRoomType[]; rooms: CalendarRoom[]; onSubmit: (input: PmsManualBookingCreateInput) => Promise<PmsManualBookingCreateResult>; onClose: () => void; initialRoomId?: string; initialCheckIn?: string; initialCheckOut?: string; canRecordPaidPayment?: boolean; /** VAY-2661: false when this member may not read the hotel profile; then no default country is asked. */ canReadPropertyProfile?: boolean; };
 type StayDraft = {
   key: number;
   roomId: string;
@@ -182,6 +182,7 @@ export default function TargetManualBookingModal({
   initialCheckIn = "",
   initialCheckOut = "",
   canRecordPaidPayment: suppliedPaidCapability,
+  canReadPropertyProfile = true,
 }: Props) {
   const { t, locale } = useTranslation();
   const firstRoom = rooms.find((room) => room.id === initialRoomId) ?? rooms[0];
@@ -210,8 +211,10 @@ export default function TargetManualBookingModal({
   // prettier-ignore
   useEffect(() => { if (suppliedPaidCapability !== undefined) return setCanRecordPaidPayment(suppliedPaidCapability); void calendarService.getManualBookingCapabilities().then((capability) => setCanRecordPaidPayment(capability.canRecordPaidPayment)); }, [suppliedPaidCapability]);
 
-  // Default the phone country code to the property's country (VAY-647 §4).
+  // Default the phone country code to the property's country (VAY-647 §4). Without the profile keys there
+  // is no default, as after a failed read, and nothing is asked (VAY-2661).
   useEffect(() => {
+    if (!canReadPropertyProfile) return;
     let active = true;
     calendarService.getPropertyCountry().then(
       (code) => {
@@ -225,7 +228,7 @@ export default function TargetManualBookingModal({
     return () => {
       active = false;
     };
-  }, []);
+  }, [canReadPropertyProfile]);
 
   useEffect(() => {
     if (!focusTarget) return;

@@ -26,3 +26,13 @@ export function usePmsAccess(): PmsSelfAccess {
 export function useHasPmsPermission(permission: string): boolean {
   return usePmsAccess().permissions.includes(permission);
 }
+
+/** The hotel's profile (its name, time zone and country) is read with Hotel setup read or Settings read.
+ * Without either, a page doesn't ask and does what it does after a failed read (VAY-2618, VAY-2661). */
+export function canReadPropertyProfile(permissions: readonly string[]): boolean {
+  return ["hotel_catalog.setup.read", "pms.settings.read"].some((key) => permissions.includes(key));
+}
+
+export function useCanReadPropertyProfile(): boolean {
+  return canReadPropertyProfile(usePmsAccess().permissions);
+}
