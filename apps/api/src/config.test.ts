@@ -144,8 +144,27 @@ describe("api config", () => {
       PMS_CHANNEX_MANAGEMENT_DATABASE_URL: "postgresql://channex_worker@target-db/app",
     };
     const config = loadConfig(production).channexManagement;
-    expect(config).toMatchObject({ scope: "claimed", ownedPropertyIds: owned.split(",") });
+    expect(config).toMatchObject({
+      scope: "claimed",
+      ownedPropertyIds: owned.split(","),
+      ownership: "list",
+    });
     expect(channexClaimedScope(config)).toBe(true);
+    // VAY-2654: claims add the self-serve and handover hotels to the list; only under the scope.
+    expect(
+      loadConfig({ ...production, PMS_CHANNEX_OWNERSHIP: "claims" }).channexManagement.ownership,
+    ).toBe("claims");
+    expect(() => loadConfig({ ...production, PMS_CHANNEX_OWNERSHIP: "all" })).toThrow(
+      "PMS_CHANNEX_OWNERSHIP must be list or claims",
+    );
+    expect(() =>
+      loadConfig({
+        ...production,
+        PMS_CHANNEX_SCOPE: undefined,
+        PMS_CHANNEX_OWNED_PROPERTY_IDS: undefined,
+        PMS_CHANNEX_OWNERSHIP: "claims",
+      }),
+    ).toThrow("PMS_CHANNEX_OWNERSHIP=claims requires PMS_CHANNEX_SCOPE=claimed");
     // The S1 canary: staging Channex, booking only, no worker, background workers off.
     const canary = loadConfig({
       ...production,

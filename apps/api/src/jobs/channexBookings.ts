@@ -39,6 +39,7 @@ import {
   ChannexRevenueEvidenceConflict,
   type ChannexRevenueRoom,
 } from "../domains/channexBookingNightlyRevenueEvidence.js";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 const QUEUE = "pms.channex.webhooks",
   TYPE = "channex.ingest-booking",
@@ -78,7 +79,7 @@ class LeaseLost extends Error{constructor(){super("lease_lost")}}
 // prettier-ignore
 export async function runChannexBookingJobs(
   connectionString: string,
-  options:{apiBaseUrl:string;apiKey:string;ownsMutation:()=>boolean;ownedPropertyIds?:readonly string[];fetch?:typeof fetch;workerId?:string;limit?:number;signal?:AbortSignal;applyAirbnbAlterations?:boolean;allowUnverifiedAirbnbAlterations?:boolean;airbnbAlterationPropertyIds?:readonly string[];airbnbFinanceSettings?:ChannexAirbnbFinanceSettingsPort;stagingImport?:StagingImportScope;onEvent?:(event:ChannexBookingWorkerEvent)=>void},
+  options:{apiBaseUrl:string;apiKey:string;ownsMutation:()=>boolean;ownedPropertyIds?:ChannexOwnedIds;fetch?:typeof fetch;workerId?:string;limit?:number;signal?:AbortSignal;applyAirbnbAlterations?:boolean;allowUnverifiedAirbnbAlterations?:boolean;airbnbAlterationPropertyIds?:readonly string[];airbnbFinanceSettings?:ChannexAirbnbFinanceSettingsPort;stagingImport?:StagingImportScope;onEvent?:(event:ChannexBookingWorkerEvent)=>void},
 ): Promise<Counters> {
   if (options.stagingImport && options.apiBaseUrl !== "https://staging.channex.io") throw new Error("staging_import_required");
   const pool = new pg.Pool({ connectionString, max: 2, connectionTimeoutMillis: 5_000 }),
@@ -86,7 +87,7 @@ export async function runChannexBookingJobs(
   try {
     for (let index = 0; index < (options.limit ?? 25); index += 1) {
       if(options.signal?.aborted)break;
-      const claimed = await claim(pool, options.workerId ?? `channex-bookings:${process.pid}`, options.stagingImport, options.ownedPropertyIds);
+      const claimed = await claim(pool, options.workerId ?? `channex-bookings:${process.pid}`, options.stagingImport, channexOwnedIds(options.ownedPropertyIds));
       if (!claimed) break;
       if ("expired" in claimed) {
         counters.deadLettered += 1;

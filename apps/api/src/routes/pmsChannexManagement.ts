@@ -17,6 +17,7 @@ import type { PmsChannexIframeSessionPort } from "../domains/pmsChannexIframeSes
 import type { PmsChannexManagementReadRepository } from "../domains/pmsChannexManagementReadModel.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 export type PmsChannexManagementRoutesOptions = {
   repository: PmsChannexManagementReadRepository;
@@ -31,14 +32,14 @@ export type PmsChannexManagementRoutesOptions = {
   publishedOfferProvisioningEnabled?: boolean;
   publishedOfferProvisioningPropertyId?: string;
   /** VAY-2108 D7: the claimed scope's owned hotels may provision their published offers. */
-  publishedOfferProvisioningPropertyIds?: readonly string[];
+  publishedOfferProvisioningPropertyIds?: ChannexOwnedIds;
   /** VAY-2108 D7: under the claimed ARI scope only these hotels get ARI commands; plain
    * provisioning, inventory rules and ARI alert recovery are refused for everyone (the claimed
    * worker never claims those jobs). */
-  claimedOwnedPropertyIds?: readonly string[];
+  claimedOwnedPropertyIds?: ChannexOwnedIds;
   /** VAY-2622: under the claimed scope the routes see booking sync as observe_only, but the booking
    * worker imports these owned hotels' jobs, so their refused bookings can be imported again. */
-  claimedBookingRecoveryPropertyIds?: readonly string[];
+  claimedBookingRecoveryPropertyIds?: ChannexOwnedIds;
   /** VAY-2606: limits the Channel manager page to the hotels a staff member works for. */
   propertyAccessRepository?: PropertyAccessRepository;
 };
@@ -259,7 +260,7 @@ export async function registerPmsChannexManagementRoutes(
       // VAY-2622: our own refused import, for an owned hotel the claimed booking worker serves.
       const claimedRecovery =
         alert.eventType === "booking_not_imported" &&
-        Boolean(options.claimedBookingRecoveryPropertyIds?.includes(propertyId));
+        Boolean(channexOwnedIds(options.claimedBookingRecoveryPropertyIds)?.includes(propertyId));
       const scoped =
         !claimedRecovery &&
         booking &&
@@ -373,7 +374,9 @@ export async function registerPmsChannexManagementRoutes(
         !options.publishedOfferProvisioningEnabled ||
         !(
           request.params.propertyId === options.publishedOfferProvisioningPropertyId ||
-          options.publishedOfferProvisioningPropertyIds?.includes(request.params.propertyId)
+          channexOwnedIds(options.publishedOfferProvisioningPropertyIds)?.includes(
+            request.params.propertyId,
+          )
         )
       )
         return reply.code(409).send({ code: "channex_capability_not_mutating" });
@@ -587,7 +590,8 @@ function isMutating(modes: ChannexManagementCapabilityModes, type: ChannexManage
 function priceSyncRuns(options: PmsChannexManagementRoutesOptions, propertyId: string) {
   return (
     isMutating(options.capabilityModes, "sync_ari") &&
-    (!options.claimedOwnedPropertyIds || options.claimedOwnedPropertyIds.includes(propertyId))
+    (!options.claimedOwnedPropertyIds ||
+      channexOwnedIds(options.claimedOwnedPropertyIds).includes(propertyId))
   );
 }
 

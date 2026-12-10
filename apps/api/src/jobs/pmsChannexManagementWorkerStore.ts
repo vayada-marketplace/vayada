@@ -12,6 +12,7 @@ import type {
   ChannexManagementProviderSuccess,
   ChannexManagementWorkerStore,
 } from "./pmsChannexManagementWorker.js";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 export type ChannexManagementQueryClient = {
   query<T extends pg.QueryResultRow = pg.QueryResultRow>(
@@ -62,7 +63,8 @@ export function createPgPmsChannexManagementWorkerStore(config: {
   /** VAY-2108 D7: the claimed scope's owned hotels. ARI and provisioning jobs are claimed only
    * for these, and only while the target owns them (active claim on the connected binding);
    * `enable` jobs keep the connection-scope rule. */
-  claimedOwnedPropertyIds?: readonly string[];
+  /** VAY-2654: a fixed list or the live owned set, read at each claim. */
+  claimedOwnedPropertyIds?: ChannexOwnedIds;
   /** With the claimed list: whether unbound `enable` jobs are claimed at all (the connection
    * capability is mutating). Off, the worker never creates a Channex property. */
   claimedEnableJobs?: boolean;
@@ -81,7 +83,7 @@ export function createPgPmsChannexManagementWorkerStore(config: {
         config.stagingPublishedOffersEnabled ?? false,
         config.stagingInventoryEnabled ?? false,
         config.connectionOnly ?? false,
-        config.claimedOwnedPropertyIds ?? null,
+        channexOwnedIds(config.claimedOwnedPropertyIds) ?? null,
         config.claimedEnableJobs ?? true,
       ),
     heartbeat: (job, input) => heartbeat(pool, job, input),

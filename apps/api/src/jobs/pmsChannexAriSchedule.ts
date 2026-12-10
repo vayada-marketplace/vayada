@@ -1,4 +1,5 @@
 import pg from "pg";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 // These are canonical source tables, not provider progress/status. Including
 // last_ari_sync_at here would cause a successful sync to schedule itself forever.
@@ -23,13 +24,15 @@ const sourceTables = [
 
 export function createPgChannexAriSchedule(
   connectionString: string,
-  scope?: string | Readonly<{ propertyIds: readonly string[] }>,
+  scope?: string | Readonly<{ propertyIds: ChannexOwnedIds }>,
 ) {
   const pool = new pg.Pool({ connectionString, max: 1 });
   // One staging property, or (VAY-2108 D7) the claimed scope's owned hotels: those are scheduled
   // only while the target owns them (an active claim on the connected binding).
   const propertyId = typeof scope === "string" ? scope : null;
-  const propertyIds = typeof scope === "object" ? [...scope.propertyIds] : null;
+  // VAY-2654: the owned set is read at each run, so a hotel joins or leaves without a restart.
+  const propertyIds = () =>
+    typeof scope === "object" ? [...channexOwnedIds(scope.propertyIds)] : null;
   return {
     async enqueue(now = new Date()) {
       // ponytail: one source scan per minute; replace with source-owned outbox
@@ -79,7 +82,7 @@ export function createPgChannexAriSchedule(
         WHERE connection.connection_status IN ('connected','degraded')
           AND connection.external_property_id IS NOT NULL
         RETURNING id`,
-        [now.toISOString(), propertyId, propertyIds],
+        [now.toISOString(), propertyId, propertyIds()],
       );
       return result.rows.length;
     },

@@ -8,6 +8,7 @@ import {
   type AvailabilityDriftResult,
 } from "./channexAvailabilityDrift.js";
 import { readChannexFeed } from "./channexRevisionFeed.js";
+import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 
 // VAY-2108: the scheduled Channex booking-feed pull for hotels the target owns under the claimed
 // scope (engineering/channex-per-hotel-ownership.md). Legacy acknowledges what it pulls, so a hotel
@@ -34,7 +35,8 @@ const DRIFT_WAIT_LOGGED_MS = 60 * 60_000;
 type Options = {
   apiBaseUrl: string;
   apiKey: string;
-  ownedPropertyIds: readonly string[];
+  /** VAY-2654: a fixed list or the live owned set, read each tick. */
+  ownedPropertyIds: ChannexOwnedIds;
   excludedIds: readonly string[];
   workerId: string;
   fetch?: typeof fetch;
@@ -71,7 +73,7 @@ export async function enqueueChannexFeedPulls(
     now: Date;
   },
 ): Promise<number> {
-  if (!input.ownedPropertyIds.length) return 0;
+  if (!channexOwnedIds(input.ownedPropertyIds).length) return 0;
   let queued = 0;
   for (const [type, bucketMs] of [
     [TYPE, BUCKET_MS],
@@ -102,7 +104,7 @@ async function enqueueBucket(
   type: string,
   bucketMs: number,
 ) {
-  const owned = [...input.ownedPropertyIds];
+  const owned = [...channexOwnedIds(input.ownedPropertyIds)];
   const bucket = String(Math.floor(input.now.getTime() / bucketMs));
   const host = new URL(input.apiBaseUrl).host;
   const result = await pool.query(
@@ -328,7 +330,7 @@ async function claim(
         QUEUE,
         type,
         options.workerId,
-        [...options.ownedPropertyIds],
+        [...channexOwnedIds(options.ownedPropertyIds)],
         new URL(options.apiBaseUrl).host,
         RESYNC_TYPE,
         PRODUCTION_HOST,

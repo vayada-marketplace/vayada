@@ -89,6 +89,11 @@ export type ChannexManagementConfig = {
   scope?: "claimed";
   /** Target properties the claimed scope may own, on top of their active claims. */
   ownedPropertyIds?: readonly string[];
+  /**
+   * VAY-2654: `list` (the default) owns exactly `ownedPropertyIds`; `claims` also owns every hotel
+   * with an active self-serve or handover claim on a connected binding (channexOwnedHotels.ts).
+   */
+  ownership?: "list" | "claims";
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1177,6 +1182,12 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
       "PMS_CHANNEX_OWNED_PROPERTY_IDS is required with, and only with, PMS_CHANNEX_SCOPE=claimed",
     );
   const ownedPropertyIds = ownedRaw ? ownedRaw.split(",") : [];
+  // VAY-2654: claims add the self-serve and handover hotels to the list, read from the database.
+  const ownership = readOptionalEnv(env, "PMS_CHANNEX_OWNERSHIP") ?? "list";
+  if (ownership !== "list" && ownership !== "claims")
+    throw new Error("PMS_CHANNEX_OWNERSHIP must be list or claims");
+  if (ownership === "claims" && scope !== "claimed")
+    throw new Error("PMS_CHANNEX_OWNERSHIP=claims requires PMS_CHANNEX_SCOPE=claimed");
   if (
     ownedPropertyIds.some(
       (id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id),
@@ -1352,7 +1363,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     workerEnabled,
     capabilityModes,
     ...(scope === "claimed"
-      ? { scope, ownedPropertyIds, messagePropertyIds, messageReplyPropertyIds }
+      ? { scope, ownedPropertyIds, ownership, messagePropertyIds, messageReplyPropertyIds }
       : {}),
   };
 }
