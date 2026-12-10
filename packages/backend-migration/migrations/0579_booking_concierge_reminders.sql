@@ -1,4 +1,4 @@
--- Migration: 0578_booking_concierge_reminders
+-- Migration: 0579_booking_concierge_reminders
 -- Owner: booking / VAY-2550
 --
 -- When a guest gets a Concierge offer and goes quiet, Concierge reminds them in the chat: 3 and 20
