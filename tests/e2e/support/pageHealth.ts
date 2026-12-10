@@ -6,9 +6,11 @@ const ignoredConsoleErrorPatterns = [
   /favicon.*net::ERR_ABORTED/i,
   /webpack-hmr/i,
   /WebSocket connection .* failed/i,
-  // VAY-2516: what the report-only CSP would block is only logged. content-security-policy.spec.ts
-  // checks the main pages for it; the mocks' made-up image hosts are not on the policy.
-  /^\[Report Only\]/,
+  // VAY-2516: content-security-policy.spec.ts checks the main pages against the CSP. The mocks'
+  // made-up hosts (example.com, *.example, *.test) are not on the policy, so the loads it blocks
+  // there are left out here, in Chromium's words. Report-only notices are info, never errors.
+  /^(?:Loading the [a-z ]+|Connecting to) '[a-z]+:\/\/[^/'\s]*(?:example\.com|\.example|\.test)(?::\d+)?[/'][^']*' violates the following Content Security Policy directive/,
+  /^Fetch API cannot load [a-z]+:\/\/[^/\s]*(?:example\.com|\.example|\.test)(?::\d+)?[/\s]\S*\s*Refused to connect because it violates/,
 ];
 
 /** The PMS mocks answer their test property's (PMS_WEB_PROPERTY_ID in pmsWebMocks.ts) pricing-v2 read with 404
