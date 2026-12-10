@@ -360,6 +360,9 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
     };
     const names = (snapshot: Awaited<ReturnType<typeof booked>>) =>
       snapshot?.bookedRooms.map((room) => room.name);
+    // VAY-2651: how many rooms of each type, for the hotel's emails.
+    const counted = (snapshot: Awaited<ReturnType<typeof booked>>) =>
+      snapshot?.bookedRooms.map((room) => `${room.count} × ${room.name}`);
 
     // Two rooms of one type, booked on the booking page: one place.
     const snapshot = await booked({
@@ -378,6 +381,7 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
       },
       bookedRooms: [{ name: "Garden Room", attributes: { locationSource: "property" } }],
     });
+    expect(counted(snapshot)).toEqual(["2 × Garden Room"]);
     // The older checkout's offer: every room line, else its one room.
     expect(
       names(
@@ -390,6 +394,31 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
       ),
     ).toEqual(["Beach Villa", "Garden Room"]);
     expect(names(await booked({ selectedOffer: { roomTypeId: villa } }))).toEqual(["Beach Villa"]);
+    // An offer's room line counts its rooms; an offer with only its room counts the booking's rooms.
+    expect(
+      counted(
+        await booked({
+          selectedOffer: {
+            roomTypeId: villa,
+            roomLines: [{ roomTypeId: villa, roomCount: 2 }, { roomTypeId: garden }],
+          },
+        }),
+      ),
+    ).toEqual(["2 × Beach Villa", "1 × Garden Room"]);
+    const roomCount = (
+      await pool.query<{ room_count: number }>(
+        `SELECT room_count FROM booking.guest_bookings WHERE id=$1`,
+        [booking],
+      )
+    ).rows[0]!.room_count;
+    await pool.query(`UPDATE booking.guest_bookings SET room_count=3 WHERE id=$1`, [booking]);
+    expect(counted(await booked({ selectedOffer: { roomTypeId: villa } }))).toEqual([
+      "3 × Beach Villa",
+    ]);
+    await pool.query(`UPDATE booking.guest_bookings SET room_count=$2 WHERE id=$1`, [
+      booking,
+      roomCount,
+    ]);
     // The PMS's rooms win once it has them; a canceled one is gone.
     await pool.query(
       `INSERT INTO pms.operational_booking_assignments
@@ -400,6 +429,7 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
     );
     const assigned = await booked({ pricingSelections: [{ roomTypeId: villa }] });
     expect(names(assigned)).toEqual(["Garden Room"]);
+    expect(counted(assigned)).toEqual(["1 × Garden Room"]);
 
     const job = await enqueueBookingLifecycleEmailJob(pool, {
       kind: "final_confirmation",
@@ -419,5 +449,17 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
         "Open in Google Maps: https://www.google.com/maps/dir/?api=1&destination=48.137154,11.576124",
       ].join("\n"),
     );
+
+    // VAY-2651: the hotel's email names the rooms the PMS holds, right after the stay.
+    const hostJob = await enqueueBookingLifecycleEmailJob(pool, {
+      kind: "host_new_booking",
+      occurredAt: new Date().toISOString(),
+      recipient: { role: "host", email: "reservations@example.test" },
+      booking: assigned!,
+    });
+    const hostText = (
+      await pool.query(`SELECT payload FROM platform.jobs WHERE id=$1`, [hostJob.jobId])
+    ).rows[0].payload.text as string;
+    expect(hostText).toMatch(/\nStay: [^\n]+\n\nRoom: Garden Room\n\n/);
   });
 });

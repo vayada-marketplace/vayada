@@ -31,11 +31,13 @@ export type StayPlace =
       approximate: boolean;
     };
 
-/** The booked room types and their saved places, in booking order, as a jsonb array of {name, attributes}:
- * the PMS's rooms (a room can move to another type; a canceled one is gone), else the booked pricing rooms,
- * else the booked offer's room lines, else its room. Reads `booking`, a booking.guest_bookings row. */
+/** The booked room types and their saved places, in booking order, as a jsonb array of {name, attributes,
+ * count}: the PMS's rooms (a room can move to another type; a canceled one is gone), else the booked pricing
+ * rooms, else the booked offer's room lines, else its room. `count` is how many rooms of the type were booked
+ * (VAY-2651: the hotel's emails name them). Reads `booking`, a booking.guest_bookings row. */
 export const BOOKED_ROOM_PLACES_SQL = `(WITH assigned AS (
-          SELECT assignment.room_type_id::text AS room_type_id, assignment.position::bigint AS position
+          SELECT assignment.room_type_id::text AS room_type_id, assignment.position::bigint AS position,
+                 1 AS rooms
           FROM pms.operational_booking_assignments assignment
           WHERE assignment.guest_booking_id = booking.id
             AND assignment.property_id = booking.property_id
@@ -43,34 +45,38 @@ export const BOOKED_ROOM_PLACES_SQL = `(WITH assigned AS (
             AND NOT (assignment.assignment_status = 'released'
               AND assignment.assignment_payload @> '{"channexAlterationReleased":true}')
         ), selected AS (
-          SELECT selection.value->>'roomTypeId' AS room_type_id, selection.position
+          SELECT selection.value->>'roomTypeId' AS room_type_id, selection.position, 1 AS rooms
           FROM jsonb_array_elements(
             CASE WHEN jsonb_typeof(booking.booking_metadata->'pricingSelections') = 'array'
               THEN booking.booking_metadata->'pricingSelections' ELSE '[]'::jsonb END
           ) WITH ORDINALITY AS selection(value, position)
         ), offered AS (
-          SELECT line.value->>'roomTypeId' AS room_type_id, line.position
+          SELECT line.value->>'roomTypeId' AS room_type_id, line.position,
+                 CASE WHEN line.value->>'roomCount' ~ '^[1-9][0-9]{0,2}$'
+                   THEN (line.value->>'roomCount')::int ELSE 1 END AS rooms
           FROM jsonb_array_elements(
             CASE WHEN jsonb_typeof(booking.booking_metadata #> '{selectedOffer,roomLines}') = 'array'
               THEN booking.booking_metadata #> '{selectedOffer,roomLines}' ELSE '[]'::jsonb END
           ) WITH ORDINALITY AS line(value, position)
         ), booked AS (
-          SELECT room_type_id, position FROM assigned
+          SELECT room_type_id, position, rooms FROM assigned
           UNION ALL
-          SELECT room_type_id, position FROM selected WHERE NOT EXISTS (SELECT 1 FROM assigned)
+          SELECT room_type_id, position, rooms FROM selected WHERE NOT EXISTS (SELECT 1 FROM assigned)
           UNION ALL
-          SELECT room_type_id, position FROM offered
+          SELECT room_type_id, position, rooms FROM offered
           WHERE NOT EXISTS (SELECT 1 FROM assigned) AND NOT EXISTS (SELECT 1 FROM selected)
           UNION ALL
-          SELECT booking.booking_metadata #>> '{selectedOffer,roomTypeId}', 0
+          SELECT booking.booking_metadata #>> '{selectedOffer,roomTypeId}', 0,
+                 GREATEST(COALESCE(booking.room_count, 1), 1)
           WHERE NOT EXISTS (SELECT 1 FROM assigned) AND NOT EXISTS (SELECT 1 FROM selected)
             AND NOT EXISTS (SELECT 1 FROM offered)
         )
         SELECT COALESCE(jsonb_agg(
-                 jsonb_build_object('name', room.name, 'attributes', room.room_attributes)
+                 jsonb_build_object('name', room.name, 'attributes', room.room_attributes, 'count', room.count)
                  ORDER BY room.first_position), '[]'::jsonb)
         FROM (
-          SELECT room_type.name, room_type.room_attributes, min(booked.position) AS first_position
+          SELECT room_type.name, room_type.room_attributes, min(booked.position) AS first_position,
+                 sum(booked.rooms)::int AS count
           FROM booked
           JOIN pms.room_types room_type
             ON room_type.id::text = booked.room_type_id
@@ -165,7 +171,7 @@ export async function loadStayPlaces(
 ): Promise<StayPlace[]> {
   const result = await queryable.query<{
     propertyLocation: StayPropertyLocation | null;
-    bookedRooms: Array<{ name: string; attributes: unknown }> | null;
+    bookedRooms: Array<{ name: string; attributes: unknown; count?: number }> | null;
   }>(
     `SELECT location.place AS "propertyLocation",
        ${BOOKED_ROOM_PLACES_SQL} AS "bookedRooms"
