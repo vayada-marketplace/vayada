@@ -1,4 +1,5 @@
 import type { ChannexManagementConfig } from "./config.js";
+import type { ChannexOwnedIds } from "./channexOwnedHotels.js";
 
 export type ChannexManagementDatabaseRouting = Readonly<{
   bookingRevisionStore?: string;
@@ -10,14 +11,16 @@ export type ChannexManagementDatabaseRouting = Readonly<{
     connectionString: string;
     /** The staging canary's single property. */
     propertyId?: string;
-    /** VAY-2108 D7: the claimed scope's owned hotels (exact list, may be empty). */
-    propertyIds?: readonly string[];
+    /** VAY-2108 D7: the claimed scope's owned hotels (exact list, may be empty; VAY-2654: or the live set). */
+    propertyIds?: ChannexOwnedIds;
   }>;
 }>;
 
 export function resolveChannexManagementDatabaseRouting(input: {
   config: ChannexManagementConfig;
   commandsMutating: boolean;
+  /** VAY-2654: the live owned set; the config's list when absent. */
+  ownedPropertyIds?: ChannexOwnedIds;
 }): ChannexManagementDatabaseRouting {
   const connectionString = input.config.workerDatabaseUrl;
   if (!input.config.workerEnabled || !connectionString) return Object.freeze({});
@@ -58,7 +61,8 @@ export function resolveChannexManagementDatabaseRouting(input: {
         : managementEnabled && claimedAri
           ? Object.freeze({
               connectionString,
-              propertyIds: Object.freeze([...(input.config.ownedPropertyIds ?? [])]),
+              propertyIds:
+                input.ownedPropertyIds ?? Object.freeze([...(input.config.ownedPropertyIds ?? [])]),
             })
           : undefined,
   });

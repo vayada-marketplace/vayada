@@ -557,6 +557,37 @@ describe("PMS Channex management command routes", () => {
     expect(reader.enqueue).not.toHaveBeenCalled();
   });
 
+  it("reads the live owned set on each request (VAY-2654)", async () => {
+    let owned: readonly string[] = [];
+    const harness = await testApp(
+      {},
+      mutating,
+      undefined,
+      false,
+      false,
+      propertyId,
+      false,
+      undefined,
+      () => owned,
+    );
+    app = harness.app;
+    const sync = () =>
+      app!.inject({
+        method: "POST",
+        url: `/properties/${propertyId}/channex/commands`,
+        headers: { authorization: "Bearer valid" },
+        payload: {
+          commandId: `c-${owned.length}`,
+          idempotencyKey: `k-${owned.length}`,
+          operationType: "sync_ari",
+        },
+      });
+    expect((await sync()).statusCode).toBe(409);
+    owned = [propertyId];
+    expect((await sync()).statusCode).toBe(202);
+    expect(harness.enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it("answers a Sync now that joined a running sync with that sync (VAY-2625)", async () => {
     const harness = await testApp({ permissions: ["pms.rooms_rates.manage"] });
     app = harness.app;
@@ -1030,7 +1061,7 @@ async function testApp(
   publishedOfferProvisioningPropertyId = propertyId,
   connectionOnly = false,
   publishedOfferProvisioningPropertyIds?: readonly string[],
-  claimedOwnedPropertyIds?: readonly string[],
+  claimedOwnedPropertyIds?: readonly string[] | (() => readonly string[]),
   alertEventType?: string,
   claimedBookingRecoveryPropertyIds?: readonly string[],
   readOperation: ChannexManagementOperation | null = null,
