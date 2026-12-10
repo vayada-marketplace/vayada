@@ -165,6 +165,23 @@ describe("api config", () => {
         PMS_CHANNEX_OWNERSHIP: "claims",
       }),
     ).toThrow("PMS_CHANNEX_OWNERSHIP=claims requires PMS_CHANNEX_SCOPE=claimed");
+    // VAY-2656: self-serve set-up only on the claimed ARI scope with ownership from claims; off by default.
+    expect(loadConfig(production).channexManagement.selfServe).toBe(false);
+    const selfServeEnv = {
+      ...production,
+      PMS_CHANNEX_ARI_SYNC_MODE: "mutating",
+      PMS_CHANNEX_PROVISIONING_MODE: "mutating",
+      PMS_CHANNEX_OWNERSHIP: "claims",
+      PMS_CHANNEX_SELF_SERVE: "true",
+    };
+    expect(loadConfig(selfServeEnv).channexManagement.selfServe).toBe(true);
+    for (const missing of [
+      { PMS_CHANNEX_OWNERSHIP: "list" },
+      { PMS_CHANNEX_ARI_SYNC_MODE: "observe_only", PMS_CHANNEX_PROVISIONING_MODE: "observe_only" },
+    ])
+      expect(() => loadConfig({ ...selfServeEnv, ...missing })).toThrow(
+        "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed",
+      );
     // The S1 canary: staging Channex, booking only, no worker, background workers off.
     const canary = loadConfig({
       ...production,

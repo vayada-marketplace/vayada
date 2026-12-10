@@ -4,6 +4,7 @@ import {
   CHANNEX_MANAGEMENT_WORKER_ROLE,
   channexManagementWorkerPrivileges,
   optionalChannexAvailabilityBatchRelations,
+  optionalChannexClaimedGrants,
   optionalChannexDeliveryRelations,
 } from "./channexManagementWorkerPrivileges.js";
 
@@ -22,6 +23,9 @@ const POLICY_DIGESTS = new Set([
   "4b14279a210c9f240ea9fefbc8c78dd3886dcccd5e42c1f7f67a436fe6685e3a",
   "ed4d1b523dba2945ac5af65932049a941f4f8ecd5e8699f2c03d270655dd1b11",
   "bf98e7082e664d9dbc757bc282d212ad2989ebe36a5785197f24c9e3ad40ceba",
+  // VAY-2656: after 0580 (the parked D7b: plain provisioning on the claimed jobs branch and the
+  // room-type mapping insert policy), on top of 0561. Local PG17 probe, 2026-12-10.
+  "054aa73e0311ec9773a90089cdec2c45ddbe818ecb42d0f339d60261633d9319",
 ]);
 // Shared trigger catalog over the privilege-matrix relations plus the pinned helpers: with 0519
 // and 0520 (the delivery tables' guard triggers are attested through the matrix), and with 0521's
@@ -69,6 +73,9 @@ export async function assertChannexManagementWorkerBoundary(
      * granted and row-secured (0561 plus the platform's grant). Off: they may still be ungranted
      * and without policies. */
     availabilityBatch?: boolean;
+    /** VAY-2656: self-serve set-up is on, so the claimed room-type mapping insert (0580 plus the
+     * platform's grant) must be granted. Off: it may still be ungranted. */
+    selfServeProvisioning?: boolean;
   } = {},
 ): Promise<void> {
   const role = CHANNEX_MANAGEMENT_WORKER_ROLE;
@@ -188,6 +195,41 @@ export async function assertChannexManagementWorkerBoundary(
     )
       fail("column_privileges");
   }
+  // VAY-2108: the claimed scope is exactly ARI plus published-offer provisioning. Its SELECT comes
+  // from the platform's claimed grant, never the matrix (this preflight gates every next-api
+  // start); without it the claimed helper grants nothing. The grant may land before an image asks
+  // for claimedScope, so only an explicit claimedScope requires it.
+  const readable = (
+    await client.query(
+      "SELECT has_table_privilege($1,'platform.channex_management_worker_claimed_operations','SELECT') AS ok",
+      [role],
+    )
+  ).rows[0]?.ok;
+  const claimed = readable
+    ? (
+        await client.query(
+          "SELECT operation_type FROM platform.channex_management_worker_claimed_operations ORDER BY 1",
+        )
+      ).rows
+        .map((row) => row.operation_type)
+        .join(",")
+    : "";
+  if (claimed !== "provision,sync_ari" && (options.claimedScope || claimed !== ""))
+    fail("claimed_scope_mismatch");
+  // D7b: a claimed-only grant must never outrun its insert policy (0580); until the policy exists
+  // 0408's scope policy alone would admit the write.
+  for (const [name, privileges] of optionalChannexClaimedGrants)
+    for (const privilege of privileges)
+      if (
+        columnGrants.some((row) => row.name === name && row.privilege === privilege) &&
+        !policyRows.some(
+          (row) =>
+            `${row.schemaname}.${row.tablename}` === name &&
+            row.policyname === "channex_management_worker_insert" &&
+            row.cmd === privilege,
+        )
+      )
+        fail("claimed_grant_before_policy");
   for (const [name, privileges] of Object.entries(channexManagementWorkerPrivileges)) {
     const deliveryPending =
       (optionalChannexDeliveryRelations.has(name) && !options.offerDelivery) ||
@@ -202,6 +244,13 @@ export async function assertChannexManagementWorkerBoundary(
       fail("rls_disabled");
     if (options.allowMissingGrants || deliveryPending) continue;
     for (const [privilege, columns] of Object.entries(privileges)) {
+      // D7b: the room-type mapping insert is required only once self-serve set-up is on (VAY-2656);
+      // production has run the claimed scope since before the grant, so the scope alone can't.
+      if (
+        !options.selfServeProvisioning &&
+        optionalChannexClaimedGrants.get(name)?.includes(privilege)
+      )
+        continue;
       if (
         columns === true
           ? !tableGrants.some((row) => row.name === name && row.privilege === privilege)
@@ -243,27 +292,6 @@ export async function assertChannexManagementWorkerBoundary(
     ).rows;
     if (rows.length !== 1 || rows[0].operation_type !== "enable") fail("operation_scope_mismatch");
   }
-  // VAY-2108: the claimed scope is exactly ARI plus published-offer provisioning. Its SELECT comes
-  // from the platform's claimed grant, never the matrix (this preflight gates every next-api
-  // start); without it the claimed helper grants nothing. The grant may land before an image asks
-  // for claimedScope, so only an explicit claimedScope requires it.
-  const readable = (
-    await client.query(
-      "SELECT has_table_privilege($1,'platform.channex_management_worker_claimed_operations','SELECT') AS ok",
-      [role],
-    )
-  ).rows[0]?.ok;
-  const claimed = readable
-    ? (
-        await client.query(
-          "SELECT operation_type FROM platform.channex_management_worker_claimed_operations ORDER BY 1",
-        )
-      ).rows
-        .map((row) => row.operation_type)
-        .join(",")
-    : "";
-  if (claimed !== "provision,sync_ari" && (options.claimedScope || claimed !== ""))
-    fail("claimed_scope_mismatch");
 }
 
 // Attest transitive invoker functions, enabled triggers and the invoker view as

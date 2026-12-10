@@ -344,7 +344,7 @@ export async function registerPmsChannexManagementRoutes(
         (input.operationType === "sync_ari" &&
           !priceSyncRuns(options, request.params.propertyId)) ||
         (options.claimedOwnedPropertyIds &&
-          // Plain provisioning (room types) is D7b; only the published-offer route provisions.
+          // VAY-2656: plain provisioning (room types, D7b) runs only from the self-serve set-up, never from here.
           (input.operationType === "provision" || input.operationType === "update_inventory_rules"))
       ) {
         return reply.code(409).send({ code: "channex_capability_not_mutating" });
