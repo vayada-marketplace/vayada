@@ -25,7 +25,9 @@ export function describeAirbnbStartError(cause: unknown): AirbnbStartErrorKey {
     typeof cause === "object" && cause !== null ? (cause as Record<string, unknown>) : {};
   const code = (failure.data as { code?: unknown } | undefined)?.code;
   if (
-    (failure.status === 409 && code === "channex_capability_not_mutating") ||
+    (failure.status === 409 &&
+      // VAY-2653: a page from before the deploy still posting enable to the closed generic route.
+      (code === "channex_capability_not_mutating" || code === "channex_enable_closed")) ||
     (failure.status === 503 && code === "channex_commands_unavailable")
   )
     return "airbnb.error.temporarilyDisabled";

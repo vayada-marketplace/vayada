@@ -32,13 +32,13 @@ entitlement, inactive entitlement, and missing linked resource (`403`).
 
 All responses carry `contractVersion: "pms-channex-management.v1"`.
 
-| Method | Path                                                              | Purpose                                                     |
-| ------ | ----------------------------------------------------------------- | ----------------------------------------------------------- |
-| `GET`  | `/api/pms/properties/:propertyId/channex`                         | Complete management snapshot                                |
-| `GET`  | `/api/pms/properties/:propertyId/channex/operations/:operationId` | Durable operation progress/failure                          |
-| `POST` | `/api/pms/properties/:propertyId/channex/commands`                | Enable, disable, provision, sync, or install messaging      |
-| `PUT`  | `/api/pms/properties/:propertyId/channex/markups`                 | Replace channel markups and enqueue provider reconciliation |
-| `POST` | `/api/pms/properties/:propertyId/channex/iframe-session`          | Create a short-lived provider iframe session                |
+| Method | Path                                                              | Purpose                                                                                                                                                                                                                                 |
+| ------ | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/api/pms/properties/:propertyId/channex`                         | Complete management snapshot                                                                                                                                                                                                            |
+| `GET`  | `/api/pms/properties/:propertyId/channex/operations/:operationId` | Durable operation progress/failure                                                                                                                                                                                                      |
+| `POST` | `/api/pms/properties/:propertyId/channex/commands`                | Disable, provision, sync, or install messaging (`enable` is closed: 409 `channex_enable_closed`, VAY-2653; Booking Admin's Airbnb import prepares its property through `/api/hotel-setup/properties/:propertyId/airbnb-import/prepare`) |
+| `PUT`  | `/api/pms/properties/:propertyId/channex/markups`                 | Replace channel markups and enqueue provider reconciliation                                                                                                                                                                             |
+| `POST` | `/api/pms/properties/:propertyId/channex/iframe-session`          | Create a short-lived provider iframe session                                                                                                                                                                                            |
 
 Commands require `commandId` and `idempotencyKey`. A repeated key with the same
 request fingerprint returns the existing operation. A repeated key with a
