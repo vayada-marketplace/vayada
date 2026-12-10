@@ -476,6 +476,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/hotel-setup/hotel-account-invites/redeem",
   "POST /api/hotel-setup/properties",
   "POST /api/hotel-setup/properties/:propertyId/airbnb-import/complete",
+  "POST /api/hotel-setup/properties/:propertyId/airbnb-import/prepare",
   "POST /api/hotel-setup/properties/:propertyId/airbnb-import/sources/:sourceId/review",
   "POST /api/hotel-setup/properties/:propertyId/airbnb-import/start",
   "POST /api/hotel-setup/properties/:propertyId/checklist/v2/acknowledgements",

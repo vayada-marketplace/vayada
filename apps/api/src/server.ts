@@ -20,7 +20,7 @@ import { readChannexOfferPreview } from "./domains/channexOfferPreviewReader.js"
 import { createReplacementPricingCommands } from "./domains/replacementPricingCommands.js";
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
-import { createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
+import { airbnbImportPrepare, createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
 import { createPgConciergeGuestDeletion } from "./concierge/guestDeletion.js";
 import { createConciergeRuntime } from "./concierge/runtime.js";
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
@@ -2240,7 +2240,13 @@ const app = buildApp({
         },
       }
     : {}),
-  airbnbImports: airbnbImportRuntime?.routes,
+  airbnbImports: airbnbImportRuntime && {
+    ...airbnbImportRuntime.routes,
+    prepare: airbnbImportPrepare(
+      pmsChannexManagementCommandPort,
+      config.channexManagement.capabilityModes.connection,
+    ),
+  },
   ...(conciergeRuntime
     ? {
         concierge: {

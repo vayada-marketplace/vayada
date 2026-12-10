@@ -34,7 +34,7 @@ const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
-async function fixture(denial = "") {
+async function fixture(denial = "", extra: Partial<AirbnbImportRoutesOptions> = {}) {
   const context = {
     actor: { internalUserId: "actor", status: denial === "actor" ? "suspended" : "active" },
     selectedOrganization: {
@@ -107,6 +107,7 @@ async function fixture(denial = "") {
     resolveBinding: vi.fn(async () => binding),
     createLink: vi.fn(async () => "https://www.airbnb.com/oauth2/auth?synthetic=true"),
     readListings: vi.fn(async () => data),
+    ...extra,
   };
   const source = {
     sourceId,
@@ -205,6 +206,50 @@ it.each([
   expect(f.options.resolveBinding).not.toHaveBeenCalled();
   expect(f.options.repository.pending).not.toHaveBeenCalled();
   expect(f.options.readListings).not.toHaveBeenCalled();
+});
+it("prepares the import's Channex property through its own route, owner only (VAY-2653)", async () => {
+  const commandId = "10090000-0000-4000-8000-000000000009";
+  const operation = {
+    operationId: sourceId,
+    propertyId,
+    commandId,
+    operationType: "enable",
+    status: "queued",
+  };
+  // Without the Channex connection capability the import can't prepare a hotel.
+  expect((await (await fixture()).post("/prepare", { commandId })).statusCode).toBe(503);
+  const f = await fixture("", {
+    prepare: vi.fn(async () => ({ ok: true as const, operation, replayed: false })) as never,
+  });
+  const prepared = await f.post("/prepare", { commandId });
+  expect(prepared.statusCode).toBe(202);
+  expect(prepared.json()).toEqual(operation);
+  expect(f.options.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ actor: expect.objectContaining({ internalUserId: "actor" }) }),
+    propertyId,
+    { commandId, idempotencyKey: `airbnb-prepare:${propertyId}:${commandId}` },
+  );
+  vi.mocked(f.options.prepare!).mockResolvedValueOnce({
+    ok: false,
+    code: "channex_binding_exists",
+    message: "Channex is already connected for this hotel.",
+  });
+  expect((await f.post("/prepare", { commandId })).json()).toEqual({
+    code: "channex_binding_exists",
+    message: "Channex is already connected for this hotel.",
+  });
+  // The client names nothing but its command id, from an allowed origin.
+  expect((await f.post("/prepare", { commandId, operationType: "disable" })).statusCode).toBe(400);
+  expect((await f.post("/prepare", { commandId: "not-a-uuid" })).statusCode).toBe(400);
+  expect((await f.post("/prepare", { commandId }, "https://unrelated.example")).statusCode).toBe(
+    403,
+  );
+  expect(f.options.prepare).toHaveBeenCalledTimes(2);
+  for (const denial of ["pms_permission", "permission", "front_desk"]) {
+    const denied = await fixture(denial, { prepare: vi.fn() as never });
+    expect((await denied.post("/prepare", { commandId })).statusCode, denial).toBe(403);
+    expect(denied.options.prepare).not.toHaveBeenCalled();
+  }
 });
 it("rejects missing/foreign Origin and client provider/redirect overrides", async () => {
   const f = await fixture();

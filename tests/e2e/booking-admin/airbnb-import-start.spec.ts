@@ -100,9 +100,13 @@ for (const outcome of ["succeeded", "failed", "existing"] as const) {
             externalPropertyId: outcome === "existing" ? propertyId : null,
           },
         });
-      if (pathname.endsWith("/commands")) {
+      // VAY-2653: the import's own route prepares the hotel; the generic Channex command is closed.
+      if (pathname.endsWith("/commands")) return send({ code: "channex_enable_closed" }, 409);
+      if (pathname.endsWith("/airbnb-import/prepare")) {
         commands++;
-        commandId = route.request().postDataJSON().commandId;
+        const body = route.request().postDataJSON();
+        expect(Object.keys(body)).toEqual(["commandId"]);
+        commandId = body.commandId;
         return send(
           {
             operationId: propertyId,

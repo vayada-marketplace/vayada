@@ -328,6 +328,13 @@ export async function registerPmsChannexManagementRoutes(
       );
       const input = parseCommand(request.body);
       if (!input) return reply.code(400).send({ code: "invalid_channex_command" });
+      // VAY-2653: an empty Channex property helps no hotel until self-serve connection ships
+      // (VAY-2652). Booking Admin's Airbnb import prepares its own through its import route.
+      if (input.operationType === "enable")
+        return reply.code(409).send({
+          code: "channex_enable_closed",
+          message: "Connecting a channel manager isn't open here yet.",
+        });
       // VAY-2055: the connection-only worker never claims disable jobs. VAY-2108 D7: the claimed
       // worker claims ARI and provisioning only for the owned hotels, and no inventory rules.
       if (
