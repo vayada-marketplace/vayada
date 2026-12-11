@@ -42,6 +42,9 @@ const row = {
   lastMessagePreview: "Can I arrive early?",
   lastMessageAt: new Date("2026-09-02T08:00:00.000Z"),
   lastMessageHasAttachments: true,
+  lastMessageDirection: "inbound",
+  lastMessageUndelivered: false,
+  replyDraftWaiting: true,
   otaConnectionReady: true,
   otaThreadReplyable: true,
 } as const;
@@ -78,7 +81,10 @@ describe("PostgreSQL PMS Inbox list read model", () => {
     let rows: QueryResultRow[] = [row, { ...row, id: "55555555-5555-4555-8555-555555555555" }];
     const { pool, calls } = recordingPool((sql) =>
       sql.includes("count(*) FILTER")
-        ? { rows: [{ threadCount: 2, messageCount: 5 }], rowCount: 1 }
+        ? {
+            rows: [{ threadCount: 2, messageCount: 5, needsAttention: 3, followUp: 1 }],
+            rowCount: 1,
+          }
         : { rows, rowCount: rows.length },
     );
     const emailRoute = {
@@ -118,6 +124,8 @@ describe("PostgreSQL PMS Inbox list read model", () => {
               version: 4,
               guest: { email: "ada@example.com", phone: "+123" },
               replyRoute: { state: "ready", channel: "ota" },
+              lastMessage: { direction: "inbound", undelivered: false, hasAttachments: true },
+              replyDraftWaiting: true,
             },
           },
         ],
@@ -151,6 +159,7 @@ describe("PostgreSQL PMS Inbox list read model", () => {
       propertyId: PROPERTY,
       threadCount: 2,
       messageCount: 5,
+      attentionCounts: { needsAttention: 3, followUp: 1 },
     });
     expect(calls.at(-1)![0]).toContain("WHERE property_id = $1::uuid");
 

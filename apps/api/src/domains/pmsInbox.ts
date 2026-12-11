@@ -107,7 +107,20 @@ export type PmsInboxThreadSummary = {
   conversationContext: PmsInboxConversationContext;
   unreadCount: number;
   activityAt: string;
-  lastMessage: { preview: string | null; at: string | null; hasAttachments: boolean };
+  /**
+   * VAY-2650: `direction` says who wrote the newest message, the guest (inbound) or the hotel
+   * (outbound); `undelivered`: it is the hotel's reply and it was held or failed, so the guest
+   * didn't get it.
+   */
+  lastMessage: {
+    preview: string | null;
+    at: string | null;
+    hasAttachments: boolean;
+    direction: "inbound" | "outbound" | null;
+    undelivered: boolean;
+  };
+  /** VAY-2650: an AI app's draft reply waits in this conversation (VAY-2527). */
+  replyDraftWaiting: boolean;
   replyRoute: PmsInboxReplyRoute;
   /** VAY-2496: who answers an Instagram chat (decision 257); null on other channels. */
   concierge: PmsInboxConciergeState | null;
@@ -243,6 +256,8 @@ export type PmsInboxReadPort = {
     propertyId: string;
     threadCount: number;
     messageCount: number;
+    /** VAY-2650: the Inbox tabs' counts, the whole property's (filters don't apply). */
+    attentionCounts: { needsAttention: number; followUp: number };
   }>;
   listDirectBookings?(propertyId: string): Promise<{
     propertyId: string;
