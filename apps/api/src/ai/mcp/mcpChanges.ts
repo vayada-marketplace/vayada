@@ -292,7 +292,8 @@ export const MCP_RUNS_AT_ONCE =
 export const MCP_CONFIRM_AMOUNT =
   "It involves money, so it runs in two calls: call it first without confirmAmount, and vayada " +
   "answers with the amount and changes nothing; tell the person, then call it again with the same " +
-  'arguments and confirmAmount set to exactly that amount (e.g. "120.00 EUR").';
+  'arguments and confirmAmount set to exactly that amount (e.g. "120.00 EUR"). It is made here ' +
+  "only where the hotel account lets AI apps see payment amounts; otherwise in vayada.";
 
 /** The description an MCP change tool is listed with (VAY-2663). */
 export function mcpChangeDescription(action: Pick<ChangeAction, "description" | "name">): string {
@@ -411,6 +412,8 @@ export function createMcpChangeCalls(options: {
           client: connection.clientId,
           externalCallId,
           ...(money && typeof confirmAmount === "string" ? { confirmAmount } : {}),
+          // A money change names its amount only where finance figures may go (VAY-2663).
+          ...(money ? { guestData: connection.guestData ?? [] } : {}),
         });
       } finally {
         release();

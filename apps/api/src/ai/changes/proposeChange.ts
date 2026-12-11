@@ -32,6 +32,7 @@ import {
   reachOf,
   withinMoneyCeiling,
 } from "../mcp/mcpChangePolicy.js";
+import { guestDataForCall, type GuestDataKind } from "../guestData/guestData.js";
 import { absoluteAmount, formatMoney, parseMoney, sameMoney, type AiMoney } from "../money.js";
 import { changeArgumentProblem, changeLimitProblem } from "./changeCard.js";
 import type { ChangeCaps } from "./changeCaps.js";
@@ -60,6 +61,12 @@ export type ProposeChangeRequest = {
    * ("120.00 EUR"); the change runs only when it is still exactly that.
    */
   confirmAmount?: string;
+  /**
+   * VAY-2663: the guest data the hotel account lets its AI apps see (the MCP connection's
+   * switches). A money change over MCP names its amount to the AI app, so it is made only where
+   * finance figures may go to this AI app for this person and property, as for a read.
+   */
+  guestData?: readonly GuestDataKind[];
 };
 
 export type ProposeChangeError =
@@ -122,6 +129,14 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   after_guest_text: "refused",
   confirm_amount: "refused",
 };
+
+/**
+ * VAY-2663: vayada's words when a money change over MCP can't name its amount to the AI app,
+ * because finance figures aren't on for AI apps or the person can't see finances here.
+ */
+export const FINANCE_OFF_MESSAGE =
+  "vayada didn't make this change: AI apps don't see payment amounts for you on this account, so " +
+  "a change with money is made in vayada. Nothing was changed.";
 
 /** VAY-2663: vayada's words when a money or guest-facing change comes after guest-written text. */
 export const AFTER_GUEST_TEXT_MESSAGE =
@@ -379,6 +394,10 @@ export function createAiChangeProposer(deps: {
       const ran = await stored(() => deps.store.findRun(asked, now()));
       if (ran) return answer(ran, false);
       if (await guestTextRead(asked)) return refuse("after_guest_text", AFTER_GUEST_TEXT_MESSAGE);
+    }
+    // A money change names its amount to the AI app: only where it may see finance figures.
+    if (reach.money && !guestDataForCall(request.guestData, context, propertyId).has("finance")) {
+      return refuse("not_allowed", FINANCE_OFF_MESSAGE);
     }
 
     // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the

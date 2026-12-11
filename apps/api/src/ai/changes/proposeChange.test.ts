@@ -21,6 +21,7 @@ import { MCP_GUEST_TEXT_GUARD_MS } from "../mcp/mcpChangePolicy.js";
 import {
   AFTER_GUEST_TEXT_MESSAGE,
   createAiChangeProposer,
+  FINANCE_OFF_MESSAGE,
   GUEST_DATA_ASK_FIRST_MS,
   type GuestDataReadSince,
   type GuestTextCheck,
@@ -1255,6 +1256,7 @@ describe("an MCP change runs at once (VAY-2663)", () => {
     "pms.reservation.read",
     "pms.inbox.reply",
     "pms.inbox.read",
+    "pms.finance.read",
   ] as const;
   const action = (key: string) => CHANGE_ACTIONS.find((each) => each.key === key)!;
   const note = {
@@ -1271,6 +1273,8 @@ describe("an MCP change runs at once (VAY-2663)", () => {
     action: "booking_mark_paid@1",
     arguments: { propertyId: P1, guestBookingId: BOOKING, settlementMethod: "cash" },
     client: "claude.ai",
+    // The account lets AI apps see finance figures, and this person may see them here.
+    guestData: ["finance"] as const,
     ...(confirmAmount !== undefined ? { confirmAmount } : {}),
   });
   const balance = (amountDecimal: string, currency = "EUR"): CurrentState => ({
@@ -1320,8 +1324,10 @@ describe("an MCP change runs at once (VAY-2663)", () => {
           }
         : {}),
     });
-    const call = async (request: Parameters<typeof propose>[1]) =>
-      propose(await worldContext(OWNER, ORG_A, PMS, "mcp"), request);
+    const call = async (
+      request: Parameters<typeof propose>[1],
+      permissions: readonly string[] = PMS,
+    ) => propose(await worldContext(OWNER, ORG_A, permissions as typeof PMS, "mcp"), request);
     return { call, started, reads, asked, log };
   }
 
@@ -1507,6 +1513,30 @@ describe("an MCP change runs at once (VAY-2663)", () => {
   it("asks for no amount when the change moves none (a cancel paid at the hotel)", async () => {
     const { call, started } = mcpSetUp(balance("0.00"));
     await expect(call(markPaid())).resolves.toMatchObject({ ok: true, status: "done" });
+    expect(started).toHaveLength(1);
+  });
+
+  it("names no amount, and changes nothing, where the AI app may not see finance figures", async () => {
+    for (const [request, permissions] of [
+      // The owner left finance figures off for AI apps.
+      [{ ...markPaid("120.00 EUR"), guestData: [] }, PMS],
+      [{ ...markPaid(), guestData: ["guest_names"] }, PMS],
+      // Finance figures are on, but this person may not see finances here.
+      [markPaid("120.00 EUR"), PMS.filter((key) => key !== "pms.finance.read")],
+    ] as const) {
+      const { call, started, reads, log } = mcpSetUp(balance("120.00"));
+      const result = await call(request, permissions);
+      expect(result).toEqual({
+        ok: false,
+        error: { code: "not_allowed", message: FINANCE_OFF_MESSAGE },
+      });
+      expect(JSON.stringify(result)).not.toContain("120");
+      expect([started.length, reads.length]).toEqual([0, 0]);
+      expect(log.rows.at(-1)).toMatchObject({ outcome: "denied", errorCode: "not_allowed" });
+    }
+    // A change that doesn't move money needs no finance figures.
+    const { call, started } = mcpSetUp();
+    await expect(call(note)).resolves.toMatchObject({ ok: true, status: "done" });
     expect(started).toHaveLength(1);
   });
 

@@ -593,7 +593,11 @@ describe("MCP change tools (VAY-2528)", () => {
       ok: false,
       error: { code: "confirm_amount", message: "This change moves 120.00 EUR." },
     } as never);
-    const { post } = mcpApp({ permissions: reservations, changes });
+    const { post } = mcpApp({
+      permissions: reservations,
+      changes,
+      check: { ok: true, connection: { ...connected.connection!, guestData: ["finance"] } },
+    });
     const list = modern(2, "tools/list");
     const tools = (await post(list.body, list.headers)).json().result.tools as {
       name: string;
@@ -641,6 +645,10 @@ describe("MCP change tools (VAY-2528)", () => {
       arguments: { propertyId: WORLD.P1, guestBookingId: ROOM, settlementMethod: "cash" },
     });
     expect(requests[1]!.arguments).not.toHaveProperty("confirmAmount");
+    // The account's guest data switches go with a money change, so vayada names its amount only
+    // where finance figures may go to this AI app (VAY-2663).
+    expect(requests[0]).toMatchObject({ guestData: ["finance"] });
+    expect(requests[1]).toMatchObject({ guestData: ["finance"] });
   });
 
   it("offers no change tool while staff's changes switch is off, or without AI changes", async () => {
