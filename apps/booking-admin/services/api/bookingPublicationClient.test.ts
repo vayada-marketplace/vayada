@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { shareInFlightLoads } from "./bookingPublicationClient";
+import { LOAD_JOIN_WINDOW_MS, shareInFlightLoads } from "./bookingPublicationClient";
 
 // VAY-2660: the Live pill and the dashboard card ask for the review together; one request serves both.
 const propertyId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -14,7 +14,7 @@ const review = (id: string) => ({
   recoveredOperation: null,
 });
 
-function setup() {
+function setup(now?: () => number) {
   let release!: () => void;
   let fail = false;
   const held = { promise: Promise.resolve() };
@@ -27,8 +27,9 @@ function setup() {
   const hold = () => {
     held.promise = new Promise<void>((resolve) => (release = resolve));
   };
-  const api = shareInFlightLoads({ load: get, publish: vi.fn() } as never);
-  return { api, get, hold, release: () => release(), failNext: () => (fail = true) };
+  const publish = vi.fn(async () => ({ operationId: "op", status: "pending" }));
+  const api = shareInFlightLoads({ load: get, publish } as never, now);
+  return { api, get, publish, hold, release: () => release(), failNext: () => (fail = true) };
 }
 
 describe("shareInFlightLoads", () => {
@@ -73,5 +74,33 @@ describe("shareInFlightLoads", () => {
     release();
     await Promise.all(loads);
     expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it("shares only with a load that started within the window", async () => {
+    let clock = 1_000;
+    const { api, get, hold, release } = setup(() => clock);
+    hold();
+    const first = api.load(propertyId);
+    clock += LOAD_JOIN_WINDOW_MS;
+    const joined = api.load(propertyId);
+    clock += 1;
+    const late = api.load(propertyId);
+    expect(joined).toBe(first);
+    expect(late).not.toBe(first);
+    release();
+    await Promise.all([first, late]);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("after a publish, a load never shares one that began before it", async () => {
+    const { api, get, hold, release } = setup();
+    hold();
+    const before = api.load(propertyId);
+    await api.publish({ propertyId } as never);
+    const after = api.load(propertyId);
+    expect(after).not.toBe(before);
+    release();
+    await Promise.all([before, after]);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
