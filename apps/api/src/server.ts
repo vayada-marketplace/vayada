@@ -213,6 +213,7 @@ import { createPmsRoomAssignmentOptimizationTriggerPort } from "./domains/pmsRoo
 import { createPgPmsRoomAssignmentSettingsPort } from "./domains/pmsRoomAssignmentSettings.js";
 import { createPgPmsRoomAssignmentOptimizationHistoryPort } from "./domains/pmsRoomAssignmentOptimizationHistory.js";
 import { createPgPmsCalendarAutoOpenSettingsRepository } from "./domains/pmsCalendarAutoOpenSettingsRepository.js";
+import { createChannexSelfServeReadinessReader } from "./domains/channexSelfServeReadiness.js";
 import { createPgPmsRecurringPricingReadModel } from "./domains/pmsRecurringPricingReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationReadModel } from "./domains/pmsMandatoryChargeConfirmationReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationCommandRepository } from "./domains/pmsMandatoryChargeConfirmationCommandRepository.js";
@@ -1661,6 +1662,24 @@ const channexAvailabilityInventory = channexManagementDatabase.availabilityInven
       });
     })()
   : undefined;
+// VAY-2656: the self-serve ready check. With the switch on, a runtime without the PMS calendar
+// readers fails at startup instead of answering 404 on a pilot hotel.
+if (
+  config.channexManagement.selfServe &&
+  (!pmsChannexManagementRepository || !pmsCalendarAutoOpenSettings || !pmsOperatingCalendarRuntime)
+)
+  throw new Error("PMS_CHANNEX_SELF_SERVE needs the PMS runtime with its calendar readers");
+const channexSelfServeReadiness =
+  config.channexManagement.selfServe && pmsCalendarAutoOpenSettings && pmsOperatingCalendarRuntime
+    ? createChannexSelfServeReadinessReader({
+        pool: propertySetupOwnerPool,
+        inventory: pmsOperatingCalendarRuntime.inventory,
+        freshness: async (propertyId) =>
+          (await readPricingPublicationFreshness(propertySetupOwnerPool, propertyId))[0] ?? null,
+        autoOpen: pmsCalendarAutoOpenSettings,
+        excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
+      })
+    : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
 const channexClaimedAri = channexClaimedAriScope(config.channexManagement);
 // VAY-2108: set on shutdown, so a paced availability turn ends before its next send.
@@ -2522,6 +2541,13 @@ const app = buildApp({
           config.channexManagement.stagingRestrictionsPropertyId,
         commandPort: pmsChannexManagementCommandPort,
         iframeSessionPort: pmsChannexIframeSessionPort,
+        // VAY-2656: the self-serve ready check, only with self-serve set-up on.
+        selfServe: channexSelfServeReadiness
+          ? {
+              readiness: channexSelfServeReadiness,
+              propertyIds: config.channexManagement.selfServePropertyIds ?? [],
+            }
+          : undefined,
       }
     : undefined,
   propertyPlanReadRepository,

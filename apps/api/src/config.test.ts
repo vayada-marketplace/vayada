@@ -182,6 +182,27 @@ describe("api config", () => {
       expect(() => loadConfig({ ...selfServeEnv, ...missing })).toThrow(
         "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed",
       );
+    // The pilot list: only with self-serve on, never a listed owned hotel or a reserved test identity.
+    const pilot = "26560000-0000-4000-8000-000000000001";
+    expect(loadConfig(selfServeEnv).channexManagement.selfServePropertyIds).toEqual([]);
+    expect(
+      loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS: pilot.toUpperCase() })
+        .channexManagement.selfServePropertyIds,
+    ).toEqual([pilot]);
+    expect(() =>
+      loadConfig({
+        ...selfServeEnv,
+        PMS_CHANNEX_SELF_SERVE: "false",
+        PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS: pilot,
+      }),
+    ).toThrow("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
+    for (const id of [
+      loadConfig(selfServeEnv).channexManagement.ownedPropertyIds?.[0],
+      "65f6b2fc-c783-4963-9d6b-a85f82319769",
+    ])
+      expect(() =>
+        loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS: id }),
+      ).toThrow("must not name a listed owned hotel or a reserved staging/test property");
     // The S1 canary: staging Channex, booking only, no worker, background workers off.
     const canary = loadConfig({
       ...production,

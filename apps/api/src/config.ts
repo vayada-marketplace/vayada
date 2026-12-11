@@ -100,6 +100,9 @@ export type ChannexManagementConfig = {
    * from claims, and the platform's room-type mapping grant (the worker preflight requires it).
    */
   selfServe?: boolean;
+  /** VAY-2656: during the pilot only these hotels may start the self-serve set-up (empty: none).
+   * Needs PMS_CHANNEX_SELF_SERVE=true; never a listed owned hotel or a reserved test identity. */
+  selfServePropertyIds?: readonly string[];
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1219,6 +1222,22 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     throw new Error(
       "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed with mutating ARI and provisioning, and PMS_CHANNEX_OWNERSHIP=claims",
     );
+  const selfServePropertyIds = readPropertyIdAllowlistEnv(
+    env,
+    "PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS",
+  );
+  if (selfServePropertyIds.length && !selfServe)
+    throw new Error("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
+  if (
+    selfServePropertyIds.some(
+      (id) =>
+        ownedPropertyIds.includes(id) ||
+        (apiBaseUrl !== "https://staging.channex.io" && CHANNEX_RESERVED_TEST_IDS.includes(id)),
+    )
+  )
+    throw new Error(
+      "PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS must not name a listed owned hotel or a reserved staging/test property",
+    );
   if (
     scope === "claimed" &&
     (stagingRestrictionsPropertyId ||
@@ -1380,6 +1399,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
           ownedPropertyIds,
           ownership,
           selfServe,
+          selfServePropertyIds,
           messagePropertyIds,
           messageReplyPropertyIds,
         }

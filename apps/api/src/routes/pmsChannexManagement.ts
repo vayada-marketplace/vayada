@@ -8,7 +8,7 @@ import {
   type ChannexManagementCapabilityModes,
   type ChannexManagementOperationType,
 } from "@vayada/domain-pms-channex";
-import type { PropertyAccessRepository } from "@vayada/backend-authorization";
+import { AuthorizationError, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 
@@ -18,6 +18,7 @@ import type { PmsChannexManagementReadRepository } from "../domains/pmsChannexMa
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
+import type { ChannexSelfServeReadinessReader } from "../domains/channexSelfServeReadiness.js";
 
 export type PmsChannexManagementRoutesOptions = {
   repository: PmsChannexManagementReadRepository;
@@ -42,6 +43,11 @@ export type PmsChannexManagementRoutesOptions = {
   claimedBookingRecoveryPropertyIds?: ChannexOwnedIds;
   /** VAY-2606: limits the Channel manager page to the hotels a staff member works for. */
   propertyAccessRepository?: PropertyAccessRepository;
+  /** VAY-2656: set only with PMS_CHANNEX_SELF_SERVE=true; `propertyIds` is the pilot list. */
+  selfServe?: Readonly<{
+    readiness: ChannexSelfServeReadinessReader;
+    propertyIds: readonly string[];
+  }>;
 };
 
 export async function registerPmsChannexManagementRoutes(
@@ -175,6 +181,38 @@ export async function registerPmsChannexManagementRoutes(
           },
         },
       };
+    },
+  );
+
+  // VAY-2656 (self-serve part 2, screen 1): the ready check for connecting Booking.com and Airbnb.
+  // Everyone who reads the Channel manager page sees it; only the account owner may start. During the
+  // pilot only pilot hotels are checked (the price check takes the publication's row locks briefly);
+  // the others read `available: false`. Unknown (404) while self-serve set-up is off.
+  app.get<{ Params: { propertyId: string } }>(
+    "/properties/:propertyId/channel-manager/self-serve",
+    async (request, reply) => {
+      const { propertyId } = request.params;
+      if (!z.uuid().safeParse(propertyId).success)
+        return reply.code(400).send({ code: "invalid_property" });
+      if (!options.propertyAccessRepository)
+        return reply.code(503).send({ code: "authorization_unavailable" });
+      await enforcePmsPropertyRoutePolicy(
+        request,
+        {
+          propertyId,
+          permission: "pms.channel_manager.read",
+          allowedRelationships: ["owner", "operator", "front_desk"],
+        },
+        options.propertyAccessRepository,
+      );
+      reply.header("Cache-Control", "private, no-store");
+      if (!options.selfServe) return reply.code(404).send({ code: "self_serve_unavailable" });
+      const owner = await isAccountOwner(request, propertyId, options.propertyAccessRepository);
+      if (!options.selfServe.propertyIds.includes(propertyId.toLowerCase()))
+        return { available: false, owner, canStart: false };
+      const readiness = await options.selfServe.readiness.read(propertyId);
+      if (!readiness) return reply.code(404).send({ code: "property_not_found" });
+      return { available: true, owner, canStart: owner && readiness.ready, ...readiness };
     },
   );
 
@@ -631,4 +669,24 @@ export function enforcePmsChannexPolicy(
       allowedRelationships: ["owner", "operator", "front_desk"],
     },
   });
+}
+
+/** VAY-2656: whether the caller is this hotel's account owner: finance.billing.manage, which no team
+ * role or override carries, on the owner relationship. Never fails the request. */
+async function isAccountOwner(
+  request: FastifyRequest,
+  propertyId: string,
+  repository: PropertyAccessRepository,
+): Promise<boolean> {
+  try {
+    await enforcePmsPropertyRoutePolicy(
+      request,
+      { propertyId, permission: "finance.billing.manage", allowedRelationships: ["owner"] },
+      repository,
+    );
+    return true;
+  } catch (error) {
+    if (error instanceof AuthorizationError) return false;
+    throw error;
+  }
 }
