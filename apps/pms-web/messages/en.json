@@ -1240,7 +1240,7 @@
   "inbox.adultCountPlural": "{count} adults",
   "inbox.aiAssistedSummary": "AI-assisted summary",
   "inbox.aiAssistedTranslation": "AI-assisted translation",
-  "inbox.allChannels": "All channels",
+  "inbox.allChannels": "Channel",
   "inbox.anyone": "Anyone",
   "inbox.approvedVariables": "Approved variables",
   "inbox.approvedVariablesPlaceholder": "guest_name, booking_reference",
