@@ -5,11 +5,13 @@ import { NextResponse, type NextRequest } from "next/server";
  *
  * The in-app assistant shows text an AI wrote after reading guest messages. If such text ever became
  * HTML, the policy stops it from running script: only scripts carrying this response's nonce run, and
- * scripts they load ('strict-dynamic': Next's chunks, Google Maps). It ships report-only first; the
- * framing rule is enforced separately in each app's next.config.js, because frame-ancestors does
- * nothing in a report-only policy.
+ * scripts they load ('strict-dynamic': Next's chunks, Google Maps). It shipped report-only first and is
+ * enforced since a day of report-only use logged no violation (2026-12-10). `CSP_REPORT_ONLY=true` on
+ * an app's service sends it report-only again (`cspReportOnly`). The framing rule is also sent by each
+ * app's next.config.js, for the paths the proxy skips.
  */
 
+export const CSP_HEADER = "Content-Security-Policy";
 export const CSP_REPORT_ONLY_HEADER = "Content-Security-Policy-Report-Only";
 export const CSP_REPORT_PATH = "/csp-report";
 
@@ -138,16 +140,32 @@ export function createNonce(): string {
 }
 
 /**
+ * The switch back to report-only (VAY-2516): `CSP_REPORT_ONLY=true` (or `1`) on the app's service.
+ * The proxy reads it on the server for every request, so it takes effect without a new build.
+ */
+export function cspReportOnly(env: Record<string, string | undefined> = process.env): boolean {
+  return /^(?:true|1)$/i.test(env["CSP_REPORT_ONLY"]?.trim() ?? "");
+}
+
+/**
  * The proxy's answer for a page request: a fresh nonce per request, the policy on the response, and
  * the same policy on the request, where Next reads the nonce and puts it on its own scripts
- * (next/dist/server/app-render/app-render.js reads `content-security-policy-report-only` too).
+ * (next/dist/server/app-render/app-render.js reads `content-security-policy`, then
+ * `content-security-policy-report-only`).
  */
-export function reportOnlyCspResponse(
+export function cspResponse(
   request: NextRequest,
   {
     connectUrls,
     development,
-  }: { connectUrls: (string | undefined)[]; /** `next dev` */ development: boolean },
+    reportOnly,
+  }: {
+    connectUrls: (string | undefined)[];
+    /** `next dev` */
+    development: boolean;
+    /** Send the policy report-only: `cspReportOnly()`. */
+    reportOnly: boolean;
+  },
 ): NextResponse {
   // The address the browser asked for (Next's own URL carries the address it listens on).
   const host = (request.headers.get("host") ?? "").replace(/:\d+$/, "").toLowerCase();
@@ -158,12 +176,15 @@ export function reportOnlyCspResponse(
     allowLocalHosts:
       development || host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost"),
   });
+  const header = reportOnly ? CSP_REPORT_ONLY_HEADER : CSP_HEADER;
   const headers = new Headers(request.headers);
-  // Next takes the nonce from an enforced policy first, so a client must not be able to send one.
-  headers.delete("content-security-policy");
-  headers.set(CSP_REPORT_ONLY_HEADER, policy);
+  // Next takes the nonce from either policy header a request carries, so a client must not be able
+  // to send one: only this policy reaches the page.
+  headers.delete(CSP_HEADER);
+  headers.delete(CSP_REPORT_ONLY_HEADER);
+  headers.set(header, policy);
   const response = NextResponse.next({ request: { headers } });
-  response.headers.set(CSP_REPORT_ONLY_HEADER, policy);
+  response.headers.set(header, policy);
   return response;
 }
 

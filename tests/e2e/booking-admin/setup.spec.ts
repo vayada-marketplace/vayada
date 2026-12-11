@@ -408,7 +408,7 @@ const HERO_PNG = Buffer.from(
 const HERO_PNG_FILE = { name: "hero.png", mimeType: "image/png", buffer: HERO_PNG };
 const HERO_GALLERY_PHOTO = {
   mediaObjectId: "a1000000-0000-4000-8000-000000002069",
-  url: "https://media.example/gallery-pool.webp",
+  url: "https://media.vayada.localhost/gallery-pool.webp",
   altText: "Pool",
 };
 
@@ -417,7 +417,7 @@ async function mockCanonicalHeroMedia(page: Page, { withCover = false } = {}) {
   const heroMediaObjectId = (uploadNumber: number) =>
     `a1000000-0000-4000-8000-${String(2060 + uploadNumber).padStart(12, "0")}`;
   const heroUrl = (uploadNumber: number) =>
-    `https://media.example/${heroMediaObjectId(uploadNumber)}.png`;
+    `https://media.vayada.localhost/${heroMediaObjectId(uploadNumber)}.png`;
   let profileRevision = 4;
   let publicMedia: Array<Record<string, unknown>> = [
     ...(withCover
@@ -439,8 +439,9 @@ async function mockCanonicalHeroMedia(page: Page, { withCover = false } = {}) {
   const assignmentRequests: Array<Record<string, unknown>> = [];
   const uploadSessionRequests: Array<Record<string, unknown>> = [];
 
-  // The uploader hides images that fail to load, so previews and hero URLs must be real images.
-  await page.route("https://media.example/**", (route) =>
+  // The uploader hides images that fail to load, so previews and hero URLs must be real images, on a
+  // host the enforced CSP lets a locally served page load (https://*.localhost, VAY-2516).
+  await page.route("https://media.vayada.localhost/**", (route) =>
     route.fulfill({ contentType: "image/png", body: HERO_PNG }),
   );
   await page.route(`**${BOOKING_ADMIN_PUBLIC_PROPERTY_PROFILE_PATH}*`, (route) => {
@@ -494,7 +495,9 @@ async function mockCanonicalHeroMedia(page: Page, { withCover = false } = {}) {
         mediaObjectId,
         mediaType: role === "cover" ? "hero_image" : "gallery_image",
         url:
-          role === "cover" ? `https://media.example/${mediaObjectId}.png` : HERO_GALLERY_PHOTO.url,
+          role === "cover"
+            ? `https://media.vayada.localhost/${mediaObjectId}.png`
+            : HERO_GALLERY_PHOTO.url,
         altText,
         sortOrder,
       }));

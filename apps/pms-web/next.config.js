@@ -11,8 +11,9 @@ const nextConfig = {
   reactStrictMode: true,
   async headers() {
     return [
-      // VAY-2516: no other site may frame any page (a hidden click on a Yes). Enforced here because
-      // frame-ancestors does nothing in the report-only policy the proxy sends.
+      // VAY-2516: no other site may frame any page (a hidden click on a Yes). Sent here for every
+      // path, including those the proxy skips, and so it stays enforced when the proxy's policy is
+      // switched back to report-only (frame-ancestors does nothing in a report-only policy).
       {
         source: "/:path*",
         headers: [

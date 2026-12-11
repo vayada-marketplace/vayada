@@ -2,11 +2,13 @@ import { NextRequest } from "next/server";
 import { getScriptNonceFromHeader } from "next/dist/server/app-render/get-script-nonce-from-header";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CSP_HEADER,
   CSP_REPORT_ONLY_HEADER,
   contentSecurityPolicy,
   createNonce,
+  cspReportOnly,
   cspReportResponse,
-  reportOnlyCspResponse,
+  cspResponse,
 } from "./csp";
 
 const directive = (policy: string, name: string) =>
@@ -102,14 +104,17 @@ describe("createNonce", () => {
   });
 });
 
-describe("reportOnlyCspResponse", () => {
+describe("cspResponse", () => {
+  const respond = (
+    request: NextRequest,
+    { connectUrls = [] as string[], development = false, reportOnly = false } = {},
+  ) => cspResponse(request, { connectUrls, development, reportOnly });
   // Next builds the proxy's URL from the address it listens on (0.0.0.0 in the image); the browser's
   // address is in the Host header.
   const policyFor = (host: string, development = false) =>
-    reportOnlyCspResponse(new NextRequest("http://0.0.0.0:3004/dashboard", { headers: { host } }), {
-      connectUrls: [],
+    respond(new NextRequest("http://0.0.0.0:3004/dashboard", { headers: { host } }), {
       development,
-    }).headers.get(CSP_REPORT_ONLY_HEADER) ?? "";
+    }).headers.get(CSP_HEADER) ?? "";
 
   it("allows local hosts only for pages the browser asked a local address for", () => {
     expect(policyFor("next-pms.vayada.com")).not.toContain("localhost");
@@ -120,35 +125,67 @@ describe("reportOnlyCspResponse", () => {
     expect(policyFor("localhost:3164", true)).toContain("'unsafe-eval'");
   });
 
-  it("drops an enforced policy a client sends, so Next can't take its nonce from it", () => {
-    const response = reportOnlyCspResponse(
-      new NextRequest("https://next-pms.vayada.com/dashboard", {
-        headers: { "content-security-policy": "script-src 'nonce-attacker'" },
-      }),
-      { connectUrls: [], development: false },
-    );
-    expect(response.headers.get("x-middleware-request-content-security-policy")).toBeNull();
+  it("drops either policy a client sends, so Next can't take its nonce from it", () => {
+    for (const reportOnly of [false, true]) {
+      const response = respond(
+        new NextRequest("https://next-pms.vayada.com/dashboard", {
+          headers: {
+            "content-security-policy": "script-src 'nonce-attacker'",
+            "content-security-policy-report-only": "script-src 'nonce-attacker'",
+          },
+        }),
+        { reportOnly },
+      );
+      const sent = [
+        response.headers.get("x-middleware-request-content-security-policy"),
+        response.headers.get("x-middleware-request-content-security-policy-report-only"),
+      ];
+      expect(sent.filter((policy) => policy !== null)).toHaveLength(1);
+      expect(sent.join(" ")).not.toContain("nonce-attacker");
+    }
   });
 
-  it("puts one fresh policy on the response and on the request Next renders", () => {
-    const first = reportOnlyCspResponse(new NextRequest("https://next-pms.vayada.com/dashboard"), {
+  // VAY-2516: enforced since a day of report-only use logged no violation.
+  it("enforces one fresh policy, on the response and on the request Next renders", () => {
+    const first = respond(new NextRequest("https://next-pms.vayada.com/dashboard"), {
       connectUrls: ["https://next-api.vayada.com"],
-      development: false,
     });
-    const policy = first.headers.get(CSP_REPORT_ONLY_HEADER) ?? "";
+    const policy = first.headers.get(CSP_HEADER) ?? "";
     expect(directive(policy, "connect-src")).toContain("https://next-api.vayada.com");
-    expect(first.headers.get("x-middleware-request-content-security-policy-report-only")).toBe(
-      policy,
-    );
-    expect(first.headers.get("content-security-policy")).toBeNull();
+    expect(directive(policy, "report-uri")).toEqual(["/csp-report"]);
+    expect(first.headers.get("x-middleware-request-content-security-policy")).toBe(policy);
+    expect(first.headers.get(CSP_REPORT_ONLY_HEADER)).toBeNull();
+    expect(
+      first.headers.get("x-middleware-request-content-security-policy-report-only"),
+    ).toBeNull();
 
-    const second = reportOnlyCspResponse(new NextRequest("https://next-pms.vayada.com/dashboard"), {
-      connectUrls: [],
-      development: false,
-    });
-    expect(getScriptNonceFromHeader(second.headers.get(CSP_REPORT_ONLY_HEADER) ?? "")).not.toBe(
+    const second = respond(new NextRequest("https://next-pms.vayada.com/dashboard"));
+    expect(getScriptNonceFromHeader(second.headers.get(CSP_HEADER) ?? "")).not.toBe(
       getScriptNonceFromHeader(policy),
     );
+  });
+
+  it("sends the same policy report-only when switched back", () => {
+    const response = respond(new NextRequest("https://next-pms.vayada.com/dashboard"), {
+      reportOnly: true,
+    });
+    const policy = response.headers.get(CSP_REPORT_ONLY_HEADER) ?? "";
+    expect(directive(policy, "script-src")).toContain("'strict-dynamic'");
+    expect(response.headers.get("x-middleware-request-content-security-policy-report-only")).toBe(
+      policy,
+    );
+    expect(response.headers.get(CSP_HEADER)).toBeNull();
+    expect(response.headers.get("x-middleware-request-content-security-policy")).toBeNull();
+  });
+});
+
+describe("cspReportOnly", () => {
+  it("is on only for CSP_REPORT_ONLY=true or 1", () => {
+    for (const value of ["true", "TRUE", " True ", "1"])
+      expect(cspReportOnly({ CSP_REPORT_ONLY: value })).toBe(true);
+    for (const value of [undefined, "", "false", "0", "yes", "on"])
+      expect(cspReportOnly({ CSP_REPORT_ONLY: value })).toBe(false);
+    expect(cspReportOnly({})).toBe(false);
   });
 });
 

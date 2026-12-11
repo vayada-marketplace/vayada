@@ -1,7 +1,8 @@
 import { expect, type Page, type Response } from "@playwright/test";
 
-// VAY-2516: PMS and Booking Admin send a report-only Content-Security-Policy with a fresh nonce per
-// page, and an enforced frame-ancestors 'none' plus X-Frame-Options: DENY.
+// VAY-2516: PMS and Booking Admin enforce a Content-Security-Policy with a fresh nonce per page
+// (report-only again when the service sets CSP_REPORT_ONLY=true), and next.config.js sends
+// frame-ancestors 'none' plus X-Frame-Options: DENY on every path.
 
 /**
  * Collects every CSP violation the page raises, report-only ones included, from its first byte.
@@ -33,17 +34,24 @@ export async function watchCspViolations(page: Page): Promise<() => Promise<stri
     );
 }
 
-/** The page's headers, and Next's own scripts carry the nonce the policy names. */
+/** The page's headers, and Next's own scripts carry the nonce the enforced policy names. */
 export async function expectCspOnPage(page: Page, response: Response | null) {
   expect(response, "page response").not.toBeNull();
-  const headers = response!.headers();
-  const policy = headers["content-security-policy-report-only"] ?? "";
+  const all = await response!.headersArray();
+  const values = (name: string) =>
+    all.filter((header) => header.name.toLowerCase() === name).map((header) => header.value);
+  // Each value is one policy (a header sent twice is two); the browser enforces every one.
+  const enforced = values("content-security-policy").flatMap((value) =>
+    value.split(/,\s*(?=[a-z-]+ )/),
+  );
+  const policy = enforced.find((value) => value.includes("'nonce-")) ?? "";
   const nonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(policy)?.[1];
-  expect(nonce, "report-only policy with a nonce").toBeTruthy();
+  expect(nonce, "enforced policy with a nonce").toBeTruthy();
   expect(policy).toContain("'strict-dynamic'");
   expect(policy).toContain("frame-ancestors 'none'");
-  expect(headers["content-security-policy"]).toBe("frame-ancestors 'none'");
-  expect(headers["x-frame-options"]).toBe("DENY");
+  expect(policy).toContain("report-uri /csp-report");
+  expect(values("content-security-policy-report-only"), "no report-only policy").toEqual([]);
+  expect((await response!.allHeaders())["x-frame-options"]).toBe("DENY");
 
   // Every script tag the server rendered carries the nonce; the ones they load later need none.
   const scriptTags = (await response!.text()).match(/<script\b[^>]*>/g) ?? [];
@@ -60,7 +68,8 @@ export async function expectCspOnPage(page: Page, response: Response | null) {
 export async function expectNotFrameable(page: Page, url: string) {
   const headers = (await page.request.get(url)).headers();
   expect(headers["x-frame-options"]).toBe("DENY");
-  expect(headers["content-security-policy"]).toBe("frame-ancestors 'none'");
+  // A page carries the whole enforced policy; the paths the proxy skips, only next.config.js's rule.
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
 
   const target = new URL(url);
   const control = new URL("/__frameable", target);
