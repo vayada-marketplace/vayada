@@ -17,6 +17,7 @@ import {
   createPgBookingPublicationAttemptStatusRepository,
   type BookingPublicationAttemptStatusPort,
 } from "./bookingPublicationAttemptStatusRepository.js";
+import { createBookingPublicationStatusRead } from "../routes/bookingPublication.js";
 import { createBookingPublicationProjector } from "./bookingPublicationProjector.js";
 import type { BookingPublicationProjectorPool } from "./bookingPublicationProjector.js";
 import {
@@ -134,6 +135,54 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL Booking publication command safe
     await distributionPublication.close?.();
     await cleanup();
     await admin.end();
+  });
+
+  // VAY-2660: the status read's connections. Each process shares a few pooled connections per
+  // login; a read that holds two where one would do starves the others.
+  it("holds one pooled connection at a time for a review, and a status read no more than its readiness needs", async () => {
+    const counted = countingPool(TEST_DATABASE_URL!);
+    const projection = createPgDistributionBookingPublicationProjection({
+      connectionString: TEST_DATABASE_URL!,
+      pool: counted.pool as unknown as DistributionBookingPublicationPool,
+    });
+    const reviews = createPgBookingPublicationCommandRepository({
+      connectionString: TEST_DATABASE_URL!,
+      pool: counted.pool as unknown as BookingPublicationCommandPool,
+      activeContent: projection,
+    });
+    const scope = { organizationId, propertyId, actorUserId };
+    // A readiness check whose owners read side by side: two connections at once.
+    const readinessProvider = {
+      async getBookingReadiness() {
+        await Promise.all([counted.hold(200), counted.hold(200)]);
+        return readinessEvidence("booking-settings:4");
+      },
+    };
+    try {
+      counted.reset();
+      expect(await reviews.getPublicationReview(scope)).toMatchObject({ propertyId });
+      // The review's transaction, then the active content: two checkouts, never two at once.
+      expect({ checkouts: counted.checkouts(), peak: counted.peak() }).toEqual({
+        checkouts: 2,
+        peak: 1,
+      });
+
+      const read = createBookingPublicationStatusRead({ repository: reviews, readinessProvider });
+      counted.reset();
+      const status = await read(scope);
+      expect(status?.review.propertyId).toBe(propertyId);
+      expect(counted.peak()).toBe(2);
+
+      // Side by side, the same work needs one connection more: why the route runs them in turn.
+      counted.reset();
+      await Promise.all([
+        reviews.getPublicationReview(scope),
+        readinessProvider.getBookingReadiness(),
+      ]);
+      expect(counted.peak()).toBe(3);
+    } finally {
+      await counted.pool.end();
+    }
   });
 
   it("recovers a lost-response operation by scoped key without new durable work", async () => {
@@ -1702,6 +1751,47 @@ async function waitForLockWaiter(
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   throw new Error(`Backend ${pid} never waited for backend ${blockingPid}`);
+}
+
+/** A pool that counts its checkouts and how many are out at once (VAY-2660). */
+function countingPool(connectionString: string) {
+  const pool = new pg.Pool({ connectionString, max: 6 });
+  let out = 0;
+  let peak = 0;
+  let checkouts = 0;
+  const connect = async () => {
+    const client = await pool.connect();
+    out += 1;
+    checkouts += 1;
+    peak = Math.max(peak, out);
+    const release = client.release.bind(client);
+    let released = false;
+    client.release = ((error?: Error | boolean) => {
+      if (!released) {
+        released = true;
+        out -= 1;
+      }
+      return release(error);
+    }) as typeof client.release;
+    return client;
+  };
+  return {
+    pool: { connect, end: () => pool.end() },
+    async hold(ms: number) {
+      const client = await connect();
+      try {
+        await client.query("SELECT pg_sleep($1::float8 / 1000)", [ms]);
+      } finally {
+        client.release();
+      }
+    },
+    reset() {
+      peak = out;
+      checkouts = 0;
+    },
+    peak: () => peak,
+    checkouts: () => checkouts,
+  };
 }
 
 function assertSafeTestDatabase(url: string): void {
