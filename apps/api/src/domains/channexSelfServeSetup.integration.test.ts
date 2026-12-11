@@ -322,6 +322,12 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
     await setup.retry(context, id);
     expect(await jobs(id, "channex.enable")).toHaveLength(2);
     expect(await setup.retry(context, randomUUID())).toEqual({ ok: false, code: "setup_missing" });
+    // vayada's revoke (the handover CLI) stops a set-up for good: Retry never resumes it.
+    await db.query(
+      "UPDATE pms.channex_self_serve_setups SET status='stopped',failure_code='revoked' WHERE property_id=$1",
+      [id],
+    );
+    expect(await setup.retry(context, id)).toEqual({ ok: false, code: "revoked" });
   });
 
   it("waits for the room types, then every published rate, then opens sales and waits for the send", async () => {
