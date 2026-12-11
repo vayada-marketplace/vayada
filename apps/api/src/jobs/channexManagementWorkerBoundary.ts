@@ -37,12 +37,15 @@ const POLICY_DIGESTS = new Set([
 // the catalog (fourth: with 0560), and 0561 adds its delivery helper and the attempts' wait
 // trigger (fifth). PG16 and PG17, cloud job 6c389231, whose main-matrix catalog on the same
 // database equalled the third value. This image refuses a database without 0560 (relation_missing).
+// VAY-2656 (sixth): 0582's claim-source guard on pms.channel_binding_claims (trigger and function),
+// on top of the fifth. Local PG16 and PG17 probe, 2026-12-11; accepted one release before 0582.
 const CATALOG_DIGESTS = new Set([
   "64b538202053714d7a486cbdfd8940ce55a063db5618e6eef123859f9e0e1139",
   "3ffdd1b6dcb578a87c62bdcc7b04828fbaee45596cfaa1601a73f15f95f294bb",
   "8f32b0e5b5bc5829da64dddf148d7329583d95423478d3d9f9d4dff93c410c8d",
   "572e17666d673ce8f7f82eebef2e651182403ffafb2b885451695e09040dcb09",
   "48ec79e3b34ed5d3dbee7b568dae5d4fbedf2fabfd2affcb3ee1c45bc57eb9b2",
+  "2daab0716c356cd1ff126dccb30478b23bfa604df7b93fd8b3e653d2b84b5b0c",
 ]);
 export const channexManagementWorkerFunctions = [
   "platform.channex_management_worker_scope(text,text,uuid)",

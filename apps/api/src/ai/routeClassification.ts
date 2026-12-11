@@ -397,6 +397,17 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/pms/properties/:propertyId/channel-manager/self-serve": later(
     "self-serve Channex ready check (VAY-2656)",
   ),
+  "GET /api/pms/properties/:propertyId/channel-manager/self-serve/setup": later(
+    "self-serve Channex set-up steps (VAY-2656)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/start": askLater(
+    "channel_connection",
+    "self-serve Channex set-up (VAY-2656)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/setup/retry": askLater(
+    "channel_connection",
+    "self-serve Channex set-up (VAY-2656)",
+  ),
   "GET /api/pms/properties/:propertyId/channex/alerts": later(),
   "POST /api/pms/properties/:propertyId/channex/alerts/:alertId/:action": later(),
   "GET /api/pms/properties/:propertyId/channex/alerts/:alertId/diagnostics": later(),

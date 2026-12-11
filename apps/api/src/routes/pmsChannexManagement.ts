@@ -19,6 +19,12 @@ import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 import type { ChannexSelfServeReadinessReader } from "../domains/channexSelfServeReadiness.js";
+import type {
+  ChannexSelfServeRetryResult,
+  ChannexSelfServeSetup,
+  ChannexSelfServeStartResult,
+} from "../domains/channexSelfServeSetup.js";
+import type { RequestContext } from "@vayada/backend-auth";
 
 export type PmsChannexManagementRoutesOptions = {
   repository: PmsChannexManagementReadRepository;
@@ -47,6 +53,12 @@ export type PmsChannexManagementRoutesOptions = {
   selfServe?: Readonly<{
     readiness: ChannexSelfServeReadinessReader;
     propertyIds: readonly string[];
+    /** VAY-2656 part 2b: Start, the set-up's status and Retry (screen 2). */
+    setup?: {
+      get(propertyId: string): Promise<ChannexSelfServeSetup | null>;
+      start(context: RequestContext, propertyId: string): Promise<ChannexSelfServeStartResult>;
+      retry(context: RequestContext, propertyId: string): Promise<ChannexSelfServeRetryResult>;
+    };
   }>;
 };
 
@@ -215,6 +227,63 @@ export async function registerPmsChannexManagementRoutes(
       return { available: true, owner, canStart: owner && readiness.ready, ...readiness };
     },
   );
+
+  // VAY-2656 (self-serve part 2b, screen 2): the set-up's steps, for everyone who reads the page.
+  app.get<{ Params: { propertyId: string } }>(
+    "/properties/:propertyId/channel-manager/self-serve/setup",
+    async (request, reply) => {
+      const { propertyId } = request.params;
+      if (!z.uuid().safeParse(propertyId).success)
+        return reply.code(400).send({ code: "invalid_property" });
+      if (!options.propertyAccessRepository)
+        return reply.code(503).send({ code: "authorization_unavailable" });
+      await enforcePmsPropertyRoutePolicy(
+        request,
+        {
+          propertyId,
+          permission: "pms.channel_manager.read",
+          allowedRelationships: ["owner", "operator", "front_desk"],
+        },
+        options.propertyAccessRepository,
+      );
+      reply.header("Cache-Control", "private, no-store");
+      if (!options.selfServe?.setup)
+        return reply.code(404).send({ code: "self_serve_unavailable" });
+      return { setup: await options.selfServe.setup.get(propertyId) };
+    },
+  );
+
+  // VAY-2656: Start and Retry, the account owner only, on a pilot hotel. Start re-runs the ready
+  // check itself; Retry runs the stopped step again. Nothing here undoes a step.
+  for (const action of ["start", "retry"] as const)
+    app.post<{ Params: { propertyId: string } }>(
+      action === "start"
+        ? "/properties/:propertyId/channel-manager/self-serve/start"
+        : "/properties/:propertyId/channel-manager/self-serve/setup/retry",
+      async (request, reply) => {
+        const { propertyId } = request.params;
+        if (!z.uuid().safeParse(propertyId).success)
+          return reply.code(400).send({ code: "invalid_property" });
+        if (!options.propertyAccessRepository)
+          return reply.code(503).send({ code: "authorization_unavailable" });
+        const context = await enforcePmsPropertyRoutePolicy(
+          request,
+          { propertyId, permission: "finance.billing.manage", allowedRelationships: ["owner"] },
+          options.propertyAccessRepository,
+        );
+        if (!options.selfServe?.setup)
+          return reply.code(404).send({ code: "self_serve_unavailable" });
+        if (!options.selfServe.propertyIds.includes(propertyId.toLowerCase()))
+          return reply.code(409).send({ code: "not_in_pilot" });
+        const result =
+          action === "start"
+            ? await options.selfServe.setup.start(context, propertyId)
+            : await options.selfServe.setup.retry(context, propertyId);
+        return result.ok
+          ? reply.code(202).send({ setup: result.setup })
+          : reply.code(409).send({ code: result.code });
+      },
+    );
 
   app.get<{ Params: { propertyId: string } }>(
     "/properties/:propertyId/channex/alerts",

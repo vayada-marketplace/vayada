@@ -172,9 +172,14 @@ describe("api config", () => {
       PMS_CHANNEX_ARI_SYNC_MODE: "mutating",
       PMS_CHANNEX_PROVISIONING_MODE: "mutating",
       PMS_CHANNEX_OWNERSHIP: "claims",
+      PMS_CHANNEX_CONNECTION_MODE: "mutating",
       PMS_CHANNEX_SELF_SERVE: "true",
     };
     expect(loadConfig(selfServeEnv).channexManagement.selfServe).toBe(true);
+    // The set-up's enable runs only where the connection capability is mutating.
+    expect(() =>
+      loadConfig({ ...selfServeEnv, PMS_CHANNEX_CONNECTION_MODE: "observe_only" }),
+    ).toThrow("PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_CONNECTION_MODE=mutating");
     for (const missing of [
       { PMS_CHANNEX_OWNERSHIP: "list" },
       { PMS_CHANNEX_ARI_SYNC_MODE: "observe_only", PMS_CHANNEX_PROVISIONING_MODE: "observe_only" },

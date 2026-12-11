@@ -63,6 +63,18 @@ export function createPgPmsChannexManagementCommandPort(config: {
   };
 }
 
+/** VAY-2656: the same command inside the caller's transaction (the self-serve set-up writes its own
+ * row with it); the caller begins and ends the transaction. */
+export function enqueuePmsChannexManagementCommandInTransaction(
+  client: Client,
+  context: RequestContext,
+  propertyId: string,
+  input: PmsChannexManagementCommandInput,
+  acceptedAt = new Date(),
+): Promise<PmsChannexManagementCommandResult> {
+  return enqueue(undefined as unknown as Pool, acceptedAt, context, propertyId, input, client);
+}
+
 async function enqueue(
   pool: Pool,
   acceptedAt: Date,

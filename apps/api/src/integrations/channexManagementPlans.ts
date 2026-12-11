@@ -245,7 +245,11 @@ async function enablePlan(
       channexRequests.createProperty(
         compact({
           title: providerPropertyTitle,
-          currency: property.currency,
+          // VAY-2656: the self-serve set-up names the pricing currency (room types made in the PMS
+          // have none); otherwise a room type's currency, else EUR, as before.
+          currency: /^[A-Z]{3}$/.test(job.input.propertyCurrency ?? "")
+            ? job.input.propertyCurrency
+            : property.currency,
           property_type: property.propertyType,
           country: property.country,
           city: property.city,
