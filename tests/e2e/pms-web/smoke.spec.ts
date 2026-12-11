@@ -436,7 +436,7 @@ test.describe("pms-web smoke", () => {
     await expect(desktopThread).toBeVisible();
     await desktopThread.click();
     await expect(page.getByRole("heading", { level: 2, name: "Ada Lovelace" })).toBeVisible();
-    await expect(page.getByText("Linked booking")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Stay" })).toBeVisible();
     await expect(page.getByRole("separator", { name: "Unread messages" })).not.toBeVisible();
     const moreActions = page.getByRole("button", { name: "More conversation actions" });
     await moreActions.click();
@@ -447,7 +447,7 @@ test.describe("pms-web smoke", () => {
     await moreActions.click();
     await providerAction.click();
     await expect(providerAction).toHaveCount(0);
-    const quickReplies = page.getByRole("button", { name: "Quick replies" });
+    const quickReplies = page.getByRole("button", { name: "Templates" });
     await quickReplies.click();
     await expect(page.getByRole("button", { name: /Early arrival/ })).toBeFocused();
     await page.keyboard.press("Escape");
