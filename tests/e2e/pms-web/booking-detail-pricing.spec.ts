@@ -45,7 +45,9 @@ async function mockBooking(page: Page, item: object, ratePlans: object[] = []) {
       json: {
         membershipId: "test-owner",
         roleKey: "hotel_owner",
-        permissions: ["pms.operations.read", "pms.operations.manage"],
+        // Real owners also hold Hotel setup read (0024): the booking shows its times in the hotel's zone,
+        // read from its profile (VAY-2661).
+        permissions: ["hotel_catalog.setup.read", "pms.operations.read", "pms.operations.manage"],
       },
     }),
   );
