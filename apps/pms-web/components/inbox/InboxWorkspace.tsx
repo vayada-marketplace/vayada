@@ -1395,8 +1395,9 @@ export default function InboxWorkspace() {
       aria-label={t("inbox.guestInbox")}
     >
       {/* One row as high as the screen (VAY-2648): the list, the conversation and the guest panel
-          each scroll on their own instead of growing the row past the bottom. */}
-      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(420px,1fr)_272px]">
+          each scroll on their own instead of growing the row past the bottom. At 1280px the four
+          columns (1032px at least) fit beside the 240px sidebar (VAY-2649). */}
+      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(384px,1fr)_272px]">
         <AttentionRail
           value={attentionState}
           onChange={(value) => updateUrl({ attentionState: value, thread: null }, true)}

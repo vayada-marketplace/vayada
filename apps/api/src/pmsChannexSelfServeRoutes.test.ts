@@ -1,0 +1,246 @@
+import {
+  createFakeVerifier,
+  staffAccessPermissionKeys,
+  type IdentityRepository,
+  type PermissionKey,
+} from "@vayada/backend-auth";
+import type { PropertyAccessRepository } from "@vayada/backend-authorization";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { buildApp } from "./app.js";
+import type { ChannexSelfServeReadiness } from "./domains/channexSelfServeReadiness.js";
+import type { PmsChannexManagementReadRepository } from "./domains/pmsChannexManagementReadModel.js";
+
+const propertyId = "26560000-0000-4000-8000-000000000001";
+const otherPropertyId = "26560000-0000-4000-8000-000000000002";
+const url = (id = propertyId) => `/api/pms/properties/${id}/channel-manager/self-serve`;
+const headers = { authorization: "Bearer valid-token" };
+// The account owner holds finance.billing.manage (0002); no team role can (VAY-2401).
+const OWNER: PermissionKey[] = [
+  "pms.operations.read",
+  "pms.operations.manage",
+  "finance.billing.manage",
+  ...staffAccessPermissionKeys,
+];
+// A Hotel Admin's team role carries every staff key except the owner's (teamRolePolicy.ts).
+const HOTEL_ADMIN: PermissionKey[] = [
+  "pms.operations.read",
+  "pms.operations.manage",
+  ...staffAccessPermissionKeys.filter((key) => key !== "finance.billing.manage"),
+];
+const FRONT_DESK: PermissionKey[] = ["pms.reservation.read", "pms.reservation.update"];
+
+const ready: ChannexSelfServeReadiness = {
+  refusal: null,
+  checks: {
+    rooms: { ok: true, roomTypes: 2, rooms: 5, withoutRooms: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [] },
+    calendar: { ok: true, through: "2027-12-11", problem: null },
+    timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
+  },
+  ready: true,
+};
+
+describe("Self-serve ready check route (VAY-2656)", () => {
+  let app: Awaited<ReturnType<typeof testApp>>["app"] | null = null;
+  afterEach(async () => {
+    await app?.close();
+    app = null;
+  });
+
+  it("lets the account owner start a ready pilot hotel, uncached", async () => {
+    const harness = await testApp({ permissions: OWNER, relationship: "owner" });
+    app = harness.app;
+    const response = await app.inject({ method: "GET", url: url(), headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    expect(response.json()).toEqual({ available: true, owner: true, canStart: true, ...ready });
+    expect(harness.read).toHaveBeenCalledWith(propertyId);
+  });
+
+  it("shows a Hotel Admin every check but never lets them start", async () => {
+    // Owner permissions on an operator link, and an owner link without the owner key: neither.
+    for (const access of [
+      { permissions: OWNER, relationship: "operator" as const },
+      { permissions: HOTEL_ADMIN, relationship: "owner" as const },
+    ]) {
+      const harness = await testApp(access);
+      app = harness.app;
+      const response = await app.inject({ method: "GET", url: url(), headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ available: true, owner: false, canStart: false, ...ready });
+      await app.close();
+      app = null;
+    }
+  });
+
+  it("starts nothing outside the pilot list, or with a refusal or a red check", async () => {
+    let harness = await testApp({ permissions: OWNER, relationship: "owner" }, [otherPropertyId]);
+    app = harness.app;
+    // Hotels off the pilot list aren't checked at all.
+    expect((await app.inject({ method: "GET", url: url(), headers })).json()).toEqual({
+      available: false,
+      owner: true,
+      canStart: false,
+    });
+    expect(harness.read).not.toHaveBeenCalled();
+    await app.close();
+    const refused = { ...ready, refusal: "channex_connected" as const, ready: false };
+    harness = await testApp({ permissions: OWNER, relationship: "owner" }, [propertyId], refused);
+    app = harness.app;
+    expect((await app.inject({ method: "GET", url: url(), headers })).json()).toEqual({
+      available: true,
+      owner: true,
+      canStart: false,
+      ...refused,
+    });
+  });
+
+  it("is unknown while self-serve set-up is off, and for a missing hotel", async () => {
+    let harness = await testApp({ permissions: OWNER, relationship: "owner" }, null);
+    app = harness.app;
+    let response = await app.inject({ method: "GET", url: url(), headers });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ code: "self_serve_unavailable" });
+    await app.close();
+    harness = await testApp({ permissions: OWNER, relationship: "owner" }, [propertyId], null);
+    app = harness.app;
+    response = await app.inject({ method: "GET", url: url(), headers });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ code: "property_not_found" });
+  });
+
+  it("needs the Channel manager read permission, and a property id", async () => {
+    let harness = await testApp({ permissions: FRONT_DESK, relationship: "operator" });
+    app = harness.app;
+    expect((await app.inject({ method: "GET", url: url(), headers })).statusCode).toBe(403);
+    expect(harness.read).not.toHaveBeenCalled();
+    await app.close();
+    harness = await testApp({ permissions: OWNER, relationship: "owner" });
+    app = harness.app;
+    expect((await app.inject({ method: "GET", url: url("not-a-uuid"), headers })).statusCode).toBe(
+      400,
+    );
+    expect(harness.read).not.toHaveBeenCalled();
+  });
+});
+
+const OBSERVE_ONLY = {
+  connection: "observe_only",
+  provisioning: "observe_only",
+  ariSync: "observe_only",
+  bookingSync: "observe_only",
+  markups: "observe_only",
+  messaging: "observe_only",
+  iframe: "observe_only",
+} as const;
+
+async function testApp(
+  access: { permissions: PermissionKey[]; relationship: "owner" | "operator" },
+  pilot: readonly string[] | null = [propertyId],
+  readiness: ChannexSelfServeReadiness | null = ready,
+) {
+  const read = vi.fn().mockResolvedValue(readiness);
+  const repository: PmsChannexManagementReadRepository = {
+    getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
+    getOperation: vi.fn().mockResolvedValue(null),
+    getAlerts: vi.fn().mockResolvedValue([]),
+    acknowledgeAlert: vi.fn().mockResolvedValue(true),
+  };
+  const identityRepository: IdentityRepository = {
+    async findUserByProviderUserId() {
+      return {
+        userId: "26560000-0000-4000-8000-0000000000a1",
+        email: "a@example.com",
+        status: "active",
+      };
+    },
+    async findOrganizationByWorkosOrgId() {
+      return {
+        organizationId: "26560000-0000-4000-8000-0000000000a2",
+        workosOrgId: "workos-org-1",
+        kind: "hotel_group",
+        status: "active",
+      };
+    },
+    async findActiveMembership() {
+      return {
+        membershipId: "26560000-0000-4000-8000-0000000000a3",
+        status: "active",
+        roleKey: "hotel_owner",
+        workosMembershipId: "workos-membership-1",
+        workosRoleSlugs: ["hotel_owner"],
+      };
+    },
+    async findLinkedResources() {
+      return [propertyId, otherPropertyId].flatMap((resourceId) => [
+        {
+          product: "pms",
+          resourceType: "pms_property",
+          resourceId,
+          relationship: access.relationship,
+          status: "active",
+        },
+        {
+          product: "hotel_catalog",
+          resourceType: "property",
+          resourceId,
+          relationship: access.relationship,
+          status: "active",
+        },
+      ]);
+    },
+  };
+  const propertyAccessRepository: PropertyAccessRepository = {
+    async findMembershipPropertyScope(context) {
+      return {
+        mode: "all",
+        roleKey: context.membership.roleKey,
+        accessOrigin: "agency",
+        productAccess: { pms: true, booking: true },
+        assignedPropertyIds: [],
+      };
+    },
+  };
+  const app = await buildApp({
+    logger: false,
+    pmsChannexManagement: {
+      repository,
+      capabilityModes: OBSERVE_ONLY,
+      ...(pilot ? { selfServe: { readiness: { read }, propertyIds: pilot } } : {}),
+    },
+    auth: {
+      verifier: createFakeVerifier(
+        new Map([
+          [
+            "valid-token",
+            {
+              workosUserId: "workos-user-1",
+              workosOrgId: "workos-org-1",
+              sessionId: "session-1",
+              expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          ],
+        ]),
+      ),
+      repository: identityRepository,
+      propertyAccessRepository,
+      rolePermissionRepository: {
+        async findPermissionsForRole() {
+          return access.permissions;
+        },
+      },
+      entitlementRepository: {
+        async findEntitlementsForContext() {
+          return [propertyId, otherPropertyId].map((resourceId) => ({
+            product: "pms",
+            key: "property-management",
+            status: "active",
+            resource: { product: "pms", resourceType: "pms_property", resourceId },
+          }));
+        },
+      },
+    },
+  });
+  return { app, read };
+}

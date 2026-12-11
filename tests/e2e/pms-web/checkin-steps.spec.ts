@@ -40,7 +40,7 @@ for (const [width, height] of [
     });
     if (width === 1440)
       // The sidebar shrinks to icons on the check-in; its toggle still says what it does.
-      await expect(page.getByRole("button", { name: "Expand", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
     await proceed.click();
 
     // Step 2: each room with its dates, the one leaving first flagged; guests grouped by room.
