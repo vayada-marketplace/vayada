@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
 
-import { visiblePmsNavigation } from "./Sidebar";
+import { NAVIGATION_MODULES_BEFORE_READ, visiblePmsNavigation } from "./Sidebar";
 
 it("hides navigation sections without a live read permission", () => {
   expect(
@@ -47,6 +47,8 @@ it("shows Guests, Inbox and Reviews only while their Feature Hub switch is on", 
   ]);
   // A failed switch read must not hide a module the property may already use.
   expect(hrefs(null)).toEqual(["/bookings", "/guests", "/inbox", "/reviews"]);
+  // Before the read nothing switched shows, so a Guests switched off never flashes in (VAY-2423).
+  expect(hrefs(NAVIGATION_MODULES_BEFORE_READ)).toEqual(["/bookings"]);
 });
 
 it("keeps permissions authoritative over an active switch", () => {
