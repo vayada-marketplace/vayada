@@ -80,6 +80,63 @@ function sidebarLinks(page: Page) {
     .evaluateAll((links) => links.map((link) => link.getAttribute("href")));
 }
 
+// VAY-2423: the sidebar shows Guests only once the Feature Hub read says it is on, so a hotel that
+// switched it off never sees the link, not even for a moment while the page loads. Each test has a
+// fresh browser, so no cached read of the switches.
+async function openWithHeldSwitchRead(page: Page, guestsOn: boolean) {
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  // From the first byte: was a Guests link ever in the navigation?
+  await page.addInitScript(() => {
+    const seen = () =>
+      document.querySelector('nav a[href="/guests"]') &&
+      ((window as unknown as { __guestsLinkSeen?: boolean }).__guestsLinkSeen = true);
+    new MutationObserver(seen).observe(document, { childList: true, subtree: true });
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(
+    new RegExp(`/api/pms/properties/${PMS_WEB_PROPERTY_ID}/navigation-modules$`),
+    async (route) => {
+      await held;
+      await route.fulfill({
+        json: {
+          hotelId: PMS_WEB_PROPERTY_ID,
+          canManage: true,
+          supportedModules: ["inbox", "reviews", "guests"],
+          activeModules: guestsOn ? ["guests"] : [],
+          activations: [],
+        },
+      });
+    },
+  );
+  await page.goto("/bookings");
+  await expect(
+    page.getByRole("navigation").getByRole("link", { name: /Reservations/ }),
+  ).toBeVisible();
+  await page.waitForTimeout(500);
+  const guestsLinkSeen = () =>
+    page.evaluate(
+      () => (window as unknown as { __guestsLinkSeen?: boolean }).__guestsLinkSeen === true,
+    );
+  expect(await guestsLinkSeen(), "a Guests link before the switch read").toBe(false);
+  release();
+  return guestsLinkSeen;
+}
+
+test("never shows Guests in the sidebar when it is switched off, not even while loading", async ({
+  page,
+}) => {
+  const guestsLinkSeen = await openWithHeldSwitchRead(page, false);
+  await page.waitForTimeout(1000);
+  expect(await guestsLinkSeen(), "a Guests link once read as off").toBe(false);
+});
+
+test("shows Guests in the sidebar once the switch read says it is on", async ({ page }) => {
+  await openWithHeldSwitchRead(page, true);
+  await expect(page.getByRole("navigation").getByRole("link", { name: /Guests/ })).toBeVisible();
+});
+
 test("adds and removes Inbox and Reviews in the sidebar as the Feature Hub switches them", async ({
   page,
 }, testInfo) => {

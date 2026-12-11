@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "您的账户管理员可以接受它们。",
   "settings.privacy.agreements.loadFailed": "无法加载协议。请刷新页面重试。",
   "settings.payments.subtitle": "选择客人的付款方式。如果您接受信用卡，请连接您的收款账户。",
+  "settings.payments.noAccess": "您无权访问此住宿的付款和账单。账户所有者可以在 PMS 的 设置 › Team & roles 中为您开通 Financials 访问权限。",
   "settings.payments.step": "第 {number} 步",
   "settings.payments.methodsTitle": "客人的付款方式",
   "settings.payments.methodsDesc": "开启您接受的每一种方式。并为每一种选择客人何时可以选用，从您的入住时间倒数计算。",

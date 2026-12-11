@@ -6,9 +6,11 @@ const ignoredConsoleErrorPatterns = [
   /favicon.*net::ERR_ABORTED/i,
   /webpack-hmr/i,
   /WebSocket connection .* failed/i,
-  // VAY-2516: what the report-only CSP would block is only logged. content-security-policy.spec.ts
-  // checks the main pages for it; the mocks' made-up image hosts are not on the policy.
-  /^\[Report Only\]/,
+  // VAY-2516: content-security-policy.spec.ts checks the main pages against the CSP. The mocks'
+  // made-up hosts (example.com, *.example, *.test) are not on the policy, so the loads it blocks
+  // there are left out here, in Chromium's words. Report-only notices are info, never errors.
+  /^(?:Loading the [a-z ]+|Connecting to) '[a-z]+:\/\/[^/'\s]*(?:example\.com|\.example|\.test)(?::\d+)?[/'][^']*' violates the following Content Security Policy directive/,
+  /^Fetch API cannot load [a-z]+:\/\/[^/\s]*(?:example\.com|\.example|\.test)(?::\d+)?[/\s]\S*\s*Refused to connect because it violates/,
 ];
 
 /** The PMS mocks answer their test property's (PMS_WEB_PROPERTY_ID in pmsWebMocks.ts) pricing-v2 read with 404
@@ -25,11 +27,15 @@ const expectedMissingByDefault = [
   /\/api\/booking\/hotels\/[^/]+\/concierge\/instagram$/,
 ];
 
-/** `expectedMissingUrls`: resources whose 404 is a documented "not configured yet" answer. */
+/** `expectedMissingUrls`: resources whose 404 is a documented "not configured yet" answer.
+ * `expectedRefusedUrls`: resources the test's role is refused (403) on purpose, which the page must handle. */
 export function watchPageHealth(
   page: Page,
   testInfo: TestInfo,
-  { expectedMissingUrls = [] }: { expectedMissingUrls?: RegExp[] } = {},
+  {
+    expectedMissingUrls = [],
+    expectedRefusedUrls = [],
+  }: { expectedMissingUrls?: RegExp[]; expectedRefusedUrls?: RegExp[] } = {},
 ) {
   const failures: string[] = [];
   // A full navigation (page.goto, a reload) aborts the old page's fetches still in flight, and the
@@ -76,6 +82,11 @@ export function watchPageHealth(
       [...expectedMissingByDefault, ...expectedMissingUrls].some((pattern) =>
         pattern.test(message.location().url),
       )
+    )
+      return;
+    if (
+      /status of 403/.test(text) &&
+      expectedRefusedUrls.some((pattern) => pattern.test(message.location().url))
     )
       return;
     failures.push(`console.error: ${text}`);

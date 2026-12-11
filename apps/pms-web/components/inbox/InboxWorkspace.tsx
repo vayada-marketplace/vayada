@@ -28,6 +28,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -215,6 +216,15 @@ export default function InboxWorkspace() {
 
   const draft = selectedThreadId ? (drafts[selectedThreadId] ?? EMPTY_DRAFT) : EMPTY_DRAFT;
   const activeDetail = detail?.thread.id === selectedThreadId ? detail : null;
+  // VAY-2648: a conversation opens at its latest message (once per opening, not on each refresh).
+  const activeThreadId = activeDetail?.thread.id ?? null;
+  const scrolledThreadId = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (scrolledThreadId.current === activeThreadId) return;
+    scrolledThreadId.current = activeThreadId;
+    const timeline = timelineRef.current;
+    if (activeThreadId && timeline) timeline.scrollTop = timeline.scrollHeight;
+  }, [activeThreadId]);
   const providerActionPending = Boolean(
     selectedThreadId && providerActionPendingThreads.has(selectedThreadId),
   );
@@ -1384,7 +1394,9 @@ export default function InboxWorkspace() {
       className="relative h-[calc(100dvh-3rem)] min-h-0 overflow-hidden bg-white md:min-h-[480px]"
       aria-label={t("inbox.guestInbox")}
     >
-      <div className="grid h-full min-w-0 grid-cols-1 md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(420px,1fr)_272px]">
+      {/* One row as high as the screen (VAY-2648): the list, the conversation and the guest panel
+          each scroll on their own instead of growing the row past the bottom. */}
+      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(420px,1fr)_272px]">
         <AttentionRail
           value={attentionState}
           onChange={(value) => updateUrl({ attentionState: value, thread: null }, true)}
@@ -1393,7 +1405,7 @@ export default function InboxWorkspace() {
         <div
           className={cn(
             "flex h-full min-w-0 flex-col border-r border-gray-200 bg-white",
-            selectedThreadId && "hidden md:block",
+            selectedThreadId && "hidden md:flex",
           )}
         >
           <QueueHeader
@@ -2094,57 +2106,60 @@ function ConversationHeader(
         </button>
       </div>
       {props.canReply && (
-        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {props.thread.attentionState === "done" ? (
+        <div className="mt-3 flex items-center gap-1.5">
+          {/* Only the buttons scroll sideways; the "•••" menu sits outside, so it isn't clipped (VAY-2155). */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
+            {props.thread.attentionState === "done" ? (
+              <ActionButton
+                label={t("common.reopen")}
+                busy={props.mutationBusy === "reopen"}
+                onClick={props.onReopen}
+              />
+            ) : (
+              <ActionButton
+                label={t("inbox.attentionDone")}
+                busy={props.mutationBusy === "done"}
+                onClick={props.onDone}
+                icon={<CheckIcon className="h-4 w-4" />}
+              />
+            )}
             <ActionButton
-              label={t("common.reopen")}
-              busy={props.mutationBusy === "reopen"}
-              onClick={props.onReopen}
+              label={t("inbox.attentionFollowUp")}
+              busy={props.mutationBusy === "follow-up"}
+              onClick={props.onFollowUp}
+              icon={<ClockIcon className="h-4 w-4" />}
             />
-          ) : (
-            <ActionButton
-              label={t("inbox.attentionDone")}
-              busy={props.mutationBusy === "done"}
-              onClick={props.onDone}
-              icon={<CheckIcon className="h-4 w-4" />}
-            />
-          )}
-          <ActionButton
-            label={t("inbox.attentionFollowUp")}
-            busy={props.mutationBusy === "follow-up"}
-            onClick={props.onFollowUp}
-            icon={<ClockIcon className="h-4 w-4" />}
-          />
-          <label className="relative hidden shrink-0 sm:block">
-            <span className="sr-only">{t("inbox.assignConversation")}</span>
-            <select
-              value={props.thread.assignedTo?.membershipId ?? ""}
-              disabled={props.mutationBusy === "assign"}
-              onChange={(event) => props.onAssign(event.target.value)}
-              className="min-h-11 appearance-none rounded-md border border-gray-200 bg-white py-1.5 pl-2.5 pr-7 text-xs font-semibold text-gray-600 outline-none hover:bg-gray-50 focus:border-[#2F52F5] md:min-h-9"
-            >
-              <option value="">{t("inbox.unassigned")}</option>
-              {props.selfMembershipId && (
-                <option value={props.selfMembershipId}>
-                  {t("inbox.me")}
-                  {props.staff.find((member) => member.id === props.selfMembershipId)?.name
-                    ? ` · ${props.staff.find((member) => member.id === props.selfMembershipId)?.name}`
-                    : ""}
-                </option>
-              )}
-              {props.staff
-                .filter((member) => member.id !== props.selfMembershipId)
-                .map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.name || member.email}
+            <label className="relative hidden shrink-0 sm:block">
+              <span className="sr-only">{t("inbox.assignConversation")}</span>
+              <select
+                value={props.thread.assignedTo?.membershipId ?? ""}
+                disabled={props.mutationBusy === "assign"}
+                onChange={(event) => props.onAssign(event.target.value)}
+                className="min-h-11 appearance-none rounded-md border border-gray-200 bg-white py-1.5 pl-2.5 pr-7 text-xs font-semibold text-gray-600 outline-none hover:bg-gray-50 focus:border-[#2F52F5] md:min-h-9"
+              >
+                <option value="">{t("inbox.unassigned")}</option>
+                {props.selfMembershipId && (
+                  <option value={props.selfMembershipId}>
+                    {t("inbox.me")}
+                    {props.staff.find((member) => member.id === props.selfMembershipId)?.name
+                      ? ` · ${props.staff.find((member) => member.id === props.selfMembershipId)?.name}`
+                      : ""}
                   </option>
-                ))}
-            </select>
-            <ChevronDownIcon className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
-          </label>
+                )}
+                {props.staff
+                  .filter((member) => member.id !== props.selfMembershipId)
+                  .map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name || member.email}
+                    </option>
+                  ))}
+              </select>
+              <ChevronDownIcon className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
+            </label>
+          </div>
           <div
             className={cn(
-              "relative ml-auto shrink-0",
+              "relative shrink-0",
               !props.providerActionAvailable && !props.providerCloseAvailable && "sm:hidden",
             )}
           >
