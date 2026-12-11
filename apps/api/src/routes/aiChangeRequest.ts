@@ -20,6 +20,8 @@ type Queryable = {
  * Submit response, the inbox Send) take no AI call but this one: the executor's request for an
  * operation that asked first, of the named action, on this property, for this person, running.
  * An operation that asks first runs only after a person's Yes on its card (pendingActions.ts).
+ * VAY-2663 (decision 279a): or an AI app's MCP change, which runs at once from the chat once
+ * proposeChange's guard, caps and amount check let it (an in-app change still needs the Yes).
  */
 export async function isAskedFirstAiChange(
   db: Queryable,
@@ -36,7 +38,7 @@ export async function isAskedFirstAiChange(
   const result = await db.query<{ found: boolean }>(
     `SELECT EXISTS (
        SELECT 1 FROM platform.ai_operations
-       WHERE id = $1::uuid AND action_group = 'ask' AND action = $2
+       WHERE id = $1::uuid AND (action_group = 'ask' OR surface = 'mcp') AND action = $2
          AND organization_id = $3::uuid AND property_id = $4::uuid AND user_id = $5::uuid
          AND status = 'running'
          AND ($6::text IS NULL OR lower(arguments ->> $6::text) = lower($7::text))

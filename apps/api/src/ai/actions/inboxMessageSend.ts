@@ -30,16 +30,14 @@ export const inboxMessageSend = defineChangeAction({
   name: "inbox_message_send",
   version: 1,
   description:
-    "Asks the person to send a message to the guest of a conversation (threadId from " +
-    "inbox_threads_list) by its channel: email, Booking.com or Airbnb. vayada shows them a card " +
-    "with the guest, the channel and your exact text; nothing is sent until they say yes there, " +
-    "and a sent message can't be taken back. Read the conversation (inbox_thread_get) right " +
-    "before asking, so the message answers its latest one. Write only what the person asked for. " +
-    "vayada refuses a text with a link, bank details, an email address or phone number other " +
-    "than the hotel's own, or a booking reference other than the conversation's own; a person " +
-    "can add those in vayada's Inbox. Instagram conversations, and one where a draft waits, " +
-    "can't be sent to this way. To leave a draft for a person to edit instead, use " +
-    "inbox_reply_draft_save.",
+    "Sends a message to the guest of a conversation (threadId from inbox_threads_list) by its " +
+    "channel: email, Booking.com or Airbnb, with your exact text; a sent message can't be " +
+    "taken back. Read the conversation (inbox_thread_get) right before sending, so the " +
+    "message answers its latest one. Write only what the person asked for. vayada refuses a " +
+    "text with a link, bank details, an email address or phone number other than the hotel's " +
+    "own, or a booking reference other than the conversation's own; a person can add those in " +
+    "vayada's Inbox. Instagram conversations, and one where a draft waits, can't be sent to " +
+    "this way. To leave a draft for a person to edit instead, use inbox_reply_draft_save.",
   route: "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/messages",
   pathParams: { threadId: z.uuid() },
   body: z.strictObject({

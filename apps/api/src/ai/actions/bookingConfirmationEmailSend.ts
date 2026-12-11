@@ -10,11 +10,10 @@ export const bookingConfirmationEmailSend = defineChangeAction({
   name: "booking_confirmation_email_send",
   version: 1,
   description:
-    "Asks the person to send the guest of a confirmed booking (guestBookingId from " +
-    "bookings_search or bookings_get) the booking confirmation email again, as Resend " +
-    "confirmation email in the PMS does. It goes only to the email address on the booking, with " +
-    "vayada's own text: you never choose an address or add words. vayada shows the person a card " +
-    "and sends nothing until they say Yes there.",
+    "Sends the guest of a confirmed booking (guestBookingId from bookings_search or " +
+    "bookings_get) the booking confirmation email again, as Resend confirmation email in the " +
+    "PMS does. It goes only to the email address on the booking, with vayada's own text: you " +
+    "never choose an address or add words.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/confirmation-email",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({}),

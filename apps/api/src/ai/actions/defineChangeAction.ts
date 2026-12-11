@@ -151,6 +151,15 @@ export type ChangeCurrentState = {
   refusal?(answer: unknown, input: Readonly<Record<string, unknown>>): ChangeRefusal | null;
   /** vayada's words when the read answers 404, instead of "not there any more" (VAY-2526). */
   missing?: ChangeRefusal;
+  /**
+   * VAY-2663: the money the change moves or records, as this read found it: a card charge or
+   * refund, a payment, a stay's price difference. An AI app's MCP call runs only with this amount
+   * named back (confirmAmount), and only below MCP's ceiling. Null when the read shows none.
+   */
+  money?(
+    answer: unknown,
+    values: Readonly<Record<string, unknown>>,
+  ): Readonly<{ amountDecimal: string; currency: string }> | null;
 };
 
 const REFUSAL_CODES = ["invalid_input", "not_found", "outside_limits"] as const;

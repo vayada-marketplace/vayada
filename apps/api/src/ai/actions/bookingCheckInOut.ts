@@ -45,8 +45,7 @@ export const bookingCheckIn = defineChangeAction({
   description:
     "Checks in the guest of a booking of a property that has one room, which must have its " +
     "room (bookings with more rooms are checked in in the PMS). Use bookings_get for the " +
-    "booking's room (assignmentId). The hotel's check-in checklist is not ticked. The person " +
-    "confirms it in vayada before it runs.",
+    "booking's room (assignmentId). The hotel's check-in checklist is not ticked.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/check-in",
   // No checklist results: the AI can't see the guest or their papers.
   body: z.strictObject({
@@ -92,8 +91,7 @@ export const bookingCheckOut = defineChangeAction({
     "booking's room (assignmentId) and its add-ons (selectionId). fulfilledAddonSelectionIds " +
     "lists every selectionId of each add-on the guest got (an add-on on several days has one " +
     "per day: name all or none of them); every other add-on is recorded as not delivered, for " +
-    "good. No inspection is recorded and open charges stay open. The person confirms it in " +
-    "vayada before it runs.",
+    "good. No inspection is recorded and open charges stay open.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/check-out",
   body: z.strictObject({
     assignmentId: z.uuid(),

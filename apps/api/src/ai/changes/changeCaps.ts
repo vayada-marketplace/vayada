@@ -8,11 +8,17 @@
 // (each ask makes a new preview, so a new card) is not another one. Ask AI in the app has the same
 // 5 a day, counted per hotel account (its organization), and no other cap.
 //
+// VAY-2663 (decision 279a): MCP changes run at once from the chat, so none waits for an answer
+// any more. On top, per hotel account and over all its AI apps: at most 3 changes a day that move
+// money and 10 that reach a guest or the public (mcpChangePolicy.ts names them). The ones that
+// can't be undone keep their own 10 a day per AI app.
+//
 // The counts are read before the change is recorded, so two asks at the same moment can both pass
 // the last place: the caps are a brake on a runaway or phished AI app, not an exact quota.
 import type pg from "pg";
 
 import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { mcpAccountCapsOf } from "../mcp/mcpChangePolicy.js";
 import {
   operationBusinessKey,
   UNSCOPED_RETRY_JOIN_MS,
@@ -80,6 +86,20 @@ const IN_APP_BOOKING_COUNTS = `
      AND undoes_operation_id IS NULL
      AND created_at > now() - interval '1 day'`;
 
+// VAY-2663: an account's MCP changes of one kind (money, or reaching guests), over all its AI apps
+// and people. A run that failed may still have sent something, so it counts; only a change that
+// never ran (closed) doesn't. The store counts them again, exactly, as it records the change
+// (MCP_ACCOUNT_CAP_COUNT in operationStore.ts); this early look spares a needless read.
+const MCP_ACCOUNT_COUNTS = `
+  SELECT count(*)::int AS made,
+         COALESCE(bool_or(business_key = $3 AND (status IN ('pending', 'running')
+           OR finished_at > now() - make_interval(secs => $4))), false) AS joins
+    FROM platform.ai_operations
+   WHERE organization_id = $1::uuid AND surface = 'mcp' AND action = ANY($2::text[])
+     AND undoes_operation_id IS NULL
+     AND status <> 'closed'
+     AND created_at > now() - interval '1 day'`;
+
 export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
   return async (change, action, askFirstActions, doActions = []) => {
     if (change.surface === "in_app") {
@@ -136,7 +156,7 @@ export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
     const cap = askFirst ? MCP_ASK_FIRST_CHANGES_PER_DAY : MCP_CHANGES_PER_DAY;
     if (used >= cap) {
       return {
-        message: `This AI app asked for ${cap} changes of this kind in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
+        message: `This AI app made ${cap} changes of this kind in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
       };
     }
     if (
@@ -145,8 +165,21 @@ export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
       counts.bookings >= MCP_BOOKING_CHANGES_PER_DAY
     ) {
       return {
-        message: `This AI app asked for ${MCP_BOOKING_CHANGES_PER_DAY} cancellations or date changes in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
+        message: `This AI app made ${MCP_BOOKING_CHANGES_PER_DAY} cancellations or date changes in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
       };
+    }
+    for (const cap of mcpAccountCapsOf(action.name)) {
+      const { rows: account } = await pool.query<{ made: number; joins: boolean }>(
+        MCP_ACCOUNT_COUNTS,
+        [
+          change.organizationId,
+          cap.actions,
+          operationBusinessKey(change),
+          UNSCOPED_RETRY_JOIN_MS / 1000,
+        ],
+      );
+      const counted = account[0] ?? { made: 0, joins: false };
+      if (!counted.joins && counted.made >= cap.max) return { message: cap.message };
     }
     return null;
   };

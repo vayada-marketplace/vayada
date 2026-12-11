@@ -569,11 +569,12 @@ describe("MCP change tools (VAY-2528)", () => {
     // Not offered without the route's right.
     expect(names).not.toContain("booking_note_add");
     const create = tools.find((tool) => tool.name === "room_block_create")!;
+    // A block reaches the booking channels, so it reaches past vayada (VAY-2663).
     expect(create.annotations).toEqual({
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
-      openWorldHint: false,
+      openWorldHint: true,
     });
     expect(tools.find((tool) => tool.name === "room_block_release")!.annotations).toMatchObject({
       readOnlyHint: false,
@@ -582,6 +583,72 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(tools.find((tool) => tool.name === "change_status")!.annotations).toMatchObject({
       readOnlyHint: true,
     });
+  });
+
+  // VAY-2663: each tool says it runs at once; a money change names its amount back first.
+  it("lists a money change with confirmAmount and passes the amount beside its arguments", async () => {
+    const reservations = [...granted, "pms.reservation.update", "pms.reservation.read"];
+    const changes = changesFor();
+    changes.propose.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "confirm_amount", message: "This change moves 120.00 EUR." },
+    } as never);
+    const { post } = mcpApp({
+      permissions: reservations,
+      changes,
+      check: { ok: true, connection: { ...connected.connection!, guestData: ["finance"] } },
+    });
+    const list = modern(2, "tools/list");
+    const tools = (await post(list.body, list.headers)).json().result.tools as {
+      name: string;
+      description: string;
+      annotations: Record<string, boolean>;
+      inputSchema: { properties: Record<string, unknown> };
+    }[];
+    const paid = tools.find((tool) => tool.name === "booking_mark_paid")!;
+    const note = tools.find((tool) => tool.name === "booking_note_add")!;
+    expect(paid.description).toContain("makes the change at once in vayada");
+    expect(paid.description).toContain("confirmAmount");
+    expect(paid.inputSchema.properties).toHaveProperty("confirmAmount");
+    expect(note.description).toContain("makes the change at once in vayada");
+    expect(note.description).not.toContain("confirmAmount");
+    expect(note.inputSchema.properties).not.toHaveProperty("confirmAmount");
+    // A note stays inside vayada; recording a payment is money.
+    expect(note.annotations.openWorldHint).toBe(false);
+    expect(paid.annotations.openWorldHint).toBe(true);
+    // Asking again later records money again: only the note claims the same answer.
+    expect(note.annotations.idempotentHint).toBe(true);
+    expect(paid.annotations.idempotentHint).toBe(false);
+    for (const tool of tools) expect(tool.description).not.toMatch(/say Yes there|tap Yes/);
+
+    const ask = (id: number, confirmAmount?: string) =>
+      modern(id, "tools/call", {
+        name: "booking_mark_paid",
+        arguments: {
+          propertyId: WORLD.P1,
+          guestBookingId: ROOM,
+          settlementMethod: "cash",
+          ...(confirmAmount ? { confirmAmount } : {}),
+        },
+      });
+    const first = (await post(ask(4).body, ask(4).headers)).json().result;
+    expect(first.isError).toBe(true);
+    expect(first.content[0].text).toBe("This change moves 120.00 EUR.");
+    await post(ask(5, "120.00 EUR").body, ask(5, "120.00 EUR").headers);
+    const requests = changes.propose.mock.calls.map(
+      (call) => (call as unknown as [unknown, Record<string, unknown>])[1],
+    );
+    expect(requests[0]).not.toHaveProperty("confirmAmount");
+    expect(requests[1]).toMatchObject({
+      action: "booking_mark_paid@1",
+      confirmAmount: "120.00 EUR",
+      arguments: { propertyId: WORLD.P1, guestBookingId: ROOM, settlementMethod: "cash" },
+    });
+    expect(requests[1]!.arguments).not.toHaveProperty("confirmAmount");
+    // The account's guest data switches go with a money change, so vayada names its amount only
+    // where finance figures may go to this AI app (VAY-2663).
+    expect(requests[0]).toMatchObject({ guestData: ["finance"] });
+    expect(requests[1]).toMatchObject({ guestData: ["finance"] });
   });
 
   it("offers no change tool while staff's changes switch is off, or without AI changes", async () => {
@@ -978,7 +1045,9 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(await statusWith([undone])).not.toHaveProperty("prices");
   });
 
-  it("asks an AI app that can open links to open the page, then tells it how the change stands (URL elicitation)", async () => {
+  // VAY-2663 (decision 279a): a change runs at once, also for an AI app that can open links; the
+  // answer says how it went and how to undo it.
+  it("makes the change at once with no page to open, and says how to undo it", async () => {
     const opensLinks = { elicitation: { url: {} } };
     const args = {
       propertyId: WORLD.P1,
@@ -987,25 +1056,38 @@ describe("MCP change tools (VAY-2528)", () => {
       startsOn: "2027-01-12",
       endsOn: "2027-01-14",
     };
-    const changes = changesFor();
+    const changes = changesFor(
+      "on",
+      operation({ status: "done", action: "room_block_create", actionVersion: 1, group: "do" }),
+    );
     const { post } = mcpApp({ permissions: blocks, changes });
     const ask = modern(7, "tools/call", { name: "room_block_create", arguments: args }, opensLinks);
     const asked = (await post(ask.body, ask.headers)).json().result;
-    const link = `https://next-pms.vayada.com/ai/changes/${PENDING}?property=${WORLD.P1}`;
-    expect(asked).toMatchObject({
-      resultType: "input_required",
-      inputRequests: {
-        open_vayada: {
-          method: "elicitation/create",
-          params: { mode: "url", url: link, message: expect.stringContaining("tap Yes there") },
-        },
-      },
-      requestState: `vayada-change:${PENDING}`,
+    expect(asked.resultType).not.toBe("input_required");
+    expect(asked).not.toHaveProperty("inputRequests");
+    expect(asked.isError).toBeFalsy();
+    expect(asked.structuredContent).toMatchObject({
+      pendingActionId: PENDING,
+      state: "done",
+      answerUrl: null,
+      answerBy: null,
     });
+    expect(asked.structuredContent.message).toBe(
+      "Done: vayada made the change. To undo it, call undo_change with this pendingActionId " +
+        "within 7 days, or a person can press Undo in vayada (Settings › AI changes).",
+    );
+    expect(changes.propose).toHaveBeenCalledTimes(1);
+  });
 
-    // The person opened the page and tapped Yes; the AI app calls again with the answer key.
-    const done = changesFor("on", operation({ status: "done", action: "room_block_create" }));
-    const after = mcpApp({ permissions: blocks, changes: done });
+  it("answers a call that comes back for a change asked before VAY-2663 with how it stands", async () => {
+    const opensLinks = { elicitation: { url: {} } };
+    const args = {
+      propertyId: WORLD.P1,
+      roomTypeId: ROOM_TYPE,
+      roomIds: [ROOM],
+      startsOn: "2027-01-12",
+      endsOn: "2027-01-14",
+    };
     const again = modern(
       8,
       "tools/call",
@@ -1017,6 +1099,9 @@ describe("MCP change tools (VAY-2528)", () => {
       },
       opensLinks,
     );
+    // The person tapped Yes on the page of an older change; the AI app calls again with its key.
+    const done = changesFor("on", operation({ status: "done", action: "room_block_create" }));
+    const after = mcpApp({ permissions: blocks, changes: done });
     const resumed = (await after.post(again.body, again.headers)).json().result;
     expect(resumed.structuredContent).toMatchObject({ pendingActionId: PENDING, state: "done" });
     // Nothing asked again.

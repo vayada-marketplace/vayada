@@ -403,23 +403,34 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
         organizationId = org,
         group = "ask",
         waiting = false,
+        surface = "mcp",
+      }: {
+        action?: string;
+        userId?: string;
+        organizationId?: string;
+        group?: "ask" | "do";
+        waiting?: boolean;
+        surface?: "mcp" | "in_app";
       } = {},
     ) =>
       (
         await pool.query<{ id: string }>(
           waiting
             ? `INSERT INTO platform.ai_operations
-                 (organization_id, property_id, user_id, surface, connection_id, client, action,
-                  action_version, action_group, business_key, arguments, status, expires_at)
-               VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, $6, $7, $8::jsonb, 'pending',
-                       now() + interval '1 minute')
+                 (organization_id, property_id, user_id, surface, connection_id, conversation_id,
+                  client, action, action_version, action_group, business_key, arguments, status,
+                  expires_at)
+               VALUES ($1, $2, $3, $9, CASE WHEN $9 = 'mcp' THEN $4::uuid END,
+                       CASE WHEN $9 = 'in_app' THEN $4::uuid END, 'claude.ai', $5, 1, $6, $7,
+                       $8::jsonb, 'pending', now() + interval '1 minute')
                RETURNING id`
             : `INSERT INTO platform.ai_operations
-                 (organization_id, property_id, user_id, surface, connection_id, client, action,
-                  action_version, action_group, business_key, arguments, status, lease_owner,
-                  lease_expires_at, started_at)
-               VALUES ($1, $2, $3, 'mcp', $4, 'claude.ai', $5, 1, $6, $7, $8::jsonb, 'running',
-                       'test', now() + interval '1 minute', now())
+                 (organization_id, property_id, user_id, surface, connection_id, conversation_id,
+                  client, action, action_version, action_group, business_key, arguments, status,
+                  lease_owner, lease_expires_at, started_at)
+               VALUES ($1, $2, $3, $9, CASE WHEN $9 = 'mcp' THEN $4::uuid END,
+                       CASE WHEN $9 = 'in_app' THEN $4::uuid END, 'claude.ai', $5, 1, $6, $7,
+                       $8::jsonb, 'running', 'test', now() + interval '1 minute', now())
                RETURNING id`,
           [
             organizationId,
@@ -430,6 +441,7 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
             group,
             randomBytes(32).toString("hex"),
             JSON.stringify({ previewId }),
+            surface,
           ],
         )
       ).rows[0]!.id;
@@ -463,7 +475,8 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       await running(contact.previewId, { userId: other }),
       await running(contact.previewId, { organizationId: otherOrg }),
       await running(contact.previewId, { waiting: true }),
-      await running(contact.previewId, { group: "do" }),
+      // An in-app change that ran without a Yes.
+      await running(contact.previewId, { group: "do", surface: "in_app" }),
     ]) {
       await expect(
         actions.apply(scope, contact.previewId, `ai-${operationId}`, undefined, ai(operationId)),
@@ -487,7 +500,8 @@ describe.skipIf(!url)("host actions PostgreSQL consistency", () => {
       reason: "internal",
       guestMessage: "We are very sorry: the room is closed on these dates.",
     });
-    const op = await running(p.previewId.toUpperCase());
+    // VAY-2663 (decision 279a): an AI app's MCP change runs at once, with no Yes.
+    const op = await running(p.previewId.toUpperCase(), { group: "do" });
     await actions.apply(scope, p.previewId, "ai-reject", undefined, ai(op));
     expect(await status()).toBe("declined");
     expect(

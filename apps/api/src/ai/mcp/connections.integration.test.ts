@@ -10,6 +10,7 @@ import {
   MCP_CHANGES_WAITING_AT_ONCE,
 } from "../changes/changeCaps.js";
 import { createPgAiOperationStore, type ProposedChange } from "../executor/operationStore.js";
+import { MCP_GUEST_CHANGES_PER_DAY, MCP_MONEY_CHANGES_PER_DAY } from "./mcpChangePolicy.js";
 import { createPgAiConnectionStore, type ConnectionToken } from "./connections.js";
 
 const url = process.env["TEST_DATABASE_URL"];
@@ -780,12 +781,12 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
       );
       expect(await caps(change(claude.id), later, [])).toBeNull();
       expect((await caps(change(claude.id), askFirst, [threadMarkDone.name]))?.message).toMatch(
-        /asked for 10 changes of this kind/,
+        /made 10 changes of this kind/,
       );
       // VAY-2635: cards of an action that runs without a Yes, asked first after a guest-data
       // read, count as asks (10 a day), not against the 50 of changes that run at once.
       expect((await caps(change(claude.id), askFirst, [], [threadMarkDone.name]))?.message).toMatch(
-        /asked for 10 changes of this kind/,
+        /made 10 changes of this kind/,
       );
       expect(await caps(change(claude.id), later, [], [threadMarkDone.name])).toBeNull();
       // A retry of a change that ended over 2 minutes ago is a new ask, and capped as one.
@@ -838,6 +839,87 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     }
   });
 
+  // VAY-2663 (decision 279a): MCP changes run at once, so a hotel account's AI apps together make
+  // at most 3 money changes and 10 that reach guests a day; a retry of one is not another.
+  it("caps a hotel account's money and guest changes from all its AI apps (VAY-2663)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const pool = new pg.Pool({ connectionString: url!, max: 1 });
+    const caps = createPgChangeCaps(pool);
+    const change = (name: string, connectionId: string): ProposedChange => ({
+      organizationId: hotelA,
+      propertyId: property,
+      userId: person,
+      surface: "mcp",
+      connectionId,
+      client: CLAUDE,
+      action: { ...threadMarkDone, name },
+      arguments: { propertyId: property, threadId: randomUUID(), expectedThreadVersion: 1 },
+    });
+    const kind = (name: string) => ({ name, groupAfterUndo: "do" }) as const;
+    const paid = kind("booking_mark_paid");
+    const send = kind("inbox_message_send");
+    const note = kind("booking_note_add");
+    try {
+      const claude = await connect(hotelA);
+      const chatgpt = await connect(hotelA, { clientId: CHATGPT });
+      const made: ProposedChange[] = [];
+      for (let index = 0; index < MCP_MONEY_CHANGES_PER_DAY; index += 1) {
+        const each = change(paid.name, index % 2 === 0 ? claude.id : chatgpt.id);
+        expect(await caps(each, paid, [])).toBeNull();
+        await operations.propose(each, new Date());
+        made.push(each);
+      }
+      // A 4th money change from either AI app is made in vayada; a retry of one of the three isn't.
+      expect((await caps(change(paid.name, chatgpt.id), paid, []))?.message).toMatch(
+        /AI apps made 3 changes with money on this hotel account/,
+      );
+      expect(await caps(made[0]!, paid, [])).toBeNull();
+      // A change that stays in vayada, and one that only reaches a guest, still go.
+      expect(await caps(change(note.name, claude.id), note, [])).toBeNull();
+      expect(await caps(change(send.name, claude.id), send, [])).toBeNull();
+
+      for (let index = 0; index < MCP_GUEST_CHANGES_PER_DAY; index += 1) {
+        await operations.propose(
+          change(send.name, index % 2 === 0 ? claude.id : chatgpt.id),
+          new Date(),
+        );
+      }
+      expect((await caps(change(send.name, claude.id), send, []))?.message).toMatch(
+        /AI apps made 10 changes that reach guests on this hotel account/,
+      );
+      // Another hotel account counts on its own.
+      const other = await connect(hotelB);
+      expect(
+        await caps({ ...change(send.name, other.id), organizationId: hotelB }, send, []),
+      ).toBeNull();
+
+      // A change that never ran counts no more; one over 24 hours old neither.
+      await admin.query(
+        `UPDATE platform.ai_operations SET status = 'closed', close_reason = 'declined',
+                finished_at = now() - interval '10 minutes'
+          WHERE property_id = $1 AND action = 'inbox_message_send'`,
+        [property],
+      );
+      expect(await caps(change(send.name, claude.id), send, [])).toBeNull();
+      await admin.query(
+        `UPDATE platform.ai_operations SET created_at = now() - interval '25 hours'
+          WHERE property_id = $1 AND action = 'booking_mark_paid'`,
+        [property],
+      );
+      expect(await caps(change(paid.name, claude.id), paid, [])).toBeNull();
+    } finally {
+      await operations.end();
+      await pool.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
+  });
+
   it("caps one AI app's cancellations and date changes at 5 bookings a day; asking again for one is not another (VAY-2560)", async () => {
     const property = randomUUID();
     await admin.query(
@@ -865,7 +947,7 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
     const dates = { name: "booking_dates_change", groupAfterUndo: "ask" } as const;
     const other = { name: threadMarkDone.name, groupAfterUndo: "ask" } as const;
     const LIMIT =
-      "This AI app asked for 5 cancellations or date changes in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.";
+      "This AI app made 5 cancellations or date changes in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.";
     // What the store keeps as the change's action (the stand-in change above is another).
     const recordAs = (name: string, where: string) =>
       admin.query(

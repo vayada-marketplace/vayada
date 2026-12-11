@@ -19,12 +19,21 @@ import { argumentKindsOf } from "../actionLog/argumentKinds.js";
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, findChangeAction, surfaceOf } from "../actions/registry.js";
 import {
+  AiChangeCapError,
   PENDING_ANSWER_MS,
   type AiOperation,
   type AiOperationStatus,
   type AiOperationStore,
   type ProposedChange,
 } from "../executor/operationStore.js";
+import {
+  MCP_GUEST_TEXT_GUARD_MS,
+  MCP_MONEY_CEILING,
+  reachOf,
+  withinMoneyCeiling,
+} from "../mcp/mcpChangePolicy.js";
+import { guestDataForCall, type GuestDataKind } from "../guestData/guestData.js";
+import { absoluteAmount, formatMoney, parseMoney, sameMoney, type AiMoney } from "../money.js";
 import { changeArgumentProblem, changeLimitProblem } from "./changeCard.js";
 import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentStateReader } from "./currentState.js";
@@ -47,6 +56,17 @@ export type ProposeChangeRequest = {
    */
   previewSha256?: string;
   expiresInMs?: number;
+  /**
+   * VAY-2663: an AI app's MCP call of a change that moves money names the amount vayada told it
+   * ("120.00 EUR"); the change runs only when it is still exactly that.
+   */
+  confirmAmount?: string;
+  /**
+   * VAY-2663: the guest data the hotel account lets its AI apps see (the MCP connection's
+   * switches). A money change over MCP names its amount to the AI app, so it is made only where
+   * finance figures may go to this AI app for this person and property, as for a read.
+   */
+  guestData?: readonly GuestDataKind[];
 };
 
 export type ProposeChangeError =
@@ -64,7 +84,13 @@ export type ProposeChangeError =
   | "outside_limits"
   /** VAY-2532: a text to a guest holds another booking's details, or a public one a link or bank
    * details: no card; vayada's words say what to leave out. */
-  | "guest_text";
+  | "guest_text"
+  /** VAY-2663: this AI app read guest-written text lately, so a change that moves money or reaches
+   * a guest is made in vayada, not from the chat. */
+  | "after_guest_text"
+  /** VAY-2663: a change that moves money runs only with its amount named back (confirmAmount):
+   * vayada's words say the amount to name. */
+  | "confirm_amount";
 
 export type ProposeChangeResult =
   | {
@@ -100,7 +126,23 @@ const OUTCOME: Record<ProposeChangeError, AiActionOutcome> = {
   limited: "refused",
   outside_limits: "refused",
   guest_text: "refused",
+  after_guest_text: "refused",
+  confirm_amount: "refused",
 };
+
+/**
+ * VAY-2663: vayada's words when a money change over MCP can't name its amount to the AI app,
+ * because finance figures aren't on for AI apps or the person can't see finances here.
+ */
+export const FINANCE_OFF_MESSAGE =
+  "vayada didn't make this change: AI apps don't see payment amounts for you on this account, so " +
+  "a change with money is made in vayada. Nothing was changed.";
+
+/** VAY-2663: vayada's words when a money or guest-facing change comes after guest-written text. */
+export const AFTER_GUEST_TEXT_MESSAGE =
+  "vayada didn't make this change: this AI app read messages or reviews guests wrote in the last 24 " +
+  "hours, and a guest's text can't decide a change that moves money or reaches a guest. Make it in " +
+  "vayada instead. Nothing was changed.";
 
 /**
  * VAY-2532: why vayada won't ask about a change's text to a guest (domains/guestSendText.ts), in
@@ -153,6 +195,11 @@ export function createAiChangeProposer(deps: {
   guestDataReadSince?: GuestDataReadSince;
   /** VAY-2532: the check of a text to a guest. Without it, no such change is asked. */
   guestTextCheck?: GuestTextCheck;
+  /**
+   * VAY-2663: whether this AI app read guest-written text (guest_text) since a time. Without it, or
+   * when it can't be read, an MCP change that moves money or reaches a guest is refused.
+   */
+  guestTextReadSince?: GuestDataReadSince;
   findAction?: (key: string) => ChangeAction | undefined;
   now?: () => Date;
 }) {
@@ -173,6 +220,23 @@ export function createAiChangeProposer(deps: {
         connectionId: change.connectionId ?? null,
         conversationId: change.conversationId ?? null,
         since: new Date(now().getTime() - GUEST_DATA_ASK_FIRST_MS),
+      });
+    } catch {
+      return true;
+    }
+  };
+
+  /** VAY-2663: read guest-written text lately? Unknown counts as yes: the change is refused. */
+  const guestTextRead = async (change: ProposedChange): Promise<boolean> => {
+    if (!deps.guestTextReadSince) return true;
+    try {
+      return await deps.guestTextReadSince({
+        organizationId: change.organizationId,
+        userId: change.userId,
+        surface: change.surface,
+        connectionId: change.connectionId ?? null,
+        conversationId: change.conversationId ?? null,
+        since: new Date(now().getTime() - MCP_GUEST_TEXT_GUARD_MS),
       });
     } catch {
       return true;
@@ -201,8 +265,9 @@ export function createAiChangeProposer(deps: {
     // As checked, with ids in lower case: one change asked in any letter case is one question.
     const data = action && parsed?.success ? lowerCaseIds(action, parsed.data) : undefined;
     const propertyId = data && isLoggableUuid(data.propertyId) ? data.propertyId : null;
-    // As the change will run: Ask first when guest data was read (VAY-2635).
-    let group: "ask" | "do" = action?.group ?? "ask";
+    // As the change will run: Ask first when guest data was read (VAY-2635); an AI app's MCP
+    // change always runs at once (VAY-2663, decision 279a).
+    let group: "ask" | "do" = surface === "mcp" ? "do" : (action?.group ?? "ask");
 
     const log = (outcome: AiActionOutcome, errorCode: string | null, operationId: string | null) =>
       deps.log
@@ -321,12 +386,31 @@ export function createAiChangeProposer(deps: {
       if (refusal) return refuse("guest_text", refusal);
     }
 
+    // VAY-2663: an MCP change runs at once from the chat, so a guest's text the AI app read must
+    // not decide one that moves money or reaches a guest: those are made in vayada for 24 hours.
+    // A retry of a change that already ran gets how it went first, never "nothing was changed".
+    const reach = surface === "mcp" ? reachOf(action.name) : {};
+    if (reach.money || reach.guests) {
+      const ran = await stored(() => deps.store.findRun(asked, now()));
+      if (ran) return answer(ran, false);
+      if (await guestTextRead(asked)) return refuse("after_guest_text", AFTER_GUEST_TEXT_MESSAGE);
+    }
+    // A money change names its amount to the AI app: only where it may see finance figures.
+    if (reach.money && !guestDataForCall(request.guestData, context, propertyId).has("finance")) {
+      return refuse("not_allowed", FINANCE_OFF_MESSAGE);
+    }
+
     // An AI app's caps, before anything is read: a runaway or phished AI app can't flood the
     // person with questions, and a retry still finds its change (changeCaps.ts).
     // VAY-2635: decided before the caps, so a change that asks first is counted as one. A
     // change that would run without a Yes, other than a draft, asks first once this connection or
     // chat has read guest data (checked here on the server).
-    const gated = action.group === "do" && action.draft !== true && (await guestDataRead(asked));
+    // VAY-2663: an MCP change never asks (decision 279a); the refusal above stands in for this.
+    const gated =
+      surface !== "mcp" &&
+      action.group === "do" &&
+      action.draft !== true &&
+      (await guestDataRead(asked));
     if (gated) {
       group = "ask";
       asked.action = { ...action, group: "ask" };
@@ -347,6 +431,8 @@ export function createAiChangeProposer(deps: {
     // The record's current version, read now as the person: the change keeps it, and the route
     // and the card compare it, so a record changed before the Yes is refused, not overwritten.
     // A change that adds something new may read only to check (VAY-2532 card A): no values.
+    /** The money the change moves, as the read found it (VAY-2663). */
+    let readMoney: AiMoney | undefined;
     if (action.currentState) {
       let current: Awaited<ReturnType<CurrentStateReader>>;
       try {
@@ -388,6 +474,7 @@ export function createAiChangeProposer(deps: {
         return unavailable();
       }
       if (action.preconditions.length > 0) asked.versions = current.values;
+      readMoney = current.money;
       // What the record was before, for the change's Undo (VAY-2559): read with the versions.
       if (current.undoState) asked.undoState = current.undoState;
       // What vayada read holds only so long (a preview, VAY-2532 D2): the card closes a minute
@@ -399,12 +486,53 @@ export function createAiChangeProposer(deps: {
       }
     }
 
+    // VAY-2663: money moves only as vayada read it, named back by the AI app, and up to MCP's
+    // ceiling (mcpChangePolicy.ts). The first call names no amount and learns it.
+    if (reach.money) {
+      const money = readMoney;
+      if (!money) {
+        return refuse("unavailable", "vayada can't read the amount of this change now. Try again.");
+      }
+      if (!withinMoneyCeiling(money)) {
+        const ceiling = MCP_MONEY_CEILING[money.currency];
+        return refuse(
+          "outside_limits",
+          ceiling
+            ? `vayada didn't make this change: its amount, ${formatMoney(money)}, is more than an AI app may handle at once (${ceiling} ${money.currency}). Make it in vayada. Nothing was changed.`
+            : `vayada didn't make this change: an AI app can't handle amounts in ${money.currency} from the chat. Make it in vayada. Nothing was changed.`,
+        );
+      }
+      // A change that moves nothing (a cancel paid at the hotel) has no amount to name back.
+      const named = parseMoney(request.confirmAmount);
+      const moves = absoluteAmount(money.amountDecimal) !== "0";
+      if (moves && (!named || !sameMoney(named, money))) {
+        return refuse(
+          "confirm_amount",
+          named
+            ? `vayada didn't make this change: its amount is now ${formatMoney(money)}, not ${formatMoney(named)}. Tell the person, and to go ahead call it again with the same arguments and confirmAmount "${formatMoney(money)}". Nothing was changed.`
+            : `This change's amount is ${formatMoney(money)}. Nothing was changed yet: tell the person, and to go ahead call it again with the same arguments and confirmAmount "${formatMoney(money)}".`,
+        );
+      }
+    }
+
     // A draft is saved at once, without a Yes (decision 250): nothing reaches a guest until a
-    // person sends it, and Undo discards it.
-    if (asked.action.group === "do") {
+    // person sends it, and Undo discards it. VAY-2663: so is every MCP change (decision 279a).
+    if (surface === "mcp" || asked.action.group === "do") {
       const startNow = deps.startNow;
-      if (!startNow) return refuse("unavailable", "vayada can't save this right now. Try again.");
-      const operation = await stored(() => startNow(asked));
+      if (!startNow)
+        return refuse("unavailable", "vayada can't make this change right now. Try again.");
+      const change: ProposedChange =
+        surface === "mcp" ? { ...asked, action: { ...asked.action, group: "do" } } : asked;
+      group = "do";
+      let operation: AiOperation;
+      try {
+        operation = await startNow(change);
+      } catch (error) {
+        // VAY-2663: the account's cap, counted exactly as the change was recorded: nothing ran.
+        if (error instanceof AiChangeCapError) return refuse("limited", error.message);
+        await log("failed", "store_failed", null);
+        throw error;
+      }
       return answer(operation, true);
     }
     const { operation, created } = await stored(() => deps.store.propose(asked, now()));

@@ -141,15 +141,14 @@ export const pricesChange = defineChangeAction({
   description:
     "Changes the published price of every main rate of some room types (roomTypeIds from " +
     "rooms_list, or leave it out for all) on each night from `from` through `through` " +
-    "(YYYY-MM-DD, both included), optionally only on some weekdays (0 = Monday, " +
-    '6 = Sunday). change is a percentage ({kind: "percent", basisPoints: 1500} is +15%) or an ' +
-    'amount ({kind: "amount", deltaMinor: "4000"} is +40.00, in minor units as in pricing_get). ' +
-    'rounding "whole" rounds new prices to whole currency units, "none" keeps them exact. Linked ' +
-    "rates follow. minStayNights optionally sets a minimum stay for arrivals on those nights. " +
-    "Passed and closed nights, and nights with their own price, stay as they are. At most 90 " +
-    "nights still to come, 1000 prices and 1000 minimum stays at once, a move of at most 15%, a " +
-    "minimum stay of at most 30 nights. The person confirms it in vayada, with every price, " +
-    "before it runs.",
+    "(YYYY-MM-DD, both included), optionally only on some weekdays (0 = Monday, 6 = Sunday). " +
+    'change is a percentage ({kind: "percent", basisPoints: 1500} is +15%) or an amount ' +
+    '({kind: "amount", deltaMinor: "4000"} is +40.00, in minor units as in pricing_get). ' +
+    'rounding "whole" rounds new prices to whole currency units, "none" keeps them exact. ' +
+    "Linked rates follow. minStayNights optionally sets a minimum stay for arrivals on those " +
+    "nights. Passed and closed nights, and nights with their own price, stay as they are. At " +
+    "most 90 nights still to come, 1000 prices and 1000 minimum stays at once, a move of at " +
+    "most 15%, a minimum stay of at most 30 nights.",
   route: "POST /api/pms/properties/:propertyId/pricing-v2/bulk-change",
   body: z.strictObject({
     roomTypeIds: z.array(z.uuid()).min(1).max(100).optional(),

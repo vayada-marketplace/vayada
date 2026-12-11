@@ -24,6 +24,8 @@ export type CurrentState =
       undoState?: Readonly<Record<string, unknown>>;
       /** Until when the values hold (a preview's expiry, VAY-2532 D2): the card closes before. */
       answerBy?: string;
+      /** VAY-2663: the money the change moves, as read (ChangeCurrentState.money). */
+      money?: Readonly<{ amountDecimal: string; currency: string }>;
     }
   /** missing: the record is not there (any more); not_allowed: the person can't read it. */
   | { ok: false; reason: "missing" | "not_allowed" | "unavailable" }
@@ -125,10 +127,19 @@ export async function readCurrentState(
   } catch {
     undoState = null;
   }
+  // The money it moves; an answer that doesn't show it leaves it out, and an MCP money change
+  // then isn't made (proposeChange.ts).
+  let money: Readonly<{ amountDecimal: string; currency: string }> | null = null;
+  try {
+    money = read.money?.(answer.body, values) ?? null;
+  } catch {
+    money = null;
+  }
   return {
     ok: true,
     values,
     ...(undoState ? { undoState } : {}),
     ...(answerBy !== null ? { answerBy } : {}),
+    ...(money ? { money } : {}),
   };
 }

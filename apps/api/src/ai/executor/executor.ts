@@ -290,10 +290,13 @@ export function createAiChangeExecutor(deps: {
     },
 
     async startNow(change) {
-      // Decision 250: only a registered draft runs without a Yes, whatever the caller passes.
+      // Decision 250: a registered draft runs without a Yes; decision 279a (VAY-2663): so does
+      // every change an AI app asks for over MCP. Never anything else, whatever the caller passes.
       const registered = findChangeAction(`${change.action.name}@${change.action.version}`);
-      if (registered?.group !== "do" || registered.draft !== true) {
-        throw new Error("Only a draft is saved without a Yes");
+      const draft = registered?.group === "do" && registered.draft === true;
+      const fromMcp = change.surface === "mcp" && registered?.surfaces.includes("mcp") === true;
+      if (!draft && !fromMcp) {
+        throw new Error("Only a draft or an AI app's MCP change runs without a Yes");
       }
       const started = await deps.store.startNow(change, lease, now());
       if (!started.won) return started.operation;

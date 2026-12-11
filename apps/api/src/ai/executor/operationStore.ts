@@ -14,6 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 
 import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { mcpAccountCapsOf } from "../mcp/mcpChangePolicy.js";
 
 /** How long an Ask-first change waits for the person's answer at most (plan 3.4.2). */
 export const PENDING_ANSWER_MS = 15 * 60_000;
@@ -196,9 +197,10 @@ export type AiOperationStore = {
     now: Date,
   ): Promise<{ operation: AiOperation; won: boolean } | null>;
   /**
-   * A change saved without a Yes (a draft, decision 250): starts it at once, leased like a started
-   * change, for exactly one caller (`won`). A retry of the same tool call (running, or ended in
-   * its window) gets that change instead, as `propose` joins one.
+   * A change saved without a Yes (a draft, decision 250; an AI app's MCP change, decision 279a):
+   * starts it at once, leased like a started change, for exactly one caller (`won`). A retry of
+   * the same tool call (running, or ended in its window) gets that change instead, as `propose`
+   * joins one. A new MCP change over its hotel account's caps throws AiChangeCapError.
    */
   startNow(
     change: ProposedChange,
@@ -252,6 +254,26 @@ export type AiOperationStore = {
 };
 
 /** A database error without the row it was about (rows hold arguments, which can hold text). */
+/** VAY-2663: a new MCP change its hotel account's daily cap leaves no place for; nothing stored. */
+export class AiChangeCapError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AiChangeCapError";
+  }
+}
+
+/**
+ * VAY-2663: an account's MCP changes of some actions in the last 24 hours. Counted inside the
+ * insert's transaction, under a lock per account, so parallel calls take the places one by one.
+ * A failed run may still have sent something, so it counts; a change that never ran (closed),
+ * and an undo, don't.
+ */
+const MCP_ACCOUNT_CAP_COUNT = `
+  SELECT count(*)::int AS made FROM platform.ai_operations
+   WHERE organization_id = $1::uuid AND surface = 'mcp' AND action = ANY($2::text[])
+     AND undoes_operation_id IS NULL AND status <> 'closed'
+     AND created_at > $3::timestamptz - interval '1 day'`;
+
 export class AiOperationStoreError extends Error {
   constructor(
     message: string,
@@ -631,6 +653,22 @@ export function createPgAiOperationStore(config: {
         if (existing.rows[0]) {
           await run(client, "COMMIT", []);
           return { operation: toOperation(existing.rows[0]), won: false };
+        }
+        // VAY-2663: a new MCP change takes a place under its account's caps, one at a time.
+        const caps = change.surface === "mcp" ? mcpAccountCapsOf(change.action.name) : [];
+        if (caps.length > 0) {
+          await run(client, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+            `ai-mcp-account-caps:${change.organizationId}`,
+          ]);
+          for (const cap of caps) {
+            const counted = await run<{ made: number }>(client, MCP_ACCOUNT_CAP_COUNT, [
+              change.organizationId,
+              cap.actions,
+              now.toISOString(),
+            ]);
+            // Thrown before the insert: the catch below rolls back, and nothing is stored.
+            if ((counted.rows[0]?.made ?? 0) >= cap.max) throw new AiChangeCapError(cap.message);
+          }
         }
         const inserted = await run<Row>(
           client,

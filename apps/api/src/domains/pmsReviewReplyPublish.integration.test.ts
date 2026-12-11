@@ -141,9 +141,13 @@ describe.skipIf(!URL)("publishing a review response for an AI change (PostgreSQL
       repository.askedFirstAiChange!(asked, { ...expected, reviewId: REVIEW.toUpperCase() }),
     ).resolves.toBe(true);
     await expect(repository.askedFirstAiChange!(asked, expected)).resolves.toBe(true);
+    // VAY-2663 (decision 279a): an AI app's MCP change runs at once, with no Yes.
+    await expect(
+      repository.askedFirstAiChange!(await operation({ group: "do" }), expected),
+    ).resolves.toBe(true);
     for (const other of [
-      // A change that ran without a Yes.
-      { group: "do" as const },
+      // An in-app change that ran without a Yes.
+      { group: "do" as const, surface: "in_app" as const },
       // Still waiting for its answer.
       { status: "pending" as const },
       { action: "review_reply_draft_save" },
@@ -171,15 +175,18 @@ describe.skipIf(!URL)("publishing a review response for an AI change (PostgreSQL
     propertyId?: string;
     userId?: string;
     reviewId?: string;
+    surface?: "mcp" | "in_app";
   }): Promise<string> {
     const id = randomUUID();
     const status = values.status ?? "running";
     await admin.query(
       `INSERT INTO platform.ai_operations
-         (id, organization_id, property_id, user_id, surface, connection_id, client, action,
-          action_version, action_group, business_key, arguments, status, expires_at, lease_owner,
-          lease_expires_at, started_at)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'mcp', gen_random_uuid(), 'test-client', $5,
+         (id, organization_id, property_id, user_id, surface, connection_id, conversation_id,
+          client, action, action_version, action_group, business_key, arguments, status,
+          expires_at, lease_owner, lease_expires_at, started_at)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $9,
+               CASE WHEN $9 = 'mcp' THEN gen_random_uuid() END,
+               CASE WHEN $9 = 'in_app' THEN gen_random_uuid() END, 'test-client', $5,
                1, $6, encode(sha256(convert_to($1::text, 'UTF8')), 'hex'),
                jsonb_build_object('reviewId', $8::text), $7,
                CASE WHEN $7 = 'pending' THEN now() + interval '10 minutes' END,
@@ -195,6 +202,7 @@ describe.skipIf(!URL)("publishing a review response for an AI change (PostgreSQL
         values.group ?? "ask",
         status,
         values.reviewId ?? REVIEW,
+        values.surface ?? "mcp",
       ],
     );
     return id;

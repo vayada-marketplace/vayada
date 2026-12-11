@@ -19,7 +19,7 @@ import { readCurrentState } from "./currentState.js";
 import type { ChangeListRouteOptions } from "../undo/changeListRoutes.js";
 import type { UndoRouteOptions } from "../undo/undoRoutes.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
-import { createPgGuestDataReads } from "./guestDataReads.js";
+import { createPgGuestDataReads, createPgGuestTextReads } from "./guestDataReads.js";
 import { GUEST_SEND_TEXT_REFUSALS, guestSendTextRefusal } from "../../domains/guestSendText.js";
 import { createAiChangeProposer } from "./proposeChange.js";
 
@@ -88,6 +88,8 @@ export function createAiChangesRuntime(config: {
       },
       // VAY-2635: after guest data was read, any other change without a Yes asks first.
       guestDataReadSince: createPgGuestDataReads(storePool),
+      // VAY-2663: after guest-written text, MCP money and guest-facing changes are made in vayada.
+      guestTextReadSince: createPgGuestTextReads(storePool),
       // VAY-2532: a text to a guest, checked before any card is made.
       async guestTextCheck(input) {
         const refusal = await guestSendTextRefusal(storePool, input);

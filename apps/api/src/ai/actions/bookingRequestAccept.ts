@@ -51,7 +51,8 @@ export function requestAcceptProblem(state: RequestAcceptState, now: Date): Chan
   if (state.amountUnverified)
     return {
       code: "invalid_input",
-      message: "vayada didn't ask: this booking's amount isn't verified yet, so it can't be accepted.",
+      message:
+        "vayada didn't ask: this booking's amount isn't verified yet, so it can't be accepted.",
     };
   if (state.method === "card")
     return state.paymentStatus === "authorized" && state.cardHold
@@ -76,9 +77,7 @@ const money = z.object({ amountDecimal: z.string(), currency: z.string() });
 const reservation = z.object({
   item: z.object({
     status: z.string(),
-    pricing: z
-      .object({ totalAmount: money, amountStatus: z.string().optional() })
-      .optional(),
+    pricing: z.object({ totalAmount: money, amountStatus: z.string().optional() }).optional(),
     payment: z.object({ method: z.string().nullable(), status: z.string() }).optional(),
     hostResponseDeadlineAt: z.string().nullable().optional(),
     awaitingHotelPaymentConfirmation: z.literal(true).optional(),
@@ -116,18 +115,22 @@ export const amountToAccept: ChangeCurrentState = {
     const state = requestAcceptStateOf(answer);
     return state ? requestAcceptProblem(state, new Date()) : NOT_A_REQUEST;
   },
+  // VAY-2663: the amount it takes (the card hold, or the booking's total), named back over MCP.
+  money: (_answer, values) => ({
+    amountDecimal: String(values.expectedAmount),
+    currency: String(values.expectedCurrency),
+  }),
 };
 
 export const bookingRequestAccept = defineChangeAction({
   name: "booking_request_accept",
   version: 1,
   description:
-    "Asks the person to accept a booking request a guest made on the hotel's booking page " +
-    "(guestBookingId from bookings_search or bookings_get), as Accept in the PMS does, before " +
-    "the request's deadline. For a card request, accepting charges the guest's card through " +
-    "Stripe: the amount held when they asked. For pay at the hotel nothing is charged now; for " +
-    "bank transfer the guest gets the hotel's bank details and 24 hours to pay. vayada shows the " +
-    "person a card with the amount and accepts nothing until they say Yes there.",
+    "Accepts a booking request a guest made on the hotel's booking page (guestBookingId from " +
+    "bookings_search or bookings_get), as Accept in the PMS does, before the request's " +
+    "deadline. For a card request, accepting charges the guest's card through Stripe: the " +
+    "amount held when they asked. For pay at the hotel nothing is charged now; for bank " +
+    "transfer the guest gets the hotel's bank details and 24 hours to pay.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/accept",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({

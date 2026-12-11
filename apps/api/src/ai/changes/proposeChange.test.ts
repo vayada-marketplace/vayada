@@ -9,11 +9,19 @@ import { WORLD, FORBIDDEN, worldContext } from "../actions/actionTestWorld.fixtu
 import type { ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS } from "../actions/registry.js";
 import { roomBlockCreate, roomBlockRelease } from "../actions/roomBlocks.js";
-import type { AiOperation, AiOperationStore, ProposedChange } from "../executor/operationStore.js";
+import {
+  AiChangeCapError,
+  type AiOperation,
+  type AiOperationStore,
+  type ProposedChange,
+} from "../executor/operationStore.js";
 import type { ChangeCaps } from "./changeCaps.js";
 import type { CurrentState } from "./currentState.js";
+import { MCP_GUEST_TEXT_GUARD_MS } from "../mcp/mcpChangePolicy.js";
 import {
+  AFTER_GUEST_TEXT_MESSAGE,
   createAiChangeProposer,
+  FINANCE_OFF_MESSAGE,
   GUEST_DATA_ASK_FIRST_MS,
   type GuestDataReadSince,
   type GuestTextCheck,
@@ -68,6 +76,7 @@ function setUp(
   };
   const log = memoryAiActionLog();
   const failures: unknown[] = [];
+  const started: ProposedChange[] = [];
   const propose = createAiChangeProposer({
     store,
     log,
@@ -79,9 +88,15 @@ function setUp(
     },
     findAction: (key) => offered.find((action) => action.key === key),
     now: () => NOW,
+    // VAY-2663: an MCP change runs at once.
+    async startNow(change) {
+      started.push(change);
+      return { id: OP, status: "done", expiresAt: null } as AiOperation;
+    },
+    guestTextReadSince: async () => false,
     ...(caps ? { caps } : {}),
   });
-  return { propose, proposed, log, failures, reads, runsLookedUp };
+  return { propose, proposed, log, failures, reads, runsLookedUp, started };
 }
 
 describe("an AI asking for a change (VAY-2524)", () => {
@@ -314,20 +329,34 @@ describe("an AI asking for a change (VAY-2524)", () => {
     expect(proposed).toEqual([]);
   });
 
-  it("asks on MCP on the connection", async () => {
+  // VAY-2663 (decision 279a): over MCP it runs at once; in the app the same change asks first.
+  it("runs an MCP change at once on the connection, and asks first in the app", async () => {
     const both = { ...roomBlockCreate, surfaces: ["in_app", "mcp"] } as ChangeAction;
-    const { propose, proposed } = setUp([both]);
+    const { propose, proposed, started, log } = setUp([both]);
     const result = await propose(await worldContext(OWNER, ORG_A, CALENDAR, "mcp"), {
       action: "room_block_create@1",
       arguments: args(),
       client: "claude.ai",
     });
-    expect(result.ok).toBe(true);
-    expect(proposed[0]).toMatchObject({
+    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "done", created: true });
+    expect(proposed).toEqual([]);
+    expect(started[0]).toMatchObject({
       surface: "mcp",
       connectionId: CONVERSATION,
       conversationId: undefined,
+      action: { name: "room_block_create", group: "do" },
     });
+    expect(log.rows.at(-1)).toMatchObject({ group: "do", outcome: "ok", operationId: OP });
+
+    const inApp = setUp([both]);
+    await expect(
+      inApp.propose(await worldContext(OWNER, ORG_A, CALENDAR), {
+        action: "room_block_create@1",
+        arguments: args(),
+        client: "in_app_assistant",
+      }),
+    ).resolves.toMatchObject({ ok: true, status: "pending" });
+    expect([inApp.proposed.length, inApp.started.length]).toEqual([1, 0]);
   });
 
   it("offers in the app only the changes made for it: a promo code (VAY-2527), a cancel (VAY-2560)", async () => {
@@ -777,11 +806,13 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
   } as ChangeAction;
   // No such change exists yet: defineChangeAction allows "do" only for drafts. The gate waits for
   // "Just do it" (Flamur's separate decision), so it is checked with a hand-made one.
+  // VAY-2663: an MCP change never asks, so the gate is the app's (in_app) only.
   const justDo = {
     ...draft,
     name: "test_just_do",
     key: "test_just_do@1",
     draft: false,
+    surfaces: ["in_app"],
   } as unknown as ChangeAction;
 
   function setUp(read?: GuestDataReadSince) {
@@ -827,22 +858,22 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
   const args = { propertyId: P1, threadId: THREAD, text: "Your pickup is booked." };
   const call = (key: string) => ({ action: key, client: "claude-code", arguments: args });
 
-  it("asks first after a read of guest data on the same connection, checked on the server", async () => {
+  it("asks first after a read of guest data in the same chat, checked on the server", async () => {
     const { propose, proposed, started, asked, log } = setUp(async () => true);
-    const context = await worldContext(OWNER, ORG_A, INBOX, "mcp");
+    const context = await worldContext(OWNER, ORG_A, INBOX);
     const result = await propose(context, call("test_just_do@1"));
     expect(result).toMatchObject({ ok: true, status: "pending", created: true });
     expect(started).toEqual([]);
     expect(proposed).toHaveLength(1);
     expect(proposed[0]!.action).toMatchObject({ name: "test_just_do", group: "ask" });
-    // It asked about this person's own connection, over the last 24 hours.
+    // It asked about this person's own chat, over the last 24 hours.
     expect(asked).toEqual([
       {
         organizationId: ORG_A,
         userId: OWNER,
-        surface: "mcp",
-        connectionId: context.delegation!.connectionId,
-        conversationId: null,
+        surface: "in_app",
+        connectionId: null,
+        conversationId: context.delegation!.conversationId,
         since: new Date(NOW.getTime() - GUEST_DATA_ASK_FIRST_MS),
       },
     ]);
@@ -850,13 +881,10 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
     expect(log.rows[0]).toMatchObject({ group: "ask", outcome: "ok", operationId: OP });
   });
 
-  it("runs as designed without such a read: on another connection, for another person, after 24 hours", async () => {
-    // The read answers for exactly this connection and window; none of these was marked.
+  it("runs as designed without such a read: in another chat, for another person, after 24 hours", async () => {
+    // The read answers for exactly this chat and window; none of these was marked.
     const { propose, proposed, started, log } = setUp(async () => false);
-    const result = await propose(
-      await worldContext(OWNER, ORG_A, INBOX, "mcp"),
-      call("test_just_do@1"),
-    );
+    const result = await propose(await worldContext(OWNER, ORG_A, INBOX), call("test_just_do@1"));
     expect(result).toMatchObject({ ok: true, status: "done" });
     expect(started).toHaveLength(1);
     expect(proposed).toEqual([]);
@@ -917,7 +945,7 @@ describe("a change without a Yes after the AI app read guest data (VAY-2635)", (
       undefined,
     ] as const) {
       const { propose, proposed, started } = setUp(read);
-      await propose(await worldContext(OWNER, ORG_A, INBOX, "mcp"), call("test_just_do@1"));
+      await propose(await worldContext(OWNER, ORG_A, INBOX), call("test_just_do@1"));
       expect([proposed.length, started.length]).toEqual([1, 0]);
     }
   });
@@ -949,6 +977,7 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
     ran: AiOperation | null = null,
   ) {
     const proposed: ProposedChange[] = [];
+    const started: ProposedChange[] = [];
     const capped: string[] = [];
     const reads: string[] = [];
     const log = memoryAiActionLog();
@@ -965,6 +994,11 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
           };
         },
       },
+      async startNow(change) {
+        started.push(change);
+        return { id: OP, status: "done", expiresAt: null } as AiOperation;
+      },
+      guestTextReadSince: async () => false,
       log,
       onLogFailure: () => {},
       // A new response's read only checks its review (VAY-2532 card A).
@@ -980,7 +1014,7 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
       now: () => NOW,
       ...(guestTextCheck ? { guestTextCheck } : {}),
     });
-    return { propose, proposed, capped, reads, log };
+    return { propose, proposed, started, capped, reads, log };
   }
 
   it("refuses in vayada's words before the caps and the card, and logs no text", async () => {
@@ -1010,21 +1044,22 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
     expect(JSON.stringify(log.rows)).not.toContain("example.com");
   });
 
-  it("asks first when the text passes: one card, counted against the caps", async () => {
-    const { propose, proposed, capped } = textSetUp(async () => null);
+  it("runs at once over MCP when the text passes, counted against the caps (VAY-2663)", async () => {
+    const { propose, proposed, started, capped } = textSetUp(async () => null);
     const result = await propose(
       await worldContext(OWNER, ORG_A, INBOX, "mcp"),
       ask("Thank you, we hope to see you again."),
     );
-    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "pending" });
+    expect(result).toMatchObject({ ok: true, pendingActionId: OP, status: "done" });
     expect(capped).toEqual(["review_reply_publish"]);
-    expect(proposed).toHaveLength(1);
-    expect(proposed[0]).toMatchObject({
-      action: { key: "review_reply_publish@1", group: "ask" },
+    expect(proposed).toEqual([]);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      action: { key: "review_reply_publish@1", group: "do" },
       arguments: { propertyId: P1, reviewId: REVIEW, text: "Thank you, we hope to see you again." },
     });
     // The review was read to check it; a new response keeps no versions.
-    expect(proposed[0]).not.toHaveProperty("versions");
+    expect(started[0]).not.toHaveProperty("versions");
   });
 
   it("makes no card for a review that isn't there, has a response, or can't be read", async () => {
@@ -1099,7 +1134,11 @@ describe("a text to a guest, checked before any card (VAY-2532)", () => {
 describe("a change read from a preview (VAY-2532 D2)", () => {
   const BOOKING = "adadadad-0000-4000-8000-000000000001";
   const PREVIEW = "a0a0a0a0-0000-4000-8000-000000000001";
-  const reject = CHANGE_ACTIONS.find((action) => action.key === "booking_request_reject@1")!;
+  // VAY-2663: over MCP a change runs at once, so the card's window is the app's (in_app).
+  const reject = {
+    ...CHANGE_ACTIONS.find((action) => action.key === "booking_request_reject@1")!,
+    surfaces: ["in_app"],
+  } as ChangeAction;
   const RESERVATIONS = ["pms.reservation.update", "pms.reservation.read"] as const;
   const ask = (guestMessage?: string) => ({
     action: "booking_request_reject@1",
@@ -1141,7 +1180,7 @@ describe("a change read from a preview (VAY-2532 D2)", () => {
       },
     });
     const run = async (request = ask("We are sorry.")) =>
-      propose(await worldContext(OWNER, ORG_A, RESERVATIONS, "mcp"), {
+      propose(await worldContext(OWNER, ORG_A, RESERVATIONS), {
         ...request,
         ...(expiresInMs !== undefined ? { expiresInMs } : {}),
       });
@@ -1203,5 +1242,313 @@ describe("a change read from a preview (VAY-2532 D2)", () => {
     });
     await expect(run()).resolves.toEqual({ ok: false, error: { code: "invalid_input", message } });
     expect(proposed).toEqual([]);
+  });
+});
+
+// VAY-2663 (decision 279a): an AI app's MCP change runs at once from the chat. One guard: after the
+// AI app read guest-written text, a change that moves money or reaches a guest is made in vayada.
+// Money moves only as vayada read it, named back by the AI app, and up to MCP's ceiling.
+describe("an MCP change runs at once (VAY-2663)", () => {
+  const BOOKING = "adadadad-0000-4000-8000-000000000002";
+  const THREAD = "cdcdcdcd-0000-4000-8000-000000000003";
+  const PMS = [
+    "pms.reservation.update",
+    "pms.reservation.read",
+    "pms.inbox.reply",
+    "pms.inbox.read",
+    "pms.finance.read",
+  ] as const;
+  const action = (key: string) => CHANGE_ACTIONS.find((each) => each.key === key)!;
+  const note = {
+    action: "booking_note_add@1",
+    arguments: { propertyId: P1, guestBookingId: BOOKING, body: "Late arrival." },
+    client: "claude.ai",
+  };
+  const message = {
+    action: "inbox_message_send@1",
+    arguments: { propertyId: P1, threadId: THREAD, text: "Your room is ready." },
+    client: "claude.ai",
+  };
+  const markPaid = (confirmAmount?: string) => ({
+    action: "booking_mark_paid@1",
+    arguments: { propertyId: P1, guestBookingId: BOOKING, settlementMethod: "cash" },
+    client: "claude.ai",
+    // The account lets AI apps see finance figures, and this person may see them here.
+    guestData: ["finance"] as const,
+    ...(confirmAmount !== undefined ? { confirmAmount } : {}),
+  });
+  const balance = (amountDecimal: string, currency = "EUR"): CurrentState => ({
+    ok: true,
+    values: { expectedBalanceAmount: amountDecimal, expectedCurrency: currency },
+    money: { amountDecimal, currency },
+  });
+
+  function mcpSetUp(
+    current: CurrentState = { ok: true, values: {} },
+    guestText: GuestDataReadSince | null = async () => false,
+    options: { ran?: AiOperation; startNow?: () => Promise<AiOperation> } = {},
+  ) {
+    const started: ProposedChange[] = [];
+    const reads: string[] = [];
+    const asked: Parameters<GuestDataReadSince>[0][] = [];
+    const log = memoryAiActionLog();
+    const propose = createAiChangeProposer({
+      store: {
+        async findRun() {
+          return options.ran ?? null;
+        },
+        async propose() {
+          throw new Error("an MCP change never asks");
+        },
+      },
+      log,
+      onLogFailure: () => {},
+      async readCurrentState(_context, each) {
+        reads.push(each.key);
+        return current;
+      },
+      findAction: (key) => CHANGE_ACTIONS.find((each) => each.key === key),
+      now: () => NOW,
+      guestTextCheck: async () => null,
+      async startNow(change) {
+        started.push(change);
+        if (options.startNow) return options.startNow();
+        return { id: OP, status: "done", expiresAt: null } as AiOperation;
+      },
+      ...(guestText
+        ? {
+            guestTextReadSince: async (input) => {
+              asked.push(input);
+              return guestText(input);
+            },
+          }
+        : {}),
+    });
+    const call = async (
+      request: Parameters<typeof propose>[1],
+      permissions: readonly string[] = PMS,
+    ) => propose(await worldContext(OWNER, ORG_A, permissions as typeof PMS, "mcp"), request);
+    return { call, started, reads, asked, log };
+  }
+
+  it("runs it at once as a change without a Yes, logged as one", async () => {
+    const { call, started, log } = mcpSetUp();
+    await expect(call(note)).resolves.toMatchObject({ ok: true, status: "done", created: true });
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      surface: "mcp",
+      action: { name: "booking_note_add", group: "do" },
+    });
+    // The registry's own action keeps asking first in the app.
+    expect(action("booking_note_add@1").group).toBe("ask");
+    expect(log.rows.at(-1)).toMatchObject({ group: "do", outcome: "ok", operationId: OP });
+  });
+
+  it("after guest-written text, makes no change that reaches a guest, and still makes one that stays in vayada", async () => {
+    const { call, started, reads, asked, log } = mcpSetUp(
+      { ok: true, values: {} },
+      async () => true,
+    );
+    await expect(call(message)).resolves.toEqual({
+      ok: false,
+      error: { code: "after_guest_text", message: AFTER_GUEST_TEXT_MESSAGE },
+    });
+    expect([started.length, reads.length]).toEqual([0, 0]);
+    // Logged as the change it would have been: one without a Yes.
+    expect(log.rows.at(-1)).toMatchObject({
+      group: "do",
+      outcome: "refused",
+      errorCode: "after_guest_text",
+    });
+    // It asked about this AI app's own connection, over the last 24 hours.
+    expect(asked[0]).toMatchObject({
+      organizationId: ORG_A,
+      userId: OWNER,
+      surface: "mcp",
+      conversationId: null,
+      since: new Date(NOW.getTime() - MCP_GUEST_TEXT_GUARD_MS),
+    });
+    expect(MCP_GUEST_TEXT_GUARD_MS).toBe(24 * 60 * 60 * 1000);
+
+    // A note stays inside vayada: it runs, and the guard isn't even asked.
+    const before = asked.length;
+    await expect(call(note)).resolves.toMatchObject({ ok: true, status: "done" });
+    expect(started).toHaveLength(1);
+    expect(asked).toHaveLength(before);
+  });
+
+  it("answers a retry of a change that already ran with how it went, also after guest text", async () => {
+    const ran = { id: OP, status: "done", expiresAt: null } as AiOperation;
+    const { call, started, asked } = mcpSetUp({ ok: true, values: {} }, async () => true, { ran });
+    await expect(call(message)).resolves.toMatchObject({
+      ok: true,
+      pendingActionId: OP,
+      status: "done",
+      created: false,
+    });
+    expect([started.length, asked.length]).toEqual([0, 0]);
+  });
+
+  it("refuses in the cap's words when the store finds the account's places taken, and logs it", async () => {
+    const { call, log } = mcpSetUp(undefined, undefined, {
+      startNow: async () => {
+        throw new AiChangeCapError("AI apps made 10 changes that reach guests on this account.");
+      },
+    });
+    await expect(call(note)).resolves.toEqual({
+      ok: false,
+      error: {
+        code: "limited",
+        message: "AI apps made 10 changes that reach guests on this account.",
+      },
+    });
+    expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "limited" });
+    // Any other store failure is still a failure.
+    const broken = mcpSetUp(undefined, undefined, {
+      startNow: async () => {
+        throw new Error("AI operation store query failed (57P01)");
+      },
+    });
+    await expect(broken.call(note)).rejects.toThrow(/57P01/);
+    expect(broken.log.rows.at(-1)).toMatchObject({ outcome: "failed", errorCode: "store_failed" });
+  });
+
+  it("runs a change read from a preview at once, with time left on the preview", async () => {
+    const preview = "a0a0a0a0-0000-4000-8000-000000000009";
+    const reject = {
+      action: "booking_request_reject@1",
+      arguments: { propertyId: P1, guestBookingId: BOOKING, reason: "Room closed for repairs" },
+      client: "claude.ai",
+    };
+    const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
+    const fresh = mcpSetUp({ ok: true, values: { previewId: preview }, answerBy: at(600_000) });
+    await expect(fresh.call(reject)).resolves.toMatchObject({ ok: true, status: "done" });
+    expect(fresh.started[0]).toMatchObject({ versions: { previewId: preview } });
+    // Too little time left on the preview: nothing runs.
+    const late = mcpSetUp({ ok: true, values: { previewId: preview }, answerBy: at(60_000) });
+    await expect(late.call(reject)).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unavailable" },
+    });
+    expect(late.started).toEqual([]);
+  });
+
+  it("makes no money or guest-facing change when it can't tell whether guest text was read", async () => {
+    for (const guestText of [
+      async () => Promise.reject(new Error("pool exhausted")),
+      null,
+    ] as const) {
+      const { call, started } = mcpSetUp({ ok: true, values: {} }, guestText);
+      await expect(call(message)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "after_guest_text" },
+      });
+      expect(started).toEqual([]);
+    }
+  });
+
+  it("names the money first and changes nothing, then runs with exactly that amount", async () => {
+    const first = mcpSetUp(balance("120.00"));
+    await expect(first.call(markPaid())).resolves.toEqual({
+      ok: false,
+      error: {
+        code: "confirm_amount",
+        message:
+          'This change\'s amount is 120.00 EUR. Nothing was changed yet: tell the person, and to go ahead call it again with the same arguments and confirmAmount "120.00 EUR".',
+      },
+    });
+    expect(first.started).toEqual([]);
+    expect(first.log.rows.at(-1)).toMatchObject({
+      outcome: "refused",
+      errorCode: "confirm_amount",
+    });
+
+    // The same amount however it is written; the stored change keeps vayada's own amount.
+    for (const named of ["120.00 EUR", "120 eur", " 120.0 EUR "]) {
+      const again = mcpSetUp(balance("120.00"));
+      await expect(again.call(markPaid(named)), named).resolves.toMatchObject({
+        ok: true,
+        status: "done",
+      });
+      expect(again.started[0]).toMatchObject({
+        arguments: { guestBookingId: BOOKING, settlementMethod: "cash" },
+        versions: { expectedBalanceAmount: "120.00", expectedCurrency: "EUR" },
+      });
+      expect(again.started[0]!.arguments).not.toHaveProperty("confirmAmount");
+    }
+  });
+
+  it("refuses another amount, and says the amount vayada reads now", async () => {
+    for (const named of ["119.99 EUR", "120.00 USD", "120,00 EUR", "all of it"]) {
+      const { call, started } = mcpSetUp(balance("120.00"));
+      const result = await call(markPaid(named));
+      expect(result, named).toMatchObject({ ok: false, error: { code: "confirm_amount" } });
+      expect(JSON.stringify(result)).toContain('confirmAmount \\"120.00 EUR\\"');
+      expect(started).toEqual([]);
+    }
+  });
+
+  it("makes money changes over the ceiling, or in a currency without one, in vayada", async () => {
+    for (const [amount, currency] of [
+      ["500.01", "EUR"],
+      ["9000000.01", "IDR"],
+      ["100.00", "BRL"],
+    ] as const) {
+      const { call, started } = mcpSetUp(balance(amount, currency));
+      const result = await call(markPaid(`${amount} ${currency}`));
+      expect(result, currency).toMatchObject({ ok: false, error: { code: "outside_limits" } });
+      expect(JSON.stringify(result)).toContain("Make it in vayada");
+      expect(started).toEqual([]);
+    }
+    for (const [amount, currency] of [
+      ["500.00", "EUR"],
+      ["9000000.00", "IDR"],
+    ] as const) {
+      const { call, started } = mcpSetUp(balance(amount, currency));
+      await expect(call(markPaid(`${amount} ${currency}`))).resolves.toMatchObject({ ok: true });
+      expect(started).toHaveLength(1);
+    }
+  });
+
+  it("asks for no amount when the change moves none (a cancel paid at the hotel)", async () => {
+    const { call, started } = mcpSetUp(balance("0.00"));
+    await expect(call(markPaid())).resolves.toMatchObject({ ok: true, status: "done" });
+    expect(started).toHaveLength(1);
+  });
+
+  it("names no amount, and changes nothing, where the AI app may not see finance figures", async () => {
+    for (const [request, permissions] of [
+      // The owner left finance figures off for AI apps.
+      [{ ...markPaid("120.00 EUR"), guestData: [] }, PMS],
+      [{ ...markPaid(), guestData: ["guest_names"] }, PMS],
+      // Finance figures are on, but this person may not see finances here.
+      [markPaid("120.00 EUR"), PMS.filter((key) => key !== "pms.finance.read")],
+    ] as const) {
+      const { call, started, reads, log } = mcpSetUp(balance("120.00"));
+      const result = await call(request, permissions);
+      expect(result).toEqual({
+        ok: false,
+        error: { code: "not_allowed", message: FINANCE_OFF_MESSAGE },
+      });
+      expect(JSON.stringify(result)).not.toContain("120");
+      expect([started.length, reads.length]).toEqual([0, 0]);
+      expect(log.rows.at(-1)).toMatchObject({ outcome: "denied", errorCode: "not_allowed" });
+    }
+    // A change that doesn't move money needs no finance figures.
+    const { call, started } = mcpSetUp();
+    await expect(call(note)).resolves.toMatchObject({ ok: true, status: "done" });
+    expect(started).toHaveLength(1);
+  });
+
+  it("makes no money change whose amount the read can't show", async () => {
+    const { call, started } = mcpSetUp({
+      ok: true,
+      values: { expectedBalanceAmount: "120.00", expectedCurrency: "EUR" },
+    });
+    await expect(call(markPaid("120.00 EUR"))).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unavailable" },
+    });
+    expect(started).toEqual([]);
   });
 });

@@ -43,8 +43,8 @@ export const threadMarkDone = defineChangeAction({
   ...shared,
   name: "thread_mark_done",
   description:
-    "Marks one guest conversation of a property as done, so it leaves the list of conversations " +
-    "that need an answer. The person confirms it in vayada before it runs.",
+    "Marks one guest conversation of a property as done, so it leaves the list of " +
+    "conversations that need an answer.",
   route: "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/done",
   body: z.strictObject({ expectedThreadVersion }),
 });
@@ -54,8 +54,7 @@ export const threadFollowUp = defineChangeAction({
   name: "thread_follow_up",
   description:
     "Sets one guest conversation of a property aside until a later time (UTC, with " +
-    "milliseconds), when it needs an answer again. The person confirms it in vayada before it " +
-    "runs.",
+    "milliseconds), when it needs an answer again.",
   route: "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/follow-up",
   body: z.strictObject({
     expectedThreadVersion,
@@ -67,8 +66,8 @@ export const threadReopen = defineChangeAction({
   ...shared,
   name: "thread_reopen",
   description:
-    "Opens a guest conversation of a property again, so it is back in the list of conversations " +
-    "that need an answer. The person confirms it in vayada before it runs.",
+    "Opens a guest conversation of a property again, so it is back in the list of " +
+    "conversations that need an answer.",
   route: "POST /api/pms/properties/:propertyId/messaging/threads/:threadId/reopen",
   body: z.strictObject({ expectedThreadVersion }),
 });
