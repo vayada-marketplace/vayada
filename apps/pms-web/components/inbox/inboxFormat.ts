@@ -116,7 +116,16 @@ export function heldRouteReason(
   }
 }
 
-export function formatInboxTime(value: string, now = new Date()): string {
+/**
+ * VAY-2650: the Intl locale for the PMS language, so dates follow the PMS and not the browser.
+ * English reads "Sat, 5 Dec", as on the PMS's other screens.
+ */
+export function inboxDateLocale(language?: string): string | undefined {
+  if (!language) return undefined;
+  return language === "en" ? "en-GB" : language;
+}
+
+export function formatInboxTime(value: string, now = new Date(), language?: string): string {
   const date = new Date(value);
   const difference = now.getTime() - date.getTime();
   if (!Number.isFinite(difference)) return "";
@@ -126,19 +135,35 @@ export function formatInboxTime(value: string, now = new Date()): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h`;
   if (hours < 24 * 7) return `${Math.floor(hours / 24)}d`;
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return date.toLocaleDateString(inboxDateLocale(language), { month: "short", day: "numeric" });
 }
 
-export function formatInboxDate(value: string): string {
-  return new Date(value).toLocaleDateString(undefined, {
+/** How long the guest has waited, in its largest whole unit: 20 minutes, 5 hours, 3 days (VAY-2650). */
+export function inboxWait(
+  value: string,
+  now = new Date(),
+): { count: number; unit: "minutes" | "hours" | "days" } | null {
+  const minutes = Math.floor((now.getTime() - new Date(value).getTime()) / 60_000);
+  if (!Number.isFinite(minutes)) return null;
+  if (minutes < 60) return { count: Math.max(1, minutes), unit: "minutes" };
+  const hours = Math.floor(minutes / 60);
+  return hours < 24
+    ? { count: hours, unit: "hours" }
+    : { count: Math.floor(hours / 24), unit: "days" };
+}
+
+/** "Sat 12 Dec"; in `timeZone` when given (the hotel's), else in the browser's. */
+export function formatInboxDate(value: string, language?: string, timeZone?: string): string {
+  return new Date(value).toLocaleDateString(inboxDateLocale(language), {
     weekday: "short",
     month: "short",
     day: "numeric",
+    ...(timeZone ? { timeZone } : {}),
   });
 }
 
-export function formatInboxDateTime(value: string): string {
-  return new Date(value).toLocaleString(undefined, {
+export function formatInboxDateTime(value: string, language?: string): string {
+  return new Date(value).toLocaleString(inboxDateLocale(language), {
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -147,8 +172,150 @@ export function formatInboxDateTime(value: string): string {
 }
 
 /** "11 Dec": the day Concierge may answer an Instagram chat again. */
-export function formatInboxDay(value: string): string {
-  return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+export function formatInboxDay(value: string, language?: string): string {
+  return new Date(value).toLocaleDateString(inboxDateLocale(language), {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+/** A stay's dates, which are calendar days: "6–9 Dec", or with weekdays "Sun, 6 Dec – Wed, 9 Dec". */
+export function formatInboxStayDates(
+  checkIn: string,
+  checkOut: string,
+  language?: string,
+  withWeekday = false,
+): string {
+  const start = new Date(`${checkIn}T00:00:00Z`);
+  const end = new Date(`${checkOut}T00:00:00Z`);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()))
+    return `${checkIn} – ${checkOut}`;
+  const format = new Intl.DateTimeFormat(inboxDateLocale(language), {
+    ...(withWeekday ? { weekday: "short" as const } : {}),
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+  // Across New Year, Intl adds both years ("28 Dec 2026 – 2 Jan 2027"); the row has no room for them.
+  return start.getUTCFullYear() === end.getUTCFullYear()
+    ? format.formatRange(start, end)
+    : `${format.format(start)}\u2009–\u2009${format.format(end)}`;
+}
+
+/** The list row's stay instead of the booking number: "6–9 Dec · Studio 1" (VAY-2650). */
+export function inboxStayLabel(
+  thread: Pick<InboxThread, "conversationContext"> & Partial<Pick<InboxThread, "concierge">>,
+  language?: string,
+  inquiryLabel = "Inquiry",
+): string {
+  if (thread.concierge) return inboxContextLabel(thread);
+  const context = thread.conversationContext;
+  if (context.state === "linked") {
+    return [
+      formatInboxStayDates(context.stay.checkIn, context.stay.checkOut, language),
+      context.stay.roomName,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (context.state === "inquiry" && context.arrivalDate && context.departureDate)
+    return `${inquiryLabel} · ${formatInboxStayDates(context.arrivalDate, context.departureDate, language)}`;
+  return inboxContextLabel(thread);
+}
+
+/** "2026-12-11": the property's calendar day now, for stay dates. */
+export function propertyToday(timeZone: string, now = new Date()): string {
+  const parts = dateTimeParts(now, timeZone);
+  return parts
+    ? `${pad(parts.year, 4)}-${pad(parts.month)}-${pad(parts.day)}`
+    : now.toISOString().slice(0, 10);
+}
+
+/** The next calendar day of "2026-12-11". */
+export function nextDay(day: string): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return date.toISOString().slice(0, 10);
+}
+
+/** A thank-you word in the languages guests write to Bali and European hotels in. */
+const THANK_YOU =
+  /\b(thanks?|thank you|thx|dank(e|en)?|merci|grazie|gracias|terima kasih|makasih|obrigad[oa]|bedankt)\b/i;
+
+/**
+ * VAY-2650: the one status chip a list row shows, most urgent first: an AI draft waits, the guest
+ * waits for an answer, the guest only said thanks after the stay (pick C1, a hint: staff still mark
+ * it done), or the hotel answered last. A Snoozed conversation shows until when; Done shows none.
+ */
+export type InboxRowStatus =
+  | { kind: "ai_draft" }
+  | { kind: "unanswered"; since: string | null }
+  | { kind: "no_reply_needed" }
+  | { kind: "waiting_on_guest" }
+  | { kind: "snoozed"; until: string };
+
+export function inboxRowStatus(
+  thread: Pick<
+    InboxThread,
+    "attentionState" | "followUpAt" | "lastMessage" | "replyDraftWaiting" | "conversationContext"
+  >,
+  today: string,
+): InboxRowStatus | null {
+  if (thread.attentionState === "done") return null;
+  if (thread.attentionState === "follow_up")
+    return thread.followUpAt ? { kind: "snoozed", until: thread.followUpAt } : null;
+  if (thread.replyDraftWaiting) return { kind: "ai_draft" };
+  const { direction, undelivered, at, preview } = thread.lastMessage;
+  if (direction === "inbound") {
+    if (isClosingThanks(preview) && stayEnded(thread.conversationContext, today))
+      return { kind: "no_reply_needed" };
+    return { kind: "unanswered", since: at };
+  }
+  // The hotel's reply that was held or failed: the guest is still waiting.
+  if (direction === "outbound")
+    return undelivered ? { kind: "unanswered", since: null } : { kind: "waiting_on_guest" };
+  return null;
+}
+
+/** A short thank-you that asks nothing: "Thanks! Could you send the invoice?" still waits for an answer. */
+function isClosingThanks(text: string | null): boolean {
+  const trimmed = text?.trim() ?? "";
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= 120 &&
+    !/[?？¿]/.test(trimmed) &&
+    THANK_YOU.test(trimmed)
+  );
+}
+
+function stayEnded(context: InboxThread["conversationContext"], today: string): boolean {
+  return context.state === "linked" && context.stay.checkOut <= today;
+}
+
+/** The stay's state in the conversation header: "Arrives tomorrow", "In house", "Checked out". */
+export type InboxStayStatus =
+  | "inquiry"
+  | "cancelled"
+  | "no_show"
+  | "arrives_today"
+  | "arrives_tomorrow"
+  | "in_house"
+  | "checked_out"
+  | "upcoming"
+  | null;
+
+export function inboxStayStatus(
+  context: InboxThread["conversationContext"],
+  today: string,
+): InboxStayStatus {
+  if (context.state === "inquiry") return "inquiry";
+  if (context.state !== "linked") return null;
+  const { status, checkIn, checkOut } = context.stay;
+  if (["canceled", "cancelled", "declined", "expired"].includes(status)) return "cancelled";
+  if (status === "no_show") return "no_show";
+  if (checkOut <= today) return "checked_out";
+  if (checkIn <= today) return checkIn === today ? "arrives_today" : "in_house";
+  return checkIn === nextDay(today) ? "arrives_tomorrow" : "upcoming";
 }
 
 /** The hotel's Instagram messages: "Open in Instagram" without the guest's username. */

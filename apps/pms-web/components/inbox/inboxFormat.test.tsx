@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { InboxChannel } from "@/services/messaging";
+import type { InboxChannel, InboxThread } from "@/services/messaging";
 
 import {
   INBOX_CHANNELS,
+  formatInboxStayDates,
   formatInboxTime,
   formatPropertyDateTimeInput,
   heldRouteReason,
@@ -11,11 +12,17 @@ import {
   inboxGuestName,
   inboxPreview,
   inboxRouteLabel,
+  inboxRowStatus,
+  inboxWait,
+  inboxStayLabel,
+  inboxStayStatus,
   inboxChannelFilterValue,
   inboxSourceBadge,
   inboxSourceLabel,
   instagramProfileUrl,
+  nextDay,
   propertyLocalDateTimeToIso,
+  propertyToday,
 } from "./inboxFormat";
 
 describe("Inbox presentation helpers", () => {
@@ -137,5 +144,187 @@ describe("Inbox presentation helpers", () => {
       "2026-09-05T09:00",
     );
     expect(propertyLocalDateTimeToIso("2026-03-29T02:30", "Europe/Berlin")).toBeNull();
+  });
+
+  // Intl puts thin spaces (U+2009) around the dash of a date range.
+  describe("the new list (VAY-2650)", () => {
+    const stay = (checkIn: string, checkOut: string, status = "confirmed") =>
+      ({
+        state: "linked",
+        bookingId: "booking-1",
+        reference: "BK-1",
+        stay: {
+          checkIn,
+          checkOut,
+          nights: 3,
+          adults: 2,
+          children: 0,
+          roomCount: 1,
+          roomName: "Studio 1",
+          roomNumber: null,
+          status,
+        },
+      }) satisfies InboxThread["conversationContext"];
+    const row = (
+      patch: Partial<InboxThread> & { last?: Partial<InboxThread["lastMessage"]> } = {},
+    ) => {
+      const { last, ...rest } = patch;
+      return {
+        attentionState: "needs_attention",
+        followUpAt: null,
+        replyDraftWaiting: false,
+        conversationContext: stay("2026-12-06", "2026-12-09"),
+        ...rest,
+        lastMessage: {
+          preview: "Is there parking near the villa?",
+          at: "2026-12-11T10:00:00.000Z",
+          hasAttachments: false,
+          direction: "inbound",
+          undelivered: false,
+          ...last,
+        },
+      } satisfies Parameters<typeof inboxRowStatus>[0];
+    };
+    const today = "2026-12-11";
+
+    it("shows one status chip per row, most urgent first", () => {
+      expect(inboxRowStatus(row(), today)).toEqual({
+        kind: "unanswered",
+        since: "2026-12-11T10:00:00.000Z",
+      });
+      expect(inboxRowStatus(row({ replyDraftWaiting: true }), today)).toEqual({
+        kind: "ai_draft",
+      });
+      expect(inboxRowStatus(row({ last: { direction: "outbound" } }), today)).toEqual({
+        kind: "waiting_on_guest",
+      });
+      // The hotel's reply was held or failed: the guest still waits, since we can't say when.
+      expect(
+        inboxRowStatus(row({ last: { direction: "outbound", undelivered: true } }), today),
+      ).toEqual({ kind: "unanswered", since: null });
+      expect(
+        inboxRowStatus(
+          row({ attentionState: "follow_up", followUpAt: "2026-12-12T09:00:00.000Z" }),
+          today,
+        ),
+      ).toEqual({ kind: "snoozed", until: "2026-12-12T09:00:00.000Z" });
+      expect(inboxRowStatus(row({ attentionState: "done" }), today)).toBeNull();
+      expect(inboxRowStatus(row({ last: { direction: null, at: null } }), today)).toBeNull();
+      // An API without the new fields: no chip rather than a wrong one.
+      expect(inboxRowStatus(row({ last: { direction: undefined } }), today)).toBeNull();
+    });
+
+    it("says No reply needed only for a short thank-you after the stay (pick C1)", () => {
+      const thanks = { last: { preview: "Thank you so much, we had a lovely stay!" } };
+      expect(inboxRowStatus(row(thanks), today)).toEqual({ kind: "no_reply_needed" });
+      for (const preview of [
+        "Danke für alles!",
+        "Vielen Dank, bis bald",
+        "Dank je wel",
+        "Terima kasih banyak",
+        "Makasih ya",
+        "Merci beaucoup",
+      ])
+        expect(inboxRowStatus(row({ last: { preview } }), today)).toEqual({
+          kind: "no_reply_needed",
+        });
+      // The stay hasn't ended, the text is long, or there is no thank-you: the guest waits.
+      expect(
+        inboxRowStatus(
+          row({ ...thanks, conversationContext: stay("2026-12-10", "2026-12-14") }),
+          today,
+        ),
+      ).toMatchObject({ kind: "unanswered" });
+      expect(
+        inboxRowStatus(
+          row({ last: { preview: `Thanks! ${"Could you also check ".repeat(8)}` } }),
+          today,
+        ),
+      ).toMatchObject({ kind: "unanswered" });
+      // A thank-you with a question still waits for an answer.
+      expect(
+        inboxRowStatus(row({ last: { preview: "Thanks! Could you send the invoice?" } }), today),
+      ).toMatchObject({ kind: "unanswered" });
+      expect(inboxRowStatus(row({ last: { preview: "Is the pool open?" } }), today)).toMatchObject({
+        kind: "unanswered",
+      });
+      expect(
+        inboxRowStatus(
+          row({
+            ...thanks,
+            conversationContext: { state: "unlinked", bookingId: null, sourceReference: null },
+          }),
+          today,
+        ),
+      ).toMatchObject({ kind: "unanswered" });
+    });
+
+    it("names the stay instead of the booking number, in the PMS language", () => {
+      expect(inboxStayLabel({ conversationContext: stay("2026-12-06", "2026-12-09") }, "en")).toBe(
+        "6\u2009–\u20099 Dec · Studio 1",
+      );
+      expect(inboxStayLabel({ conversationContext: stay("2026-12-06", "2026-12-09") }, "de")).toBe(
+        "6.–9. Dez. · Studio 1",
+      );
+      expect(formatInboxStayDates("2026-12-28", "2027-01-02", "en")).toBe(
+        "28 Dec\u2009–\u20092 Jan",
+      );
+      expect(formatInboxStayDates("2026-12-06", "2026-12-09", "en", true)).toBe(
+        "Sun 6 Dec\u2009–\u2009Wed 9 Dec",
+      );
+      expect(
+        inboxStayLabel(
+          {
+            conversationContext: {
+              state: "inquiry",
+              bookingId: null,
+              sourceReference: "INQ-7",
+              arrivalDate: "2027-01-02",
+              departureDate: "2027-01-05",
+              adults: 2,
+              children: 1,
+            },
+          },
+          "en",
+        ),
+      ).toBe("Inquiry · 2\u2009–\u20095 Jan");
+      expect(
+        inboxStayLabel(
+          { conversationContext: { state: "unlinked", bookingId: null, sourceReference: "X-1" } },
+          "en",
+        ),
+      ).toBe("Unlinked · X-1");
+    });
+
+    it("tells where the stay is in the header", () => {
+      expect(inboxStayStatus(stay("2026-12-06", "2026-12-09"), today)).toBe("checked_out");
+      expect(inboxStayStatus(stay("2026-12-11", "2026-12-14"), today)).toBe("arrives_today");
+      expect(inboxStayStatus(stay("2026-12-12", "2026-12-14"), today)).toBe("arrives_tomorrow");
+      expect(inboxStayStatus(stay("2026-12-09", "2026-12-14"), today)).toBe("in_house");
+      expect(inboxStayStatus(stay("2026-12-20", "2026-12-23"), today)).toBe("upcoming");
+      expect(inboxStayStatus(stay("2026-12-20", "2026-12-23", "canceled"), today)).toBe(
+        "cancelled",
+      );
+      expect(inboxStayStatus(stay("2026-12-09", "2026-12-10", "no_show"), today)).toBe("no_show");
+      expect(
+        inboxStayStatus({ state: "unlinked", bookingId: null, sourceReference: null }, today),
+      ).toBeNull();
+    });
+
+    it("counts how long the guest has waited and the property's day", () => {
+      const now = new Date("2026-12-11T12:00:00.000Z");
+      expect(inboxWait("2026-12-11T11:40:00.000Z", now)).toEqual({ count: 20, unit: "minutes" });
+      expect(inboxWait("2026-12-11T11:59:50.000Z", now)).toEqual({ count: 1, unit: "minutes" });
+      expect(inboxWait("2026-12-11T07:00:00.000Z", now)).toEqual({ count: 5, unit: "hours" });
+      expect(inboxWait("2026-12-08T12:00:00.000Z", now)).toEqual({ count: 3, unit: "days" });
+      expect(propertyToday("Asia/Makassar", new Date("2026-12-11T17:00:00.000Z"))).toBe(
+        "2026-12-12",
+      );
+      expect(propertyToday("Europe/Berlin", new Date("2026-12-11T17:00:00.000Z"))).toBe(
+        "2026-12-11",
+      );
+      expect(nextDay("2026-12-31")).toBe("2027-01-01");
+      expect(formatInboxTime("2026-11-20T10:00:00.000Z", now, "en")).toBe("20 Nov");
+    });
   });
 });

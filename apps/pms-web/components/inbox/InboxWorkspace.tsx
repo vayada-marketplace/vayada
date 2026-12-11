@@ -17,7 +17,9 @@ import {
   MagnifyingGlassIcon,
   PaperAirplaneIcon,
   PaperClipIcon,
+  PlusIcon,
   SparklesIcon,
+  UserIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import {
@@ -67,15 +69,24 @@ import {
   formatInboxDate,
   formatInboxDateTime,
   formatInboxDay,
+  formatInboxStayDates,
   formatInboxTime,
   formatPropertyDateTimeInput,
   inboxContextLabel,
+  inboxDateLocale,
   inboxGuestName,
   inboxPreview,
   inboxRouteLabel,
+  inboxRowStatus,
   inboxSourceBadge,
   inboxSourceLabel,
+  inboxStayLabel,
+  inboxStayStatus,
+  inboxWait,
   inboxChannelFilterValue,
+  nextDay,
+  propertyToday,
+  type InboxStayStatus,
   INBOX_CHANNELS,
   INSTAGRAM_INBOX_URL,
   instagramProfileUrl,
@@ -105,23 +116,16 @@ const EMPTY_DRAFT: Draft = {
   assisted: null,
   aiDraft: null,
 };
-const ATTENTION_OPTIONS: Array<{
-  value: InboxAttentionState;
-  labelKey: string;
-  shortKey: string;
-}> = [
-  {
-    value: "needs_attention",
-    labelKey: "inbox.attentionNeedsAttention",
-    shortKey: "inbox.attentionNeeds",
-  },
-  {
-    value: "follow_up",
-    labelKey: "inbox.attentionFollowUp",
-    shortKey: "inbox.attentionFollowUp",
-  },
-  { value: "done", labelKey: "inbox.attentionDone", shortKey: "inbox.attentionDone" },
+/** VAY-2650: the list's tabs (pick F1: "Snooze" makes a conversation "Snoozed"). */
+const INBOX_TABS: Array<{ value: InboxAttentionState; labelKey: string }> = [
+  { value: "needs_attention", labelKey: "inbox.tabNeedsReply" },
+  { value: "follow_up", labelKey: "inbox.tabSnoozed" },
+  { value: "done", labelKey: "inbox.tabDone" },
 ];
+
+type AttentionCounts = { needsAttention: number; followUp: number };
+/** A Snooze menu choice: when, as the follow-up dialog's property-local "YYYY-MM-DDTHH:mm". */
+type SnoozeOption = { labelKey: string; value: string; when: string };
 
 const ASSISTANCE_LANGUAGES = [
   { value: "English", labelKey: "inbox.languageEnglish" },
@@ -196,6 +200,9 @@ export default function InboxWorkspace() {
   const [mutationBusy, setMutationBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // VAY-2650: the Needs reply and Snoozed tabs' counts; null until an API sends them.
+  const [attentionCounts, setAttentionCounts] = useState<AttentionCounts | null>(null);
+  const [countsReload, setCountsReload] = useState(0);
 
   const queueRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -296,6 +303,7 @@ export default function InboxWorkspace() {
     setDirectOpen(false);
     setToast(null);
     setNotice(null);
+    setAttentionCounts(null);
     setCurrentUserEmail("");
     markedReadBoundary.current = null;
     updateUrl({ thread: null, booking: null });
@@ -442,6 +450,27 @@ export default function InboxWorkspace() {
   useEffect(() => {
     void loadThreads();
   }, [loadThreads, reloadList]);
+
+  // The tab counts are read on opening and on each list reload, after Done, Snooze, Reopen or Undo,
+  // and with the unread badge (the 30-second refresh and mark-read).
+  useEffect(() => {
+    const reload = () => setCountsReload((value) => value + 1);
+    window.addEventListener("pms-inbox-unread-changed", reload);
+    return () => window.removeEventListener("pms-inbox-unread-changed", reload);
+  }, []);
+  useEffect(() => {
+    if (!propertyId || accessDenied) return;
+    let cancelled = false;
+    messagingService
+      .unreadCount(propertyId)
+      .then((count) => {
+        if (!cancelled) setAttentionCounts(count.attentionCounts ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [accessDenied, countsReload, propertyId, reloadList]);
 
   useEffect(() => {
     if (!propertyId) return;
@@ -804,6 +833,8 @@ export default function InboxWorkspace() {
     setComposerError(null);
     try {
       await mutation();
+      if (["done", "follow-up", "reopen", "undo"].includes(name))
+        setCountsReload((value) => value + 1);
     } catch (error) {
       const parsed = inboxError(error);
       if (await handleCommandAccessDenial(parsed, t("inbox.errorReplyAccessRemovedReadOnly"))) {
@@ -943,10 +974,11 @@ export default function InboxWorkspace() {
     );
   }
 
-  async function submitFollowUp() {
+  /** Snooze until `value`, a property-local "YYYY-MM-DDTHH:mm": a Snooze menu choice or the dialog's. */
+  async function submitFollowUp(value = followUpAt) {
     if (!propertyId || !detail) return;
     const thread = detail.thread;
-    const followUpInstant = propertyLocalDateTimeToIso(followUpAt, propertyTimezone);
+    const followUpInstant = propertyLocalDateTimeToIso(value, propertyTimezone);
     if (!followUpInstant || new Date(followUpInstant).getTime() <= Date.now()) {
       setComposerError(
         t("inbox.errorFutureTime", { timezone: formatTimezoneLabel(propertyTimezone) }),
@@ -1021,6 +1053,50 @@ export default function InboxWorkspace() {
       t("inbox.errorUpdateAssignee"),
       thread.id,
     );
+  }
+
+  // VAY-2650: E marks the open conversation done, as the button says, unless the person is typing
+  // or a dialog is open.
+  const markDoneRef = useRef(markDone);
+  markDoneRef.current = markDone;
+  const shortcutReady =
+    canReply === true &&
+    !!activeDetail &&
+    activeDetail.thread.attentionState !== "done" &&
+    !followUpOpen &&
+    !quickManagerOpen &&
+    !directOpen &&
+    !contextOpen &&
+    !preapprovalReview &&
+    !mutationBusy;
+  useEffect(() => {
+    if (!shortcutReady) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key.toLowerCase() !== "e" || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (
+        isTypingTarget(event.target) ||
+        document.querySelector('[role="dialog"], [data-inbox-menu]')
+      )
+        return;
+      event.preventDefault();
+      void markDoneRef.current();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcutReady]);
+
+  async function copyConversationLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setNotice(t("inbox.linkCopied"));
+      window.setTimeout(
+        () => setNotice((current) => (current === t("inbox.linkCopied") ? null : current)),
+        2_500,
+      );
+    } catch {
+      setNotice(t("inbox.linkNotCopied"));
+    }
   }
 
   function applyThreadUpdate(patch: Partial<InboxThread>) {
@@ -1395,13 +1471,10 @@ export default function InboxWorkspace() {
       aria-label={t("inbox.guestInbox")}
     >
       {/* One row as high as the screen (VAY-2648): the list, the conversation and the guest panel
-          each scroll on their own instead of growing the row past the bottom. */}
-      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(420px,1fr)_272px]">
-        <AttentionRail
-          value={attentionState}
-          onChange={(value) => updateUrl({ attentionState: value, thread: null }, true)}
-        />
-
+          each scroll on their own instead of growing the row past the bottom. VAY-2650: the tabs sit
+          on top of the list, so at 1280px the three columns (976px at least) fit beside the PMS
+          menu (240px, VAY-2649). */}
+      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)] min-[1280px]:grid-cols-[320px_minmax(384px,1fr)_272px]">
         <div
           className={cn(
             "flex h-full min-w-0 flex-col border-r border-gray-200 bg-white",
@@ -1423,6 +1496,7 @@ export default function InboxWorkspace() {
               void loadDirectBookings();
             }}
             attentionState={attentionState}
+            counts={attentionCounts}
             onAttention={(value) => updateUrl({ attentionState: value, thread: null }, true)}
           />
           <ForwardedThreadQueue
@@ -1434,6 +1508,8 @@ export default function InboxWorkspace() {
             error={listError}
             nextCursor={nextCursor}
             attentionState={attentionState}
+            today={propertyToday(propertyTimezone)}
+            timezone={propertyTimezone}
             onOpen={openThread}
             onRetry={() => void loadThreads()}
             onLoadMore={() => nextCursor && void loadThreads(nextCursor)}
@@ -1472,13 +1548,20 @@ export default function InboxWorkspace() {
                 onBack={closeThread}
                 onContext={() => setContextOpen(true)}
                 onDone={() => void markDone()}
-                onFollowUp={() => {
+                timezone={propertyTimezone}
+                today={propertyToday(propertyTimezone)}
+                onSnooze={(value) => {
+                  setComposerError(null);
+                  void submitFollowUp(value);
+                }}
+                onSnoozePick={() => {
                   setComposerError(null);
                   setFollowUpOpen(true);
                 }}
                 onReopen={() => void reopenThread()}
                 onAssign={(id) => void assignThread(id)}
                 onNoReplyNeeded={() => void noReplyNeeded()}
+                onCopyLink={() => void copyConversationLink()}
               />
               {canReply === true &&
                 activeDetail.inquiryPreapproval &&
@@ -1751,44 +1834,6 @@ export default function InboxWorkspace() {
   );
 }
 
-function AttentionRail({
-  value,
-  onChange,
-}: {
-  value: InboxAttentionState;
-  onChange: (value: InboxAttentionState) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <nav
-      aria-label={t("inbox.attentionNavigation")}
-      className="hidden border-r border-gray-200 bg-gray-50 px-2 py-4 md:block"
-    >
-      <p className="mb-3 px-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-400">
-        {t("inbox.attention")}
-      </p>
-      <div className="space-y-1">
-        {ATTENTION_OPTIONS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-current={value === option.value ? "page" : undefined}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "flex min-h-11 w-full flex-col justify-center rounded-md px-2 text-left text-[11px] font-semibold leading-4 transition",
-              value === option.value
-                ? "bg-white text-[#2F52F5] shadow-sm ring-1 ring-gray-200"
-                : "text-gray-500 hover:bg-white hover:text-gray-900",
-            )}
-          >
-            {t(option.shortKey)}
-          </button>
-        ))}
-      </div>
-    </nav>
-  );
-}
-
 function QueueHeader(props: {
   search: string;
   onSearch: (value: string) => void;
@@ -1800,44 +1845,67 @@ function QueueHeader(props: {
   onFilter: (key: string, value: string) => void;
   onNewMessage: () => void;
   attentionState: InboxAttentionState;
+  counts: AttentionCounts | null;
   onAttention: (value: InboxAttentionState) => void;
 }) {
   const { t } = useTranslation();
   return (
     <div className="border-b border-gray-200">
       <div className="flex items-center justify-between px-4 pb-3 pt-4">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900">{t("inbox.title")}</h1>
-          <p className="mt-0.5 text-xs text-gray-500">{t("inbox.guestConversations")}</p>
-        </div>
+        <h1 className="text-xl font-bold text-gray-900">{t("inbox.title")}</h1>
         {props.canReply && (
+          // In the 280px list (768–1279px) only the "+" shows, so the title keeps its line.
           <button
             type="button"
             onClick={props.onNewMessage}
-            className="rounded-md bg-gray-950 px-3 py-2 text-xs font-semibold text-white hover:bg-gray-800"
+            title={t("inbox.newMessage")}
+            className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2443D6] md:min-h-9 md:max-[1279px]:px-2"
           >
-            {t("inbox.newMessage")}
+            <PlusIcon className="h-4 w-4" aria-hidden="true" />
+            <span className="md:max-[1279px]:sr-only">{t("inbox.newMessage")}</span>
           </button>
         )}
       </div>
-      <div className="flex gap-1 overflow-x-auto border-y border-gray-100 px-3 py-2 md:hidden">
-        {ATTENTION_OPTIONS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-current={props.attentionState === option.value ? "page" : undefined}
-            onClick={() => props.onAttention(option.value)}
-            className={cn(
-              "min-h-11 shrink-0 rounded-md px-3 text-xs font-semibold",
-              props.attentionState === option.value
-                ? "bg-gray-950 text-white"
-                : "text-gray-600 hover:bg-gray-100",
-            )}
-          >
-            {t(option.labelKey)}
-          </button>
-        ))}
-      </div>
+      {/* VAY-2650: one list with three tabs; counts on Needs reply and Snoozed only (pick D1). */}
+      <nav
+        aria-label={t("inbox.attentionNavigation")}
+        className="mx-3 flex gap-0.5 rounded-lg bg-gray-100 p-[3px]"
+      >
+        {INBOX_TABS.map((tab) => {
+          const active = props.attentionState === tab.value;
+          const count =
+            tab.value === "needs_attention"
+              ? props.counts?.needsAttention
+              : tab.value === "follow_up"
+                ? props.counts?.followUp
+                : undefined;
+          return (
+            <button
+              key={tab.value}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => props.onAttention(tab.value)}
+              className={cn(
+                // Each tab as wide as its name and count, so longer languages fit the 280px list.
+                "flex min-h-10 min-w-0 flex-auto items-center justify-center gap-1 rounded-md px-1.5 text-xs font-semibold transition md:min-h-8 md:max-[1279px]:text-[11px]",
+                active ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-900",
+              )}
+            >
+              <span className="truncate">{t(tab.labelKey)}</span>
+              {count != null && (
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 text-[11px] font-bold leading-[17px]",
+                    active ? "bg-[#2F52F5] text-white" : "bg-gray-200 text-gray-500",
+                  )}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
       <div className="space-y-2 px-3 py-3">
         <label className="relative block">
           <span className="sr-only">{t("inbox.searchConversations")}</span>
@@ -1847,7 +1915,7 @@ function QueueHeader(props: {
             onChange={(event) => props.onSearch(event.target.value)}
             placeholder={t("inbox.searchConversations")}
             autoComplete="off"
-            className="min-h-11 w-full rounded-md border border-gray-200 bg-white py-2 pl-9 pr-3 text-base outline-none focus:border-[#2F52F5] focus:ring-2 focus:ring-[#2F52F5]/15 sm:text-sm"
+            className="min-h-10 w-full rounded-md border border-gray-200 bg-white py-2 pl-9 pr-3 text-base outline-none focus:border-[#2F52F5] focus:ring-2 focus:ring-[#2F52F5]/15 sm:text-sm md:min-h-9"
           />
         </label>
         <div className="grid grid-cols-3 gap-1.5">
@@ -1864,7 +1932,7 @@ function QueueHeader(props: {
             aria-label={t("inbox.channel")}
             value={props.channel}
             onChange={(event) => props.onFilter("channel", event.target.value)}
-            className="min-h-11 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
+            className="min-h-10 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
           >
             <option value="">{t("inbox.allChannels")}</option>
             {Object.entries(INBOX_CHANNELS).map(([value, entry]) => (
@@ -1877,7 +1945,7 @@ function QueueHeader(props: {
             aria-label={t("inbox.assignee")}
             value={props.assignee}
             onChange={(event) => props.onFilter("assignee", event.target.value)}
-            className="min-h-11 min-w-0 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
+            className="min-h-10 min-w-0 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
           >
             <option value="">{t("inbox.anyone")}</option>
             <option value="me">{t("inbox.me")}</option>
@@ -1903,6 +1971,8 @@ const ThreadQueue = function ThreadQueue(
     error,
     nextCursor,
     attentionState,
+    today,
+    timezone,
     onOpen,
     onRetry,
     onLoadMore,
@@ -1914,13 +1984,17 @@ const ThreadQueue = function ThreadQueue(
     error: ReturnType<typeof inboxError> | null;
     nextCursor: string | null;
     attentionState: InboxAttentionState;
+    /** The property's calendar day, for "the stay has ended". */
+    today: string;
+    /** The property's time zone, for the Snoozed rows' "Until" date. */
+    timezone: string;
     onOpen: (id: string) => void;
     onRetry: () => void;
     onLoadMore: () => void;
   },
   ref: ForwardedRef<HTMLDivElement>,
 ) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   if (loading) return <QueueSkeleton />;
   if (error) return <PaneError error={error} onRetry={onRetry} />;
   if (!threads.length) return <EmptyQueue state={attentionState} />;
@@ -1928,7 +2002,9 @@ const ThreadQueue = function ThreadQueue(
     <div ref={ref} className="min-h-0 flex-1 overflow-y-auto">
       {threads.map((thread) => {
         const selected = selectedThreadId === thread.id;
+        const unread = thread.unreadCount > 0;
         return (
+          // VAY-2650: three short lines: name and time, channel and stay with one chip, preview.
           <button
             key={thread.id}
             data-thread-id={thread.id}
@@ -1939,70 +2015,70 @@ const ThreadQueue = function ThreadQueue(
               source: inboxSourceLabel(thread),
               unreadCount: thread.unreadCount,
             })}
+            aria-describedby={`inbox-row-${thread.id}`}
             onClick={() => onOpen(thread.id)}
             className={cn(
-              "relative min-h-[108px] w-full border-b border-gray-100 px-4 py-3 text-left outline-none transition hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F52F5]",
-              selected && "bg-[#F5F7FF]",
+              "relative grid w-full grid-cols-[34px_minmax(0,1fr)] gap-2.5 border-b border-gray-100 px-3.5 py-2.5 text-left outline-none transition hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F52F5]",
+              selected && "bg-[#F5F7FF] hover:bg-[#F5F7FF]",
             )}
           >
             {selected && <span className="absolute inset-y-0 left-0 w-[3px] bg-[#2F52F5]" />}
-            <span className="flex items-baseline gap-2">
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate text-sm text-gray-900",
-                  thread.unreadCount ? "font-bold" : "font-semibold",
-                )}
-              >
-                {inboxGuestName(thread)}
-              </span>
-              <span className="shrink-0 text-[11px] text-gray-400">
-                {formatInboxTime(thread.activityAt)}
-              </span>
-            </span>
-            <span className="mt-1 flex items-center gap-1.5 text-[11px] text-gray-500">
-              <SourceDot thread={thread} />
-              {inboxSourceLabel(thread)}
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{inboxContextLabel(thread)}</span>
-            </span>
             <span
-              className={cn(
-                "mt-1.5 line-clamp-2 block text-xs leading-5",
-                thread.unreadCount ? "font-medium text-gray-800" : "text-gray-500",
-              )}
+              aria-hidden="true"
+              className="grid h-[34px] w-[34px] place-items-center rounded-full bg-gray-100 text-xs font-bold text-gray-700"
             >
-              {inboxPreview(thread)}
+              {initials(inboxGuestName(thread))}
             </span>
-            <span className="mt-2 flex min-h-4 items-center gap-2 text-[10px] text-gray-500">
-              {thread.unreadCount > 0 && (
-                <span className="rounded-full bg-[#2F52F5] px-1.5 py-0.5 font-bold text-white">
-                  {t("inbox.unreadCount", { count: thread.unreadCount })}
+            <span className="min-w-0">
+              <span className="flex items-baseline gap-2">
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-sm",
+                    unread ? "font-bold text-gray-900" : "font-medium text-gray-800",
+                  )}
+                >
+                  {inboxGuestName(thread)}
                 </span>
-              )}
-              {thread.followUpAt && (
-                <span>
-                  <ClockIcon className="mr-1 inline h-3 w-3" />
-                  {formatInboxDateTime(thread.followUpAt)}
+                <span
+                  className={cn(
+                    "shrink-0 text-[11px]",
+                    unread ? "font-semibold text-[#2F52F5]" : "text-gray-400",
+                  )}
+                >
+                  {formatInboxTime(thread.activityAt, undefined, locale)}
                 </span>
-              )}
-              {thread.assignedTo && (
-                <span className="truncate">{thread.assignedTo.displayName}</span>
-              )}
-              {thread.concierge && thread.concierge.answering !== "off" && (
-                <span className="rounded-full bg-gray-100 px-1.5 py-0.5 font-semibold text-gray-700">
-                  {t(
-                    thread.concierge.answering === "concierge"
-                      ? "inbox.answeredByConcierge"
-                      : "inbox.answeredByTeam",
+              </span>
+              {/* Read out after the row's name: the stay, the chip and the preview. */}
+              <span id={`inbox-row-${thread.id}`} className="contents">
+                <span className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11.5px] text-gray-500">
+                  <SourceDot thread={thread} />
+                  <span className="min-w-0 flex-1 truncate">
+                    {inboxStayLabel(thread, locale, t("inbox.stayInquiry"))}
+                  </span>
+                  <RowChip thread={thread} today={today} timezone={timezone} />
+                </span>
+                <span className="mt-0.5 flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate text-xs",
+                      unread ? "font-medium text-gray-800" : "text-gray-500",
+                    )}
+                  >
+                    {inboxPreview(thread)}
+                  </span>
+                  {thread.lastMessage.hasAttachments && (
+                    <PaperClipIcon
+                      className="h-3.5 w-3.5 shrink-0 text-gray-400"
+                      aria-label={t("inbox.hasAttachment")}
+                    />
+                  )}
+                  {unread && (
+                    <span className="shrink-0 rounded-full bg-[#2F52F5] px-1.5 text-[10px] font-bold leading-4 text-white">
+                      {thread.unreadCount}
+                    </span>
                   )}
                 </span>
-              )}
-              {thread.lastMessage.hasAttachments && (
-                <PaperClipIcon
-                  className="ml-auto h-3.5 w-3.5"
-                  aria-label={t("inbox.hasAttachment")}
-                />
-              )}
+              </span>
             </span>
           </button>
         );
@@ -2022,6 +2098,125 @@ const ThreadQueue = function ThreadQueue(
 };
 const ForwardedThreadQueue = forwardRef(ThreadQueue);
 
+const CHIP_TONES = {
+  ai: "bg-[#E8EDFF] text-[#2F52F5]",
+  warn: "bg-amber-50 text-amber-800",
+  ok: "bg-emerald-50 text-emerald-800",
+  grey: "bg-gray-100 text-gray-600",
+  line: "border border-gray-200 bg-white text-gray-600",
+} as const;
+
+function Chip({ tone, children }: { tone: keyof typeof CHIP_TONES; children: ReactNode }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold leading-4",
+        CHIP_TONES[tone],
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/**
+ * VAY-2650: a row's one status chip, most urgent first. A Snoozed row says until when, in the hotel's
+ * time; a Done row shows none; an Instagram chat otherwise says who answers.
+ */
+function RowChip({
+  thread,
+  today,
+  timezone,
+}: {
+  thread: InboxThread;
+  today: string;
+  timezone: string;
+}) {
+  const { t, locale } = useTranslation();
+  const status = inboxRowStatus(thread, today);
+  if (status?.kind === "snoozed")
+    return (
+      <Chip tone="line">
+        <ClockIcon className="h-3 w-3" aria-hidden="true" />
+        {t("inbox.chipSnoozedUntil", { date: formatInboxDate(status.until, locale, timezone) })}
+      </Chip>
+    );
+  if (thread.attentionState === "done") return null;
+  if (thread.concierge && thread.concierge.answering !== "off")
+    return (
+      <Chip tone="grey">
+        {t(
+          thread.concierge.answering === "concierge"
+            ? "inbox.answeredByConcierge"
+            : "inbox.answeredByTeam",
+        )}
+      </Chip>
+    );
+  switch (status?.kind) {
+    case "ai_draft":
+      return (
+        <Chip tone="ai">
+          <SparklesIcon className="h-3 w-3" aria-hidden="true" />
+          {t("inbox.chipAiDraft")}
+        </Chip>
+      );
+    case "unanswered": {
+      const wait = status.since ? inboxWait(status.since) : null;
+      return (
+        <Chip tone="warn">
+          {wait ? t(WAIT_KEYS[wait.unit], { count: wait.count }) : t("inbox.chipUnansweredNotSent")}
+        </Chip>
+      );
+    }
+    case "no_reply_needed":
+      return <Chip tone="ok">{t("inbox.chipNoReplyNeeded")}</Chip>;
+    case "waiting_on_guest":
+      return <Chip tone="grey">{t("inbox.chipWaitingOnGuest")}</Chip>;
+    default:
+      return null;
+  }
+}
+
+const WAIT_KEYS = {
+  minutes: "inbox.chipUnansweredMinutes",
+  hours: "inbox.chipUnansweredHours",
+  days: "inbox.chipUnansweredDays",
+} as const;
+
+const STAY_STATUS: Record<
+  Exclude<InboxStayStatus, null>,
+  { labelKey: string; tone: keyof typeof CHIP_TONES }
+> = {
+  inquiry: { labelKey: "inbox.stayInquiry", tone: "grey" },
+  cancelled: { labelKey: "inbox.stayCancelled", tone: "warn" },
+  no_show: { labelKey: "inbox.stayNoShow", tone: "warn" },
+  arrives_today: { labelKey: "inbox.stayArrivesToday", tone: "ai" },
+  arrives_tomorrow: { labelKey: "inbox.stayArrivesTomorrow", tone: "ai" },
+  in_house: { labelKey: "inbox.stayInHouse", tone: "ok" },
+  checked_out: { labelKey: "inbox.stayCheckedOut", tone: "grey" },
+  upcoming: { labelKey: "inbox.stayUpcoming", tone: "ai" },
+};
+
+/** The header's second line: the stay's dates, room and booking number. */
+function headerDetails(thread: InboxThread, language: string): string[] {
+  const context = thread.conversationContext;
+  if (thread.concierge) return [inboxContextLabel(thread)];
+  if (context.state === "linked")
+    return [
+      formatInboxStayDates(context.stay.checkIn, context.stay.checkOut, language, true),
+      context.stay.roomName ?? "",
+      context.reference,
+    ].filter(Boolean);
+  if (context.state === "inquiry")
+    return [
+      context.arrivalDate && context.departureDate
+        ? formatInboxStayDates(context.arrivalDate, context.departureDate, language, true)
+        : "",
+      context.sourceReference,
+    ].filter(Boolean);
+  return [inboxContextLabel(thread)];
+}
+
 function ConversationHeader(
   props: {
     thread: InboxThread;
@@ -2033,186 +2228,222 @@ function ConversationHeader(
     providerCloseAvailable: boolean;
     onProviderClose: () => void;
     providerActionPending: boolean;
+    timezone: string;
+    today: string;
     onBack: () => void;
     onContext: () => void;
     onDone: () => void;
-    onFollowUp: () => void;
+    onSnooze: (value: string) => void;
+    onSnoozePick: () => void;
     onReopen: () => void;
     onAssign: (id: string) => void;
     onNoReplyNeeded: () => void;
+    onCopyLink: () => void;
   },
   ref: ForwardedRef<HTMLHeadingElement>,
 ) {
-  const { t } = useTranslation();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const { triggerRef: moreTriggerRef, panelRef: morePanelRef } = usePopoverFocus(moreOpen);
+  const { t, locale } = useTranslation();
+  const [menu, setMenu] = useState<"more" | "snooze" | null>(null);
+  const { triggerRef: moreTriggerRef, panelRef: morePanelRef } = usePopoverFocus(menu === "more");
+  const { triggerRef: snoozeTriggerRef, panelRef: snoozePanelRef } = usePopoverFocus(
+    menu === "snooze",
+  );
+  const thread = props.thread;
+  const done = thread.attentionState === "done";
+  const stayStatus = inboxStayStatus(thread.conversationContext, props.today);
+  const assigned = thread.assignedTo;
+  const bookingId =
+    thread.conversationContext.state === "linked" ? thread.conversationContext.bookingId : null;
+  const snoozeOptions = useMemo(
+    () => (menu === "snooze" ? snoozeChoices(props.timezone, locale) : []),
+    [locale, menu, props.timezone],
+  );
+  const closeMenu = () => setMenu(null);
+  const menuItem =
+    "flex min-h-10 w-full flex-col justify-center rounded-md px-3 py-1.5 text-left text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:text-gray-400";
   return (
-    <header className="shrink-0 border-b border-gray-200 bg-white px-3 py-3 sm:px-4">
-      <div className="flex min-w-0 items-start gap-2">
+    <header className="shrink-0 border-b border-gray-200 bg-white px-3 py-2.5 sm:px-4">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2">
         <button
           type="button"
           onClick={props.onBack}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 md:hidden"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 md:hidden"
           aria-label={t("inbox.backToInbox")}
         >
           <ArrowLeftIcon className="h-5 w-5" />
         </button>
-        <div className="min-w-0 flex-1">
-          <h2
-            ref={ref}
-            tabIndex={-1}
-            className="truncate text-sm font-bold text-gray-950 outline-none"
-          >
-            {inboxGuestName(props.thread)}
-          </h2>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-gray-500">
-            <span>{inboxSourceLabel(props.thread)}</span>
-            <span>·</span>
-            <span>{inboxContextLabel(props.thread)}</span>
-            {props.thread.concierge ? (
-              // Instagram: the bar under the chat says who answers; no reply state here.
-              props.thread.concierge.accountUsername && (
-                <>
-                  <span>·</span>
-                  <span>
-                    {t("inbox.instagramTo", { account: props.thread.concierge.accountUsername })}
-                  </span>
-                </>
-              )
-            ) : (
-              <>
-                <span>·</span>
-                <span
-                  className={
-                    props.thread.replyRoute.state === "ready"
-                      ? "text-emerald-700"
-                      : "text-amber-700"
-                  }
-                >
-                  {props.thread.replyRoute.state === "ready"
-                    ? t("inbox.replyReady")
-                    : t("inbox.replyHeld")}
-                </span>
-              </>
-            )}
-          </p>
-        </div>
+        <h2
+          ref={ref}
+          tabIndex={-1}
+          className="min-w-0 flex-[1_1_9rem] truncate text-[15px] font-bold text-gray-950 outline-none"
+        >
+          {inboxGuestName(thread)}
+        </h2>
         <button
           type="button"
           onClick={props.onContext}
-          className="min-h-11 rounded-md px-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 min-[1280px]:hidden"
+          className="min-h-10 shrink-0 rounded-md px-2 text-xs font-semibold text-gray-600 hover:bg-gray-100 md:min-h-9 min-[1280px]:hidden"
         >
           {t("inbox.guestAndStay")}
         </button>
-      </div>
-      {props.canReply && (
-        <div className="mt-3 flex items-center gap-1.5">
-          {/* Only the buttons scroll sideways; the "•••" menu sits outside, so it isn't clipped (VAY-2155). */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
-            {props.thread.attentionState === "done" ? (
-              <ActionButton
-                label={t("common.reopen")}
-                busy={props.mutationBusy === "reopen"}
-                onClick={props.onReopen}
-              />
-            ) : (
-              <ActionButton
-                label={t("inbox.attentionDone")}
-                busy={props.mutationBusy === "done"}
-                onClick={props.onDone}
-                icon={<CheckIcon className="h-4 w-4" />}
-              />
-            )}
-            <ActionButton
-              label={t("inbox.attentionFollowUp")}
-              busy={props.mutationBusy === "follow-up"}
-              onClick={props.onFollowUp}
-              icon={<ClockIcon className="h-4 w-4" />}
-            />
-            <label className="relative hidden shrink-0 sm:block">
-              <span className="sr-only">{t("inbox.assignConversation")}</span>
-              <select
-                value={props.thread.assignedTo?.membershipId ?? ""}
-                disabled={props.mutationBusy === "assign"}
-                onChange={(event) => props.onAssign(event.target.value)}
-                className="min-h-11 appearance-none rounded-md border border-gray-200 bg-white py-1.5 pl-2.5 pr-7 text-xs font-semibold text-gray-600 outline-none hover:bg-gray-50 focus:border-[#2F52F5] md:min-h-9"
+        {props.canReply && (
+          // The buttons scroll sideways on a narrow screen; the menus sit outside that row, so they
+          // aren't clipped (VAY-2155).
+          <div className="relative flex w-full min-w-0 items-center gap-1.5 sm:ml-auto sm:w-auto">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto sm:flex-none">
+              <div
+                className="relative flex h-10 shrink-0 items-center gap-1 rounded-md border border-gray-200 bg-white px-2 focus-within:border-[#2F52F5] hover:bg-gray-50 md:h-9"
+                title={
+                  assigned
+                    ? t("inbox.assignedTo", { name: assigned.displayName })
+                    : t("inbox.assignConversation")
+                }
               >
-                <option value="">{t("inbox.unassigned")}</option>
-                {props.selfMembershipId && (
-                  <option value={props.selfMembershipId}>
-                    {t("inbox.me")}
-                    {props.staff.find((member) => member.id === props.selfMembershipId)?.name
-                      ? ` · ${props.staff.find((member) => member.id === props.selfMembershipId)?.name}`
-                      : ""}
-                  </option>
-                )}
-                {props.staff
-                  .filter((member) => member.id !== props.selfMembershipId)
-                  .map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {member.name || member.email}
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "grid h-5 w-5 place-items-center rounded-full text-[9px] font-bold",
+                    assigned
+                      ? "bg-[#C7D2FE] text-[#1E3A8A]"
+                      : "border border-dashed border-gray-400 text-gray-400",
+                  )}
+                >
+                  {assigned ? initials(assigned.displayName) : <UserIcon className="h-3 w-3" />}
+                </span>
+                <ChevronDownIcon aria-hidden="true" className="h-3 w-3 text-gray-400" />
+                <select
+                  aria-label={t("inbox.assignConversation")}
+                  value={assigned?.membershipId ?? ""}
+                  disabled={props.mutationBusy === "assign"}
+                  onChange={(event) => props.onAssign(event.target.value)}
+                  className="absolute inset-0 cursor-pointer text-base opacity-0"
+                >
+                  <option value="">{t("inbox.unassigned")}</option>
+                  {props.selfMembershipId && (
+                    <option value={props.selfMembershipId}>
+                      {t("inbox.me")}
+                      {props.staff.find((member) => member.id === props.selfMembershipId)?.name
+                        ? ` · ${props.staff.find((member) => member.id === props.selfMembershipId)?.name}`
+                        : ""}
                     </option>
-                  ))}
-              </select>
-              <ChevronDownIcon className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
-            </label>
-          </div>
-          <div
-            className={cn(
-              "relative shrink-0",
-              !props.providerActionAvailable && !props.providerCloseAvailable && "sm:hidden",
-            )}
-          >
+                  )}
+                  {props.staff
+                    .filter((member) => member.id !== props.selfMembershipId)
+                    .map((member) => (
+                      <option key={member.id} value={member.id}>
+                        {member.name || member.email}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              {!done && (
+                // aria-disabled, not disabled: focus comes back here when the menu closes.
+                <button
+                  ref={snoozeTriggerRef}
+                  type="button"
+                  aria-expanded={menu === "snooze"}
+                  aria-disabled={props.mutationBusy === "follow-up" || undefined}
+                  onClick={() => {
+                    if (props.mutationBusy !== "follow-up")
+                      setMenu((open) => (open === "snooze" ? null : "snooze"));
+                  }}
+                  className="flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-600 hover:bg-gray-50 aria-disabled:opacity-50 md:min-h-9"
+                >
+                  <ClockIcon className="h-4 w-4" aria-hidden="true" />
+                  <span className="sr-only sm:not-sr-only">
+                    {props.mutationBusy === "follow-up" ? t("inbox.saving") : t("inbox.snooze")}
+                  </span>
+                </button>
+              )}
+              {done ? (
+                <ActionButton
+                  label={t("common.reopen")}
+                  busy={props.mutationBusy === "reopen"}
+                  onClick={props.onReopen}
+                />
+              ) : (
+                <button
+                  type="button"
+                  aria-keyshortcuts="E"
+                  title={t("inbox.markDoneShortcut")}
+                  disabled={props.mutationBusy === "done"}
+                  onClick={props.onDone}
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2443D6] disabled:opacity-50 md:min-h-9"
+                >
+                  <CheckIcon className="h-4 w-4" aria-hidden="true" />
+                  {props.mutationBusy === "done" ? t("inbox.saving") : t("inbox.markDone")}
+                  <kbd
+                    aria-hidden="true"
+                    className="hidden rounded border border-white/35 bg-white/20 px-1 font-sans text-[10px] leading-[14px] md:inline"
+                  >
+                    E
+                  </kbd>
+                </button>
+              )}
+            </div>
             <button
               ref={moreTriggerRef}
               type="button"
               aria-label={t("inbox.moreConversationActions")}
-              onClick={() => setMoreOpen((open) => !open)}
-              className="flex h-11 w-11 items-center justify-center rounded-md border border-gray-200 text-gray-500 hover:bg-gray-50 md:h-9 md:w-9"
+              aria-expanded={menu === "more"}
+              onClick={() => setMenu((open) => (open === "more" ? null : "more"))}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-gray-200 text-gray-500 hover:bg-gray-50 md:h-9 md:w-9"
             >
               <EllipsisHorizontalIcon className="h-5 w-5" />
             </button>
-            {moreOpen && (
+            {menu === "snooze" && (
+              <div
+                ref={snoozePanelRef}
+                data-inbox-menu
+                onKeyDown={(event) => trapFocus(event, snoozePanelRef.current, closeMenu)}
+                className="absolute right-0 top-full z-30 mt-1 w-64 rounded-lg border border-gray-200 bg-white p-2 shadow-lg"
+              >
+                <p className="px-3 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                  {t("inbox.snoozeUntil")}
+                </p>
+                {snoozeOptions.map((option) => (
+                  <button
+                    key={option.labelKey}
+                    type="button"
+                    onClick={() => {
+                      closeMenu();
+                      props.onSnooze(option.value);
+                    }}
+                    className={menuItem}
+                  >
+                    <span>{t(option.labelKey)}</span>
+                    <span className="font-normal text-gray-500">{option.when}</span>
+                  </button>
+                ))}
+                <hr className="my-1 border-gray-100" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMenu();
+                    props.onSnoozePick();
+                  }}
+                  className={menuItem}
+                >
+                  {t("inbox.snoozePick")}
+                </button>
+              </div>
+            )}
+            {menu === "more" && (
               <div
                 ref={morePanelRef}
-                onKeyDown={(event) =>
-                  trapFocus(event, morePanelRef.current, () => setMoreOpen(false))
-                }
-                className="absolute right-0 top-10 z-30 w-64 rounded-lg border border-gray-200 bg-white p-2 shadow-lg"
+                data-inbox-menu
+                onKeyDown={(event) => trapFocus(event, morePanelRef.current, closeMenu)}
+                className="absolute right-0 top-full z-30 mt-1 w-64 rounded-lg border border-gray-200 bg-white p-2 shadow-lg"
               >
-                <label className="block px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 sm:hidden">
-                  {t("inbox.assignment")}
-                  <select
-                    value={props.thread.assignedTo?.membershipId ?? ""}
-                    disabled={props.mutationBusy === "assign"}
-                    onChange={(event) => {
-                      setMoreOpen(false);
-                      props.onAssign(event.target.value);
-                    }}
-                    className="mt-1 min-h-11 w-full rounded-md border border-gray-200 bg-white px-2 text-base font-semibold normal-case tracking-normal text-gray-700 outline-none focus:border-[#2F52F5] sm:text-xs"
-                  >
-                    <option value="">{t("inbox.unassigned")}</option>
-                    {props.selfMembershipId && (
-                      <option value={props.selfMembershipId}>{t("inbox.me")}</option>
-                    )}
-                    {props.staff
-                      .filter((member) => member.id !== props.selfMembershipId)
-                      .map((member) => (
-                        <option key={member.id} value={member.id}>
-                          {member.name || member.email}
-                        </option>
-                      ))}
-                  </select>
-                </label>
                 {props.providerCloseAvailable && (
                   <button
                     type="button"
                     disabled={props.providerActionPending}
                     onClick={() => {
-                      setMoreOpen(false);
+                      closeMenu();
                       props.onProviderClose();
                     }}
-                    className="min-h-11 w-full rounded-md px-3 py-2 text-left text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:text-gray-400"
+                    className={menuItem}
                   >
                     {t("inbox.providerClose")}
                   </button>
@@ -2223,10 +2454,10 @@ function ConversationHeader(
                       type="button"
                       disabled={props.providerActionPending}
                       onClick={() => {
-                        setMoreOpen(false);
+                        closeMenu();
                         props.onNoReplyNeeded();
                       }}
-                      className="w-full rounded-md px-3 py-2 text-left text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:text-gray-400"
+                      className={menuItem}
                     >
                       {props.providerActionPending
                         ? t("inbox.updatingBookingCom")
@@ -2237,11 +2468,59 @@ function ConversationHeader(
                     </p>
                   </>
                 )}
+                {bookingId && (
+                  <Link href={`/bookings/${encodeURIComponent(bookingId)}`} className={menuItem}>
+                    {t("inbox.openBooking")}
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMenu();
+                    props.onCopyLink();
+                  }}
+                  className={menuItem}
+                >
+                  {t("inbox.copyConversationLink")}
+                </button>
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
+      <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-gray-500">
+        {stayStatus && (
+          <Chip tone={STAY_STATUS[stayStatus].tone}>{t(STAY_STATUS[stayStatus].labelKey)}</Chip>
+        )}
+        <SourceDot thread={thread} />
+        <span>{inboxSourceLabel(thread)}</span>
+        {headerDetails(thread, locale).map((detail, index) => (
+          <span key={index} className="contents">
+            <span aria-hidden="true">·</span>
+            <span>{detail}</span>
+          </span>
+        ))}
+        {thread.concierge ? (
+          // Instagram: the bar under the chat says who answers; no reply state here.
+          thread.concierge.accountUsername && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{t("inbox.instagramTo", { account: thread.concierge.accountUsername })}</span>
+            </>
+          )
+        ) : (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              className={
+                thread.replyRoute.state === "ready" ? "text-emerald-700" : "text-amber-700"
+              }
+            >
+              {thread.replyRoute.state === "ready" ? t("inbox.replyReady") : t("inbox.replyHeld")}
+            </span>
+          </>
+        )}
+      </p>
     </header>
   );
 }
@@ -2267,7 +2546,7 @@ function ConversationTimeline(
   },
   ref: ForwardedRef<HTMLDivElement>,
 ) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   let lastDate = "";
   const unreadBoundaryId = props.timeline.find(
     (item): item is Extract<InboxTimelineItem, { kind: "message" }> =>
@@ -2311,7 +2590,7 @@ function ConversationTimeline(
         props.timeline.map((item) => {
           const occurredAt =
             item.kind === "message" ? item.message.occurredAt : item.note.occurredAt;
-          const date = formatInboxDate(occurredAt);
+          const date = formatInboxDate(occurredAt, locale);
           const showDate = date !== lastDate;
           lastDate = date;
           return (
@@ -2376,7 +2655,7 @@ function MessageItem({
   onDismissTranslation: () => void;
   onCopyToDraft: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const outbound = message.direction === "outbound";
   return (
     <article className={cn("mb-3 flex", outbound ? "justify-end" : "justify-start")}>
@@ -2400,7 +2679,7 @@ function MessageItem({
                     : message.sender.name ||
                       (outbound ? t("inbox.property") : guestName || t("inbox.guest"))}
             </span>
-            <span>{formatInboxDateTime(message.occurredAt)}</span>
+            <span>{formatInboxDateTime(message.occurredAt, locale)}</span>
           </div>
           {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
           {message.attachments.length > 0 && (
@@ -2479,13 +2758,15 @@ function InternalNoteItem({
 }: {
   note: Extract<InboxTimelineItem, { kind: "internal_note" }>["note"];
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   return (
     <article className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
       <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
         <LockClosedIcon className="h-3.5 w-3.5" />
         {t("inbox.internalNoteAuthor", { author: note.author.displayName })}
-        <span className="font-normal text-amber-700">{formatInboxDateTime(note.occurredAt)}</span>
+        <span className="font-normal text-amber-700">
+          {formatInboxDateTime(note.occurredAt, locale)}
+        </span>
       </div>
       <p className="whitespace-pre-wrap leading-6">{note.text}</p>
       <p className="mt-1 text-[10px] text-amber-700">{t("inbox.staffOnlyVisibility")}</p>
@@ -2501,7 +2782,7 @@ function ConciergeBar(props: {
   error: string | null;
   onTakeOver: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const { answering, teamActiveUntil, guestUsername } = props.concierge;
   return (
     <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3">
@@ -2515,7 +2796,7 @@ function ConciergeBar(props: {
           {answering === "concierge"
             ? t("inbox.conciergeAnswers")
             : answering === "team" && teamActiveUntil
-              ? t("inbox.conciergeTeamHasChat", { date: formatInboxDay(teamActiveUntil) })
+              ? t("inbox.conciergeTeamHasChat", { date: formatInboxDay(teamActiveUntil, locale) })
               : t("inbox.conciergeReplyInInstagram")}
         </p>
         {answering === "concierge" && props.canTakeOver && (
@@ -2662,6 +2943,7 @@ function Composer(props: {
             {quickOpen && (
               <div
                 ref={quickPanelRef}
+                data-inbox-menu
                 onKeyDown={(event) =>
                   trapFocus(event, quickPanelRef.current, () => setQuickOpen(false))
                 }
@@ -3842,4 +4124,56 @@ function defaultFollowUpTime(timeZone: string, days = 1): string {
 }
 function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+/** "Ada Lovelace" → "AL": the avatar in a list row and on Assign. */
+function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const letters = words.length > 1 ? [words[0]!, words.at(-1)!] : words.slice(0, 1);
+  return letters.map((word) => Array.from(word)[0]!.toUpperCase()).join("") || "?";
+}
+
+/** The person is typing: E types an "e" there, it doesn't mark the conversation done. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
+    !!target.closest("[contenteditable='true']")
+  );
+}
+
+/**
+ * VAY-2650: the Snooze menu, in the property's time: later today at 18:00 (until 17:00), tomorrow
+ * at 09:00, and next Monday at 09:00.
+ */
+function snoozeChoices(timeZone: string, language: string, now = new Date()): SnoozeOption[] {
+  const local = formatPropertyDateTimeInput(now, timeZone);
+  if (!local) return [];
+  const today = local.slice(0, 10);
+  const tomorrow = nextDay(today);
+  // Next week: the coming Monday, and on a Sunday the one after (tomorrow is already a Monday).
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  let monday = today;
+  for (let day = 0; day < (weekday === 0 ? 8 : 8 - weekday); day += 1) monday = nextDay(monday);
+  const choices = [
+    ...(local.slice(11) < "17:00"
+      ? [{ labelKey: "inbox.snoozeLaterToday", value: `${today}T18:00` }]
+      : []),
+    { labelKey: "inbox.snoozeTomorrow", value: `${tomorrow}T09:00` },
+    { labelKey: "inbox.snoozeNextWeek", value: `${monday}T09:00` },
+  ];
+  const format = new Intl.DateTimeFormat(inboxDateLocale(language), {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  });
+  return choices.flatMap((choice) => {
+    const instant = propertyLocalDateTimeToIso(choice.value, timeZone);
+    return instant ? [{ ...choice, when: format.format(new Date(instant)) }] : [];
+  });
 }
