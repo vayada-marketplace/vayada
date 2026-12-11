@@ -214,6 +214,11 @@ import { createPgPmsRoomAssignmentSettingsPort } from "./domains/pmsRoomAssignme
 import { createPgPmsRoomAssignmentOptimizationHistoryPort } from "./domains/pmsRoomAssignmentOptimizationHistory.js";
 import { createPgPmsCalendarAutoOpenSettingsRepository } from "./domains/pmsCalendarAutoOpenSettingsRepository.js";
 import { createChannexSelfServeReadinessReader } from "./domains/channexSelfServeReadiness.js";
+import {
+  createChannexSelfServeGet,
+  createChannexSelfServeSetup,
+} from "./domains/channexSelfServeSetup.js";
+import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
 import { createPgPmsRecurringPricingReadModel } from "./domains/pmsRecurringPricingReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationReadModel } from "./domains/pmsMandatoryChargeConfirmationReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationCommandRepository } from "./domains/pmsMandatoryChargeConfirmationCommandRepository.js";
@@ -1680,6 +1685,31 @@ const channexSelfServeReadiness =
         excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
       })
     : undefined;
+// VAY-2656 part 2b: Start, the set-up's status and Retry, on the API login, with one Channex GET
+// (the property's cut-off) and the ownership refresh after a claim becomes self-serve.
+if (
+  channexSelfServeReadiness &&
+  !(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey)
+)
+  throw new Error("PMS_CHANNEX_SELF_SERVE needs the Channex API credentials");
+const channexSelfServePool = channexSelfServeReadiness
+  ? new pg.Pool({ connectionString: targetDatabaseUrl, max: 3, connectionTimeoutMillis: 5_000 })
+  : undefined;
+const channexSelfServeSetup =
+  channexSelfServeReadiness && channexSelfServePool
+    ? createChannexSelfServeSetup({
+        pool: channexSelfServePool,
+        readiness: channexSelfServeReadiness,
+        pilotIds: () => config.channexManagement.selfServePropertyIds ?? [],
+        channexGet: createChannexSelfServeGet(
+          config.channexManagement.apiBaseUrl!,
+          config.channexManagement.apiKey!,
+        ),
+        ownershipChanged: async () => {
+          await channexOwnedHotels?.refresh();
+        },
+      })
+    : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
 const channexClaimedAri = channexClaimedAriScope(config.channexManagement);
 // VAY-2108: set on shutdown, so a paced availability turn ends before its next send.
@@ -2546,6 +2576,7 @@ const app = buildApp({
           ? {
               readiness: channexSelfServeReadiness,
               propertyIds: config.channexManagement.selfServePropertyIds ?? [],
+              setup: channexSelfServeSetup,
             }
           : undefined,
       }
@@ -3040,6 +3071,19 @@ const pmsInboxAssignmentReconciliationWorker =
         warn: (error, message) => app.log.warn({ error }, message),
       })
     : undefined;
+
+// VAY-2656: the self-serve set-ups move on the API login while background workers run.
+const channexSelfServeRunner =
+  config.backgroundWorkersEnabled && channexSelfServeSetup
+    ? startChannexSelfServeSetupRunner({
+        setup: channexSelfServeSetup,
+        warn: (fields, message) => app.log.warn(fields, message),
+      })
+    : undefined;
+app.addHook("onClose", async () => {
+  channexSelfServeRunner?.close();
+  await channexSelfServePool?.end();
+});
 
 const pmsInboxFollowUpReleaseWorker =
   config.backgroundWorkersEnabled && pmsInboxRuntime

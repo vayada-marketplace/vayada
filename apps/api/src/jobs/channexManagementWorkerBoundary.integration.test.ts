@@ -1029,20 +1029,23 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
         ).rows.map((row) => row.id),
       ).toEqual([ownedRoom]);
       expect(await insertMapping(owned, ownedConnection, ownedRoom)).toBe("allowed");
-      // VAY-2656: a taken-over hotel (handover claim) never gets a mapping this way.
-      await owner.query(
-        "UPDATE pms.channel_binding_claims SET claim_source='handover' WHERE property_id=$1",
-        [owned],
-      );
+      // VAY-2656: a taken-over hotel (handover claim) never gets a mapping this way. The claim is
+      // replaced, not edited: 0582 refuses every source change but enable to self_serve.
+      const replaceClaim = async (source: string) => {
+        await owner.query("DELETE FROM pms.channel_binding_claims WHERE property_id=$1", [owned]);
+        await owner.query(
+          `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+           VALUES($1,'channex',$2,'active',$3)`,
+          [owned, ownedExternal, source],
+        );
+      };
+      await replaceClaim("handover");
       try {
         expect(await insertMapping(owned, ownedConnection, retiredRoom)).toMatch(
           /row-level security/,
         );
       } finally {
-        await owner.query(
-          "UPDATE pms.channel_binding_claims SET claim_source='self_serve' WHERE property_id=$1",
-          [owned],
-        );
+        await replaceClaim("self_serve");
       }
       // A second insert of the same room is the ON CONFLICT DO NOTHING case, not a policy case.
       expect(await insertMapping(unowned, unownedConnection, unownedRoom)).toMatch(

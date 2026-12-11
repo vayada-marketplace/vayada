@@ -81,7 +81,12 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
     return id;
   };
   // A synthetic storage fixture of a published pricing revision (not a publication command).
-  const publish = async (propertyId: string, roomTypeIds: string[], requestId = randomUUID()) => {
+  const publish = async (
+    propertyId: string,
+    roomTypeIds: string[],
+    requestId = randomUUID(),
+    pricedChildren = false,
+  ) => {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
@@ -96,7 +101,11 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
         await client.query(
           `INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration)
            VALUES($1,1,$2,'IDR',$3)`,
-          [propertyId, roomTypeId, JSON.stringify(publishedRoom(propertyId, roomTypeId))],
+          [
+            propertyId,
+            roomTypeId,
+            JSON.stringify(publishedRoom(propertyId, roomTypeId, pricedChildren)),
+          ],
         );
       await client.query("UPDATE pms.pricing_v2_heads SET revision=1 WHERE property_id=$1", [
         propertyId,
@@ -190,7 +199,7 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
       refusal: null,
       checks: {
         rooms: { ok: true, roomTypes: 2, rooms: 5, withoutRooms: ["Loft", "Old Wing"] },
-        prices: { ok: true, gaps: [], withoutPrice: [] },
+        prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
         calendar: { ok: true, through: "2027-12-12", problem: null },
         timeZoneAndCurrency: {
           ok: true,
@@ -211,14 +220,30 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
   it("names the rooms without a price, and why the published prices can't go to Channex", async () => {
     green();
     const prices = async (id: string) => (await reader.read(id))?.checks.prices;
-    expect(await prices(gaps)).toEqual({ ok: false, gaps: [], withoutPrice: ["Bungalow"] });
+    expect(await prices(gaps)).toEqual({
+      ok: false,
+      gaps: [],
+      withoutPrice: ["Bungalow"],
+      unsupported: [],
+    });
     expect(await prices(unpublished)).toEqual({
       ok: false,
       gaps: ["not_published"],
       withoutPrice: ["Suite"],
+      unsupported: [],
     });
     expect(await prices(placeholder)).toMatchObject({ ok: false, gaps: ["placeholder"] });
     expect(await prices(retired)).toMatchObject({ ok: false, gaps: ["rooms_changed"] });
+    // An offer Channex can't take (a priced child) would never get its rate.
+    const children = randomUUID();
+    await hotel(children);
+    await publish(children, [await roomType(children, "Family Suite", 1)], randomUUID(), true);
+    expect(await prices(children)).toEqual({
+      ok: false,
+      gaps: [],
+      withoutPrice: [],
+      unsupported: ["Family Suite"],
+    });
     // Moved sources, and a publication that can't be read just now, are never current.
     freshness.mockResolvedValue({ propertyId: ready, revision: 1, stale: ["room", "finance"] });
     expect(await prices(ready)).toMatchObject({
@@ -273,22 +298,47 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
     expect(await refusal(imported)).toBe("imported_hotel");
     expect(await refusal(reserved)).toBe("reserved_test_property");
     expect(await refusal(provisioning)).toBe("hotel_not_active");
+    // A Channex enable still queued (Booking Admin's Airbnb import) would race the set-up's own.
+    const pending = randomUUID();
+    await hotel(pending);
+    await db.query(
+      `INSERT INTO platform.jobs(id,job_key,queue_name,job_type,tenant_scope,property_id,resource_product,
+         resource_type,resource_id,payload)
+       VALUES(gen_random_uuid(),$2,'pms.channex.management','channex.enable','property',$1::uuid,'pms',
+         'channex_connection',$1::text,'{"operationType":"enable"}')`,
+      [pending, `vay2656-enable-${pending}`],
+    );
+    try {
+      expect(await refusal(pending)).toBe("channex_enable_pending");
+    } finally {
+      await db.query(
+        "UPDATE platform.jobs SET status='canceled',finished_at=now() WHERE property_id=$1",
+        [pending],
+      );
+    }
     expect((await reader.read(connected))?.ready).toBe(false);
     expect(await reader.read(randomUUID())).toBeNull();
   });
 });
 
-function publishedRoom(propertyId: string, roomTypeId: string) {
+function publishedRoom(propertyId: string, roomTypeId: string, pricedChildren = false) {
   return {
     version: "pricing.v2",
     propertyId,
     roomTypeId,
     revision: 1,
     currency: "IDR",
-    capacity: { total: 2, adults: 2, children: 0 },
+    capacity: { total: 3, adults: 2, children: pricedChildren ? 1 : 0 },
     children: {
       adultFromAge: 18,
-      bands: [{ fromAge: 0, throughAge: 17, nightlyMinor: "0", countsTowardCapacity: true }],
+      bands: [
+        {
+          fromAge: 0,
+          throughAge: 17,
+          nightlyMinor: pricedChildren ? "10000000" : "0",
+          countsTowardCapacity: true,
+        },
+      ],
     },
     offers: [
       {

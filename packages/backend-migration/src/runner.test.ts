@@ -971,6 +971,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
         "channex_room_availability_delivery_receipts",
         "channex_room_availability_receipts",
         "channex_room_availability_reconciliation_attestations",
+        "channex_self_serve_setups",
         "channex_staging_catalog_references",
         "checkin_checklist_templates",
         "checkin_settings",

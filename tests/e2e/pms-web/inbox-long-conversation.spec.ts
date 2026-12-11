@@ -150,14 +150,13 @@ for (const viewport of [
     const noReply = page.getByRole("button", { name: "Tell Booking.com no reply is needed" });
     await expect(noReply.locator("..")).toBeInViewport({ ratio: 1 });
     await expect(
-      page.locator("main section header").getByRole("button", { name: "Follow up", exact: true }),
+      page.locator("main section header").getByRole("button", { name: "Snooze", exact: true }),
     ).toBeInViewport({
       ratio: 1,
     });
-    if (viewport.width < 640)
-      await expect(page.getByRole("combobox", { name: /^Assignment/ })).toBeInViewport({
-        ratio: 1,
-      });
+    await expect(
+      page.locator("main section header").getByRole("combobox", { name: "Assign conversation" }),
+    ).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: testInfo.outputPath("menu-open.png") });
 
     await assertHealthy();
