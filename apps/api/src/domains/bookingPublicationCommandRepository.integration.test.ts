@@ -159,6 +159,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL Booking publication command safe
       },
     };
     try {
+      // Three idle connections first, so a new connection's slower start never shapes the counts.
+      await counted.warm(3);
       counted.reset();
       expect(await reviews.getPublicationReview(scope)).toMatchObject({ propertyId });
       // The review's transaction, then the active content: two checkouts, never two at once.
@@ -1777,6 +1779,10 @@ function countingPool(connectionString: string) {
   };
   return {
     pool: { connect, end: () => pool.end() },
+    async warm(count: number) {
+      const clients = await Promise.all(Array.from({ length: count }, () => pool.connect()));
+      for (const client of clients) client.release();
+    },
     async hold(ms: number) {
       const client = await connect();
       try {

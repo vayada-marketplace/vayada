@@ -52,21 +52,43 @@ type BookingPublicationStatus = {
   readiness: ProductReadinessResult | ReadinessProviderFailure;
 } | null;
 
+/** How long after a read starts an identical one may still join it (VAY-2660). */
+export const STATUS_READ_JOIN_WINDOW_MS = 250;
+
+type BookingPublicationStatusRead = ((
+  input: StatusReadInput,
+) => Promise<BookingPublicationStatus>) & {
+  /** After a write: reads already running for the property no longer take new callers. */
+  forget(scope: { organizationId: string; propertyId: string }): void;
+};
+
 /**
  * The publication review with the hotel's readiness: what GET .../publications/booking answers.
  * The review comes first, then readiness, so a read never holds more pooled connections at once
- * than its readiness check (VAY-2660). Identical reads that arrive while one runs (same user,
- * account and property; Booking Admin's Live pill and dashboard card ask together) share it and
- * its outcome, an error included; the next read starts fresh. A read with a recovery key is its own.
+ * than its readiness check (VAY-2660). A read that arrives within STATUS_READ_JOIN_WINDOW_MS of an
+ * identical one starting (same user, account and property; Booking Admin's Live pill and
+ * dashboard card ask together) shares it and its outcome, an error included. Later reads, reads
+ * after a publish (forget) and reads with a recovery key start their own, so no answer is older
+ * than the window.
  */
 export function createBookingPublicationStatusRead({
   repository,
   readinessProvider,
+  now = Date.now,
 }: {
   repository: Pick<BookingPublicationReviewReadPort, "getPublicationReview">;
   readinessProvider: BookingPublicationReadinessProvider;
-}): (input: StatusReadInput) => Promise<BookingPublicationStatus> {
-  const running = new Map<string, Promise<BookingPublicationStatus>>();
+  now?: () => number;
+}): BookingPublicationStatusRead {
+  const running = new Map<
+    string,
+    {
+      organizationId: string;
+      propertyId: string;
+      startedAt: number;
+      read: Promise<BookingPublicationStatus>;
+    }
+  >();
   const evaluate = async (input: StatusReadInput): Promise<BookingPublicationStatus> => {
     const review = await repository.getPublicationReview(input);
     if (!review || review.propertyId !== input.propertyId) return null;
@@ -100,17 +122,29 @@ export function createBookingPublicationStatusRead({
     }
     return { review, readiness };
   };
-  return (input) => {
+  const read = (input: StatusReadInput) => {
     if (input.idempotencyKey) return evaluate(input);
     const key = JSON.stringify([input.actorUserId, input.organizationId, input.propertyId]);
     const shared = running.get(key);
-    if (shared) return shared;
+    if (shared && now() - shared.startedAt <= STATUS_READ_JOIN_WINDOW_MS) return shared.read;
     const started = evaluate(input).finally(() => {
-      if (running.get(key) === started) running.delete(key);
+      if (running.get(key)?.read === started) running.delete(key);
     });
-    running.set(key, started);
+    running.set(key, {
+      organizationId: input.organizationId,
+      propertyId: input.propertyId,
+      startedAt: now(),
+      read: started,
+    });
     return started;
   };
+  return Object.assign(read, {
+    forget({ organizationId, propertyId }: { organizationId: string; propertyId: string }) {
+      for (const [key, entry] of running)
+        if (entry.organizationId === organizationId && entry.propertyId === propertyId)
+          running.delete(key);
+    },
+  });
 }
 const HASH_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
@@ -270,7 +304,14 @@ export async function registerBookingPublicationRoutes(
         readiness: readiness as ReadyBookingPublicationEvidence,
         audit: scope.context.audit,
       });
-      if (result.ok) return reply.status(202).send(result.operation);
+      if (result.ok) {
+        // A status read already running began before this publication: later reads start fresh.
+        readStatus?.forget({
+          organizationId: scope.context.selectedOrganization.organizationId,
+          propertyId: scope.propertyId,
+        });
+        return reply.status(202).send(result.operation);
+      }
       return reply
         .status(result.error.code === "setup_scope_unavailable" ? 404 : 409)
         .send(result.error);

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../app.js";
 import {
   createBookingPublicationStatusRead,
+  STATUS_READ_JOIN_WINDOW_MS,
   type BookingPublicationRoutesOptions,
 } from "./bookingPublication.js";
 
@@ -57,9 +58,23 @@ function setup({ failReview = false } = {}) {
     return { ...review, propertyId: input.propertyId };
   });
   const getBookingReadiness = vi.fn(async () => readiness);
+  const requestPublication = vi.fn(async (command: { propertyId: string }) => ({
+    ok: true,
+    operation: {
+      operationId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+      propertyId: command.propertyId,
+      status: "pending",
+      expectedActiveContentRevisionId: null,
+      resultContentRevisionId: null,
+      failureCode: null,
+      requestedAt: "2026-12-11T09:00:00.000Z",
+      updatedAt: "2026-12-11T09:00:00.000Z",
+      completedAt: null,
+    },
+  }));
   const repository = {
     getPublicationReview,
-    requestPublication: vi.fn(),
+    requestPublication,
     getPublicationStatus: vi.fn(),
   } as unknown as BookingPublicationRoutesOptions["repository"];
   const identity: IdentityRepository = {
@@ -201,6 +216,28 @@ describe("GET booking publication status (VAY-2660)", () => {
     expect(getPublicationReview).toHaveBeenCalledTimes(2);
   });
 
+  it("starts a fresh read after a publish, never joining one that began before it", async () => {
+    const { app, getPublicationReview, holdReads, releaseReads } = setup();
+    holdReads();
+    const before = app.inject({ method: "GET", url: path, headers: auth });
+    await vi.waitFor(() => expect(getPublicationReview).toHaveBeenCalledTimes(1));
+    const publish = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { ...auth, "idempotency-key": "booking-admin:publish-1" },
+      payload: {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: `sha256:${"a".repeat(64)}`,
+        expectedReadinessHash: `sha256:${"b".repeat(64)}`,
+      },
+    });
+    expect(publish.statusCode).toBe(202);
+    const after = app.inject({ method: "GET", url: path, headers: auth });
+    await vi.waitFor(() => expect(getPublicationReview).toHaveBeenCalledTimes(2));
+    releaseReads();
+    await Promise.all([before, after]);
+  });
+
   it("never shares a read with a recovery key", async () => {
     const { app, getPublicationReview, holdReads, releaseReads } = setup();
     holdReads();
@@ -224,6 +261,55 @@ describe("createBookingPublicationStatusRead", () => {
   const otherUser = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
   const otherOrganization = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
+  it("lets a read join one that started within the window only", async () => {
+    const held = gate();
+    let clock = 1_000;
+    const getPublicationReview = vi.fn(async (input: { propertyId: string }) => {
+      await held.opened;
+      return { ...review, propertyId: input.propertyId };
+    });
+    const read = createBookingPublicationStatusRead({
+      repository: { getPublicationReview } as unknown as Parameters<
+        typeof createBookingPublicationStatusRead
+      >[0]["repository"],
+      readinessProvider: { getBookingReadiness: async () => readiness },
+      now: () => clock,
+    });
+    const scope = { organizationId, propertyId, actorUserId };
+    const first = read(scope);
+    clock += STATUS_READ_JOIN_WINDOW_MS;
+    const joined = read(scope);
+    clock += 1;
+    const late = read(scope);
+    expect(joined).toBe(first);
+    expect(late).not.toBe(first);
+    held.open();
+    await Promise.all([first, late]);
+    expect(getPublicationReview).toHaveBeenCalledTimes(2);
+  });
+
+  it("after forget, a read for that property starts fresh", async () => {
+    const held = gate();
+    const getPublicationReview = vi.fn(async (input: { propertyId: string }) => {
+      await held.opened;
+      return { ...review, propertyId: input.propertyId };
+    });
+    const read = createBookingPublicationStatusRead({
+      repository: { getPublicationReview } as unknown as Parameters<
+        typeof createBookingPublicationStatusRead
+      >[0]["repository"],
+      readinessProvider: { getBookingReadiness: async () => readiness },
+    });
+    const scope = { organizationId, propertyId, actorUserId };
+    const first = read(scope);
+    read.forget({ organizationId, propertyId });
+    const after = read(scope);
+    expect(after).not.toBe(first);
+    held.open();
+    await Promise.all([first, after]);
+    expect(getPublicationReview).toHaveBeenCalledTimes(2);
+  });
+
   it("shares only between the same user, account and property", async () => {
     const held = gate();
     const getPublicationReview = vi.fn(async (input: { propertyId: string }) => {
@@ -237,18 +323,20 @@ describe("createBookingPublicationStatusRead", () => {
       readinessProvider: { getBookingReadiness: async () => readiness },
     });
     const scope = { organizationId, propertyId, actorUserId };
+    const otherProperty = "ffffffff-0000-4fff-8fff-000000000001";
     const reads = [
       read(scope),
       read(scope),
       read({ ...scope, actorUserId: otherUser }),
       read({ ...scope, organizationId: otherOrganization }),
+      read({ ...scope, propertyId: otherProperty }),
     ];
     held.open();
     const answers = await Promise.all(reads);
-    expect(getPublicationReview).toHaveBeenCalledTimes(3);
+    expect(getPublicationReview).toHaveBeenCalledTimes(4);
     expect(answers[1]).toBe(answers[0]);
-    expect(answers[2]).not.toBe(answers[0]);
-    expect(answers[3]).not.toBe(answers[0]);
+    for (const other of answers.slice(2)) expect(other).not.toBe(answers[0]);
+    expect(answers[4]?.review.propertyId).toBe(otherProperty);
   });
 
   it("answers a readiness failure as before: provider_failure beside the review", async () => {
