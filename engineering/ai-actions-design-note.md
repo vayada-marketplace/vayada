@@ -285,7 +285,8 @@ Four facts every read action must handle:
 - **Never sent to any AI:** guest ID document data, `pms.guest_registrations.document_number`, the
   legacy `booking.checkout_contexts.guest_input`.
 - **In-app rendering:** model output is plain text (no raw HTML, no images, no autolinks), with an
-  app-wide CSP and `frame-ancestors 'none'` (VAY-2516; neither app sends either today).
+  app-wide CSP and `frame-ancestors 'none'` (VAY-2516: both apps; the CSP enforced, with
+  `CSP_REPORT_ONLY=true` as the switch back to report-only).
 - **Sends:** AI drafts are marked; the send route blocks exact emails, phone numbers and booking
   references that the conversation read from other bookings.
 - Reading guest text taints the conversation ([§4.5](#45-taint)).

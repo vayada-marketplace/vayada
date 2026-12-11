@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
-import { reportOnlyCspResponse } from "@vayada/web-security/csp";
+import { cspReportOnly, cspResponse } from "@vayada/web-security/csp";
 
-// VAY-2516: every page gets a fresh nonce and the report-only Content-Security-Policy.
+// VAY-2516: every page gets a fresh nonce and the Content-Security-Policy, enforced unless the
+// service sets CSP_REPORT_ONLY=true (the switch back to report-only).
 export function proxy(request: NextRequest) {
-  return reportOnlyCspResponse(request, {
+  return cspResponse(request, {
     connectUrls: [
       process.env.NEXT_PUBLIC_API_URL,
       process.env.NEXT_PUBLIC_AUTH_API_URL,
@@ -14,6 +15,7 @@ export function proxy(request: NextRequest) {
       "https://nominatim.openstreetmap.org",
     ],
     development: process.env.NODE_ENV !== "production",
+    reportOnly: cspReportOnly(),
   });
 }
 
