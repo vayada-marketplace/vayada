@@ -10,8 +10,10 @@
  *   and launch-readiness call), and auto-open rolling, so it stays open;
  * - time zone and currency: the location's time zone (Channex's) and the pricing currency (the
  *   set-up creates the Channex property in it).
- * A hotel that already has any Channex claim or id, came from another PMS, isn't live, or is a
- * reserved test identity is refused: those stay with vayada's handover.
+ * A hotel that already has any Channex claim or id, a Channex enable still queued (Booking Admin's
+ * Airbnb import), came from another PMS, isn't live, or is a reserved test identity is refused:
+ * those stay with vayada's handover. An offer Channex can't take (offer creation's own plan, e.g.
+ * priced children) keeps prices red, since its rate would never exist.
  */
 import type { Pool } from "pg";
 import {
@@ -21,12 +23,14 @@ import {
 } from "@vayada/domain-pms";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { isFirstRunPlaceholderPricingRequestId } from "./hotelFirstRunPricing.js";
+import { planChannexOfferConfiguration } from "../integrations/channexOfferConfiguration.js";
 import type { PricingPublicationFreshness } from "./pricingPublicationFreshness.js";
 
 export type ChannexSelfServeRefusal =
   | "channex_connected"
   | "channex_binding_retained"
   | "imported_hotel"
+  | "channex_enable_pending"
   | "hotel_not_active"
   | "reserved_test_property";
 
@@ -55,6 +59,8 @@ export type ChannexSelfServeReadiness = Readonly<{
       gaps: readonly ChannexSelfServePriceGap[];
       /** Room types (names) with sellable rooms but no published price. */
       withoutPrice: readonly string[];
+      /** Room types (names) with a published offer Channex can't take (e.g. priced children). */
+      unsupported: readonly string[];
     }>;
     calendar: Readonly<{
       ok: boolean;
@@ -83,11 +89,17 @@ type HotelRow = {
   claimState: string | null;
   channexId: boolean;
   imported: boolean;
+  enablePending: boolean;
   pricingCurrency: string | null;
   publishedRequestId: string | null;
 };
 type RoomRow = { roomTypeId: string; name: string; rooms: number };
-type PublishedRoomRow = { roomTypeId: string; active: boolean };
+type PublishedRoomRow = {
+  roomTypeId: string;
+  name: string | null;
+  active: boolean;
+  configuration: unknown;
+};
 
 const STALE_GAPS = {
   room: "rooms_changed",
@@ -118,6 +130,10 @@ export function createChannexSelfServeReadinessReader(dependencies: {
                  AND connection.external_property_id IS NOT NULL) AS "channexId",
              EXISTS (SELECT 1 FROM hotel_catalog.property_source_links link
                WHERE link.property_id = property.id AND link.source_system <> 'platform') AS imported,
+             EXISTS (SELECT 1 FROM platform.jobs job
+               WHERE job.property_id = property.id AND job.queue_name = 'pms.channex.management'
+                 AND job.job_type = 'channex.enable' AND job.status IN ('pending', 'running'))
+               AS "enablePending",
              (SELECT settings.currency FROM pms.property_pricing_settings settings
                WHERE settings.property_id = property.id) AS "pricingCurrency",
              (SELECT revision.request_id FROM pms.pricing_v2_heads head
@@ -138,11 +154,13 @@ export function createChannexSelfServeReadinessReader(dependencies: {
             ? "channex_binding_retained"
             : hotel.imported
               ? "imported_hotel"
-              : dependencies.excludedIds.includes(propertyId.toLowerCase())
-                ? "reserved_test_property"
-                : hotel.lifecycleStatus !== "active"
-                  ? "hotel_not_active"
-                  : null;
+              : hotel.enablePending
+                ? "channex_enable_pending"
+                : dependencies.excludedIds.includes(propertyId.toLowerCase())
+                  ? "reserved_test_property"
+                  : hotel.lifecycleStatus !== "active"
+                    ? "hotel_not_active"
+                    : null;
 
       // The room types provisioning sends (channexManagementPlans.ts provisioningPlan).
       const roomRows = (
@@ -170,7 +188,8 @@ export function createChannexSelfServeReadinessReader(dependencies: {
       // still an active room type: offer creation locks every published room as active.
       const published = (
         await dependencies.pool.query<PublishedRoomRow>(
-          `SELECT room.room_type_id::text AS "roomTypeId", COALESCE(type.active, false) AS active
+          `SELECT room.room_type_id::text AS "roomTypeId", type.name,
+             COALESCE(type.active, false) AS active, room.configuration
            FROM pms.pricing_v2_heads head
            JOIN pms.pricing_v2_rooms room
              ON room.property_id = head.property_id AND room.revision = head.revision
@@ -191,14 +210,25 @@ export function createChannexSelfServeReadinessReader(dependencies: {
         if (!report || "error" in report) gaps.add("unavailable");
         else for (const source of report.stale) gaps.add(STALE_GAPS[source]);
       }
+      // Offer creation plans each offer this way; an offer it can't plan never gets a Channex rate.
+      const unsupported = published
+        .filter((room) =>
+          ((room.configuration as { offers?: { id?: unknown }[] } | null)?.offers ?? []).some(
+            (offer) =>
+              typeof offer.id !== "string" ||
+              planChannexOfferConfiguration(room.configuration, offer.id, 1).kind !== "planned",
+          ),
+        )
+        .map((room) => room.name ?? room.roomTypeId);
       const publishedIds = new Set(published.map((room) => room.roomTypeId));
       const withoutPrice = sellable
         .filter((room) => !publishedIds.has(room.roomTypeId))
         .map((room) => room.name);
       const prices = {
-        ok: gaps.size === 0 && withoutPrice.length === 0,
+        ok: gaps.size === 0 && withoutPrice.length === 0 && unsupported.length === 0,
         gaps: [...gaps],
         withoutPrice,
+        unsupported,
       };
 
       const autoOpen = await dependencies.autoOpen.find(propertyId);

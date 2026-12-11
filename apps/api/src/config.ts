@@ -1222,6 +1222,9 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     throw new Error(
       "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed with mutating ARI and provisioning, and PMS_CHANNEX_OWNERSHIP=claims",
     );
+  // The set-up's enable only runs where the connection capability is mutating (the worker claims it).
+  if (selfServe && capabilityModes.connection !== "mutating")
+    throw new Error("PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_CONNECTION_MODE=mutating");
   const selfServePropertyIds = readPropertyIdAllowlistEnv(
     env,
     "PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS",

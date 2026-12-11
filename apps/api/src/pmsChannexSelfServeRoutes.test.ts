@@ -34,7 +34,7 @@ const ready: ChannexSelfServeReadiness = {
   refusal: null,
   checks: {
     rooms: { ok: true, roomTypes: 2, rooms: 5, withoutRooms: [] },
-    prices: { ok: true, gaps: [], withoutPrice: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
     calendar: { ok: true, through: "2027-12-11", problem: null },
     timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
   },
@@ -125,6 +125,103 @@ describe("Self-serve ready check route (VAY-2656)", () => {
   });
 });
 
+const setupView = {
+  propertyId,
+  step: "create_property",
+  status: "running",
+  failureCode: null,
+  attempt: 1,
+  stepStartedAt: "2026-12-11T12:00:00.000Z",
+  salesOpenedAt: null,
+  createdAt: "2026-12-11T12:00:00.000Z",
+  updatedAt: "2026-12-11T12:00:00.000Z",
+  progress: {},
+};
+
+describe("Self-serve set-up routes (VAY-2656)", () => {
+  let app: Awaited<ReturnType<typeof testApp>>["app"] | null = null;
+  afterEach(async () => {
+    await app?.close();
+    app = null;
+  });
+  const start = url().replace(/self-serve$/, "self-serve/start");
+  const status = url().replace(/self-serve$/, "self-serve/setup");
+  const retry = `${status}/retry`;
+
+  it("lets the account owner start and retry, and everyone who reads the page see the steps", async () => {
+    const harness = await testApp({ permissions: OWNER, relationship: "owner" });
+    app = harness.app;
+    let response = await app.inject({ method: "POST", url: start, headers });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toEqual({ setup: setupView });
+    expect(harness.setup.start).toHaveBeenCalledWith(
+      expect.objectContaining({ actor: expect.anything() }),
+      propertyId,
+    );
+    response = await app.inject({ method: "POST", url: retry, headers });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ code: "not_stopped" });
+    await app.close();
+    const reader = await testApp({ permissions: HOTEL_ADMIN, relationship: "operator" });
+    app = reader.app;
+    response = await app.inject({ method: "GET", url: status, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+    expect(response.json()).toEqual({ setup: setupView });
+  });
+
+  it("never lets anyone but the owner start or retry", async () => {
+    for (const access of [
+      { permissions: OWNER, relationship: "operator" as const },
+      { permissions: HOTEL_ADMIN, relationship: "owner" as const },
+    ]) {
+      const harness = await testApp(access);
+      app = harness.app;
+      for (const path of [start, retry])
+        expect((await app.inject({ method: "POST", url: path, headers })).statusCode).toBe(403);
+      expect(harness.setup.start).not.toHaveBeenCalled();
+      expect(harness.setup.retry).not.toHaveBeenCalled();
+      await app.close();
+      app = null;
+    }
+  });
+
+  it("starts nothing off the pilot list, and is unknown while the set-up is off", async () => {
+    let harness = await testApp({ permissions: OWNER, relationship: "owner" }, [otherPropertyId]);
+    app = harness.app;
+    let response = await app.inject({ method: "POST", url: start, headers });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ code: "not_in_pilot" });
+    expect(harness.setup.start).not.toHaveBeenCalled();
+    await app.close();
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      false,
+    );
+    app = harness.app;
+    for (const [method, path] of [
+      ["POST", start],
+      ["POST", retry],
+      ["GET", status],
+    ] as const) {
+      response = await app.inject({ method, url: path, headers });
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toEqual({ code: "self_serve_unavailable" });
+    }
+  });
+
+  it("passes a refused start's code on", async () => {
+    const harness = await testApp({ permissions: OWNER, relationship: "owner" });
+    harness.setup.start.mockResolvedValue({ ok: false, code: "not_ready" });
+    app = harness.app;
+    const response = await app.inject({ method: "POST", url: start, headers });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({ code: "not_ready" });
+  });
+});
+
 const OBSERVE_ONLY = {
   connection: "observe_only",
   provisioning: "observe_only",
@@ -139,8 +236,14 @@ async function testApp(
   access: { permissions: PermissionKey[]; relationship: "owner" | "operator" },
   pilot: readonly string[] | null = [propertyId],
   readiness: ChannexSelfServeReadiness | null = ready,
+  withSetup = true,
 ) {
   const read = vi.fn().mockResolvedValue(readiness);
+  const setup = {
+    get: vi.fn().mockResolvedValue(setupView),
+    start: vi.fn().mockResolvedValue({ ok: true, setup: setupView }),
+    retry: vi.fn().mockResolvedValue({ ok: false, code: "not_stopped" }),
+  };
   const repository: PmsChannexManagementReadRepository = {
     getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
@@ -207,7 +310,15 @@ async function testApp(
     pmsChannexManagement: {
       repository,
       capabilityModes: OBSERVE_ONLY,
-      ...(pilot ? { selfServe: { readiness: { read }, propertyIds: pilot } } : {}),
+      ...(pilot
+        ? {
+            selfServe: {
+              readiness: { read },
+              propertyIds: pilot,
+              ...(withSetup ? { setup } : {}),
+            },
+          }
+        : {}),
     },
     auth: {
       verifier: createFakeVerifier(
@@ -242,5 +353,5 @@ async function testApp(
       },
     },
   });
-  return { app, read };
+  return { app, read, setup };
 }

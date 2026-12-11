@@ -226,5 +226,24 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    any Channex claim or id, an imported hotel, a hotel that isn't active, and the reserved test
    identities: those stay with the handover. Only the account owner (`finance.billing.manage` on
    the owner link) gets `canStart`.
+6. Self-serve set-up (VAY-2656, screen 2): the owner's `POST .../self-serve/start` (pilot hotel,
+   ready check green) writes the hotel's `pms.channex_self_serve_setups` row (0581) and queues the
+   enable command in one transaction. A runner on the API login (every 30 s, background workers
+   only) moves each running set-up through its steps: `create_property` (the enable job creates
+   the Channex property in the pricing currency, its `enable` claim and the connected
+   connection) → `convert_claim` (the API makes that claim `self_serve`, the only source change
+   0582's guard allows, audited; without the guard the step stops with `claim_guard_missing`;
+   then it refreshes ownership and queues the plain provisioning command) → `create_room_types`
+   (the worker's D7b provisioning; every sellable room type mapped) → `create_rates` (the full
+   syncs create one Channex rate per published offer of each mapped room; the step waits until
+   each is active on the current binding) → `open_sales` (the hotel's active rates on the current
+   binding, self-serve claim only; no channel exists, so nothing sells) → `send` (every night of
+   the full sync's window confirmed for every mapped room by its read-back, past Channex's
+   cut-off, and a reconciled rate delivery since sales opened for every date) → `ready`. A failed
+   command, a dead-lettered full sync or an overdue step stops the set-up with a code
+   (`GET .../self-serve/setup` shows it); the owner's `POST .../self-serve/setup/retry` runs that
+   step again, queueing a failed command once more. Nothing is undone on its own. Order: the image
+   with 0581 and the post-0582 catalog digest, then 0582 one release later, then the grant and
+   `PMS_CHANNEX_SELF_SERVE=true` with the pilot list.
 
 Kill switches: modes back to `observe_only` stop every hotel; `revoke` stops one.

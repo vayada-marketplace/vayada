@@ -10,6 +10,9 @@ export type PmsChannexManagementCommandInput = {
   operationType: ChannexManagementOperationType;
   /** Internal pricing-save reconciliation scope; never accepted from the public command body. */
   mealRatePlanId?: string;
+  /** VAY-2656: the self-serve set-up's enable names the hotel's pricing currency (the worker can't
+   * read pricing settings before the hotel has a claim). Never accepted from the public body. */
+  propertyCurrency?: string;
   /** Set only on jobs the database queues for restriction-only ARI; never by a command. */
   restrictionsOnly?: boolean;
   recoveryAlertId?: string;
