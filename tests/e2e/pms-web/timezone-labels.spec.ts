@@ -47,7 +47,9 @@ test("readable timezone labels preserve IANA values when saved and reloaded", as
   await page.goto("/inbox");
   await page.getByRole("button", { name: /Ada Lovelace, Booking.com/ }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Ada Lovelace" })).toBeVisible();
-  await page.getByRole("button", { name: "Follow up", exact: true }).last().click();
+  // VAY-2650: Snooze offers set times; "Pick a date and time…" opens the dialog.
+  await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  await page.getByRole("button", { name: "Pick a date and time…" }).click();
   await expect(page.getByText(/property-local time \(America\/New York\)/)).toBeVisible();
   await assertNoLegacyCalls();
 });

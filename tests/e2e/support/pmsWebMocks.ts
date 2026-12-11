@@ -238,7 +238,10 @@ export const pmsWebInboxThread = {
     preview: "Could we arrive a little early?",
     at: "2026-09-04T08:12:00.000Z",
     hasAttachments: false,
+    direction: "inbound",
+    undelivered: false,
   },
+  replyDraftWaiting: false,
   replyRoute: {
     state: "ready",
     channel: "ota",
@@ -957,6 +960,10 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
         propertyId: PMS_WEB_PROPERTY_ID,
         threadCount: inboxThread.unreadCount > 0 ? 1 : 0,
         messageCount: inboxThread.unreadCount,
+        attentionCounts: {
+          needsAttention: inboxThread.attentionState === "needs_attention" ? 1 : 0,
+          followUp: inboxThread.attentionState === "follow_up" ? 1 : 0,
+        },
       },
     }),
   );

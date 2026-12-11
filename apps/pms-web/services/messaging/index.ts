@@ -69,7 +69,19 @@ export type InboxThread = {
   conversationContext: InboxConversationContext;
   unreadCount: number;
   activityAt: string;
-  lastMessage: { preview: string | null; at: string | null; hasAttachments: boolean };
+  /**
+   * VAY-2650: `direction`, who wrote the newest message; `undelivered`, it is the hotel's reply and
+   * the guest didn't get it (held or failed). Optional: an API without them shows no status chip.
+   */
+  lastMessage: {
+    preview: string | null;
+    at: string | null;
+    hasAttachments: boolean;
+    direction?: "inbound" | "outbound" | null;
+    undelivered?: boolean;
+  };
+  /** VAY-2650: an AI app's draft reply waits in this conversation (VAY-2527). */
+  replyDraftWaiting?: boolean;
   replyRoute: InboxReplyRoute;
   /** Who answers an Instagram chat (decision 257); null on other channels. */
   concierge: InboxConciergeState | null;
@@ -193,6 +205,8 @@ export type InboxUnreadCountResponse = {
   propertyId: string;
   threadCount: number;
   messageCount: number;
+  /** VAY-2650: the Needs reply and Snoozed tabs' counts, for the whole property. */
+  attentionCounts?: { needsAttention: number; followUp: number };
 };
 
 export type InboxQuickReply = {
