@@ -211,5 +211,20 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    mappings, inventory or closures change, or the local date moves. Then the initial offer ARI
    with `stop_sell=true`, activation, and ongoing delivery
    (`engineering/channex-ongoing-offer-ari.md`) once `PMS_CHANNEX_OFFER_ARI_DELIVERY_ENABLED` is on.
+5. Self-serve ready check (VAY-2656, screen 1): `GET .../channel-manager/self-serve`, only with
+   `PMS_CHANNEX_SELF_SERVE=true` (404 otherwise; a runtime without the PMS calendar readers fails at
+   startup), for everyone who reads the Channel manager page. Only hotels on
+   `PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS` (the pilot list) are checked; others read
+   `available: false`. It checks what the set-up depends on, read the same way: sellable room types
+   (the provisioning query); a real, current published price for each (not the first run's
+   placeholder, no moved source, no published room that is no longer active, and a readable
+   freshness report: offer creation refuses the others as `owner_unavailable`); inventory ready for
+   the hotel's today plus 365 nights (the full sync's launch-readiness call) with auto-open rolling;
+   the location's time zone and the pricing currency (a room type's own currency always equals it;
+   room types made in the PMS have none). The set-up must create the Channex property in the
+   pricing currency (part 2b-2; today's enable plan takes a room type's currency, else EUR). It refuses a hotel with
+   any Channex claim or id, an imported hotel, a hotel that isn't active, and the reserved test
+   identities: those stay with the handover. Only the account owner (`finance.billing.manage` on
+   the owner link) gets `canStart`.
 
 Kill switches: modes back to `observe_only` stop every hotel; `revoke` stops one.
