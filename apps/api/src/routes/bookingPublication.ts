@@ -37,6 +37,115 @@ type AuthorizedPublicationScope = {
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type StatusReadInput = {
+  organizationId: string;
+  propertyId: string;
+  actorUserId: string;
+  idempotencyKey?: string;
+};
+type BookingPublicationReview = NonNullable<
+  Awaited<ReturnType<BookingPublicationReviewReadPort["getPublicationReview"]>>
+>;
+type BookingPublicationStatus = {
+  review: BookingPublicationReview;
+  readiness: ProductReadinessResult | ReadinessProviderFailure;
+} | null;
+
+/** How long after a read starts an identical one may still join it (VAY-2660). */
+export const STATUS_READ_JOIN_WINDOW_MS = 250;
+
+type BookingPublicationStatusRead = ((
+  input: StatusReadInput,
+) => Promise<BookingPublicationStatus>) & {
+  /** After a write: reads already running for the property no longer take new callers. */
+  forget(scope: { organizationId: string; propertyId: string }): void;
+};
+
+/**
+ * The publication review with the hotel's readiness: what GET .../publications/booking answers.
+ * The review comes first, then readiness, so a read never holds more pooled connections at once
+ * than its readiness check (VAY-2660). A read that arrives within STATUS_READ_JOIN_WINDOW_MS of an
+ * identical one starting (same user, account and property; Booking Admin's Live pill and
+ * dashboard card ask together) shares it and its outcome, an error included. Later reads, reads
+ * after a publish (forget) and reads with a recovery key start their own, so no answer is older
+ * than the window.
+ */
+export function createBookingPublicationStatusRead({
+  repository,
+  readinessProvider,
+  now = Date.now,
+}: {
+  repository: Pick<BookingPublicationReviewReadPort, "getPublicationReview">;
+  readinessProvider: BookingPublicationReadinessProvider;
+  now?: () => number;
+}): BookingPublicationStatusRead {
+  const running = new Map<
+    string,
+    {
+      organizationId: string;
+      propertyId: string;
+      startedAt: number;
+      read: Promise<BookingPublicationStatus>;
+    }
+  >();
+  const evaluate = async (input: StatusReadInput): Promise<BookingPublicationStatus> => {
+    const review = await repository.getPublicationReview(input);
+    if (!review || review.propertyId !== input.propertyId) return null;
+    const scope = {
+      organizationId: input.organizationId,
+      propertyId: input.propertyId,
+      actorUserId: input.actorUserId,
+    };
+    // Readiness failures must not hide an accepted operation or previous active revision.
+    let readiness: ProductReadinessResult | ReadinessProviderFailure;
+    try {
+      readiness = await readinessProvider.getBookingReadiness(scope);
+      if (readiness.propertyId !== input.propertyId || readiness.product !== "booking")
+        throw new Error("Readiness scope mismatch");
+    } catch {
+      readiness = {
+        outcome: "provider_failure",
+        contractVersion: "onboarding-product-readiness.v1",
+        propertyId: input.propertyId,
+        product: "booking",
+        status: "error",
+        error: {
+          kind: "system_error",
+          errorSource: "provider",
+          code: "readiness_unavailable",
+          message: "Booking readiness is temporarily unavailable.",
+          retryable: true,
+        },
+        evaluatedAt: new Date().toISOString(),
+      };
+    }
+    return { review, readiness };
+  };
+  const read = (input: StatusReadInput) => {
+    if (input.idempotencyKey) return evaluate(input);
+    const key = JSON.stringify([input.actorUserId, input.organizationId, input.propertyId]);
+    const shared = running.get(key);
+    if (shared && now() - shared.startedAt <= STATUS_READ_JOIN_WINDOW_MS) return shared.read;
+    const started = evaluate(input).finally(() => {
+      if (running.get(key)?.read === started) running.delete(key);
+    });
+    running.set(key, {
+      organizationId: input.organizationId,
+      propertyId: input.propertyId,
+      startedAt: now(),
+      read: started,
+    });
+    return started;
+  };
+  return Object.assign(read, {
+    forget({ organizationId, propertyId }: { organizationId: string; propertyId: string }) {
+      for (const [key, entry] of running)
+        if (entry.organizationId === organizationId && entry.propertyId === propertyId)
+          running.delete(key);
+    },
+  });
+}
 const HASH_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 export async function registerBookingPublicationRoutes(
@@ -50,6 +159,12 @@ export async function registerBookingPublicationRoutes(
 ): Promise<void> {
   const authorizedScopes = new WeakMap<FastifyRequest, AuthorizedPublicationScope>();
   app.addHook("onClose", async () => repository.close?.());
+  const readStatus = repository.getPublicationReview
+    ? createBookingPublicationStatusRead({
+        repository: { getPublicationReview: repository.getPublicationReview.bind(repository) },
+        readinessProvider,
+      })
+    : null;
 
   const authorize = async (request: FastifyRequest, reply: FastifyReply) => {
     const baseContext = enforceRoutePolicy(request, { permission: "booking.settings.manage" });
@@ -100,8 +215,7 @@ export async function registerBookingPublicationRoutes(
     async (request, reply) => {
       const scope = authorizedScopes.get(request);
       if (!scope) return forbidden(reply);
-      if (!repository.getPublicationReview)
-        return reply.status(503).send({ code: "publication_review_unavailable" });
+      if (!readStatus) return reply.status(503).send({ code: "publication_review_unavailable" });
       const idempotencyKey =
         request.headers["idempotency-key"] === undefined ? undefined : readIdempotencyKey(request);
       if (idempotencyKey === null) return invalidRequest(reply, "The recovery key is invalid.");
@@ -110,35 +224,12 @@ export async function registerBookingPublicationRoutes(
         propertyId: scope.propertyId,
         actorUserId: scope.context.actor.internalUserId,
       };
-      const review = await repository.getPublicationReview({
+      const status = await readStatus({
         ...input,
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
-      if (!review || review.propertyId !== scope.propertyId)
-        return reply.status(404).send({ code: "setup_scope_unavailable" });
-      // Readiness failures must not hide an accepted operation or previous active revision.
-      let readiness;
-      try {
-        readiness = await readinessProvider.getBookingReadiness(input);
-        if (readiness.propertyId !== scope.propertyId || readiness.product !== "booking")
-          throw new Error("Readiness scope mismatch");
-      } catch {
-        readiness = {
-          outcome: "provider_failure",
-          contractVersion: "onboarding-product-readiness.v1",
-          propertyId: scope.propertyId,
-          product: "booking",
-          status: "error",
-          error: {
-            kind: "system_error",
-            errorSource: "provider",
-            code: "readiness_unavailable",
-            message: "Booking readiness is temporarily unavailable.",
-            retryable: true,
-          },
-          evaluatedAt: new Date().toISOString(),
-        };
-      }
+      if (!status) return reply.status(404).send({ code: "setup_scope_unavailable" });
+      const { review, readiness } = status;
       return reply.header("Cache-Control", "no-store").send({
         contractVersion: "booking-publication-review.v1",
         ...review,
@@ -213,7 +304,14 @@ export async function registerBookingPublicationRoutes(
         readiness: readiness as ReadyBookingPublicationEvidence,
         audit: scope.context.audit,
       });
-      if (result.ok) return reply.status(202).send(result.operation);
+      if (result.ok) {
+        // A status read already running began before this publication: later reads start fresh.
+        readStatus?.forget({
+          organizationId: scope.context.selectedOrganization.organizationId,
+          propertyId: scope.propertyId,
+        });
+        return reply.status(202).send(result.operation);
+      }
       return reply
         .status(result.error.code === "setup_scope_unavailable" ? 404 : 409)
         .send(result.error);
