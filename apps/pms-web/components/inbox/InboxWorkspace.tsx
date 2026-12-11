@@ -1377,7 +1377,8 @@ export default function InboxWorkspace() {
       className="relative h-[calc(100dvh-3rem)] min-h-0 overflow-hidden bg-white md:min-h-[480px]"
       aria-label={t("inbox.guestInbox")}
     >
-      <div className="grid h-full min-w-0 grid-cols-1 md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(420px,1fr)_272px]">
+      {/* VAY-2649: at 1280px the four columns (1032px at least) fit beside the 240px sidebar. */}
+      <div className="grid h-full min-w-0 grid-cols-1 md:grid-cols-[88px_280px_minmax(0,1fr)] min-[1280px]:grid-cols-[96px_280px_minmax(384px,1fr)_272px]">
         <AttentionRail
           value={attentionState}
           onChange={(value) => updateUrl({ attentionState: value, thread: null }, true)}

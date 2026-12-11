@@ -155,6 +155,15 @@ test("opens the phone menu in full even when the sidebar was collapsed", async (
   await expect(page).toHaveURL(/\/calendar/);
   await expect(title).not.toBeInViewport();
   expect(await page.evaluate((key) => localStorage.getItem(key), STORAGE_KEY)).toBe("true");
+
+  // Turned to a laptop width, the kept choice applies; back on the phone, the drawer is full again.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
+  await expect.poll(width).toBe(64);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Toggle menu", exact: true }).click();
+  await expect(title).toBeVisible();
+  await expect.poll(width).toBe(240);
   await assertHealthy();
 });
 
@@ -216,3 +225,62 @@ for (const route of ["/calendar", "/bookings"]) {
     await assertHealthy();
   });
 }
+
+// The Inbox shows four columns from 1280px; the guest panel must not be cut off at the right.
+test("fits the Inbox's four columns beside the open sidebar at 1280px", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await setup(page);
+  await page.goto("/inbox");
+  const { collapse, width } = parts(page);
+  await expect(collapse).toBeVisible();
+  await expect.poll(width).toBe(240);
+  await page.getByRole("button", { name: /Ada Lovelace, Booking.com/ }).click();
+  await expect(page.getByRole("heading", { level: 2, name: "Ada Lovelace" })).toBeVisible();
+  const inbox = page.getByRole("region", { name: "Guest inbox" });
+  const columns = inbox.locator(":scope > div");
+  expect(await columns.evaluate((grid) => grid.scrollWidth - grid.clientWidth)).toBeLessThanOrEqual(
+    0,
+  );
+  const guestPanel = (await inbox.locator(":scope > div > aside").boundingBox())!;
+  const inboxBox = (await inbox.boundingBox())!;
+  expect(guestPanel.width).toBeGreaterThan(0);
+  expect(guestPanel.x + guestPanel.width).toBeLessThanOrEqual(inboxBox.x + inboxBox.width);
+  await testInfo.attach("sidebar-open-inbox-1280", {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  await assertHealthy();
+});
+
+// The app name stays inside its box beside the toggle in every language: long names wrap onto a
+// second line (German and Dutch at their soft hyphen) instead of running under the chevron.
+test("keeps the app name beside the toggle in every language", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page);
+  await page.goto("/dashboard");
+  const name = page.locator("aside:has(> nav) button p").first();
+  for (const language of ["en", "de", "es", "fr", "id", "it", "ja", "nl", "ru", "zh"]) {
+    await page.evaluate((code) => localStorage.setItem("admin_language", code), language);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    await expect(name).toBeVisible();
+    const fit = await name.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const button = element.closest("button")!;
+      return {
+        overflow: element.scrollWidth - element.clientWidth,
+        textRight: range.getBoundingClientRect().right,
+        chevronLeft: button.querySelector(":scope > svg")!.getBoundingClientRect().left,
+        buttonHeight: button.getBoundingClientRect().height,
+        contentHeight: button.scrollHeight,
+      };
+    });
+    expect(fit.overflow, language).toBeLessThanOrEqual(0);
+    expect(fit.textRight, language).toBeLessThan(fit.chevronLeft);
+    expect(fit.contentHeight, language).toBeLessThanOrEqual(fit.buttonHeight);
+  }
+});
