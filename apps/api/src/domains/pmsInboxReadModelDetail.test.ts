@@ -68,6 +68,7 @@ const timeline = [
     deliveryChannel: "ota",
     deliveryReasonCode: null,
     providerAcknowledgedAt: new Date("2026-09-02T08:00:01.000Z"),
+    deliveryOrigin: "channel",
     authorMembershipId: null,
     authorDisplayName: null,
   },
@@ -84,6 +85,7 @@ const timeline = [
     deliveryChannel: null,
     deliveryReasonCode: null,
     providerAcknowledgedAt: null,
+    deliveryOrigin: null,
     authorMembershipId: "22222222-2222-4222-8222-222222222222",
     authorDisplayName: "Night Desk",
   },
@@ -100,6 +102,7 @@ const timeline = [
     deliveryChannel: null,
     deliveryReasonCode: null,
     providerAcknowledgedAt: null,
+    deliveryOrigin: null,
     authorMembershipId: null,
     authorDisplayName: null,
   },
@@ -216,7 +219,7 @@ describe("PostgreSQL PMS Inbox thread detail read model", () => {
               kind: "message",
               message: {
                 id: MESSAGE,
-                delivery: { state: "sent", channel: "ota" },
+                delivery: { state: "sent", channel: "ota", origin: "channel" },
                 attachments: [
                   {
                     availability: "available",
@@ -247,6 +250,12 @@ describe("PostgreSQL PMS Inbox thread detail read model", () => {
       'message.latest_provider_receipt_at AS "providerAcknowledgedAt"',
     );
     expect(calls[1]![0]).not.toContain("THEN message.sent_at END");
+    // VAY-2650: only a Channex import from after the hotel's connection, with no vayada marker,
+    // counts as written in the channel's own tools.
+    expect(calls[1]![0]).toContain("WHEN message.delivery_state IS NOT NULL THEN 'vayada'");
+    expect(calls[1]![0]).toContain("message.raw_payload ->> 'provider' = 'channex'");
+    expect(calls[1]![0]).toContain("connection.created_at <= message.sent_at");
+    expect(calls[1]![0]).toContain("->> 'legacyDisabledAt')::timestamptz");
     expect(calls[2]![0]).toContain("media.resource_id = message.thread_id::text");
     expect(calls[2]![0]).toContain("media.resource_id = attachment.id::text");
     expect(calls[2]![1]).toEqual([PROPERTY, THREAD, [MESSAGE]]);

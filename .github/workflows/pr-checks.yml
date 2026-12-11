@@ -1703,6 +1703,7 @@ jobs:
             src/domains/pmsInboxBookingConversation.integration.test.ts \
             src/domains/pmsInboxMarkReadCommand.integration.test.ts \
             src/domains/pmsInboxQuickReply.integration.test.ts \
+            src/domains/pmsInboxReadModel.integration.test.ts \
             src/domains/pmsInboxReplyCommand.integration.test.ts \
             src/domains/pmsInboxStaffCommand.integration.test.ts \
             src/domains/pmsInboxStartDirectEmailCommand.integration.test.ts \

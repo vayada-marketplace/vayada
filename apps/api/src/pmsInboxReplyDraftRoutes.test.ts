@@ -134,6 +134,7 @@ async function testApp(
             channel: "email",
             reasonCode: null,
             providerAcknowledgedAt: null,
+            origin: "vayada",
           },
           acceptedAt: "2026-12-07T10:00:00.000Z",
         },
