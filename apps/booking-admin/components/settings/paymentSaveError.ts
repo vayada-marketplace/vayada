@@ -72,6 +72,12 @@ export function paymentSaveError(error: unknown): PaymentSaveError {
   };
 }
 
+/** VAY-2162: the server refused this person (403), as opposed to an outage: the page says they have no access
+ * instead of showing an error. */
+export function isNoAccess(error: unknown): boolean {
+  return statusOf(error) === 403;
+}
+
 function statusOf(error: unknown): number | null {
   if (error instanceof ApiErrorResponse) return error.status;
   const statusCode =

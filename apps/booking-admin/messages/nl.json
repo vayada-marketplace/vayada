@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "Je accountbeheerder kan ze accepteren.",
   "settings.privacy.agreements.loadFailed": "De overeenkomsten konden niet worden geladen. Vernieuw de pagina om het opnieuw te proberen.",
   "settings.payments.subtitle": "Kies hoe gasten kunnen betalen. Accepteert u creditcards, koppel dan waar u het geld ontvangt.",
+  "settings.payments.noAccess": "U hebt geen toegang tot betalingen en facturering van deze accommodatie. De accounteigenaar kan u in het PMS onder Instellingen › Team & roles toegang tot Financials geven.",
   "settings.payments.step": "Stap {number}",
   "settings.payments.methodsTitle": "Hoe gasten kunnen betalen",
   "settings.payments.methodsDesc": "Zet elke optie aan die u accepteert. Kies per optie wanneer gasten die kunnen kiezen, teruggeteld vanaf uw inchecktijd.",

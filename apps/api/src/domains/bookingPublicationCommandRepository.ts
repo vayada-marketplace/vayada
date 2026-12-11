@@ -235,6 +235,11 @@ export function createPgBookingPublicationCommandRepository(config: {
     },
 
     async getPublicationReview(input) {
+      // VAY-2660: the operations are read in this transaction; the active content after it, so a
+      // status read holds one pooled connection at a time. The active content was never in this
+      // snapshot: it is read on the projection's own connection.
+      let latest: { rows: BookingPublicationOperationRow[] };
+      let recovered: { rows: BookingPublicationOperationRow[] } | null;
       const client = await pool.connect();
       try {
         await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -242,12 +247,12 @@ export function createPgBookingPublicationCommandRepository(config: {
           await rollback(client);
           return null;
         }
-        const latest = await client.query<BookingPublicationOperationRow>(
+        latest = await client.query<BookingPublicationOperationRow>(
           `${OPERATION_SELECT} WHERE attempt.organization_id = $1::uuid AND attempt.property_id = $2::uuid
            ORDER BY attempt.requested_at DESC, attempt.id DESC LIMIT 1`,
           [input.organizationId, input.propertyId],
         );
-        const recovered = input.idempotencyKey
+        recovered = input.idempotencyKey
           ? await client.query<BookingPublicationOperationRow>(
               `${OPERATION_SELECT}
            JOIN platform.idempotency_keys key ON key.id = attempt.idempotency_key_id
@@ -267,27 +272,27 @@ export function createPgBookingPublicationCommandRepository(config: {
               ],
             )
           : null;
-        const active = await config.activeContent.getActive(input.propertyId);
-        if (active && active.propertyId !== input.propertyId)
-          throw new Error("Active content scope mismatch");
-        const publishedUrl =
-          active && config.activeContent.getPublishedUrl
-            ? await config.activeContent.getPublishedUrl(input.propertyId, active.revisionId)
-            : null;
         await client.query("COMMIT");
-        return {
-          propertyId: input.propertyId,
-          publishedUrl,
-          activeContentRevisionId: active?.revisionId ?? null,
-          latestOperation: latest.rows[0] ? operationProjection(latest.rows[0]) : null,
-          recoveredOperation: recovered?.rows[0] ? operationProjection(recovered.rows[0]) : null,
-        };
       } catch (error) {
         await rollback(client);
         throw error;
       } finally {
         client.release();
       }
+      const active = await config.activeContent.getActive(input.propertyId);
+      if (active && active.propertyId !== input.propertyId)
+        throw new Error("Active content scope mismatch");
+      const publishedUrl =
+        active && config.activeContent.getPublishedUrl
+          ? await config.activeContent.getPublishedUrl(input.propertyId, active.revisionId)
+          : null;
+      return {
+        propertyId: input.propertyId,
+        publishedUrl,
+        activeContentRevisionId: active?.revisionId ?? null,
+        latestOperation: latest.rows[0] ? operationProjection(latest.rows[0]) : null,
+        recoveredOperation: recovered?.rows[0] ? operationProjection(recovered.rows[0]) : null,
+      };
     },
 
     async close() {

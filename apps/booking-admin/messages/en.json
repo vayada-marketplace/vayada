@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "Your account admin can accept them.",
   "settings.privacy.agreements.loadFailed": "The agreements couldn’t be loaded. Refresh the page to try again.",
   "settings.payments.subtitle": "Choose how guests can pay. If you accept credit cards, connect where you receive the money.",
+  "settings.payments.noAccess": "You don't have access to payments and billing for this property. The account owner can give you Financials access in the PMS, under Settings › Team & roles.",
   "settings.payments.step": "Step {number}",
   "settings.payments.methodsTitle": "How guests can pay",
   "settings.payments.methodsDesc": "Turn on every option you accept. For each one, choose when guests can pick it, counted back from your check-in time.",

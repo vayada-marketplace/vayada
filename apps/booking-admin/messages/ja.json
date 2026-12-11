@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "アカウント管理者が同意できます。",
   "settings.privacy.agreements.loadFailed": "契約を読み込めませんでした。ページを再読み込みしてもう一度お試しください。",
   "settings.payments.subtitle": "ゲストの支払い方法を選びます。クレジットカードを受け付ける場合は、入金先を接続してください。",
+  "settings.payments.noAccess": "この施設の支払いと請求へのアクセス権がありません。アカウントのオーナーが PMS の 設定 › Team & roles で Financials へのアクセス権を付与できます。",
   "settings.payments.step": "ステップ {number}",
   "settings.payments.methodsTitle": "ゲストの支払い方法",
   "settings.payments.methodsDesc": "受け付ける方法をすべてオンにします。それぞれ、ゲストが選べる時期をチェックイン時刻から逆算して選んでください。",

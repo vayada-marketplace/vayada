@@ -109,7 +109,10 @@ const repository = {
       payment: { method: "card", expectedMethod: "card", status: "partially_paid" },
       // VAY-2532 D1: a request's deadline and room (no card held: this stay is confirmed).
       hostResponseDeadlineAt: null,
-      bookedOffer: { roomTypeId: "b1b1b1b1-0000-4000-8000-000000000001", roomName: "Deluxe Double" },
+      bookedOffer: {
+        roomTypeId: "b1b1b1b1-0000-4000-8000-000000000001",
+        roomName: "Deluxe Double",
+      },
       stay: { checkIn: "2026-12-12", checkOut: "2026-12-15", adults: 2, children: 0 },
       primaryGuest: {
         displayName: "Anna Keller",
@@ -197,7 +200,14 @@ const inbox = {
           conversationContext: { state: "unlinked" },
           unreadCount: 1,
           activityAt: "2026-12-09T08:00:00.000Z",
-          lastMessage: { preview: null, at: "2026-12-09T08:00:00.000Z", hasAttachments: false },
+          lastMessage: {
+            preview: null,
+            at: "2026-12-09T08:00:00.000Z",
+            hasAttachments: false,
+            direction: "inbound",
+            undelivered: false,
+          },
+          replyDraftWaiting: false,
           // VAY-2532: whether the Inbox can answer it now (absent: not read).
           replyRoute: replyRouteState ? { state: replyRouteState } : { kind: "none" },
         },

@@ -12736,7 +12736,14 @@ describe("vayada-api", () => {
       },
       unreadCount: 2,
       activityAt: "2026-09-01T10:00:00.000Z",
-      lastMessage: { preview: "Hello", at: "2026-09-01T10:00:00.000Z", hasAttachments: false },
+      lastMessage: {
+        preview: "Hello",
+        at: "2026-09-01T10:00:00.000Z",
+        hasAttachments: false,
+        direction: "inbound",
+        undelivered: false,
+      },
+      replyDraftWaiting: false,
       replyRoute: {
         state: "ready",
         channel: "ota",
@@ -12775,7 +12782,12 @@ describe("vayada-api", () => {
       },
       async unreadCount(propertyId) {
         calls.push({ operation: "unread", input: propertyId });
-        return { propertyId, threadCount: 1, messageCount: 2 };
+        return {
+          propertyId,
+          threadCount: 1,
+          messageCount: 2,
+          attentionCounts: { needsAttention: 3, followUp: 1 },
+        };
       },
       async getThread() {
         throw new Error("not exercised by list test");
@@ -12821,7 +12833,11 @@ describe("vayada-api", () => {
       expect(response.body).toMatchObject({ contractVersion: "native-guest-inbox.v2" });
     }
     expect(list.body).toMatchObject({ items: [{ id: "thread_1" }], nextCursor: "next" });
-    expect(unread.body).toMatchObject({ threadCount: 1, messageCount: 2 });
+    expect(unread.body).toMatchObject({
+      threadCount: 1,
+      messageCount: 2,
+      attentionCounts: { needsAttention: 3, followUp: 1 },
+    });
     expect(invalidCursor).toMatchObject({ statusCode: 400, body: { code: "invalid_cursor" } });
     expect(denied).toMatchObject({ statusCode: 401, body: { code: "unauthenticated" } });
     expect(scopeMismatch).toMatchObject({
@@ -12904,7 +12920,14 @@ describe("vayada-api", () => {
       },
       unreadCount: 2,
       activityAt: "2026-09-01T10:00:00.000Z",
-      lastMessage: { preview: "Hello", at: "2026-09-01T10:00:00.000Z", hasAttachments: true },
+      lastMessage: {
+        preview: "Hello",
+        at: "2026-09-01T10:00:00.000Z",
+        hasAttachments: true,
+        direction: "inbound",
+        undelivered: false,
+      },
+      replyDraftWaiting: false,
       replyRoute: {
         state: "ready",
         channel: "ota",
@@ -14873,7 +14896,12 @@ describe("vayada-api", () => {
       pmsInboxReadPort: {
         listThreads: dispatch,
         getThread: dispatch,
-        unreadCount: async (propertyId) => ({ propertyId, threadCount: 0, messageCount: 0 }),
+        unreadCount: async (propertyId) => ({
+          propertyId,
+          threadCount: 0,
+          messageCount: 0,
+          attentionCounts: { needsAttention: 0, followUp: 0 },
+        }),
       },
     });
     const base = `/api/pms/properties/${pmsPropertyId}/messaging`;
@@ -14955,7 +14983,14 @@ describe("vayada-api", () => {
       conversationContext: { state: "unlinked", bookingId: null, sourceReference: null },
       unreadCount: 0,
       activityAt: "2026-09-01T10:00:00.000Z",
-      lastMessage: { preview: "Hello", at: "2026-09-01T10:00:00.000Z", hasAttachments: false },
+      lastMessage: {
+        preview: "Hello",
+        at: "2026-09-01T10:00:00.000Z",
+        hasAttachments: false,
+        direction: "inbound",
+        undelivered: false,
+      },
+      replyDraftWaiting: false,
       replyRoute: {
         state: "ready",
         channel: "ota",

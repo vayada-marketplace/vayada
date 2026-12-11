@@ -69,6 +69,9 @@ test("collapses and expands from the toggle beside Property Manager and remember
   // The old "Collapse" link at the bottom is gone.
   await expect(page.getByRole("button", { name: "Collapse", exact: true })).toHaveCount(0);
   await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
+  // Guests, Inbox and Reviews show only after the Feature Hub read (VAY-2423), so wait for them.
+  for (const name of ["Guests", "Inbox", "Reviews"])
+    await expect(navigation.getByRole("link", { name })).toBeVisible();
   const expanded = await links();
   expect(expanded.length).toBeGreaterThan(5);
   await testInfo.attach("sidebar-expanded-1440", {
@@ -85,7 +88,7 @@ test("collapses and expands from the toggle beside Property Manager and remember
   await expect.poll(width).toBe(64);
   await expect(title).toBeHidden();
   await expect(sidebar.getByRole("button")).toHaveCount(1);
-  expect(await tooltips()).toEqual(expanded);
+  await expect.poll(tooltips).toEqual(expanded);
   await expect(navigation.getByText("Settings", { exact: true })).toBeHidden();
   // The page takes the freed width.
   expect((await page.locator("main").boundingBox())!.x).toBeLessThanOrEqual(64);
@@ -109,7 +112,7 @@ test("collapses and expands from the toggle beside Property Manager and remember
   await page.keyboard.press("Space");
   await expect(collapse).toBeVisible();
   await expect.poll(width).toBe(240);
-  expect(await links()).toEqual(expanded);
+  await expect.poll(links).toEqual(expanded);
   expect(await stored()).toBe("false");
   await page.reload();
   await expect(collapse).toBeVisible();

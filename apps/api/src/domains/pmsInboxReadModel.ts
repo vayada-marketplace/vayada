@@ -71,6 +71,9 @@ type ThreadRow = {
   lastMessagePreview: string | null;
   lastMessageAt: Date | string | null;
   lastMessageHasAttachments: boolean;
+  lastMessageDirection: "inbound" | "outbound" | null;
+  lastMessageUndelivered: boolean;
+  replyDraftWaiting: boolean;
   otaConnectionReady: boolean;
   /** A Channex conversation with a provider thread id, so a reply has somewhere to go. */
   otaThreadReplyable: boolean;
@@ -142,6 +145,11 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
         to_char(${ACTIVITY} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "activityAt",
         thread.last_message_preview AS "lastMessagePreview", thread.last_message_at AS "lastMessageAt",
         COALESCE(last_message.has_attachments, FALSE) AS "lastMessageHasAttachments",
+        last_message.direction AS "lastMessageDirection",
+        COALESCE(last_message.delivery_state IN ('held', 'failed'), FALSE) AS "lastMessageUndelivered",
+        EXISTS (SELECT 1 FROM pms.inbox_reply_drafts draft
+                WHERE draft.property_id = thread.property_id AND draft.thread_id = thread.id)
+          AS "replyDraftWaiting",
         EXISTS (SELECT 1 FROM pms.channel_connections connection
                 WHERE connection.property_id = thread.property_id AND connection.provider = 'channex'
                   AND connection.connection_status IN ('connected', 'degraded')
@@ -226,7 +234,8 @@ const THREAD_FROM = `FROM pms.message_threads thread
   LEFT JOIN LATERAL (
     SELECT EXISTS (SELECT 1 FROM pms.message_attachments attachment
                    WHERE attachment.property_id = message.property_id AND attachment.message_id = message.id)
-             AS has_attachments
+             AS has_attachments,
+           message.direction, message.delivery_state
     FROM pms.messages message
     WHERE message.property_id = thread.property_id AND message.thread_id = thread.id
     ORDER BY message.sent_at DESC, message.id DESC LIMIT 1
@@ -524,15 +533,27 @@ export function createPgPmsInboxReadPort(config: {
     },
 
     async unreadCount(propertyId) {
-      const result = await pool.query<{ threadCount: number; messageCount: number }>(
+      const result = await pool.query<{
+        threadCount: number;
+        messageCount: number;
+        needsAttention: number;
+        followUp: number;
+      }>(
         `SELECT count(*) FILTER (WHERE unread_count > 0)::int AS "threadCount",
-                COALESCE(sum(unread_count), 0)::int AS "messageCount"
+                COALESCE(sum(unread_count), 0)::int AS "messageCount",
+                count(*) FILTER (WHERE attention_state = 'needs_attention')::int AS "needsAttention",
+                count(*) FILTER (WHERE attention_state = 'follow_up')::int AS "followUp"
          FROM pms.message_threads thread WHERE property_id = $1::uuid AND ${SHOWN_THREAD}`,
         [propertyId],
       );
       const count = result.rows[0];
       if (!count) throw new Error("PMS Inbox unread query returned no row");
-      return { propertyId, ...count };
+      return {
+        propertyId,
+        threadCount: count.threadCount,
+        messageCount: count.messageCount,
+        attentionCounts: { needsAttention: count.needsAttention, followUp: count.followUp },
+      };
     },
 
     async listDirectBookings(propertyId) {
@@ -748,7 +769,10 @@ function toSummary(
       preview: row.lastMessagePreview,
       at: instant(row.lastMessageAt),
       hasAttachments: row.lastMessageHasAttachments,
+      direction: row.lastMessageDirection,
+      undelivered: row.lastMessageUndelivered,
     },
+    replyDraftWaiting: row.replyDraftWaiting,
     replyRoute: replyRoute(row, emailRoute, otaRepliesAllowed),
     concierge:
       row.deliveryChannel === "instagram"

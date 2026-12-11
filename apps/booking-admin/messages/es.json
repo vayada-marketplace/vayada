@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "El administrador de tu cuenta puede aceptarlos.",
   "settings.privacy.agreements.loadFailed": "No se han podido cargar los acuerdos. Recarga la página para volver a intentarlo.",
   "settings.payments.subtitle": "Elige cómo pueden pagar los huéspedes. Si aceptas tarjetas de crédito, conecta dónde recibes el dinero.",
+  "settings.payments.noAccess": "No tienes acceso a los pagos ni a la facturación de este alojamiento. El propietario de la cuenta puede darte acceso a Financials en el PMS, en Configuracion › Team & roles.",
   "settings.payments.step": "Paso {number}",
   "settings.payments.methodsTitle": "Cómo pueden pagar los huéspedes",
   "settings.payments.methodsDesc": "Activa cada opción que aceptas. Para cada una, elige cuándo pueden elegirla los huéspedes, contado desde tu hora de check-in.",
