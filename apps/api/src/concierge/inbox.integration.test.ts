@@ -314,6 +314,7 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
       propertyId,
       threadCount: 1,
       messageCount: 1,
+      attentionCounts: { needsAttention: 1, followUp: 0 },
     });
 
     // Take over: Concierge stays quiet for 7 days and a reply it is still preparing is cancelled.

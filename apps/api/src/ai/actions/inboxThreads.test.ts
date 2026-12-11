@@ -26,7 +26,14 @@ const thread = (id: string) => ({
   conversationContext: { state: "unlinked", bookingId: null, sourceReference: "BDC-1" },
   unreadCount: 1,
   activityAt: at,
-  lastMessage: { preview: "Can you pick us up?", at, hasAttachments: false },
+  lastMessage: {
+    preview: "Can you pick us up?",
+    at,
+    hasAttachments: false,
+    direction: "inbound",
+    undelivered: false,
+  },
+  replyDraftWaiting: false,
   replyRoute: { state: "ready", channel: "ota", providerChannel: "booking.com", reasonCode: null },
   concierge: null,
 });
