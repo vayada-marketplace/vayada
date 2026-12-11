@@ -10,6 +10,8 @@ import { watchPageHealth } from "../support/pageHealth";
 // VAY-2650 (decision 278): the Inbox list has three tabs with counts on Needs reply and Snoozed,
 // short rows with the stay and one status chip, and a header with Assign, Snooze and Mark done (E).
 const NOW = new Date("2026-12-11T10:00:00.000Z"); // 11:00 at the hotel (Europe/Berlin)
+// The browser is five hours behind the hotel (05:00), so times in the hotel's zone are told apart.
+test.use({ timezoneId: "America/New_York" });
 const id = (n: number) => `eeeeeeee-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const linked = (checkIn: string, checkOut: string, roomName: string) => ({
   state: "linked",
@@ -120,7 +122,13 @@ async function openInbox(page: Page) {
       json: {
         membershipId: "pms-owner-membership",
         roleKey: "hotel_owner",
-        permissions: ["pms.dashboard.read", "pms.inbox.read", "pms.inbox.reply"],
+        // With the profile key the Inbox reads the hotel's time zone, not the browser's.
+        permissions: [
+          "pms.dashboard.read",
+          "pms.inbox.read",
+          "pms.inbox.reply",
+          "hotel_catalog.setup.read",
+        ],
       },
     }),
   );
@@ -210,7 +218,13 @@ async function openInbox(page: Page) {
     }
     return route.fallback();
   });
+  const profileRead = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      response.url().includes(`/api/hotel-setup/properties/${PMS_WEB_PROPERTY_ID}/profile`),
+  );
   await page.goto("/inbox");
+  await profileRead;
   return { commands };
 }
 
