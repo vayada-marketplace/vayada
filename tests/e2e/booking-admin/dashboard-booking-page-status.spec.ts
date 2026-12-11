@@ -103,6 +103,34 @@ test("a ready hotel publishes its booking page from the dashboard and sees it go
   });
 });
 
+// VAY-2660: the header's Live pill and this card ask for the review as the dashboard opens; they
+// share one request instead of two at once (two at once were the slow, failing pairs on the
+// server). The pill may read once more afterwards for the newest answer; never side by side.
+test("the Live pill and the status card never send two status reads at once", async ({ page }) => {
+  await openDashboard(page);
+  const json = await bookingPublicationReviewMock(BOOKING_ADMIN_PROPERTY_ID, "ready");
+  let out = 0;
+  let mostAtOnce = 0;
+  let reads = 0;
+  await page.route(BOOKING_PUBLICATION_PATH, async (route) => {
+    if (route.request().method() !== "GET") return fulfillPublication(route, { json });
+    reads += 1;
+    out += 1;
+    mostAtOnce = Math.max(mostAtOnce, out);
+    // Slow enough that both components ask while the first read is still out.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    out -= 1;
+    return fulfillPublication(route, { json });
+  });
+
+  await page.goto("/dashboard");
+  await expect(statusCard(page).getByText("Offline", { exact: true })).toBeVisible();
+  await expect(livePill(page, "Offline")).toBeVisible();
+  await expect.poll(() => out).toBe(0);
+  expect(reads).toBeGreaterThan(0);
+  expect(mostAtOnce).toBe(1);
+});
+
 test("a live page guests can't open says so in one red line, with the fix (VAY-2594)", async ({
   page,
 }, testInfo) => {
