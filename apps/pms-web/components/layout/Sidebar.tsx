@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 import {
   BanknotesIcon,
   ChatBubbleLeftRightIcon,
-  ChevronLeftIcon,
   ChevronDownIcon,
   CheckIcon,
   StarIcon,
@@ -137,6 +136,57 @@ export function visiblePmsNavigation(
 
 const WIDE_SCREEN = "(min-width: 1024px)";
 
+// VAY-2649: the sidebar's collapsed/expanded choice, kept across pages and reloads, as in Booking
+// Admin (VAY-2593). The app layout mounts the sidebar afresh on every page, so it lives in storage.
+export const COLLAPSED_STORAGE_KEY = "vayada.pms.sidebarCollapsed";
+
+type ChoiceStorage = Pick<Storage, "getItem" | "setItem">;
+
+function browserStorage(): ChoiceStorage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function storedCollapsed(storage = browserStorage()): boolean {
+  try {
+    return storage?.getItem(COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function storeCollapsed(collapsed: boolean, storage = browserStorage()) {
+  try {
+    storage?.setItem(COLLAPSED_STORAGE_KEY, String(collapsed));
+  } catch {
+    // Storage off or full: the choice lasts until the next page.
+  }
+}
+
+/**
+ * Whether the sidebar shows as icons. Only on a laptop: below it the sidebar is the menu drawer,
+ * which floats over the page and always opens in full (as in Booking Admin). The check-in steps
+ * need the width, so there it starts as icons (VAY-2373) and the toggle opens it for that visit
+ * only, leaving the kept choice alone.
+ */
+export function sidebarCollapsed({
+  wideScreen,
+  onCheckIn,
+  openedOnCheckIn,
+  collapsedByUser,
+}: {
+  wideScreen: boolean;
+  onCheckIn: boolean;
+  openedOnCheckIn: boolean;
+  collapsedByUser: boolean;
+}): boolean {
+  if (!wideScreen) return false;
+  return onCheckIn ? !openedOnCheckIn : collapsedByUser;
+}
+
 /** True on a laptop, where the sidebar sits beside the page rather than over it. */
 function useWideScreen() {
   return useSyncExternalStore(
@@ -158,12 +208,17 @@ export default function Sidebar({
   permissions: readonly string[];
 }) {
   const pathname = usePathname();
-  const [collapsedByUser, setCollapsedByUser] = useState(false);
-  // The check-in steps need the width: on a laptop the sidebar shrinks to icons there (VAY-2373),
-  // and staff can still open it.
-  const shrinkForCheckIn = useWideScreen() && pathname.startsWith("/check-in/");
+  // The layout renders the sidebar only in the browser (after the session check), so the stored
+  // choice is read on the first render.
+  const [collapsedByUser, setCollapsedByUser] = useState(() => storedCollapsed());
+  const onCheckIn = pathname.startsWith("/check-in/");
   const [openedOnCheckIn, setOpenedOnCheckIn] = useState(false);
-  const collapsed = shrinkForCheckIn ? !openedOnCheckIn : collapsedByUser;
+  const collapsed = sidebarCollapsed({
+    wideScreen: useWideScreen(),
+    onCheckIn,
+    openedOnCheckIn,
+    collapsedByUser,
+  });
   const [showSwitcher, setShowSwitcher] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [enabledProducts, setEnabledProducts] = useState<Set<Product>>(
@@ -206,6 +261,20 @@ export default function Sidebar({
       setSwitchError(t("layout.sidebar.switchError"));
     }
   };
+
+  // The toggle shows on a laptop only.
+  const toggleCollapsed = () => {
+    setShowSwitcher(false);
+    if (onCheckIn) {
+      setOpenedOnCheckIn(collapsed);
+      return;
+    }
+    setCollapsedByUser(!collapsed);
+    storeCollapsed(!collapsed);
+  };
+  const toggleLabel = collapsed
+    ? t("layout.sidebar.expandSidebar")
+    : t("layout.sidebar.collapseSidebar");
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -359,40 +428,39 @@ export default function Sidebar({
   );
 
   return (
+    // VAY-2649: as in Booking Admin (VAY-2593): 240px wide so "Property Manager" stays on one line
+    // beside the sidebar toggle, 64px collapsed.
     <aside
       className={cn(
-        "h-full bg-white border-r border-gray-200 flex flex-col shrink-0 transition-all duration-200",
-        collapsed ? "w-14" : "w-52",
+        "h-full overflow-hidden bg-white border-r border-gray-200 flex flex-col shrink-0 transition-all duration-200",
+        collapsed ? "w-16" : "w-60",
       )}
     >
-      {/* App Switcher */}
+      {/* App Switcher and the sidebar toggle */}
       <div className="relative border-b border-gray-200 shrink-0" ref={switcherRef}>
-        <button
-          onClick={() => !collapsed && setShowSwitcher(!showSwitcher)}
-          className={cn(
-            "h-12 w-full px-3 flex items-center gap-2.5 hover:bg-gray-50 transition-colors",
-            collapsed && "justify-center px-0",
-          )}
-        >
-          <div className="w-7 h-7 bg-emerald-600 rounded-md flex items-center justify-center shrink-0">
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="white"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M3 7v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7" />
-              <path d="M6 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2" />
-              <path d="M3 7h18" />
-              <path d="M8 11h8" />
-            </svg>
-          </div>
+        <div className={cn("h-12 flex items-center pr-2", collapsed && "justify-center pr-0")}>
           {!collapsed && (
-            <>
+            <button
+              onClick={() => setShowSwitcher(!showSwitcher)}
+              className="h-full min-w-0 flex-1 px-3 flex items-center gap-2.5 hover:bg-gray-50 transition-colors"
+            >
+              <div className="w-7 h-7 bg-emerald-600 rounded-md flex items-center justify-center shrink-0">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="white"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M3 7v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7" />
+                  <path d="M6 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2" />
+                  <path d="M3 7h18" />
+                  <path d="M8 11h8" />
+                </svg>
+              </div>
               <div className="min-w-0 text-left flex-1">
                 <p className="text-xs font-semibold text-gray-900 leading-tight">
                   {t("layout.sidebar.propertyManager")}
@@ -407,9 +475,18 @@ export default function Sidebar({
                   showSwitcher && "rotate-180",
                 )}
               />
-            </>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            className="shrink-0 w-8 h-8 hidden lg:flex items-center justify-center rounded-md border border-gray-200 text-gray-500 hover:text-gray-900 hover:bg-gray-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+          >
+            <SidebarToggleIcon collapsed={collapsed} className="w-[18px] h-[18px]" />
+          </button>
+        </div>
 
         {switchError && (
           <p className="px-3 py-2 text-xs text-red-600" role="alert">
@@ -576,31 +653,31 @@ export default function Sidebar({
           );
         })}
       </nav>
-
-      {/* Collapse toggle */}
-      <div className="px-2 pb-2">
-        <button
-          onClick={() =>
-            shrinkForCheckIn ? setOpenedOnCheckIn(collapsed) : setCollapsedByUser(!collapsed)
-          }
-          aria-label={collapsed ? t("layout.sidebar.expand") : t("layout.sidebar.collapse")}
-          aria-expanded={!collapsed}
-          className={cn(
-            "flex items-center gap-2 w-full px-2.5 py-1.5 text-[13px] text-gray-500 hover:text-gray-700 rounded-md hover:bg-gray-50 transition-colors",
-            collapsed && "justify-center px-0",
-          )}
-        >
-          <ChevronLeftIcon
-            className={cn("w-3.5 h-3.5 transition-transform", collapsed && "rotate-180")}
-          />
-          {!collapsed && <span>{t("layout.sidebar.collapse")}</span>}
-        </button>
-      </div>
     </aside>
   );
 }
 
 /* ── Icon components ── */
+
+/** A side panel with a chevron: left to collapse, right to expand (VAY-2593, Booking Admin). */
+function SidebarToggleIcon({ collapsed, className }: { collapsed: boolean; className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+      <path d={collapsed ? "M13.5 10l2 2-2 2" : "M15.5 10l-2 2 2 2"} />
+    </svg>
+  );
+}
 
 function DashboardIcon({ className }: { className?: string }) {
   return (

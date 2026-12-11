@@ -195,7 +195,9 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
     <header className="h-12 bg-white border-b border-gray-200 flex items-center px-4 shrink-0 gap-3">
       {/* Mobile menu button */}
       <button
+        type="button"
         onClick={onMenuToggle}
+        aria-label={t("layout.header.toggleMenu")}
         className="lg:hidden shrink-0 p-1 -ml-1 text-gray-600 hover:text-gray-900"
       >
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
