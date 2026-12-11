@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "Admin akun Anda dapat menerimanya.",
   "settings.privacy.agreements.loadFailed": "Perjanjian tidak dapat dimuat. Muat ulang halaman untuk mencoba lagi.",
   "settings.payments.subtitle": "Pilih cara tamu membayar. Jika Anda menerima kartu kredit, hubungkan tempat Anda menerima uangnya.",
+  "settings.payments.noAccess": "Anda tidak memiliki akses ke pembayaran dan tagihan properti ini. Pemilik akun dapat memberi Anda akses Financials di PMS, pada Pengaturan › Team & roles.",
   "settings.payments.step": "Langkah {number}",
   "settings.payments.methodsTitle": "Cara tamu membayar",
   "settings.payments.methodsDesc": "Aktifkan setiap opsi yang Anda terima. Untuk masing-masing, pilih kapan tamu dapat memilihnya, dihitung mundur dari jam check-in Anda.",

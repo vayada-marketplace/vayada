@@ -25,11 +25,15 @@ const expectedMissingByDefault = [
   /\/api\/booking\/hotels\/[^/]+\/concierge\/instagram$/,
 ];
 
-/** `expectedMissingUrls`: resources whose 404 is a documented "not configured yet" answer. */
+/** `expectedMissingUrls`: resources whose 404 is a documented "not configured yet" answer.
+ * `expectedRefusedUrls`: resources the test's role is refused (403) on purpose, which the page must handle. */
 export function watchPageHealth(
   page: Page,
   testInfo: TestInfo,
-  { expectedMissingUrls = [] }: { expectedMissingUrls?: RegExp[] } = {},
+  {
+    expectedMissingUrls = [],
+    expectedRefusedUrls = [],
+  }: { expectedMissingUrls?: RegExp[]; expectedRefusedUrls?: RegExp[] } = {},
 ) {
   const failures: string[] = [];
   // A full navigation (page.goto, a reload) aborts the old page's fetches still in flight, and the
@@ -76,6 +80,11 @@ export function watchPageHealth(
       [...expectedMissingByDefault, ...expectedMissingUrls].some((pattern) =>
         pattern.test(message.location().url),
       )
+    )
+      return;
+    if (
+      /status of 403/.test(text) &&
+      expectedRefusedUrls.some((pattern) => pattern.test(message.location().url))
     )
       return;
     failures.push(`console.error: ${text}`);

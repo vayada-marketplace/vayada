@@ -2462,6 +2462,7 @@
   "settings.privacy.agreements.askAdmin": "Ihr Kontoadministrator kann sie akzeptieren.",
   "settings.privacy.agreements.loadFailed": "Die Verträge konnten nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
   "settings.payments.subtitle": "Legen Sie fest, wie Gäste bezahlen können. Wenn Sie Kreditkarten akzeptieren, verbinden Sie, wo Sie das Geld erhalten.",
+  "settings.payments.noAccess": "Sie haben keinen Zugriff auf Zahlungen und Abrechnung dieser Unterkunft. Der Kontoinhaber kann Ihnen im PMS unter Einstellungen › Team & Rollen Zugriff auf Finanzen geben.",
   "settings.payments.step": "Schritt {number}",
   "settings.payments.methodsTitle": "Wie Gäste bezahlen können",
   "settings.payments.methodsDesc": "Schalten Sie jede Option ein, die Sie akzeptieren. Wählen Sie für jede, wann Gäste sie wählen können, gezählt ab Ihrer Check-in-Zeit.",
