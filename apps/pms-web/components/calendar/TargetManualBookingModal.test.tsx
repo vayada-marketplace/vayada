@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddOnListPicker } from "@/components/bookings/AddOnListPicker";
 // prettier-ignore
 import { PmsManualBookingServiceError, type PmsManualBookingPreviewInput, type PmsManualBookingPreviewResult } from "@/services/api/pmsManualBookingClient";
+import PhoneNumberInput from "@/components/PhoneNumberInput";
 import { calendarService } from "@/services/calendar";
 import TargetManualBookingModal from "./TargetManualBookingModal";
 
@@ -92,6 +93,35 @@ describe("target manual booking fields", () => {
       expect(markup).toContain(`>${source}</span>`);
     for (const forbidden of ["Airbnb", "Booking.com", "Expedia", "Booking Engine"])
       expect(markup).not.toContain(forbidden);
+  });
+
+  it("asks for the hotel's country only when this member may read its profile (VAY-2661)", async () => {
+    const country = vi.mocked(calendarService.getPropertyCountry);
+    const open = async (canReadPropertyProfile?: boolean) => {
+      let view!: ReactTestRenderer;
+      await act(async () => {
+        view = create(
+          createElement(TargetManualBookingModal, {
+            roomTypes,
+            rooms,
+            onSubmit: vi.fn(),
+            onClose: vi.fn(),
+            ...(canReadPropertyProfile === undefined ? {} : { canReadPropertyProfile }),
+          }),
+        );
+      });
+      return view;
+    };
+    const without = await open(false);
+    expect(country).not.toHaveBeenCalled();
+    // No default: the phone's country code is left for the person to pick, as after a failed read.
+    expect(without.root.findByType(PhoneNumberInput).props.country).toBe("");
+    act(() => without.unmount());
+
+    const withKeys = await open();
+    expect(country).toHaveBeenCalledOnce();
+    expect(withKeys.root.findByType(PhoneNumberInput).props.country).toBe("ID");
+    act(() => withKeys.unmount());
   });
 
   it("separates notes, validates E.164, and fails Paid closed", () => {

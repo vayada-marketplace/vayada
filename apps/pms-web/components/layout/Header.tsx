@@ -23,7 +23,7 @@ import {
   getRemainingArrivals,
 } from "@/lib/dashboardBookings";
 import { useTranslation, SUPPORTED_LANGUAGES } from "@/lib/i18n";
-import { usePmsAccess } from "@/lib/settings/PmsAccessContext";
+import { canReadPropertyProfile, usePmsAccess } from "@/lib/settings/PmsAccessContext";
 import { CURRENCY_OPTIONS } from "@/lib/constants/options";
 import SearchModal from "./SearchModal";
 import { holdsPrices } from "@/lib/utils/holdsPrices";
@@ -57,9 +57,7 @@ export default function Header({ onMenuToggle }: { onMenuToggle?: () => void }) 
   const isAccountAdmin = access.roleKey === "hotel_owner";
   // VAY-2618: the hotel's time zone comes from its profile; a role that may not read it counts today in
   // this browser's zone, as after a failed read, without asking.
-  const canReadProfile = ["hotel_catalog.setup.read", "pms.settings.read"].some((key) =>
-    access.permissions.includes(key),
-  );
+  const canReadProfile = canReadPropertyProfile(access.permissions);
 
   const [userName, setUserName] = useState("");
   const [userEmail, setUserEmail] = useState("");

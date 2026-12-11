@@ -61,7 +61,7 @@ import {
   formatPaymentDeadline,
   useHotelTimeZone,
 } from "@/lib/awaitingPayment";
-import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
+import { useCanReadPropertyProfile, useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 
 const VIEW_DAYS = 21;
 const VIEW_MODE_STORAGE_KEY = "pms.calendar.viewMode";
@@ -148,11 +148,10 @@ export default function CalendarPage() {
   const canReadRoomsRates = useHasPmsPermission("pms.rooms_rates.read");
   const canReadOperations = useHasPmsPermission("pms.operations.read");
   const canReadChannelManager = useHasPmsPermission("pms.channel_manager.read");
-  const canReadSetup = useHasPmsPermission("hotel_catalog.setup.read");
-  const canReadSettings = useHasPmsPermission("pms.settings.read");
+  const canReadProfile = useCanReadPropertyProfile();
   const canReadPrices = canReadRoomsRates || canReadOperations;
   const canReadChannels = canReadOperations || canReadChannelManager;
-  const hotelTimeZone = useHotelTimeZone({ enabled: canReadSetup || canReadSettings });
+  const hotelTimeZone = useHotelTimeZone({ enabled: canReadProfile });
   // VAY-2411: free nights show their cheapest rate from the published prices, unless this user turned it off.
   const [showPrices, setShowPrices] = useShowPrices();
   const { prices, error: pricesError } = usePropertyPrices({ enabled: canReadPrices });
@@ -1646,6 +1645,7 @@ export default function CalendarPage() {
           initialRoomId={prefill?.roomId}
           initialCheckIn={prefill?.startDate ?? mobilePrefill?.startDate}
           initialCheckOut={prefill?.endDate ?? mobilePrefill?.endDate}
+          canReadPropertyProfile={canReadProfile}
         />
       )}
 

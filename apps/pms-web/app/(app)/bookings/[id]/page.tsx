@@ -39,7 +39,7 @@ import {
 import { GuestNotes } from "@/components/guests/GuestNotes";
 import { useGuestsSectionOn } from "@/lib/guests/useGuestsSectionOn";
 import { useGuestStayTimes } from "@/lib/settings/useGuestStayTimes";
-import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
+import { useCanReadPropertyProfile, useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 import { guestDataSettingsService, type GuestDataSettings } from "@/services/guests";
 import { guestProfileEdit, withBookerEdit } from "@/lib/bookings/guestProfileEdit";
 import { isChannelBooking, notProvidedByChannel } from "@/lib/bookings/channelLabel";
@@ -1347,7 +1347,8 @@ function EditAddOnsModal({
 
 export default function BookingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { locale, t } = useTranslation();
-  const hotelTimeZone = useHotelTimeZone();
+  // VAY-2661: without the profile keys, times show in this browser's zone, as after a failed read.
+  const hotelTimeZone = useHotelTimeZone({ enabled: useCanReadPropertyProfile() });
   // The times guests see on the booking page; none when this member can't read them (VAY-2455).
   const stayTimes = useGuestStayTimes();
   const { id } = use(params);

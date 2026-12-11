@@ -14,6 +14,7 @@ import {
   formatPaymentDeadline,
   useHotelTimeZone,
 } from "@/lib/awaitingPayment";
+import { useCanReadPropertyProfile } from "@/lib/settings/PmsAccessContext";
 
 const STATUS_STYLES: Record<string, string> = {
   pending: "border-yellow-200 text-yellow-700 bg-yellow-50",
@@ -73,7 +74,8 @@ function getGuestCount(b: Booking): number {
 
 export default function ReservationsPage() {
   const { locale, t } = useTranslation();
-  const hotelTimeZone = useHotelTimeZone();
+  // VAY-2661: without the profile keys, deadlines show in this browser's zone, as after a failed read.
+  const hotelTimeZone = useHotelTimeZone({ enabled: useCanReadPropertyProfile() });
   const payBy = (b: Booking) =>
     b.awaitingPaymentConfirmation && b.hostResponseDeadline
       ? t("bookings.payBy", {
