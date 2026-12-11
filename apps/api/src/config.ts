@@ -94,6 +94,12 @@ export type ChannexManagementConfig = {
    * with an active self-serve or handover claim on a connected binding (channexOwnedHotels.ts).
    */
   ownership?: "list" | "claims";
+  /**
+   * VAY-2656: hotels may connect Booking.com and Airbnb themselves (PMS_CHANNEX_SELF_SERVE=true): the
+   * self-serve set-up provisions their Channex room types. Needs the claimed ARI scope with ownership
+   * from claims, and the platform's room-type mapping grant (the worker preflight requires it).
+   */
+  selfServe?: boolean;
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1207,6 +1213,12 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     scope === "claimed" &&
     capabilityModes.ariSync === "mutating" &&
     capabilityModes.provisioning === "mutating";
+  // VAY-2656: self-serve set-up runs only on the claimed ARI scope with ownership from claims.
+  const selfServe = readBooleanEnv(env, "PMS_CHANNEX_SELF_SERVE", false);
+  if (selfServe && !(claimedAri && ownership === "claims"))
+    throw new Error(
+      "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed with mutating ARI and provisioning, and PMS_CHANNEX_OWNERSHIP=claims",
+    );
   if (
     scope === "claimed" &&
     (stagingRestrictionsPropertyId ||
@@ -1363,7 +1375,14 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     workerEnabled,
     capabilityModes,
     ...(scope === "claimed"
-      ? { scope, ownedPropertyIds, ownership, messagePropertyIds, messageReplyPropertyIds }
+      ? {
+          scope,
+          ownedPropertyIds,
+          ownership,
+          selfServe,
+          messagePropertyIds,
+          messageReplyPropertyIds,
+        }
       : {}),
   };
 }

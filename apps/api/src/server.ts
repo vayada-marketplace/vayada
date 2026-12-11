@@ -1316,6 +1316,7 @@ const channexManagementPlans = channexManagementDatabase.plans
         ? config.channexManagement.stagingRestrictionsPropertyId
         : undefined,
       excludedIds: channexExcludedIds(config.channexManagement.apiBaseUrl),
+      roomTypeProvisioning: config.channexManagement.selfServe === true,
       bookingRevisionHandoff: async ({ propertyId, providerPropertyId, revisions }) => {
         if (!channexBookingRevisionStore) {
           if (revisions.length > 0) throw new Error("Channex booking intake is unavailable");
@@ -1779,6 +1780,7 @@ const channexManagementWorkerStore =
           (channexClaimedScope(config.channexManagement) && !channexClaimedAri),
         claimedOwnedPropertyIds: channexClaimedAri ? (channexOwnedIdsLive ?? []) : undefined,
         claimedEnableJobs: config.channexManagement.capabilityModes.connection === "mutating",
+        selfServeProvisioning: config.channexManagement.selfServe === true,
       })
     : undefined;
 const channexOfferSchedule = channexManagementDatabase.scheduler

@@ -68,6 +68,8 @@ export function createPgPmsChannexManagementWorkerStore(config: {
   /** With the claimed list: whether unbound `enable` jobs are claimed at all (the connection
    * capability is mutating). Off, the worker never creates a Channex property. */
   claimedEnableJobs?: boolean;
+  /** VAY-2656: plain provisioning jobs (room types) are claimed only with PMS_CHANNEX_SELF_SERVE. */
+  selfServeProvisioning?: boolean;
 }): ChannexManagementWorkerStore {
   const pool =
     config.pool ?? new pg.Pool({ connectionString: required(config.connectionString), max: 5 });
@@ -85,6 +87,7 @@ export function createPgPmsChannexManagementWorkerStore(config: {
         config.connectionOnly ?? false,
         channexOwnedIds(config.claimedOwnedPropertyIds) ?? null,
         config.claimedEnableJobs ?? true,
+        config.selfServeProvisioning ?? false,
       ),
     heartbeat: (job, input) => heartbeat(pool, job, input),
     continueUpload: (job, progress, input) => continueUpload(pool, job, progress, input),
@@ -108,6 +111,7 @@ async function claim(
   connectionOnly: boolean,
   claimedOwnedPropertyIds: readonly string[] | null,
   claimedEnableJobs: boolean,
+  selfServeProvisioning: boolean,
 ): Promise<ChannexManagementJob | null> {
   return transaction(pool, async (client) => {
     const result = await client.query<JobRow>(
@@ -139,6 +143,8 @@ async function claim(
                    AND claim.claim_state = 'active' AND claim.created_at >= platform.jobs.created_at)))
            OR (payload->>'operationType' IN ('sync_ari', 'provision')
              AND property_id = ANY($9::uuid[])
+             -- VAY-2656: a plain provisioning job (room types) only with self-serve set-up on.
+             AND (payload->>'operationType' <> 'provision' OR payload ? 'publishedOffer' OR $11::boolean)
              AND EXISTS (SELECT 1 FROM pms.channel_binding_claims claim
                JOIN pms.channel_connections connection ON connection.property_id = claim.property_id
                  AND connection.provider = claim.provider
@@ -168,6 +174,7 @@ async function claim(
         connectionOnly,
         claimedOwnedPropertyIds,
         claimedEnableJobs,
+        selfServeProvisioning,
       ],
     );
     const row = result.rows[0];

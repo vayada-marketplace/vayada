@@ -48,6 +48,7 @@ export async function preflightChannexManagementWorker(
           : { propertyId: config.stagingRestrictionsPropertyId }),
       ...(config.offerAriDeliveryEnabled ? { offerDelivery: true } : {}),
       ...(config.availabilityBatchPropertyIds?.length ? { availabilityBatch: true } : {}),
+      ...(config.selfServe ? { selfServeProvisioning: true } : {}),
     });
   } finally {
     await client.end();
