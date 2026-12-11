@@ -17,7 +17,7 @@ const MCP_ADDRESS = "https://mcp.vayada.com/mcp";
 export const metadata: Metadata = {
   title: "Connect Claude, ChatGPT or Codex | vayada",
   description:
-    "Ask your own AI app about your hotel. Connect Claude, ChatGPT or Codex to vayada: it works with your own role, changes something only after your Yes, and sees guest names, contact details or payment amounts only if your account owner turns that on.",
+    "Ask your own AI app about your hotel. Connect Claude, ChatGPT or Codex to vayada: it works with your own role, makes the changes you ask for at once (most can be undone in vayada), and sees guest names, contact details or payment amounts only if your account owner turns that on.",
 };
 
 const SECTIONS = [
@@ -31,7 +31,7 @@ const SECTIONS = [
 ] as const;
 
 const PROMISES = [
-  "It changes something in vayada only after you say Yes.",
+  "It makes the changes you ask for at once. Most can be undone in vayada.",
   "It sees guest names, contact details or payment amounts only if your account owner turns that on.",
   "It sees only what you can see in vayada, with your own role.",
 ];
