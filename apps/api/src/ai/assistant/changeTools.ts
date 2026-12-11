@@ -44,6 +44,10 @@ export type AssistantChangeProposer = (
 ) => Promise<InAppChangeResult>;
 
 /** The change actions to offer this user in the app: on the in-app surface, with every right the route checks. */
+/** What every Ask AI change adds to its description: the person's card and Yes in the panel. */
+export const IN_APP_ASKS_FIRST =
+  "vayada shows the person a card in this chat and changes nothing until they tap Yes there.";
+
 export function inAppChangeActions(
   context: RequestContext,
   actions: readonly ChangeAction[] = CHANGE_ACTIONS,
@@ -77,8 +81,8 @@ export function changeTools(options: {
     asksFirst: true,
     definition: {
       name: action.name,
-      // The action's own words, as MCP lists it ("The person confirms it in vayada before it runs").
-      description: action.description,
+      // The action's own words; in the app a change asks first (VAY-2663: MCP runs at once).
+      description: `${action.description} ${IN_APP_ASKS_FIRST}`,
       inputSchema: z.toJSONSchema(action.input, { io: "input", unrepresentable: "any" }) as Record<
         string,
         unknown

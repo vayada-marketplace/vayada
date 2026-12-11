@@ -1,16 +1,11 @@
-// The MCP endpoint's change tools (VAY-2528; plan 3.4.3, D4a): an AI app asks for a change, and
-// only the person's tap on a vayada page makes it. A change tool records the ask through VAY-2524's
-// proposer and answers with the page's link; `change_status` tells the AI app how it ended. Every
-// MCP change asks first until Undo exists (plan row 39). Nothing the AI app does completes a
-// change: the Yes is only the page's button (pendingActions.ts), for the person the AI app signed
-// in as.
+// The MCP endpoint's change tools (VAY-2528; plan 3.4.3, D4a). VAY-2663 (decision 279a,
+// 2026-12-11): a change an AI app asks for over MCP runs at once from the chat, with no Yes page.
+// A change tool hands it to VAY-2524's proposer, which checks it as before (the person's rights,
+// the switches, the caps, the record's version, the text and money rules of mcpChangePolicy.ts)
+// and runs it; the tool answers with how it went and how to undo it. `change_status` tells the AI
+// app how a change stands later, and whether a person undid it in vayada since.
 import { randomUUID } from "node:crypto";
 
-import {
-  CLIENT_CAPABILITIES_META_KEY,
-  inputRequired,
-  type InputRequiredResult,
-} from "@modelcontextprotocol/server";
 import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
@@ -34,6 +29,8 @@ import type { AiCallLimits } from "../limits/aiCallLimits.js";
 import type { AiSwitchReading } from "../limits/aiSwitches.js";
 import type { McpUndo } from "../undo/mcpUndo.js";
 import { pricesNoun, undoneCounts } from "../undo/undoRoutes.js";
+import { undoSpecOf, UNDO_WINDOW_MS } from "../undo/inverses.js";
+import { reachOf, reachesOutside } from "./mcpChangePolicy.js";
 import type { CheckedConnection } from "./connections.js";
 
 /** What /mcp needs of AI changes; absent while AI_CHANGES_ENABLED is off. */
@@ -71,19 +68,19 @@ type PublicationState = NonNullable<ChangeAnswer["publication"]>;
 /** What the AI app hears about a publish that ran: never "live" before it is. */
 function publicationMessage(publication: PublicationState): string {
   if (publication.state === "live")
-    return `Done: the person said yes in vayada and the booking page is live (since ${publication.at ?? "just now"}).`;
+    return `Done: the booking page is live (since ${publication.at ?? "just now"}). It can't be undone in vayada: a person changes the page and publishes it again.`;
   if (publication.state === "failed")
     return (
-      `The person said yes in vayada, but the booking page was not published: ${publication.reason}. ` +
+      `The booking page was not published: ${publication.reason}. ` +
       "Nothing changed for guests; a person can publish it again in vayada."
     );
   if (publication.state === "unconfirmed")
     return (
-      "The person said yes in vayada and vayada took the request to publish the booking page, but " +
-      "it can't confirm whether the page is live. Don't say it is live; the person can check in vayada."
+      "vayada took the request to publish the booking page, but it can't confirm whether the page " +
+      "is live. Don't say it is live; the person can check in vayada."
     );
   return (
-    "The person said yes in vayada and vayada is publishing the booking page: it is not live yet. " +
+    "vayada is publishing the booking page: it is not live yet. " +
     "It takes up to a minute; call change_status again to learn when it is live."
   );
 }
@@ -94,9 +91,12 @@ export const CHANGE_STATUS_TOOL = "change_status";
 export const CHANGE_ANSWER = z.object({
   pendingActionId: z.string(),
   state: z.string(),
-  /** While it waits: the vayada page where the person taps Yes or No. */
+  /**
+   * Only for a change asked before VAY-2663 that still waits: the vayada page where the person
+   * taps Yes or No. Null for every change made since: they run at once.
+   */
   answerUrl: z.string().nullable(),
-  /** While it waits: the answer is due by then. */
+  /** Only for such a waiting change: the answer is due by then. */
   answerBy: z.string().nullable(),
   message: z.string(),
   /**
@@ -128,9 +128,8 @@ export const CHANGE_STATUS_INPUT = z.strictObject({
   pendingActionId: z.uuid().describe("The pendingActionId a change tool answered with."),
 });
 export const CHANGE_STATUS_DESCRIPTION =
-  "How a change this AI app asked for stands: waiting for the person's answer in vayada (with " +
-  "the link to give them), done, declined, expired or stopped, and whether a person undid it in " +
-  "vayada since. Changes nothing.";
+  "How a change this AI app made stands: running, done (and how to undo it), failed or stopped, " +
+  "and whether a person undid it in vayada since. Changes nothing.";
 
 /** A tool's input as JSON Schema, as the registry lists a read's (registry.ts toolDefinition). */
 export function jsonInput(schema: z.ZodType): Record<string, unknown> {
@@ -141,9 +140,8 @@ export function jsonInput(schema: z.ZodType): Record<string, unknown> {
 const MESSAGE: Record<PendingActionState, string> = {
   needs_answer:
     "Waiting for the person's answer in vayada. Give them the link: they open it signed in to vayada and tap Yes or No. Nothing changes until they tap Yes there; a yes typed here changes nothing. The link works for 15 minutes. Call change_status with the pendingActionId to learn the outcome.",
-  running:
-    "The person said yes; vayada is making the change now. Call change_status again in a moment.",
-  done: "Done: the person said yes in vayada and vayada made the change.",
+  running: "vayada is making the change now. Call change_status again in a moment.",
+  done: "Done: vayada made the change.",
   declined: "The person said no in vayada. Nothing was changed.",
   expired:
     "Nobody answered in vayada within 15 minutes. Nothing was changed. Ask again if it is still needed.",
@@ -152,7 +150,7 @@ const MESSAGE: Record<PendingActionState, string> = {
   not_allowed: "The person's vayada access doesn't allow this change. Nothing was changed.",
   stopped:
     "AI changes were switched off for this account, or this AI app was removed. Nothing was changed.",
-  failed: "vayada tried to make the change and it did not happen.",
+  failed: "vayada tried to make the change and it did not happen. Nothing was changed.",
   unsure:
     "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
 };
@@ -195,39 +193,12 @@ export const DRAFT_MESSAGES: Readonly<Record<string, Partial<Record<PendingActio
   };
 
 /**
- * URL elicitation (MCP 2026-07-28, decision 3): an AI app that says it can open a link for its
- * person gets the one-tap page as a request to open it, not only as text. The AI app asks the
- * person, opens the page outside the model, and calls the same tool again with the answer key and
- * the requestState; that call reports how the change stands. Opening the page is not a Yes: only
- * the tap in vayada is.
+ * VAY-2663: MCP changes run at once, so no page is offered any more. A change asked before (its
+ * page offered by URL elicitation) can still be called back with the state it was offered with:
+ * that call only reports how it stands.
  */
-export const OPEN_PAGE = "open_vayada";
-/** Shown by the AI app next to the link: no hotel data, the page says what the change is. */
-const OPEN_PAGE_MESSAGE =
-  "Open vayada to say Yes or No to the change this AI app asked for. Nothing changes until you tap Yes there.";
 const RESUME_STATE =
   /^vayada-change:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-
-/** Whether the AI app declared URL elicitation on this request (2026-07-28 only). */
-export function opensLinks(envelope: unknown): boolean {
-  const capabilities = (envelope as Record<string, unknown> | undefined)?.[
-    CLIENT_CAPABILITIES_META_KEY
-  ] as { elicitation?: { url?: unknown } } | undefined;
-  return capabilities?.elicitation?.url !== undefined;
-}
-
-/** The request to open a waiting change's page, or null when nothing waits for an answer. */
-export function openPageRequest(answer: ChangeAnswer): InputRequiredResult | null {
-  if (!answer.answerUrl) return null;
-  return inputRequired({
-    inputRequests: {
-      [OPEN_PAGE]: inputRequired.elicitUrl({ message: OPEN_PAGE_MESSAGE, url: answer.answerUrl }),
-    },
-    // The change's id only. It comes back through the AI app, so it is checked like any id an AI
-    // app sends: only this AI app's own change of this tool is reported (status()).
-    requestState: `vayada-change:${answer.pendingActionId}`,
-  });
-}
 
 /**
  * The change a call back after its page was offered asks about, or null for a new ask. The echoed
@@ -250,7 +221,22 @@ const ERROR_CODE: Record<ProposeChangeError, ActionErrorCode> = {
   outside_limits: "invalid_input",
   // VAY-2532: the AI leaves the details out and asks again.
   guest_text: "invalid_input",
+  // VAY-2663: made in vayada for now; the AI app says so.
+  after_guest_text: "not_allowed",
+  // VAY-2663: the AI app names the amount back and calls again.
+  confirm_amount: "invalid_input",
 };
+
+/**
+ * VAY-2663: how a done change can be undone, for the AI app to tell the person: undo_change within
+ * 7 days or the Undo button in vayada, or that it can't be undone in vayada.
+ */
+export function undoHint(operation: Pick<AiOperation, "action" | "actionVersion">): string {
+  const days = Math.round(UNDO_WINDOW_MS / (24 * 60 * 60_000));
+  return undoSpecOf(`${operation.action}@${operation.actionVersion}`)
+    ? `To undo it, call undo_change with this pendingActionId within ${days} days, or a person can press Undo in vayada (Settings › AI changes).`
+    : "It can't be undone in vayada; a person changes it there by hand if needed.";
+}
 
 /** The one-tap page of a change, in its hotel. */
 export function answerUrl(pmsOrigin: string, operation: Pick<AiOperation, "id" | "propertyId">) {
@@ -287,11 +273,45 @@ export function changeAnswer(
         : undone
           ? UNDO_MESSAGE[undone]
           : ((operation.group === "do" && !operation.undoesOperationId
-              ? (DRAFT_MESSAGES[operation.action] ?? DRAFT_MESSAGE)[state]
-              : undefined) ?? MESSAGE[state]),
+              ? DRAFT_MESSAGES[operation.action]?.[state]
+              : undefined) ??
+            (state === "done" && !operation.undoesOperationId
+              ? `${MESSAGE.done} ${undoHint(operation)}`
+              : MESSAGE[state])),
     ...(undone ? { undo: undone } : {}),
     ...(prices ? { prices } : {}),
   };
+}
+
+/** VAY-2663: what every MCP change tool adds to its description: it runs when called. */
+export const MCP_RUNS_AT_ONCE =
+  "Calling this tool makes the change at once in vayada, as the person you are connected as: " +
+  "only call it when the person asked for this exact change. The answer says how it went and how " +
+  "to undo it.";
+/** VAY-2663: what a change that moves money adds: its amount is named back before it runs. */
+export const MCP_CONFIRM_AMOUNT =
+  "It involves money, so it runs in two calls: call it first without confirmAmount, and vayada " +
+  "answers with the amount and changes nothing; tell the person, then call it again with the same " +
+  'arguments and confirmAmount set to exactly that amount (e.g. "120.00 EUR").';
+
+/** The description an MCP change tool is listed with (VAY-2663). */
+export function mcpChangeDescription(action: Pick<ChangeAction, "description" | "name">): string {
+  const money = reachOf(action.name).money ? ` ${MCP_CONFIRM_AMOUNT}` : "";
+  return `${action.description} ${MCP_RUNS_AT_ONCE}${money}`;
+}
+
+/** The input an MCP change tool is listed with: a money change's also takes confirmAmount. */
+export function mcpChangeInput(action: Pick<ChangeAction, "input" | "name">): z.ZodType {
+  if (!reachOf(action.name).money) return action.input;
+  return (action.input as unknown as z.ZodObject).extend({
+    confirmAmount: z
+      .string()
+      .max(40)
+      .optional()
+      .describe(
+        'The amount vayada named for this change, exactly ("120.00 EUR"). Leave it out on the first call.',
+      ),
+  });
 }
 
 /** The change actions to offer this connection's person on MCP: every right the route checks. */
@@ -309,17 +329,21 @@ export function mcpChangeActions(
 }
 
 /**
- * Honest labels: an AI app asks its person before it calls a tool that changes something. One
- * that only adds (a note, a block) destroys nothing; asking again for the same change gets the same
- * one back.
+ * Honest labels, so an AI app can ask its person before it calls a tool that changes something
+ * (VAY-2663: the change runs as soon as it is called). One that only adds (a note, a block)
+ * destroys nothing; calling again for the same change gets the same one back; a change that
+ * reaches guests, the public, the channels or money reaches past vayada (mcpChangePolicy.ts).
  */
-export function changeAnnotations(action: Pick<ChangeAction, "addsNew" | "draft">) {
+export function changeAnnotations(action: Pick<ChangeAction, "addsNew" | "draft" | "name">) {
+  const reach = reachOf(action.name);
   return {
     readOnlyHint: false,
     // A draft destroys nothing either: it only waits for a person (VAY-2527).
     destructiveHint: action.addsNew !== true && action.draft !== true,
-    idempotentHint: true,
-    openWorldHint: false,
+    // A retry within its window gets the same change back; a message, an email or money sent
+    // again later is another one, so those don't claim it (VAY-2663).
+    idempotentHint: reach.guests !== true && reach.money !== true,
+    openWorldHint: reachesOutside(action.name),
   } as const;
 }
 
@@ -342,7 +366,7 @@ export function createMcpChangeCalls(options: {
   };
 
   return {
-    /** One change tool call: records the ask and answers with the page's link. */
+    /** One change tool call: makes the change at once and answers with how it went (VAY-2663). */
     async ask(
       context: RequestContext,
       connection: CheckedConnection,
@@ -373,13 +397,20 @@ export function createMcpChangeCalls(options: {
           },
         };
       }
+      // A money change's amount comes beside its arguments, never in them (VAY-2663).
+      const money = reachOf(action.name).money === true;
+      const { confirmAmount, ...args } =
+        money && input && typeof input === "object" && !Array.isArray(input)
+          ? (input as Record<string, unknown>)
+          : { confirmAmount: undefined };
       let result: ProposeChangeResult;
       try {
         result = await options.changes.propose(context, {
           action: action.key,
-          arguments: input,
+          arguments: money ? args : input,
           client: connection.clientId,
           externalCallId,
+          ...(money && typeof confirmAmount === "string" ? { confirmAmount } : {}),
         });
       } finally {
         release();

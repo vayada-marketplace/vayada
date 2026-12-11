@@ -133,21 +133,25 @@ export const balanceToRecord: ChangeCurrentState = {
     const state = stateOf(answer);
     return state ? markPaidProblem(state) : null;
   },
+  // VAY-2663: the payment it records, named back by an AI app's MCP call.
+  money: (_answer, values) => ({
+    amountDecimal: String(values.expectedBalanceAmount),
+    currency: String(values.expectedCurrency),
+  }),
 };
 
 export const bookingMarkPaid = defineChangeAction({
   name: "booking_mark_paid",
   version: 1,
   description:
-    "Asks the person to record that the guest of a booking (guestBookingId from bookings_search " +
-    "or bookings_get) paid what is left to pay, as Mark as paid in the PMS does: a booking paid " +
+    "Records that the guest of a booking (guestBookingId from bookings_search or " +
+    "bookings_get) paid what is left to pay, as Mark as paid in the PMS does: a booking paid " +
     "at the hotel, by bank transfer or by PayPal, or the rest of a card deposit. " +
     "settlementMethod is how the hotel took the money when it took it itself: cash, " +
     "manual_card (the hotel's own card terminal), bank_transfer or other; leave it out to " +
     "record the booking's own method (e.g. a PayPal payment). No money moves: vayada only " +
-    "records the payment. vayada shows the person a card with the amount and records nothing " +
-    "until they say Yes there. A booking-page bank transfer or PayPal payment can be confirmed " +
-    "only by the account owner.",
+    "records the payment, for the balance it reads. A booking-page bank transfer or PayPal " +
+    "payment can be confirmed only by the account owner.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/mark-paid",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({

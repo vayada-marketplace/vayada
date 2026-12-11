@@ -990,6 +990,59 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
     expect(previews).toHaveLength(before);
   });
 
+  // VAY-2663: an MCP change that moves money names the amount vayada read, never the AI's.
+  it("reads the money a cancel or date change moves from its preview, or none from another shape", async () => {
+    const permissions: PermissionKey[] = [
+      ...READS,
+      "pms.reservation.update",
+      "pms.reservation.cancel",
+    ];
+    const until = "2026-12-09T10:10:00.000Z";
+    const cancel = {
+      propertyId: P1,
+      guestBookingId: BOOKING,
+      cancellationKind: "property",
+      reason: "Room closed for repairs",
+    };
+    previewAnswer = {
+      previewId: PREVIEW,
+      expiresAt: until,
+      impact: {
+        currency: "EUR",
+        totalAmount: "240.00",
+        newTotalAmount: "240.00",
+        cardRefund: { paidMinor: "24000", refundMinor: "24000", currency: "EUR" },
+      },
+    };
+    expect(await read("booking_cancel@1", cancel, { permissions })).toEqual({
+      ok: true,
+      values: { previewId: PREVIEW },
+      answerBy: until,
+      money: { amountDecimal: "240.00", currency: "EUR" },
+    });
+    previewAnswer = {
+      previewId: PREVIEW,
+      expiresAt: until,
+      impact: { currency: "EUR", totalAmount: "240.00", newTotalAmount: "320.00" },
+    };
+    expect(
+      await read(
+        "booking_dates_change@1",
+        {
+          propertyId: P1,
+          guestBookingId: BOOKING,
+          checkIn: "2027-02-19",
+          checkOut: "2027-02-23",
+          reason: "Guest asked by phone",
+        },
+        { permissions },
+      ),
+    ).toMatchObject({ ok: true, money: { amountDecimal: "80.00", currency: "EUR" } });
+    // A preview without its money: the change reads, but with no amount (no MCP money change).
+    previewAnswer = { previewId: PREVIEW, expiresAt: until, impact: {} };
+    expect(await read("booking_cancel@1", cancel, { permissions })).not.toHaveProperty("money");
+  });
+
   it("answers unavailable when the read fails or answers another shape", async () => {
     broken = "throws";
     expect(

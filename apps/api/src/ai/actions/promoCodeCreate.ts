@@ -12,12 +12,12 @@ export const promoCodeCreate = defineChangeAction({
   name: "promo_code_create",
   version: 1,
   description:
-    "Makes a promo code guests enter at checkout, switched off: a person turns it on in Booking " +
-    "Admin › Promos. A code made by AI takes a percentage of at most 20% off (discountValue, " +
-    'e.g. "15"), ends at most 90 days from today (validUntil, required) and has at most 20 uses ' +
-    "(maxUses, required); vayada refuses a code past these limits. applicableRoomIds are room " +
-    "type ids (rooms_list): leave it out for all rooms. stayDateFrom and stayDateUntil limit the " +
-    "nights it takes off. The person confirms it in vayada before it runs.",
+    "Makes a promo code guests enter at checkout, switched off: a person turns it on in " +
+    "Booking Admin \u203a Promos. A code made by AI takes a percentage of at most 20% off " +
+    '(discountValue, e.g. "15"), ends at most 90 days from today (validUntil, required) and ' +
+    "has at most 20 uses (maxUses, required); vayada refuses a code past these limits. " +
+    "applicableRoomIds are room type ids (rooms_list): leave it out for all rooms. " +
+    "stayDateFrom and stayDateUntil limit the nights it takes off.",
   route: "POST /api/booking/hotels/:hotelId/promo-codes",
   body: z.strictObject({
     code: z.string().regex(/^[A-Z0-9_-]{2,40}$/, "2 to 40 capital letters, numbers, _ or -"),

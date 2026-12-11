@@ -6,9 +6,7 @@ import { defineChangeAction } from "./defineChangeAction.js";
 export const bookingNoteAdd = defineChangeAction({
   name: "booking_note_add",
   version: 1,
-  description:
-    "Adds a private staff note to one booking of a property. Guests never see it. The person " +
-    "confirms it in vayada before it runs.",
+  description: "Adds a private staff note to one booking of a property. Guests never see it.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/notes",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({ body: z.string().trim().min(1).max(5000) }),

@@ -117,12 +117,11 @@ export const bookingChangeAccept = defineChangeAction({
   ...shared,
   name: "booking_change_accept",
   description:
-    "Asks the person to approve the date change a guest asked for on vayada's booking page, as " +
-    "Approve change on the PMS booking does: the stay moves to the dates the guest asked for, " +
-    "at the price they were shown. bookingId is the guestBookingId from bookings_search or " +
-    "bookings_get. vayada finds the request that waits for an answer, shows the person a card " +
-    "with the dates and the price, and changes nothing until they say Yes there. A change " +
-    "request from a booking channel such as Airbnb is answered by a person in vayada.",
+    "Approves the date change a guest asked for on vayada's booking page, as Approve change " +
+    "on the PMS booking does: the stay moves to the dates the guest asked for, at the price " +
+    "they were shown. bookingId is the guestBookingId from bookings_search or bookings_get. " +
+    "vayada finds the request that waits for an answer. A change request from a booking " +
+    "channel such as Airbnb is answered by a person in vayada.",
   route:
     "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/accept",
   body: z.strictObject({}),
@@ -132,13 +131,12 @@ export const bookingChangeDecline = defineChangeAction({
   ...shared,
   name: "booking_change_decline",
   description:
-    "Asks the person to decline the date change a guest asked for on vayada's booking page, as " +
-    "Decline change on the PMS booking does: the booking stays as it is. bookingId is the " +
-    "guestBookingId from bookings_search or bookings_get. reason is optional: the guest reads it " +
-    "on their booking page, so write it to the guest, in their language. It may hold no email " +
-    "address or phone number other than the hotel's own, no link, no bank details and no " +
-    "booking reference. vayada shows the person a card and changes nothing until they say Yes " +
-    "there.",
+    "Declines the date change a guest asked for on vayada's booking page, as Decline change " +
+    "on the PMS booking does: the booking stays as it is. bookingId is the guestBookingId " +
+    "from bookings_search or bookings_get. reason is optional: the guest reads it on their " +
+    "booking page, so write it to the guest, in their language. It may hold no email address " +
+    "or phone number other than the hotel's own, no link, no bank details and no booking " +
+    "reference.",
   route:
     "POST /api/pms/properties/:hotelId/reservations/:bookingId/change-request/:changeRequestId/decline",
   body: z.strictObject({ reason }),
@@ -158,12 +156,10 @@ export const bookingExtrasAccept = defineChangeAction({
   ...extrasShared,
   name: "booking_extras_accept",
   description:
-    "Asks the person to accept the extras a guest asked for after booking, as Accept extras on " +
-    "the PMS booking does: the booking total doesn't change, the hotel charges the extras at " +
-    "check-in, and the guest gets an email. bookingId is the guestBookingId from " +
-    "bookings_search or bookings_get. vayada finds the extras request that waits for an answer, " +
-    "shows the person a card with the extras and what to charge, and changes nothing until they " +
-    "say Yes there.",
+    "Accepts the extras a guest asked for after booking, as Accept extras on the PMS booking " +
+    "does: the booking total doesn't change, the hotel charges the extras at check-in, and " +
+    "the guest gets an email. bookingId is the guestBookingId from bookings_search or " +
+    "bookings_get. vayada finds the extras request that waits for an answer.",
   route:
     "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/accept",
   body: z.strictObject({}),
@@ -173,13 +169,12 @@ export const bookingExtrasDecline = defineChangeAction({
   ...extrasShared,
   name: "booking_extras_decline",
   description:
-    "Asks the person to decline the extras a guest asked for after booking, as Decline extras " +
-    "on the PMS booking does: the guest gets an email, with the reason when there is one. " +
-    "bookingId is the guestBookingId from bookings_search or bookings_get. reason is optional: " +
-    "the guest reads it, so write it to the guest, in their language. It may hold no email " +
-    "address or phone number other than the hotel's own, no link, no bank details and no " +
-    "booking reference. vayada shows the person a card and changes nothing until they say Yes " +
-    "there.",
+    "Declines the extras a guest asked for after booking, as Decline extras on the PMS " +
+    "booking does: the guest gets an email, with the reason when there is one. bookingId is " +
+    "the guestBookingId from bookings_search or bookings_get. reason is optional: the guest " +
+    "reads it, so write it to the guest, in their language. It may hold no email address or " +
+    "phone number other than the hotel's own, no link, no bank details and no booking " +
+    "reference.",
   route:
     "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline",
   body: z.strictObject({ reason }),

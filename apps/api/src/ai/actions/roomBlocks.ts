@@ -35,9 +35,8 @@ export const roomBlockCreate = defineChangeAction({
   ...shared,
   name: "room_block_create",
   description:
-    "Blocks rooms of one room type of a property from the first to the last night given, so they " +
-    "can't be booked. Use rooms_list for the rooms. The person confirms it in vayada before it " +
-    "runs.",
+    "Blocks rooms of one room type of a property from the first to the last night given, so " +
+    "they can't be booked. Use rooms_list for the rooms.",
   route: "POST /api/pms/properties/:propertyId/room-blocks",
   body: z.strictObject({
     roomTypeId: z.uuid(),
@@ -57,9 +56,7 @@ const blockList = z.object({
 export const roomBlockRelease = defineChangeAction({
   ...shared,
   name: "room_block_release",
-  description:
-    "Releases one room block of a property, so its rooms can be booked again. The person " +
-    "confirms it in vayada before it runs.",
+  description: "Releases one room block of a property, so its rooms can be booked again.",
   route: "DELETE /api/pms/properties/:propertyId/room-blocks/:blockId",
   pathParams: { blockId: z.uuid() },
   body: z.strictObject({ expectedVersion: z.string().min(1).max(100) }),

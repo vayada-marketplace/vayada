@@ -7,7 +7,9 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPgAiActionLogRetentionStore } from "../actionLog/aiActivity.js";
+import { MCP_MONEY_CHANGES_PER_DAY } from "../mcp/mcpChangePolicy.js";
 import {
+  AiChangeCapError,
   AiOperationStoreError,
   canonicalJson,
   createPgAiOperationStore,
@@ -634,6 +636,90 @@ describe.skipIf(!URL_)("AI operations on PostgreSQL (VAY-2524)", () => {
     );
     expect(large.operation.undoState).toBeNull();
     expect((await store.propose(change(), T0)).operation.undoState).toBeNull();
+  });
+
+  // VAY-2663 (decision 279a): MCP changes run at once, so an account's places are taken exactly,
+  // as each change is recorded: parallel calls can't all take the last one, and a retry isn't new.
+  it("records at most 3 money changes a day for an account's AI apps, even sent at once (VAY-2663)", async () => {
+    const org = randomUUID();
+    await admin.query(
+      `INSERT INTO identity.organizations (id, kind, name, slug, status)
+       VALUES ($1::uuid, 'hotel_group', 'AI money caps', $2, 'active')`,
+      [org, `ai-money-caps-${org}`],
+    );
+    const paid = (extra: Partial<ProposedChange> = {}) =>
+      change({
+        organizationId: org,
+        surface: "mcp",
+        conversationId: undefined,
+        connectionId: randomUUID(),
+        requestScope: undefined,
+        client: "claude.ai",
+        action: { name: "booking_mark_paid", version: 1, group: "do" },
+        arguments: { propertyId: PROPERTY, guestBookingId: randomUUID(), settlementMethod: "cash" },
+        ...extra,
+      });
+    try {
+      const five = Array.from({ length: 5 }, () => paid());
+      const results = await Promise.allSettled(
+        five.map((each, index) => store.startNow(each, index % 2 === 0 ? A : B, T0)),
+      );
+      const made = results.flatMap((result, index) =>
+        result.status === "fulfilled" ? [{ asked: five[index]!, ...result.value }] : [],
+      );
+      expect(made).toHaveLength(MCP_MONEY_CHANGES_PER_DAY);
+      expect(made.every((each) => each.won)).toBe(true);
+      for (const result of results.filter((each) => each.status === "rejected"))
+        expect((result as PromiseRejectedResult).reason).toBeInstanceOf(AiChangeCapError);
+      const stored = await admin.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM platform.ai_operations WHERE organization_id = $1::uuid`,
+        [org],
+      );
+      expect(stored.rows[0]).toEqual({ n: MCP_MONEY_CHANGES_PER_DAY });
+
+      // A retry of one of the three gets it back; a run that failed still took its place.
+      const first = made[0]!;
+      await expect(store.startNow(first.asked, A, at(1_000))).resolves.toMatchObject({
+        won: false,
+        operation: { id: first.operation.id },
+      });
+      await store.finish(
+        first.operation.id,
+        first.operation.leaseOwner!,
+        { status: "failed", errorCode: "route_failed" },
+        at(2_000),
+      );
+      await expect(store.startNow(paid(), A, at(3_000))).rejects.toBeInstanceOf(AiChangeCapError);
+      // Not counted: a change that stays inside vayada, and the same change asked in the app.
+      await expect(
+        store.startNow(
+          paid({ action: { name: "booking_note_add", version: 1, group: "do" } }),
+          A,
+          at(4_000),
+        ),
+      ).resolves.toMatchObject({ won: true });
+      await expect(
+        store.startNow(
+          paid({
+            surface: "in_app",
+            connectionId: undefined,
+            conversationId: randomUUID(),
+            requestScope: "turn-1",
+          }),
+          A,
+          at(5_000),
+        ),
+      ).resolves.toMatchObject({ won: true });
+      // A day later the places are free again.
+      await expect(store.startNow(paid(), A, at(24 * 60 * 60_000 + 1_000))).resolves.toMatchObject({
+        won: true,
+      });
+    } finally {
+      await admin.query(`DELETE FROM platform.ai_operations WHERE organization_id = $1::uuid`, [
+        org,
+      ]);
+      await admin.query(`DELETE FROM identity.organizations WHERE id = $1::uuid`, [org]);
+    }
   });
 
   it("starts a draft at once, without a Yes; a retry joins it, also once done (VAY-2527)", async () => {

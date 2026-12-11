@@ -15,8 +15,7 @@ export const bookingRoomMove = defineChangeAction({
     "Puts one room of a booking of a property into another free room of the same room type, " +
     "or gives a room of the booking that has none its room, before the guest checks in. Use " +
     "bookings_get for the booking's rooms (assignmentId) and rooms_list for the new room. " +
-    "Prices, the rate plan and the guest stay as they are. The person confirms it in vayada " +
-    "before it runs.",
+    "Prices, the rate plan and the guest stay as they are.",
   route: "PATCH /api/pms/properties/:propertyId/reservations/:guestBookingId/assignments",
   pathParams: { guestBookingId: z.uuid() },
   // Without an action the route assigns: a room of the booking's own room type only, so a move

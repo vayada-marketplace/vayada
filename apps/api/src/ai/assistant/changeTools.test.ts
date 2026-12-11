@@ -5,7 +5,12 @@ import { CHANGE_ACTIONS } from "../actions/registry.js";
 import { roomBlockCreate } from "../actions/roomBlocks.js";
 import { WORLD, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { testLimits } from "../limits/limits.fixtures.js";
-import { changeTools, inAppChangeActions, type AssistantChangeProposer } from "./changeTools.js";
+import {
+  changeTools,
+  IN_APP_ASKS_FIRST,
+  inAppChangeActions,
+  type AssistantChangeProposer,
+} from "./changeTools.js";
 
 /**
  * VAY-2518 with VAY-2524: the in-app assistant asks for a change through VAY-2524's proposer and
@@ -67,7 +72,10 @@ describe("in-app change tools (VAY-2518, VAY-2524)", () => {
 
     expect(tool!.asksFirst).toBe(true);
     expect(tool!.definition.name).toBe(roomBlockCreate.name);
-    expect(tool!.definition.description).toBe(roomBlockCreate.description);
+    // In the app a change asks first, so its description says so (VAY-2663: MCP runs at once).
+    expect(tool!.definition.description).toBe(
+      `${roomBlockCreate.description} ${IN_APP_ASKS_FIRST}`,
+    );
     expect(tool!.definition.inputSchema).toMatchObject({ type: "object" });
 
     const input = { propertyId: WORLD.P1, reason: "Shower repair" };

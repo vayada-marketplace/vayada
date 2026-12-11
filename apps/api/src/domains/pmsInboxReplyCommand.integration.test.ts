@@ -416,6 +416,14 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
       expect(await counts()).toEqual({ messages: 1, drafts: 0 });
     });
 
+    // VAY-2663 (decision 279a): an AI app's MCP change runs at once, with no Yes.
+    it("sends once for an AI app's MCP change that ran at once", async () => {
+      const made = await aiOperation({ group: "do" });
+      const sent = await reply.reply(aiCommand("ai-send-mcp", made));
+      expect(sent).toMatchObject({ ok: true, value: { threadId: THREAD } });
+      expect(await counts()).toEqual({ messages: 1, drafts: 0 });
+    });
+
     it("refuses any other operation, and a request outside the AI's limits, storing nothing", async () => {
       await admin.query(
         `INSERT INTO identity.users (id, email, name, status)
@@ -429,8 +437,8 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
         await aiOperation({ userId: OTHER_USER }),
         await aiOperation({ organizationId: OTHER_ORGANIZATION }),
         await aiOperation({ propertyId: OTHER_PROPERTY }),
-        // Ran without a Yes, or still waits for one.
-        await aiOperation({ group: "do" }),
+        // An in-app change that ran without a Yes, or one that still waits for one.
+        await aiOperation({ group: "do", surface: "in_app" }),
         await aiOperation({ status: "pending" }),
         await aiOperation({ action: "inbox_reply_draft_save" }),
         // No such operation.
@@ -520,13 +528,16 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
     organizationId?: string;
     propertyId?: string;
     userId?: string;
+    surface?: "mcp" | "in_app";
   }): Promise<string> {
     const result = await admin.query<{ id: string }>(
       `INSERT INTO platform.ai_operations
-         (id, organization_id, property_id, user_id, surface, connection_id, client, action,
-          action_version, action_group, business_key, arguments, status, expires_at, lease_owner,
-          lease_expires_at, started_at)
-       SELECT id, $1::uuid, $2::uuid, $3::uuid, 'mcp', gen_random_uuid(), 'test-client', $4, 1,
+         (id, organization_id, property_id, user_id, surface, connection_id, conversation_id,
+          client, action, action_version, action_group, business_key, arguments, status,
+          expires_at, lease_owner, lease_expires_at, started_at)
+       SELECT id, $1::uuid, $2::uuid, $3::uuid, $8,
+              CASE WHEN $8 = 'mcp' THEN gen_random_uuid() END,
+              CASE WHEN $8 = 'in_app' THEN gen_random_uuid() END, 'test-client', $4, 1,
               $5, encode(sha256(convert_to(id::text, 'UTF8')), 'hex'),
               jsonb_build_object('threadId', $7::text), $6,
               CASE WHEN $6 = 'pending' THEN now() + interval '10 minutes' END,
@@ -543,6 +554,7 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox manual reply command", () => {
         values.group ?? "ask",
         values.status ?? "running",
         values.threadId ?? THREAD,
+        values.surface ?? "mcp",
       ],
     );
     return result.rows[0]!.id;

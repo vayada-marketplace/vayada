@@ -1,7 +1,8 @@
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { createPgGuestDataReads } from "./guestDataReads.js";
+import { MCP_GUEST_TEXT_GUARD_MS } from "../mcp/mcpChangePolicy.js";
+import { createPgGuestDataReads, createPgGuestTextReads } from "./guestDataReads.js";
 import { GUEST_DATA_ASK_FIRST_MS } from "./proposeChange.js";
 
 // VAY-2635: a connection (or chat) counts as having read guest data when the action log has a
@@ -41,13 +42,14 @@ describe.skipIf(!URL)("guest data reads (PostgreSQL)", () => {
     conversationId?: string | null;
     sensitive: boolean;
     hoursAgo: number;
+    kinds?: string[];
   }) =>
     admin.query(
       `INSERT INTO platform.ai_tool_calls
          (occurred_at, organization_id, user_id, surface, client, connection_id, conversation_id,
-          action, action_group, outcome, latency_ms, sensitive, request_id)
+          action, action_group, outcome, latency_ms, sensitive, request_id, guest_data_kinds)
        VALUES (now() - make_interval(hours => $1), $2, $3, $4, 'test_app', $5, $6,
-               'bookings_get', 'R1', 'ok', 5, $7, 'request-1')`,
+               'bookings_get', 'R1', 'ok', 5, $7, 'request-1', $8::text[])`,
       [
         row.hoursAgo,
         ORG,
@@ -56,6 +58,7 @@ describe.skipIf(!URL)("guest data reads (PostgreSQL)", () => {
         row.connectionId === undefined ? CONNECTION : row.connectionId,
         row.conversationId ?? null,
         row.sensitive,
+        row.kinds ?? [],
       ],
     );
 
@@ -119,5 +122,36 @@ describe.skipIf(!URL)("guest data reads (PostgreSQL)", () => {
     // The MCP connection is a different channel: unmarked.
     expect(await mcp()).toBe(false);
     expect(await mcp({ connectionId: null })).toBe(true);
+  });
+
+  // VAY-2663: the MCP guard counts only guest-written text that reached the AI app.
+  it("marks a connection for the guard only after guest-written text reached it", async () => {
+    const guard = createPgGuestTextReads(pool);
+    const text = (over: Partial<Parameters<typeof guard>[0]> = {}) =>
+      guard({
+        organizationId: ORG,
+        userId: PERSON,
+        surface: "mcp",
+        connectionId: CONNECTION,
+        conversationId: null,
+        since: new Date(Date.now() - MCP_GUEST_TEXT_GUARD_MS),
+        ...over,
+      });
+    await logged({ sensitive: true, hoursAgo: 1, kinds: ["guest_names", "finance"] });
+    await logged({ sensitive: true, hoursAgo: 25, kinds: ["guest_text"] });
+    await logged({
+      sensitive: true,
+      hoursAgo: 1,
+      connectionId: OTHER_CONNECTION,
+      kinds: ["guest_text"],
+    });
+    await logged({ sensitive: true, hoursAgo: 1, userId: OTHER_PERSON, kinds: ["guest_text"] });
+    expect(await text()).toBe(false);
+    expect(await text({ connectionId: OTHER_CONNECTION })).toBe(true);
+    expect(await text({ userId: OTHER_PERSON })).toBe(true);
+    await logged({ sensitive: true, hoursAgo: 23, kinds: ["guest_names", "guest_text"] });
+    expect(await text()).toBe(true);
+    // A change with no channel refuses.
+    expect(await text({ connectionId: null })).toBe(true);
   });
 });

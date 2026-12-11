@@ -25,8 +25,7 @@ export const bookingCreate = defineChangeAction({
     "checkIn, YYYY-MM-DD), with the guest's first and last name, the number of adults and how " +
     "the guest asked (directSource). Unpaid: nothing is charged; expectedMethod is how the " +
     "guest will pay. Give the guest's email to send them the booking confirmation, or null to " +
-    "send none. No add-ons, children or other guests. The person confirms it in vayada, with " +
-    "the price, before it runs.",
+    "send none. No add-ons, children or other guests.",
   route: "POST /api/pms/properties/:propertyId/manual-bookings",
   body: z.strictObject({
     contractVersion: z

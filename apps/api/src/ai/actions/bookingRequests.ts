@@ -4,7 +4,10 @@
 // impact) when the AI asks, the card shows that preview, and the Yes applies exactly it: the apply
 // refuses it once the booking or what the action does changed, or once the preview expired, so a
 // Yes never does more than the card showed. The card closes before the preview does.
+import { pricingCurrencyScale } from "@vayada/domain-pms";
 import { z } from "zod";
+
+import { decimalDifference, minorToDecimal } from "../money.js";
 
 import {
   defineChangeAction,
@@ -123,38 +126,65 @@ export const rejectPreview = hostActionPreview(
   NOT_REJECTED,
 );
 
+/** The money in a Booking action's preview (VAY-2663): the stay's totals and a card refund. */
+const previewMoney = z.object({
+  impact: z.object({
+    currency: z.string(),
+    totalAmount: z.string(),
+    newTotalAmount: z.string(),
+    cardRefund: z.object({ refundMinor: z.string(), currency: z.string() }).nullish(),
+  }),
+});
+
 /** The preview of changing the booking's stay dates (VAY-2560). */
-export const datesPreview = hostActionPreview(
-  "edit_dates",
-  z.strictObject({ checkIn: z.iso.date(), checkOut: z.iso.date(), reason, guestMessage }),
-  NOT_MOVED,
-  DATE_REASONS,
-);
+export const datesPreview: ChangeCurrentState = {
+  ...hostActionPreview(
+    "edit_dates",
+    z.strictObject({ checkIn: z.iso.date(), checkOut: z.iso.date(), reason, guestMessage }),
+    NOT_MOVED,
+    DATE_REASONS,
+  ),
+  // VAY-2663: what the stay costs more (or less, below zero) at the new dates.
+  money(answer) {
+    const { impact } = previewMoney.parse(answer);
+    const difference = decimalDifference(impact.newTotalAmount, impact.totalAmount);
+    return difference === null ? null : { amountDecimal: difference, currency: impact.currency };
+  },
+};
 
 /** The preview of cancelling the booking (VAY-2560): who asked decides the money. */
-export const cancelPreview = hostActionPreview(
-  "cancel",
-  z.strictObject({
-    cancellationKind: z.enum(["property", "guest_request"]),
-    reason,
-    guestMessage,
-  }),
-  NOT_CANCELLED,
-);
+export const cancelPreview: ChangeCurrentState = {
+  ...hostActionPreview(
+    "cancel",
+    z.strictObject({
+      cancellationKind: z.enum(["property", "guest_request"]),
+      reason,
+      guestMessage,
+    }),
+    NOT_CANCELLED,
+  ),
+  // VAY-2663: what goes back to the guest's card; nothing when the guest paid no card online.
+  money(answer) {
+    const { impact } = previewMoney.parse(answer);
+    if (!impact.cardRefund) return { amountDecimal: "0", currency: impact.currency };
+    const scale = pricingCurrencyScale(impact.cardRefund.currency);
+    const amount = scale === null ? null : minorToDecimal(impact.cardRefund.refundMinor, scale);
+    return amount === null ? null : { amountDecimal: amount, currency: impact.cardRefund.currency };
+  },
+};
 
 export const bookingRequestReject = defineChangeAction({
   name: "booking_request_reject",
   version: 1,
   description:
-    "Asks the person to reject a booking request that waits for the hotel's answer, as Reject " +
-    "request in Booking actions does: the booking is declined, a hold on the guest's card is " +
-    "released and nothing is charged, the nights are free again, and the guest gets an email " +
-    "that the request was declined. guestBookingId is from bookings_search or bookings_get. " +
-    "reason is for the hotel's team only: the guest never sees it. guestMessage is optional and " +
-    "goes to the guest in that email, so write it to the guest, in their language. It may hold " +
-    "no email address or phone number other than the hotel's own, no link, no bank details and " +
-    "no booking reference. vayada previews the reject, shows the person a card with what it " +
-    "does, and changes nothing until they say Yes there.",
+    "Rejects a booking request that waits for the hotel's answer, as Reject request in " +
+    "Booking actions does: the booking is declined, a hold on the guest's card is released " +
+    "and nothing is charged, the nights are free again, and the guest gets an email that the " +
+    "request was declined. guestBookingId is from bookings_search or bookings_get. reason is " +
+    "for the hotel's team only: the guest never sees it. guestMessage is optional and goes to " +
+    "the guest in that email, so write it to the guest, in their language. It may hold no " +
+    "email address or phone number other than the hotel's own, no link, no bank details and " +
+    "no booking reference. vayada previews the reject and applies exactly that preview.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({ previewId: z.uuid() }),
@@ -182,17 +212,17 @@ export const bookingCancel = defineChangeAction({
   name: "booking_cancel",
   version: 1,
   description:
-    "Asks the person to cancel a confirmed booking made on the hotel's booking page, as Cancel " +
-    "booking in Booking actions does. guestBookingId is from bookings_search or bookings_get. " +
+    "Cancels a confirmed booking made on the hotel's booking page, as Cancel booking in " +
+    "Booking actions does. guestBookingId is from bookings_search or bookings_get. " +
     'cancellationKind says who asked: "property" when the hotel cancels (no cancellation fee: ' +
     'a card payment goes back in full), "guest_request" when the guest asked (the booked ' +
     "cancellation terms decide the fee and the refund). The guest gets an email that the " +
-    "booking was cancelled, and the nights are free again. reason is for the hotel's team only: " +
-    "the guest never sees it. guestMessage is optional and goes to the guest in that email, so " +
-    "write it to the guest, in their language. It may hold no email address or phone number " +
-    "other than the hotel's own, no link, no bank details and no booking reference. vayada " +
-    "previews the cancellation, shows the person a card with the refund, fee and message, and " +
-    "changes nothing until they say Yes there. A cancellation can't be undone.",
+    "booking was cancelled, and the nights are free again. reason is for the hotel's team " +
+    "only: the guest never sees it. guestMessage is optional and goes to the guest in that " +
+    "email, so write it to the guest, in their language. It may hold no email address or " +
+    "phone number other than the hotel's own, no link, no bank details and no booking " +
+    "reference. vayada previews the cancellation (the refund, the fee and the message) and " +
+    "applies exactly that preview. A cancellation can't be undone.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({ previewId: z.uuid() }),
@@ -221,17 +251,17 @@ export const bookingDatesChange = defineChangeAction({
   name: "booking_dates_change",
   version: 1,
   description:
-    "Asks the person to change the stay dates of a confirmed booking made on the hotel's " +
-    "booking page, as Edit stay dates in Booking actions does: the same rooms are booked again " +
-    "for the new nights at the price vayada works out, and room numbers are cleared. Only an " +
-    "unpaid pay-at-hotel or cash booking without add-ons. guestBookingId is from bookings_search " +
-    "or bookings_get; checkIn and checkOut are the new dates (YYYY-MM-DD). The guest gets an " +
-    "email with the new dates. reason is for the hotel's team only: the guest never sees it. " +
-    "guestMessage is optional and goes to the guest in that email, so write it to the guest, in " +
-    "their language. It may hold no email address or phone number other than the hotel's own, " +
-    "no link, no bank details and no booking reference. vayada previews the change, shows the " +
-    "person a card with the new total and terms, and changes nothing until they say Yes there. " +
-    "A date change can't be undone; to go back, ask for another one.",
+    "Changes the stay dates of a confirmed booking made on the hotel's booking page, as Edit " +
+    "stay dates in Booking actions does: the same rooms are booked again for the new nights " +
+    "at the price vayada works out, and room numbers are cleared. Only an unpaid pay-at-hotel " +
+    "or cash booking without add-ons. guestBookingId is from bookings_search or bookings_get; " +
+    "checkIn and checkOut are the new dates (YYYY-MM-DD). The guest gets an email with the " +
+    "new dates. reason is for the hotel's team only: the guest never sees it. guestMessage is " +
+    "optional and goes to the guest in that email, so write it to the guest, in their " +
+    "language. It may hold no email address or phone number other than the hotel's own, no " +
+    "link, no bank details and no booking reference. vayada previews the change (the new " +
+    "total and terms) and applies exactly that preview. A date change can't be undone; to go " +
+    "back, make another one.",
   route: "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
   pathParams: { guestBookingId: z.uuid() },
   body: z.strictObject({ previewId: z.uuid() }),

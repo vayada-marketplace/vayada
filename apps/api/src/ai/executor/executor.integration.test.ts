@@ -382,6 +382,38 @@ describe.skipIf(!url)("the executor of AI changes on PostgreSQL (VAY-2524)", () 
     ]);
   });
 
+  // VAY-2663 (decision 279a): an AI app's MCP change runs at once; an in-app one still asks.
+  it("starts and runs an MCP change at once, and never an in-app change without a Yes", async () => {
+    const threadId = await newThread();
+    const change = {
+      organizationId: org,
+      propertyId: property,
+      userId: user,
+      surface: "mcp" as const,
+      connectionId: conversation,
+      client: "claude.ai",
+      action: { ...threadMarkDone, group: "do" as const },
+      arguments: { propertyId: property, threadId, expectedThreadVersion: 4 },
+    };
+    const operation = await executor("tab-a").startNow(change);
+    expect(operation).toMatchObject({ status: "done", surface: "mcp", group: "do" });
+    // The same tool call again gets the same change back; nothing runs twice.
+    expect((await executor("tab-b").startNow(change)).id).toBe(operation.id);
+    expect(log.rows.filter((row) => row.operationId === operation.id)).toHaveLength(1);
+
+    await expect(
+      executor("tab-a").startNow({
+        ...change,
+        surface: "in_app",
+        connectionId: undefined,
+        conversationId: conversation,
+        requestScope: "turn-9",
+        client: "vayada:pms",
+      } as never),
+    ).rejects.toThrow("Only a draft or an AI app's MCP change runs without a Yes");
+    expect(runFailures).toEqual([]);
+  });
+
   it("never fails a taken-over run on a refusal once its earlier request may have gone out", async () => {
     const threadId = await newThread();
     const { operation } = await ask(threadId);

@@ -3,8 +3,8 @@
 // era) as plain JSON. Every call is the connection's person, in the connection's account, with
 // exactly their own rights, as the in-app assistant runs its tools (registryTools.ts): a fresh
 // delegated context per tool call, the shared AI call limits and one action log row per call.
-// VAY-2528: with AI changes on, also the changes the person may ask for (mcpChanges.ts): the AI app
-// asks, and only the person's Yes on vayada's page makes the change.
+// VAY-2528: with AI changes on, also the changes the person may make (mcpChanges.ts). VAY-2663
+// (decision 279a): a change runs at once from the chat, with no Yes page in vayada.
 // VAY-2559: and undo_change, an AI app's Undo of its own change (ai/undo/mcpUndo.ts).
 import { randomUUID } from "node:crypto";
 
@@ -14,7 +14,6 @@ import {
   McpServer,
   WebStandardStreamableHTTPServerTransport,
   type AuthInfo,
-  type InputRequiredResult,
   type McpRequestContext,
   type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
@@ -45,10 +44,9 @@ import {
   createMcpChangeCalls,
   jsonInput,
   mcpChangeActions,
-  openPageRequest,
-  opensLinks,
+  mcpChangeDescription,
+  mcpChangeInput,
   resumedChange,
-  type ChangeAnswer,
   type McpChanges,
 } from "./mcpChanges.js";
 import type { McpTokenClaims } from "./mcpToken.js";
@@ -203,14 +201,8 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       })
     : null;
 
-  /**
-   * One tool call's answer as the AI app reads it; `instead` may turn a result into a request for
-   * the AI app's person (URL elicitation).
-   */
-  const toolResult = async (
-    run: () => Promise<ActionResult>,
-    instead?: (data: unknown) => InputRequiredResult | null,
-  ) => {
+  /** One tool call's answer as the AI app reads it. */
+  const toolResult = async (run: () => Promise<ActionResult>) => {
     let result: ActionResult;
     try {
       result = await run();
@@ -220,12 +212,10 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
       return { isError: true, content: [{ type: "text" as const, text: UNAVAILABLE }] };
     }
     if (result.ok)
-      return (
-        instead?.(result.data) ?? {
-          content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
-          structuredContent: result.data as Record<string, unknown>,
-        }
-      );
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result.data) }],
+        structuredContent: result.data as Record<string, unknown>,
+      };
     const { message, retryAfterSeconds } = result.error;
     const text =
       retryAfterSeconds === undefined
@@ -252,25 +242,22 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
         },
         (input: unknown, ctx) => toolResult(() => session.call(action, input, ctx.mcpReq.id)),
       );
-    // VAY-2528: each change the person may ask for, and how one of them stands.
+    // VAY-2528: each change the person may make, and how one of them stands. VAY-2663: it runs
+    // when called; a call back about a change asked before (its page offered) only reports it.
     for (const action of session.changes)
       server.registerTool(
         action.name,
         {
-          description: action.description,
-          inputSchema: listedInput(jsonInput(action.input)),
+          description: mcpChangeDescription(action),
+          inputSchema: listedInput(jsonInput(mcpChangeInput(action))),
           outputSchema: CHANGE_ANSWER,
           annotations: changeAnnotations(action),
         },
         (input: unknown, ctx) => {
-          const { id, envelope } = ctx.mcpReq;
+          const { id } = ctx.mcpReq;
           const resumed = resumedChange(ctx.mcpReq.requestState());
           if (resumed) return toolResult(() => session.resume(action, resumed, id));
-          // An AI app that can open a link for its person gets the page to open; others the link.
-          return toolResult(
-            () => session.ask(action, input, id),
-            opensLinks(envelope) ? (data) => openPageRequest(data as ChangeAnswer) : undefined,
-          );
+          return toolResult(() => session.ask(action, input, id));
         },
       );
     if (session.changes.length > 0)

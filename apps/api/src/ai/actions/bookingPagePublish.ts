@@ -79,12 +79,11 @@ export const bookingPagePublish = defineChangeAction({
   name: "booking_page_publish",
   version: 1,
   description:
-    "Asks the person to publish the property's booking page: its current setup goes online for " +
-    "guests and replaces the version live now, as Publish in vayada does. vayada checks the setup " +
-    "first and refuses when it isn't ready; it shows the person a card with the checks and what is " +
-    "live now, and nothing is published until they say yes there. Publishing then takes up to a " +
-    "minute: change_status says whether it is live yet, or why it failed. Only the account's owner " +
-    "or operator can publish.",
+    "Publishes the property's booking page: its current setup goes online for guests and " +
+    "replaces the version live now, as Publish in vayada does. vayada checks the setup first " +
+    "and refuses when it isn't ready. Publishing then takes up to a minute: change_status " +
+    "says whether it is live yet, or why it failed. Only the account's owner or operator can " +
+    "publish.",
   route: "POST /api/hotel-setup/properties/:propertyId/publications/booking",
   body: z.strictObject({
     expectedActiveContentRevisionId: z.uuid().nullable(),
