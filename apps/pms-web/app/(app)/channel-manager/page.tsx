@@ -9,6 +9,12 @@ import {
 } from "@/components/channel-manager/ChannelManagerView";
 import type { ChannelActions } from "@/components/channel-manager/SelfServeConnect";
 import {
+  channelsMoving,
+  mergeChannels,
+  putChannel,
+  type Channels,
+} from "@/components/channel-manager/selfServeChannels";
+import {
   SelfServeScreens,
   selfServeErrorKey,
   type AvailableReadiness,
@@ -25,6 +31,7 @@ import {
   syncChannelPrices,
   type ChannelManagerView as View,
 } from "@/services/channelManager";
+import { rememberAirbnbSignIn } from "@/services/channelManager/airbnbSignIn";
 import {
   checkBookingComHotel,
   connectBookingCom,
@@ -45,8 +52,6 @@ const SYNC_FOLLOW_MS = 10 * 60_000;
 const SETUP_POLL_MS = 10_000;
 /** VAY-2659: how often the channels are read again while one is connecting or going live (contract: 3–5 s). */
 const CHANNELS_POLL_MS = 4_000;
-
-type Channels = { owner: boolean; channels: readonly SelfServeChannel[] };
 
 /** VAY-2659: present only where the API says self-serve is available for the hotel (today the pilot). */
 type SelfServe = {
@@ -331,7 +336,7 @@ export default function ChannelManagerPage() {
     async (propertyId: string) => {
       try {
         const channels = await getSelfServeChannels(propertyId);
-        setChannels(propertyId, () => channels);
+        setChannels(propertyId, (current) => mergeChannels(current, channels));
       } catch (error) {
         // Switched off (404): the page goes back to how it was; any other failure waits for the next look.
         if (!notFound(error)) return;
@@ -346,28 +351,25 @@ export default function ChannelManagerPage() {
   );
 
   // VAY-2659: a channel that is connecting (Booking.com being created, or Airbnb's sign-in not back yet) or
-  // going live is read again every 4 s.
-  const channelsMoving =
-    state.kind === "ready" &&
-    Boolean(
-      state.selfServe?.channels?.channels.some(
-        (channel) => channel.phase === "connecting" || channel.phase === "going_live",
-      ),
-    );
+  // going live, with no stopped step, is read again every 4 s while the page is in view, and at once when
+  // it comes back into view (the owner signs in to Airbnb in another tab).
+  const moving = state.kind === "ready" && channelsMoving(state.selfServe?.channels ?? null);
   useEffect(() => {
-    if (!channelsMoving || !readyPropertyId) return;
-    const timer = setInterval(() => void rereadChannels(readyPropertyId), CHANNELS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [channelsMoving, readyPropertyId, rereadChannels]);
+    if (!moving || !readyPropertyId) return;
+    const look = () => {
+      if (document.visibilityState === "visible") void rereadChannels(readyPropertyId);
+    };
+    const timer = setInterval(look, CHANNELS_POLL_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [moving, readyPropertyId, rereadChannels]);
 
   function channelActionsFor(propertyId: string): ChannelActions {
     const put = (channel: SelfServeChannel) =>
-      setChannels(propertyId, (current) => ({
-        ...current,
-        channels: current.channels.some((item) => item.ota === channel.ota)
-          ? current.channels.map((item) => (item.ota === channel.ota ? channel : item))
-          : [...current.channels, channel],
-      }));
+      setChannels(propertyId, (current) => putChannel(current, channel));
     // A refused press may mean the channel moved on (connected meanwhile, a step running): show it as it is.
     const orReread = async <T,>(press: () => Promise<T>) => {
       try {
@@ -384,6 +386,7 @@ export default function ChannelManagerPage() {
       signInAirbnb: () =>
         orReread(async () => {
           const link = await startAirbnbSignIn(propertyId);
+          rememberAirbnbSignIn(link.attemptId, propertyId, link.expiresAt);
           void rereadChannels(propertyId);
           return link;
         }),

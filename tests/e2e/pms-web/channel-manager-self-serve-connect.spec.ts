@@ -258,11 +258,14 @@ test("shows staff each channel's step read-only, on a laptop", async ({ page }, 
     false,
   );
   const posts: string[] = [];
+  let reads = 0;
   page.on("request", (request) => {
     if (request.method() !== "GET" && request.url().includes("/self-serve"))
       posts.push(request.url());
+    if (request.method() === "GET" && request.url().endsWith("/self-serve/channels")) reads += 1;
   });
 
+  await page.clock.install();
   await page.goto("/channel-manager");
   const screen = page.getByRole("region", { name: "Connect your channels" });
   await expect(screen.getByText("Only the account owner can connect channels.")).toBeVisible();
@@ -271,6 +274,11 @@ test("shows staff each channel's step read-only, on a laptop", async ({ page }, 
   await expect(screen.getByText("1 listing")).toBeVisible();
   await expect(screen.getByRole("button")).toHaveCount(0);
   await expect(screen.getByRole("textbox")).toHaveCount(0);
+  // A stopped step waits for the owner's Retry: the page doesn't keep reading.
+  const before = reads;
+  await page.clock.fastForward(12_000);
+  await expect(screen.getByText("Channex couldn't create the channel.")).toBeVisible();
+  expect(reads).toBe(before);
   expect(posts).toEqual([]);
   await assertHealthy();
 });
@@ -294,4 +302,123 @@ test("keeps screen 2's done while the channel routes aren't live yet (404)", asy
   await expect(page.getByText("Connect your channels")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Where your rooms sell" })).toHaveCount(0);
   await assertHealthy();
+});
+
+test("moves on from a finished set-up to connecting, by itself", async ({ page }, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await page.route(selfServe, (route) => route.fulfill({ json: ready }));
+  let setupNow: Record<string, unknown> = {
+    ...done,
+    step: "send",
+    status: "running",
+    progress: { nights: { done: 100, total: 1460 } },
+  };
+  await page.route(`${selfServe}/setup`, (route) => route.fulfill({ json: { setup: setupNow } }));
+  await page.route(`${selfServe}/channels`, (route) =>
+    route.fulfill({ json: { owner: true, channels: [channel(), airbnb()] } }),
+  );
+
+  await page.clock.install();
+  await page.goto("/channel-manager");
+  await expect(
+    page.getByRole("region", { name: "Setting up your rooms in Channex" }),
+  ).toBeVisible();
+  setupNow = done;
+  await page.clock.fastForward(10_000);
+  await expect(page.getByRole("region", { name: "Connect your channels" })).toBeVisible();
+  await assertHealthy();
+});
+
+test("says when the browser blocked Airbnb's tab, and gives the link", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await page.addInitScript(() => {
+    window.open = () => null;
+  });
+  let now = [channel(), airbnb()];
+  await openPilot(page, () => now);
+  await page.route(`${selfServe}/channels/airbnb/sign-in`, (route) => {
+    now = [channel(), airbnb({ phase: "connecting" })];
+    return route.fulfill({
+      json: {
+        url: `${AIRBNB}/oauth?attempt=a1`,
+        expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+        attemptId: "a1",
+      },
+    });
+  });
+
+  await page.goto("/channel-manager");
+  const card = page.getByRole("region", { name: "Airbnb" });
+  await card.getByRole("button", { name: "Sign in with Airbnb" }).click();
+  await expect(
+    card.getByText(
+      "Your browser didn't open a new tab. Open the Airbnb sign-in with the link below.",
+    ),
+  ).toBeVisible();
+  await expect(card.getByRole("link", { name: "Open the Airbnb sign-in" })).toHaveAttribute(
+    "href",
+    `${AIRBNB}/oauth?attempt=a1`,
+  );
+  await expectNoSidewaysScroll(page);
+});
+
+test("finishes the Airbnb sign-in for the hotel that started it, even after switching hotels", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  // The sign-in started on another of the owner's hotels; since then this hotel was chosen.
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "pms_airbnb_sign_ins",
+      JSON.stringify({
+        a1: {
+          propertyId: "other-hotel",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      }),
+    );
+  });
+  await openPilot(page, () => [channel(), airbnb()]);
+  const completes: string[] = [];
+  await page.route("**/channels/airbnb/sign-in/*/complete", (route) => {
+    completes.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 202, json: { channel: airbnb({ phase: "matching" }) } });
+  });
+
+  await page.goto("/channel-manager/airbnb-return/a1");
+  await page.waitForURL("**/channel-manager");
+  expect(completes).toEqual([
+    "/api/pms/properties/other-hotel/channel-manager/self-serve/channels/airbnb/sign-in/a1/complete",
+  ]);
+});
+
+test("lets the owner try the Airbnb return again when Channex was out of reach", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  let now = [channel(), airbnb({ phase: "connecting" })];
+  await openPilot(page, () => now);
+  let tries = 0;
+  await page.route(`${selfServe}/channels/airbnb/sign-in/*/complete`, (route) => {
+    tries += 1;
+    if (tries === 1) return route.fulfill({ status: 503, json: { code: "channex_unavailable" } });
+    now = [
+      channel(),
+      airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 0, notSold: 0 } }),
+    ];
+    return route.fulfill({ status: 202, json: { channel: now[1] } });
+  });
+
+  await page.goto("/channel-manager/airbnb-return/a1");
+  const returning = page.getByRole("region", { name: "Connecting Airbnb" });
+  await expect(returning.getByRole("alert")).toHaveText(
+    "Channex couldn't be reached just now, so nothing changed. Try again in a minute.",
+  );
+  await returning.getByRole("button", { name: "Try again" }).click();
+  await page.waitForURL("**/channel-manager");
+  await expect(page.getByRole("region", { name: "Airbnb" }).getByText("2 listings")).toBeVisible();
+  expect(tries).toBe(2);
 });

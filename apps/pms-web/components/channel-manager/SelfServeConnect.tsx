@@ -1,7 +1,12 @@
 "use client";
 
 import { ArrowPathIcon, ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
-import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import type {
+  ChannelManagerOta,
+  SelfServeAirbnbSignInRefusal,
+  SelfServeChannelRetryRefusal,
+  SelfServeConnectRefusal,
+} from "@vayada/domain-pms-channex";
 import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -24,19 +29,27 @@ export type ChannelActions = {
   retry: (ota: ChannelManagerOta) => Promise<void>;
 };
 
-const CHANNEL_REFUSALS = new Set([
-  "hotel_id_invalid",
-  "provider_not_selected",
-  "hotel_id_in_use",
-  "channel_exists",
-  "setup_not_ready",
-  "sign_in_failed",
-  "sign_in_expired",
-  "no_listings",
-  "nothing_to_retry",
-  "channel_busy",
-  "channex_unavailable",
-]);
+// Every refusal code screen 3's routes answer with (typed against the contract, so a new code doesn't build
+// until it has words), plus the 503 any route can answer with.
+const CHANNEL_REFUSALS: Record<
+  | SelfServeConnectRefusal
+  | SelfServeAirbnbSignInRefusal
+  | SelfServeChannelRetryRefusal
+  | "channex_unavailable",
+  true
+> = {
+  hotel_id_invalid: true,
+  provider_not_selected: true,
+  hotel_id_in_use: true,
+  channel_exists: true,
+  setup_not_ready: true,
+  sign_in_failed: true,
+  sign_in_expired: true,
+  no_listings: true,
+  nothing_to_retry: true,
+  channel_busy: true,
+  channex_unavailable: true,
+};
 
 /** The message key for a channel press the API refused, or that didn't arrive. */
 export function channelErrorKey(error: unknown): string {
@@ -45,7 +58,7 @@ export function channelErrorKey(error: unknown): string {
     if (error.status === 404) return `${K}.channel.refusal.unavailable`;
     const code = (error.data as { code?: unknown } | undefined)?.code;
     if (code === "not_in_pilot") return `${K}.error.not_in_pilot`;
-    if (typeof code === "string" && CHANNEL_REFUSALS.has(code))
+    if (typeof code === "string" && Object.prototype.hasOwnProperty.call(CHANNEL_REFUSALS, code))
       return `${K}.channel.refusal.${code}`;
   }
   return `${K}.error.other`;
@@ -128,6 +141,7 @@ function ChannelCard({
         </span>
         <h3 className="min-w-0 flex-1 text-[15px] font-semibold text-gray-900">{name}</h3>
         <span
+          aria-live="polite"
           className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
             stage === "connected"
               ? "bg-green-50 text-green-700"
@@ -182,7 +196,7 @@ function ChannelProblem({
       className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
     >
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-semibold text-red-800">{t(`${K}.setup.stopped`)}</p>
+        <p className="text-sm font-semibold text-red-800">{t(`${K}.channel.stopped`)}</p>
         <p className="text-[13px] leading-5 text-red-800">{text}</p>
       </div>
       {owner ? (
@@ -231,7 +245,10 @@ function ConnectedDetail({ channel }: { channel: SelfServeChannel }) {
           </>
         )}
       </p>
-      <p className="text-[13px] leading-5 text-gray-500">{t(`${K}.connect.nextMatching`)}</p>
+      {/* Screens 4–6 come later; until then the later phases only read "Connected". */}
+      {channel.phase === "matching" && (
+        <p className="text-[13px] leading-5 text-gray-500">{t(`${K}.connect.nextMatching`)}</p>
+      )}
     </div>
   );
 }
@@ -302,6 +319,7 @@ function BookingComCard({
               </label>
               <input
                 id={inputId}
+                aria-describedby={`${inputId}-hint${error ? ` ${inputId}-error` : ""}`}
                 inputMode="numeric"
                 autoComplete="off"
                 value={hotelId}
@@ -320,9 +338,11 @@ function BookingComCard({
               {t(`${K}.bookingCom.${busy === "check" ? "checking" : "check"}`)}
             </button>
           </form>
-          <p className="text-[13px] leading-5 text-gray-500">{t(`${K}.bookingCom.checkHint`)}</p>
+          <p id={`${inputId}-hint`} className="text-[13px] leading-5 text-gray-500">
+            {t(`${K}.bookingCom.checkHint`)}
+          </p>
           {found && (
-            <div className="flex flex-col gap-3 rounded-lg bg-green-50 p-3">
+            <div role="status" className="flex flex-col gap-3 rounded-lg bg-green-50 p-3">
               <p className="text-[13px] leading-5 text-green-800">
                 {t(`${K}.bookingCom.found`, {
                   name: found.hotelName,
@@ -348,7 +368,7 @@ function BookingComCard({
             </div>
           )}
           {error && (
-            <p role="alert" className="text-[13px] leading-5 text-red-700">
+            <p id={`${inputId}-error`} role="alert" className="text-[13px] leading-5 text-red-700">
               {t(error)}
             </p>
           )}
@@ -370,6 +390,8 @@ function AirbnbCard({
   const { t } = useTranslation();
   const stage = stageOf(channel);
   const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  // The browser didn't open the tab (a popup blocker): the owner opens the link below themselves.
+  const [blocked, setBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setError(null), [channel?.phase, channel?.problem]);
@@ -380,6 +402,7 @@ function AirbnbCard({
     // a handle back to this page.
     const tab = window.open("", "_blank");
     if (tab) tab.opener = null;
+    setBlocked(!tab);
     setBusy(true);
     setError(null);
     try {
@@ -418,7 +441,9 @@ function AirbnbCard({
       )}
       {stage === "connecting" && owner && !channel?.problem && (
         <div className="flex flex-col gap-3">
-          <p className="text-[13px] leading-5 text-gray-700">{t(`${K}.airbnb.waiting`)}</p>
+          <p className="text-[13px] leading-5 text-gray-700">
+            {t(`${K}.airbnb.${blocked && linkUsable ? "blocked" : "waiting"}`)}
+          </p>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
             {linkUsable && link && (
               <a

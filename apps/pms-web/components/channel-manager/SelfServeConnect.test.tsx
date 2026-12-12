@@ -17,7 +17,11 @@ vi.mock("@/lib/i18n", async () => {
 });
 
 import { ApiErrorResponse } from "@/services/api/client";
-import type { SelfServeChannel, SelfServeSetup } from "@/services/channelManager/selfServe";
+import type {
+  SelfServeChannel,
+  SelfServeChannelProblem,
+  SelfServeSetup,
+} from "@/services/channelManager/selfServe";
 
 import { channelErrorKey, type ChannelActions } from "./SelfServeConnect";
 import { SelfServeScreens, type AvailableReadiness } from "./SelfServeScreens";
@@ -305,6 +309,70 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       );
     });
     expect(text(renderer.root)).not.toContain("Connect your channels");
+    expect(text(renderer.root)).toContain("Your rooms are ready in Channex");
+  });
+
+  it("words every stopped channel step in English and German", () => {
+    // Typed against the contract: a new problem code fails the type check until it's listed here.
+    const problems: Record<SelfServeChannelProblem, true> = {
+      channel_create_failed: true,
+      listings_read_failed: true,
+      matches_write_failed: true,
+      bookings_import_failed: true,
+      availability_check_failed: true,
+      send_failed: true,
+      activation_failed: true,
+      pause_failed: true,
+      step_timed_out: true,
+    };
+    for (const lang of ["en", "de"] as const) {
+      i18n.lang = lang;
+      for (const problem of Object.keys(problems) as SelfServeChannelProblem[]) {
+        const all = text(render([channel({ phase: "connecting", problem }), airbnb()]).root);
+        expect(all).not.toContain("channelManager.");
+        expect(all).not.toContain(lang === "en" ? "Something went wrong" : "etwas schiefgelaufen");
+        expect(all).toContain(
+          lang === "en" ? "This step stopped" : "Dieser Schritt wurde angehalten",
+        );
+      }
+    }
+  });
+
+  it("says the browser blocked the tab, and gives the link", async () => {
+    vi.stubGlobal("window", { open: vi.fn(() => null) });
+    const channelActions = actions();
+    const renderer = render([channel(), airbnb()], channelActions);
+    await press(card(renderer, "Airbnb"), "Sign in with Airbnb");
+    act(() => {
+      renderer.update(
+        <SelfServeScreens
+          readiness={ready}
+          setup={done}
+          channels={{ owner: true, channels: [channel(), airbnb({ phase: "connecting" })] }}
+          channelActions={channelActions}
+        />,
+      );
+    });
+    const waiting = card(renderer, "Airbnb");
+    expect(text(waiting)).toContain("Your browser didn't open a new tab.");
+    expect(waiting.find((node) => node.type === "a").props.href).toBe(
+      "https://www.airbnb.com/oauth2/auth?attempt=1",
+    );
+  });
+
+  it("says matching comes next only while a channel is matching", () => {
+    const renderer = render([
+      channel({
+        phase: "live",
+        otaPropertyId: "7742783",
+        rooms: { onChannel: 3, matched: 3, notSold: 0 },
+      }),
+      airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 0, notSold: 0 } }),
+    ]);
+    expect(text(card(renderer, "Booking.com"))).not.toContain(
+      "Matching your rooms opens here next.",
+    );
+    expect(text(card(renderer, "Airbnb"))).toContain("Matching your rooms opens here next.");
   });
 });
 
