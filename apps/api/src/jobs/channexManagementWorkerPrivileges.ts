@@ -106,9 +106,10 @@ export const optionalChannexClaimedGrants: ReadonlyMap<string, readonly string[]
   ["pms.channel_room_type_mappings", ["INSERT"]],
 ]);
 
-/** VAY-2656: reads an image may list before the platform's grant mode installs them. The running
- * image never requires them, so it starts before and after that grant; offer creation for a hotel
- * that needs one fails (and dead-letters) until the grant exists. */
+/** VAY-2656: reads that the platform's self-serve grant mode installs and its revoke takes back;
+ * every other mode leaves them out. An image that lists one starts with or without it; an older
+ * image refuses to start while it exists. Offer creation for a hotel that needs one fails (and
+ * dead-letters) until the grant exists. */
 export const optionalChannexReadGrants: ReadonlyMap<string, readonly string[]> = new Map([
   ["finance.bank_transfer_destinations", ["SELECT"]],
 ]);

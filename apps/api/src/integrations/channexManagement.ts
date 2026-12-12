@@ -1280,10 +1280,11 @@ async function safeResponseMessage(response: Response): Promise<string> {
   }
 }
 
-/** A PostgreSQL error's SQLSTATE (node-postgres sets `code`), or null for any other error. */
+/** A PostgreSQL error's SQLSTATE (node-postgres sets `code`), or null for any other error. The
+ * digit tells it from a socket error's five-letter code (EPIPE). */
 function postgresSqlState(error: unknown): string | null {
   const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : null;
+  return typeof code === "string" && /^(?=.*[0-9])[0-9A-Z]{5}$/.test(code) ? code : null;
 }
 
 function failure(

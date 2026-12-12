@@ -87,6 +87,12 @@ describe("Channex management provider", () => {
       code: "provider_unavailable",
       message: "Channex offer creation unavailable (SQLSTATE 40001).",
     });
+    // A broken socket's code is five letters too, but it is no SQLSTATE.
+    expect(await failing("EPIPE").execute(job("sync_ari"), { workerId: "worker" })).toEqual({
+      ok: false,
+      code: "provider_unavailable",
+      message: "Channex offer creation unavailable.",
+    });
   });
   it("refuses rate creation without the complete ARI continuation bundle", async () => {
     const advance = vi.fn(async () => ({ kind: "offer_creates_current" as const }));
