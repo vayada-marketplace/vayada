@@ -205,6 +205,8 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
     bookable = false,
     /** Children each room takes besides its `roomTotal` adults (VAY-2533). */
     roomChildren = 0,
+    /** With `enableCard`: the hotel also takes bank transfer and PayPal, both ready (VAY-2656). */
+    manualPayments = false,
   ) {
     if (!url || !/(^|[_-])test([_-]|$)/i.test(new URL(url).pathname.slice(1)))
       throw new Error("test database required");
@@ -329,9 +331,24 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
         [accountId, propertyId, `acct_synthetic_${accountId}`],
       );
       await pool.query(
-        "UPDATE finance.payment_settings SET provider_account_id=$2,accepted_methods=ARRAY['card','pay_at_property'] WHERE property_id=$1",
-        [propertyId, accountId],
+        "UPDATE finance.payment_settings SET provider_account_id=$2,accepted_methods=$3 WHERE property_id=$1",
+        [
+          propertyId,
+          accountId,
+          ["card", "pay_at_property", ...(manualPayments ? ["bank_transfer", "paypal"] : [])],
+        ],
       );
+      if (manualPayments) {
+        await pool.query(
+          `UPDATE finance.payment_settings SET deposit_policy=COALESCE(deposit_policy,'{}')||'{"paypalEmail":"hotel@example.test"}' WHERE property_id=$1`,
+          [propertyId],
+        );
+        await pool.query(
+          `INSERT INTO finance.bank_transfer_destinations(property_id,revision,ciphertext,key_arn,account_last4)
+           VALUES($1,1,$2,'key','3000')`,
+          [propertyId, Buffer.alloc(40)],
+        );
+      }
       await pool.query(
         `INSERT INTO finance.online_card_execution_evidence
         (id,property_id,provider_account_id,contract_version,test_suite,provider_capability_revision,property_readiness_revision,
@@ -482,7 +499,12 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
       currentTermsSource,
     };
   }
-  async function serviceFixture(total = 2, publishedAdults = 2, baseMinor = "10000") {
+  async function serviceFixture(
+    total = 2,
+    publishedAdults = 2,
+    baseMinor = "10000",
+    everyPayment = false,
+  ) {
     const f = await fixture(
         (snapshot) => ({
           ...snapshot,
@@ -505,9 +527,12 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
           })),
         }),
         undefined,
-        false,
+        everyPayment,
         // The room capacity must precede the source evidence that the publication pins.
         total,
+        false,
+        0,
+        everyPayment,
       ),
       propertyId = f.scope.propertyId,
       jobId = randomUUID();
@@ -568,8 +593,8 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
       serviceRead: () => readPublishedPricingForChannexJob(pool, input),
     };
   }
-  async function creationFixture(baseMinor = "10000", savedOffer = false) {
-    const f = await serviceFixture(2, 2, baseMinor);
+  async function creationFixture(baseMinor = "10000", savedOffer = false, everyPayment = false) {
+    const f = await serviceFixture(2, 2, baseMinor, everyPayment);
     await f.publish();
     const roomTypeId = f.snapshot.rooms[0].roomTypeId,
       externalRoomTypeId = randomUUID();
@@ -10696,15 +10721,27 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
       ),
     ).not.toBeNull();
   });
-  it.each(["create", "sync", "reprice", "closed-ari", "lost-send", "activate"])(
+  it.each([
+    "create",
+    "sync",
+    "sync-every-payment",
+    "reprice",
+    "closed-ari",
+    "lost-send",
+    "activate",
+  ])(
     "runs %s through the exact restricted Channex login",
     async (stage) => {
       // "sync" and "reprice" keep the fixture's sync_ari job (the scheduled job path, not one-offer
       // provisioning) and run in the VAY-2108 claimed scope, as production does.
-      const scheduled = stage === "sync" || stage === "reprice";
+      // VAY-2656: "sync-every-payment" is a hotel that takes card, pay at property, bank transfer
+      // and PayPal, so each read of the payment readiness runs on this login. The pilot's sync
+      // failed there (42501): it also takes bank transfer.
+      const everyPayment = stage === "sync-every-payment";
+      const scheduled = stage === "sync" || stage === "reprice" || everyPayment;
       const seeded =
         stage === "create" || scheduled ? null : await initialAriFixture("10000", true);
-      const f = seeded ?? (await creationFixture("10000", !scheduled));
+      const f = seeded ?? (await creationFixture("10000", !scheduled, everyPayment));
       let claimedOperations: string[] = [];
       if (stage === "activate" && seeded) {
         await seedCurrentAvailability(seeded!);
@@ -10752,9 +10789,20 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
             )
           ).rows,
         ).toEqual([{ role, rolsuper: false, rolbypassrls: false }]);
-        expect(await readPublishedPricingForChannexJob(worker, f.input)).toMatchObject({
-          kind: "available",
-        });
+        const published = await readPublishedPricingForChannexJob(worker, f.input);
+        expect(published).toMatchObject({ kind: "available" });
+        if (everyPayment) {
+          // All four methods ready proves that no branch of the readiness was skipped.
+          expect(published).toMatchObject({
+            owners: {
+              finance: { methods: ["pay_at_property", "card", "bank_transfer", "paypal"] },
+            },
+          });
+          // The grant is the two columns the readiness reads; the bank details stay closed.
+          await expect(
+            worker.query("SELECT ciphertext FROM finance.bank_transfer_destinations"),
+          ).rejects.toMatchObject({ code: "42501" });
+        }
         if (stage === "create") {
           const job = {
             ...f.input,

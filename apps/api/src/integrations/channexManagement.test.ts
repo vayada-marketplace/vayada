@@ -54,6 +54,40 @@ describe("Channex management provider", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+  it("keeps the database's cause when rate creation throws (VAY-2656)", async () => {
+    const unused = async (): Promise<never> => {
+      throw new Error("ARI must wait for creation");
+    };
+    const failing = (code: string) =>
+      createChannexManagementProvider({
+        apiBaseUrl: "https://staging.channex.io",
+        apiKey: "test",
+        fetch: vi.fn<typeof fetch>(),
+        plans: { plan: unused },
+        reconcileClosedUploads: unused,
+        dispatchClosedUpload: unused,
+        reconcileRoomAvailability: unused,
+        prepareRoomAvailability: unused,
+        advancePublishedOffers: async () => {
+          throw Object.assign(new Error("permission denied for table bank_transfer_destinations"), {
+            code,
+          });
+        },
+      });
+    // A refused privilege never passes on a retry: the job fails at once, naming the SQLSTATE.
+    expect(await failing("42501").execute(job("sync_ari"), { workerId: "worker" })).toEqual({
+      ok: false,
+      code: "invalid_state",
+      message:
+        "Channex offer creation refused (SQLSTATE 42501): permission denied for table bank_transfer_destinations",
+    });
+    // A serialization failure may pass on the next try.
+    expect(await failing("40001").execute(job("sync_ari"), { workerId: "worker" })).toEqual({
+      ok: false,
+      code: "provider_unavailable",
+      message: "Channex offer creation unavailable (SQLSTATE 40001).",
+    });
+  });
   it("refuses rate creation without the complete ARI continuation bundle", async () => {
     const advance = vi.fn(async () => ({ kind: "offer_creates_current" as const }));
     const provider = createChannexManagementProvider({

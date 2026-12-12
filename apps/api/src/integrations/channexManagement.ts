@@ -415,8 +415,25 @@ export function createChannexManagementProvider(config: {
               // The fixed reason code names the refusing step in the job's last error (VAY-2108).
               new Error(`Published Channex offer creation is unavailable (${result.reason}).`),
             );
-        } catch {
-          return failure("provider_unavailable", new Error("Channex offer creation unavailable."));
+        } catch (error) {
+          // VAY-2656: keep the database's cause. A refused privilege or a broken statement (SQLSTATE
+          // class 42, e.g. 42501) never passes on a retry, so it fails the job at once; its message
+          // names the table or column, never a row's values. Other classes may quote values, so
+          // only their SQLSTATE is kept.
+          const sqlState = postgresSqlState(error);
+          if (sqlState?.startsWith("42"))
+            return failure(
+              "invalid_state",
+              new Error(
+                `Channex offer creation refused (SQLSTATE ${sqlState}): ${(error as Error).message}`,
+              ),
+            );
+          return failure(
+            "provider_unavailable",
+            new Error(
+              `Channex offer creation unavailable${sqlState ? ` (SQLSTATE ${sqlState})` : ""}.`,
+            ),
+          );
         }
       }
       // VAY-2108: the initial-upload turn starts with the reconcile below (see the loop further on).
@@ -1261,6 +1278,12 @@ async function safeResponseMessage(response: Response): Promise<string> {
   } catch {
     return body.slice(0, 500);
   }
+}
+
+/** A PostgreSQL error's SQLSTATE (node-postgres sets `code`), or null for any other error. */
+function postgresSqlState(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : null;
 }
 
 function failure(
