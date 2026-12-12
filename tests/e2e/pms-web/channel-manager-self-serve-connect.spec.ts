@@ -201,7 +201,7 @@ test("signs in to Airbnb in a new tab and sees Airbnb connected once it's back",
   ];
   await page.clock.fastForward(4_000);
   await expect(card.getByText("Sunbird Villas · 2 listings")).toBeVisible();
-  await expect(card.getByText("Matching your rooms opens here next.")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Match rooms" })).toBeVisible();
   await assertHealthy();
 });
 
@@ -272,7 +272,8 @@ test("shows staff each channel's step read-only, on a laptop", async ({ page }, 
   await expect(screen.getByText("Channex couldn't create the channel.")).toBeVisible();
   await expect(screen.getByText("Ask the account owner to press Retry.")).toBeVisible();
   await expect(screen.getByText("1 listing")).toBeVisible();
-  await expect(screen.getByRole("button")).toHaveCount(0);
+  // Nothing that changes a channel; only the way to look at the matches (screen 4, read-only).
+  await expect(screen.getByRole("button")).toHaveText(["See the matches"]);
   await expect(screen.getByRole("textbox")).toHaveCount(0);
   // A stopped step waits for the owner's Retry: the page doesn't keep reading.
   const before = reads;
