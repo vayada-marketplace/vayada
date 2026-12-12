@@ -148,6 +148,12 @@ reject actual edits, including no-op updates. No Finance, booking, identity,
 property, calendar, mapping, or inventory source mutation is authorized.
 All entitlement rows belonging to an allowed property's organization remain
 readable/lockable because the authority reader locks the whole entitlement set.
+VAY-2656 adds two columns of `finance.bank_transfer_destinations` (`property_id`,
+`enabled`): the Finance readiness asks whether a hotel that takes bank transfer
+has an enabled destination. That table has no row security, so the worker can
+read those two columns for every hotel; the encrypted bank details stay closed.
+The image lists this read before the platform grants it
+(`optionalChannexReadGrants`), so a start-up passes with or without the grant.
 The Finance readiness view uses invoker security so it cannot bypass worker
 property policies. Existing general API grants already cover its source reads;
 the unchanged general runtime preflight and view reads passed on PG16 and PG17.
