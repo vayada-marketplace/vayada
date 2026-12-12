@@ -48,23 +48,18 @@ import {
   type SelfServeSetupFailure as ChannexSelfServeFailure,
   type SelfServeSetupProgress as ChannexSelfServeProgress,
   type SelfServeSetup as ChannexSelfServeSetup,
+  type SelfServeRetryRefusal,
+  type SelfServeStartRefusal,
 } from "@vayada/domain-pms-channex";
 
+// The 409 codes come from the shared contract, so the screens word every one of them.
 export type ChannexSelfServeStartResult =
   | { ok: true; setup: ChannexSelfServeSetup }
-  | {
-      ok: false;
-      code:
-        | "not_ready"
-        | "setup_exists"
-        | "channex_binding_exists"
-        | "channex_historical_binding_required"
-        | "command_refused";
-    };
+  | { ok: false; code: SelfServeStartRefusal };
 
 export type ChannexSelfServeRetryResult =
   | { ok: true; setup: ChannexSelfServeSetup }
-  | { ok: false; code: "setup_missing" | "not_stopped" | "revoked" | "command_refused" };
+  | { ok: false; code: SelfServeRetryRefusal };
 
 type Client = pg.PoolClient;
 type Pool = Pick<pg.Pool, "connect" | "query">;

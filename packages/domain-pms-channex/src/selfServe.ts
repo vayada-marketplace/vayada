@@ -138,7 +138,12 @@ export type SelfServeStartRefusal =
   | "command_refused";
 
 /** 409 codes of Retry (`POST …/self-serve/setup/retry`). */
-export type SelfServeRetryRefusal = "setup_missing" | "not_stopped" | "command_refused";
+export type SelfServeRetryRefusal =
+  | "setup_missing"
+  | "not_stopped"
+  /** vayada support switched it off (the pilot's rollback): Retry can't start it again. */
+  | "revoked"
+  | "command_refused";
 
 // ---------------------------------------------------------------------------------------------
 // Screens 3–6 (parts 3 and 4): one channel at a time, Booking.com or Airbnb.
