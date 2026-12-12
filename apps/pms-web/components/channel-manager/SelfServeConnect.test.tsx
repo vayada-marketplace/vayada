@@ -92,6 +92,13 @@ function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
     saveMatching: vi.fn(async () => {
       throw new Error("not saved on screen 3");
     }),
+    getCheck: vi.fn(async () => null),
+    startCheck: vi.fn(async () => {
+      throw new Error("not started on screen 3");
+    }),
+    goLive: vi.fn(async () => undefined),
+    refreshChannels: vi.fn(async () => undefined),
+    pause: vi.fn(async () => undefined),
     ...overrides,
   };
 }
@@ -367,17 +374,254 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     );
   });
 
-  it("offers matching only while a channel is matching (screens 5-6 come later)", () => {
+  const buttons = (root: ReactTestInstance) => root.findAllByType("button").map(text);
+  const connected = (overrides: Partial<SelfServeChannel> = {}) =>
+    channel({
+      phase: "matching",
+      otaPropertyId: "7742783",
+      rooms: { onChannel: 3, matched: 3, notSold: 0 },
+      ...overrides,
+    });
+
+  it("opens the check once every room is decided, and only then", () => {
     const renderer = render([
-      channel({
-        phase: "live",
-        otaPropertyId: "7742783",
-        rooms: { onChannel: 3, matched: 3, notSold: 0 },
-      }),
-      airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 0, notSold: 0 } }),
+      connected({ rooms: { onChannel: 3, matched: 2, notSold: 1 } }),
+      airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 1, notSold: 0 } }),
     ]);
-    expect(card(renderer, "Booking.com").findAllByType("button")).toHaveLength(0);
-    expect(button(card(renderer, "Airbnb"), "Match rooms")).toBeTruthy();
+    expect(buttons(card(renderer, "Booking.com"))).toEqual(["Check and go live", "Match rooms"]);
+    expect(buttons(card(renderer, "Airbnb"))).toEqual(["Match rooms"]);
+  });
+
+  it("says where a channel stands on the way to live, with the check open", () => {
+    for (const [phase, chip, chips] of [
+      ["checking", "Checking…", ["Check and go live"]],
+      ["ready_to_go_live", "Ready to go live", ["Check and go live", "Change matches"]],
+      ["going_live", "Going live…", ["Check and go live"]],
+    ] as const) {
+      const renderer = render([connected({ phase })]);
+      const booking = card(renderer, "Booking.com");
+      expect(text(booking)).toContain(chip);
+      // While a check or the send runs, a save would be refused: no Change matches for the owner.
+      expect(buttons(booking)).toEqual(chips);
+      // Staff may still look.
+      const staff = render([connected({ phase })], actions(), false);
+      expect(buttons(card(staff, "Booking.com"))).toContain("See the matches");
+    }
+  });
+
+  it("shows a selling channel as live, with its markup and Pause, and no check to run", () => {
+    const renderer = render([
+      connected({
+        phase: "live",
+        selling: true,
+        liveSince: "2026-12-12T11:00:00.000Z",
+        markupPercent: "15",
+      }),
+    ]);
+    const booking = card(renderer, "Booking.com");
+    expect(text(booking)).toContain("Live");
+    expect(text(booking)).toContain("Hotel ID 7742783");
+    expect(text(booking)).toContain("Your price + 15 %");
+    expect(buttons(booking)).toEqual(["Change matches", "Pause selling"]);
+  });
+
+  it("keeps a live channel 'Live' while its changes are checked, and says so", () => {
+    const renderer = render([
+      connected({ phase: "checking", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+    ]);
+    const booking = card(renderer, "Booking.com");
+    expect(text(booking)).toContain("Live");
+    expect(text(booking)).not.toContain("Checking…");
+    expect(text(booking)).toContain(
+      "Your changes are being checked. The channel keeps selling meanwhile.",
+    );
+    expect(buttons(booking)).toEqual(["Check and go live", "Pause selling"]);
+    // No Pause while the send runs (the API refuses it then).
+    const sending = render([
+      connected({ phase: "going_live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+    ]);
+    expect(buttons(card(sending, "Booking.com"))).not.toContain("Pause selling");
+    // Saved changes that aren't live yet open the check.
+    const pending = render([
+      connected({
+        phase: "live",
+        selling: true,
+        liveSince: "2026-12-12T11:00:00.000Z",
+        changesPending: true,
+      }),
+    ]);
+    expect(text(card(pending, "Booking.com"))).toContain("Saved changes aren't live yet.");
+    expect(buttons(card(pending, "Booking.com"))).toContain("Check and go live");
+  });
+
+  it("pauses only after the owner says so, and can keep selling instead", async () => {
+    const pause = vi.fn(async () => undefined);
+    const renderer = render(
+      [connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" })],
+      actions({ pause }),
+    );
+    const booking = card(renderer, "Booking.com");
+    await press(booking, "Pause selling");
+    expect(text(booking)).toContain(
+      "Pause selling on Booking.com? It stops selling these rooms. Bookings already made keep arriving",
+    );
+    await press(booking, "Keep selling");
+    expect(pause).not.toHaveBeenCalled();
+    expect(text(booking)).not.toContain("Pause selling on Booking.com?");
+    await press(booking, "Pause selling");
+    await press(booking, "Pause selling now");
+    expect(pause).toHaveBeenCalledWith("booking_com");
+  });
+
+  it("says that pausing also stops a running check", async () => {
+    const renderer = render([
+      connected({ phase: "checking", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+    ]);
+    const booking = card(renderer, "Booking.com");
+    await press(booking, "Pause selling");
+    expect(text(booking)).toContain("The check that's running stops too.");
+  });
+
+  it("says why a pause was refused", async () => {
+    const renderer = render(
+      [connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" })],
+      actions({
+        pause: vi.fn(async () => {
+          throw refused("channel_busy");
+        }),
+      }),
+    );
+    const booking = card(renderer, "Booking.com");
+    await press(booking, "Pause selling");
+    await press(booking, "Pause selling now");
+    expect(text(booking)).toContain("Another step is running for this channel.");
+  });
+
+  it("keeps a refused pause's reason when the channel moved on meanwhile", async () => {
+    const live = connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" });
+    let renderer!: ReactTestRenderer;
+    const channelActions = actions({
+      // As the page does: the channels are read again (now going live) before the refusal arrives.
+      pause: vi.fn(async () => {
+        act(() => {
+          renderer.update(
+            <SelfServeScreens
+              readiness={ready}
+              setup={done}
+              channels={{ owner: true, channels: [{ ...live, phase: "going_live" }] }}
+              channelActions={channelActions}
+            />,
+          );
+        });
+        throw refused("channel_busy");
+      }),
+    });
+    renderer = render([live], channelActions);
+    const booking = card(renderer, "Booking.com");
+    await press(booking, "Pause selling");
+    await press(booking, "Pause selling now");
+    expect(text(card(renderer, "Booking.com"))).toContain(
+      "Another step is running for this channel.",
+    );
+    expect(buttons(card(renderer, "Booking.com"))).not.toContain("Pause selling");
+  });
+
+  it("asks before pausing a channel that waits to go live, without claiming a check runs", async () => {
+    const renderer = render([
+      connected({
+        phase: "ready_to_go_live",
+        selling: true,
+        liveSince: "2026-12-12T11:00:00.000Z",
+      }),
+    ]);
+    const booking = card(renderer, "Booking.com");
+    await press(booking, "Pause selling");
+    expect(text(booking)).toContain("Pause selling on Booking.com?");
+    expect(text(booking)).not.toContain("The check that's running stops too.");
+  });
+
+  it("lets a stopped step speak for a selling channel, without the changes note", () => {
+    const renderer = render([
+      connected({
+        phase: "checking",
+        problem: "availability_check_failed",
+        selling: true,
+        liveSince: "2026-12-12T11:00:00.000Z",
+      }),
+    ]);
+    const booking = text(card(renderer, "Booking.com"));
+    expect(booking).not.toContain("Your changes are being checked");
+    expect(booking).toContain("This step stopped");
+  });
+
+  it("shows a pause on its way, a failed pause with Retry, and a paused channel", () => {
+    const pausing = render([
+      connected({ phase: "pausing", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+    ]);
+    const booking = card(pausing, "Booking.com");
+    expect(text(booking)).toContain("Pausing…");
+    expect(text(booking)).toContain("It keeps selling until Channex confirms it's off.");
+    expect(buttons(booking)).toEqual([]);
+    const failed = render([
+      connected({
+        phase: "pausing",
+        selling: true,
+        problem: "pause_failed",
+        liveSince: "2026-12-12T11:00:00.000Z",
+      }),
+    ]);
+    expect(text(card(failed, "Booking.com"))).toContain("The channel couldn't be paused.");
+    expect(buttons(card(failed, "Booking.com"))).toEqual(["Retry"]);
+    const paused = render([connected({ phase: "paused", liveSince: "2026-12-12T11:00:00.000Z" })]);
+    const card3 = card(paused, "Booking.com");
+    expect(text(card3)).toContain("Paused");
+    expect(text(card3)).toContain("Booking.com doesn't sell these rooms now.");
+    // No Resume: it sells again through the check.
+    expect(buttons(card3)).toEqual(["Check and go live", "Change matches"]);
+  });
+
+  it("shows staff a live channel without Pause", () => {
+    const renderer = render(
+      [
+        connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+        airbnb({ phase: "ready_to_go_live", rooms: { onChannel: 2, matched: 2, notSold: 0 } }),
+      ],
+      actions(),
+      false,
+    );
+    expect(buttons(card(renderer, "Booking.com"))).toEqual(["See the matches"]);
+    expect(buttons(card(renderer, "Airbnb"))).toEqual(["See the check", "See the matches"]);
+  });
+
+  it("opens the check from a card and comes back to it", async () => {
+    const getCheck = vi.fn(async () => null);
+    const renderer = render([connected()], actions({ getCheck }));
+    await press(card(renderer, "Booking.com"), "Check and go live");
+    expect(text(renderer.root)).toContain("Booking.com: check before going live");
+    expect(getCheck).toHaveBeenCalledWith("booking_com", expect.anything());
+    await press(renderer.root, "Back to your channels");
+    expect(text(card(renderer, "Booking.com"))).toContain("Check and go live");
+  });
+
+  it("names every new state in German", () => {
+    i18n.lang = "de";
+    const renderer = render([
+      connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
+      airbnb({
+        phase: "paused",
+        liveSince: "2026-12-12T11:00:00.000Z",
+        rooms: { onChannel: 2, matched: 2, notSold: 0 },
+      }),
+    ]);
+    expect(buttons(card(renderer, "Booking.com"))).toEqual([
+      "Zuordnungen ändern",
+      "Verkauf pausieren",
+    ]);
+    expect(text(card(renderer, "Airbnb"))).toContain("Pausiert");
+    expect(buttons(card(renderer, "Airbnb"))).toEqual([
+      "Prüfen und live gehen",
+      "Zuordnungen ändern",
+    ]);
   });
 });
 

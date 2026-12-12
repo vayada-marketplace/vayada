@@ -20,7 +20,15 @@ import {
 
 import { listText } from "./channelManagerText";
 import { ConnectChannels, type ChannelActions } from "./SelfServeConnect";
-import { ContactLink, K, Panel, Stepper, primaryButton } from "./selfServeParts";
+import {
+  ContactLink,
+  K,
+  Panel,
+  StateIcon,
+  Stepper,
+  primaryButton,
+  type RowState,
+} from "./selfServeParts";
 
 export type AvailableReadiness = Extract<SelfServeReadyCheckResponse, { available: true }>;
 
@@ -60,6 +68,7 @@ export function SelfServeScreens({
   onRetry = () => undefined,
   channels = null,
   channelActions = null,
+  onScreenChange,
 }: {
   readiness: AvailableReadiness;
   setup: SelfServeSetup | null;
@@ -74,6 +83,8 @@ export function SelfServeScreens({
   /** Message key of the last Retry that failed. */
   retryError?: string | null;
   onRetry?: () => void;
+  /** VAY-2659: says when the cards opened screen 4 or 5 in their place. */
+  onScreenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -90,6 +101,7 @@ export function SelfServeScreens({
             channels={channels.channels}
             owner={channels.owner}
             actions={channelActions}
+            onScreenChange={onScreenChange}
           />
         ) : setup ? (
           <SetupProgress
@@ -353,8 +365,6 @@ function ReadyCheck({
   );
 }
 
-type RowState = "done" | "running" | "waiting" | "stopped";
-
 /** The design's four lines; each covers these set-up steps (open sales belongs to the free rooms). */
 const ROWS = [
   { key: "hotel", from: "create_property", to: "convert_claim" },
@@ -368,28 +378,6 @@ function rowState(setup: SelfServeSetup, from: string, to: string): RowState {
   if (setup.status === "done" || at > SELF_SERVE_SETUP_STEPS.indexOf(to as never)) return "done";
   if (at < SELF_SERVE_SETUP_STEPS.indexOf(from as never)) return "waiting";
   return setup.status === "stopped" ? "stopped" : "running";
-}
-
-function StateIcon({ state }: { state: RowState }) {
-  if (state === "done")
-    return (
-      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-green-100">
-        <CheckIcon className="h-3 w-3 text-green-700" strokeWidth={3} />
-      </span>
-    );
-  if (state === "running")
-    return (
-      <span className="flex h-5 w-5 items-center justify-center">
-        <ArrowPathIcon className="h-4 w-4 animate-spin text-gray-500" strokeWidth={2} />
-      </span>
-    );
-  if (state === "stopped")
-    return (
-      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-red-100">
-        <ExclamationTriangleIcon className="h-3 w-3 text-red-700" strokeWidth={2.5} />
-      </span>
-    );
-  return <span className="block h-5 w-5 rounded-full border-2 border-gray-200" />;
 }
 
 /** Screen 2: the set-up's steps, read again every few seconds by the page while it runs. */

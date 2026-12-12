@@ -159,11 +159,17 @@ export function MatchRooms({
   owner,
   actions,
   onBack,
+  onGoLive,
+  stepper = true,
 }: {
   ota: ChannelManagerOta;
   owner: boolean;
   actions: MatchActions;
   onBack: () => void;
+  /** Opens screen 5 once every room is saved. */
+  onGoLive?: () => void;
+  /** The steps above the screen; a channel that has sold opens it from screen 6, without them. */
+  stepper?: boolean;
 }) {
   const { t, locale } = useTranslation();
   const markupId = useId();
@@ -348,7 +354,7 @@ export function MatchRooms({
   const title = t(`${K}.match.title.${ota}`);
   return (
     <Panel label={title}>
-      <Stepper current={3} />
+      {stepper && <Stepper current={3} />}
       <button
         type="button"
         onClick={onBack}
@@ -563,6 +569,15 @@ export function MatchRooms({
                 {t(`${K}.match.${matching.complete ? "saved" : "savedIncomplete"}`)}
               </p>
             )}
+          {owner && onGoLive && !dirty && matching.complete && (
+            <button
+              type="button"
+              onClick={onGoLive}
+              className={`${saved ? primaryButton : secondaryButton} w-full sm:w-fit`}
+            >
+              {t(`${K}.goLive.open`)}
+            </button>
+          )}
         </>
       )}
     </Panel>

@@ -61,7 +61,16 @@ export function ChannelManagerView({
   syncNow = "idle",
   onSyncNow = () => undefined,
   now = new Date(),
+  top,
+  topOnly = false,
+  hideChannels = false,
 }: {
+  /** VAY-2659: the self-serve channel cards (screen 6), or a note, above the sections. */
+  top?: ReactNode;
+  /** VAY-2659: a self-serve screen opened from those cards takes the page's place. */
+  topOnly?: boolean;
+  /** VAY-2659: the self-serve cards replace "Where your rooms sell". */
+  hideChannels?: boolean;
   view: View;
   canMarkSeen: boolean;
   markingSeen: string | null;
@@ -104,8 +113,9 @@ export function ChannelManagerView({
           <StatusBadge status={status} />
         </div>
 
-        {status === "notConnected" ? (
-          <NotConnected />
+        {top}
+        {topOnly ? null : status === "notConnected" ? (
+          !top && <NotConnected />
         ) : (
           <>
             {problems.length > 0 && (
@@ -124,7 +134,7 @@ export function ChannelManagerView({
             )}
             <div className="flex flex-col items-start gap-5 lg:flex-row">
               <div className="flex w-full min-w-0 flex-col gap-5 lg:[flex:1.4_1_0%]">
-                <Channels view={view} />
+                {!hideChannels && <Channels view={view} />}
                 <Rooms view={view} />
               </div>
               <div className="flex w-full min-w-0 flex-col gap-5 lg:[flex:1_1_0%]">

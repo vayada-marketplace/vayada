@@ -267,7 +267,7 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
       ],
     });
     const all = text(root);
-    expect(all).toContain("Your matches are saved. Checking and going live opens here next.");
+    expect(all).toContain("Your matches are saved. Next, check everything and go live.");
     expect(all).toContain("Non-refundable Rate: not sold, no published price fits");
     expect(all).not.toContain("Suggested by name");
     // A saved "Don't sell" reads as such, not as "Choose a room".
@@ -733,6 +733,11 @@ describe("Screen 3 opens screen 4 (VAY-2659)", () => {
     connectBookingCom: vi.fn(),
     signInAirbnb: vi.fn(),
     retry: vi.fn(),
+    getCheck: vi.fn(),
+    startCheck: vi.fn(),
+    goLive: vi.fn(),
+    refreshChannels: vi.fn(),
+    pause: vi.fn(),
     ...matchActions(),
   });
   const renderScreens = async (owner: boolean, channelActions: ChannelActions) => {

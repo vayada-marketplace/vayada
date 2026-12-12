@@ -1,15 +1,24 @@
 "use client";
 
-import { ArrowRightIcon, CheckIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowPathIcon,
+  ArrowRightIcon,
+  CheckIcon,
+  ExclamationTriangleIcon,
+} from "@heroicons/react/24/outline";
 import type {
   SelfServeAirbnbSignInRefusal,
   SelfServeChannelRetryRefusal,
   SelfServeConnectRefusal,
+  SelfServeGoLiveCheckRefusal,
+  SelfServeGoLiveRefusal,
+  SelfServePauseRefusal,
 } from "@vayada/domain-pms-channex";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
+import type { SelfServeChannel } from "@/services/channelManager/selfServe";
 
 /** VAY-2659: what the self-serve screens (1–6 of the approved design, decision 275) share. */
 export const K = "channelManager.selfServe";
@@ -17,12 +26,15 @@ export const K = "channelManager.selfServe";
 const MARKETING_BASE_URL = process.env.NEXT_PUBLIC_MARKETING_URL || "https://vayada.com";
 const CONTACT_URL = `${MARKETING_BASE_URL}/contact`;
 
-// Every refusal code the channel routes (screens 3–4) answer with (typed against the contract, so a new code doesn't build
+// Every refusal code the channel routes (screens 3–6) answer with (typed against the contract, so a new code doesn't build
 // until it has words), plus the 503 any route can answer with.
 const CHANNEL_REFUSALS: Record<
   | SelfServeConnectRefusal
   | SelfServeAirbnbSignInRefusal
   | SelfServeChannelRetryRefusal
+  | SelfServeGoLiveCheckRefusal
+  | SelfServeGoLiveRefusal
+  | SelfServePauseRefusal
   | "channex_unavailable",
   true
 > = {
@@ -35,6 +47,12 @@ const CHANNEL_REFUSALS: Record<
   sign_in_expired: true,
   no_listings: true,
   nothing_to_retry: true,
+  not_connected: true,
+  matches_incomplete: true,
+  confirmation_required: true,
+  check_required: true,
+  check_outdated: true,
+  not_live: true,
   channel_busy: true,
   channex_unavailable: true,
 };
@@ -129,5 +147,90 @@ export function Stepper({ current }: { current: number }) {
         ))}
       </ol>
     </nav>
+  );
+}
+
+export type RowState = "done" | "running" | "waiting" | "stopped";
+
+export function StateIcon({ state }: { state: RowState }) {
+  if (state === "done")
+    return (
+      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-green-100">
+        <CheckIcon className="h-3 w-3 text-green-700" strokeWidth={3} />
+      </span>
+    );
+  if (state === "running")
+    return (
+      <span className="flex h-5 w-5 items-center justify-center">
+        <ArrowPathIcon className="h-4 w-4 animate-spin text-gray-500" strokeWidth={2} />
+      </span>
+    );
+  if (state === "stopped")
+    return (
+      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-red-100">
+        <ExclamationTriangleIcon className="h-3 w-3 text-red-700" strokeWidth={2.5} />
+      </span>
+    );
+  return <span className="block h-5 w-5 rounded-full border-2 border-gray-200" />;
+}
+
+export /** A channel step that stopped: what happened in plain words, and Retry of that one step. */
+function ChannelProblem({
+  channel,
+  owner,
+  onRetry,
+}: {
+  channel: SelfServeChannel;
+  owner: boolean;
+  onRetry: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const key = `${K}.channel.problem.${channel.problem}`;
+  const text = t(key) === key ? t(`${K}.channel.problem.unknown`) : t(key);
+  useEffect(() => setError(null), [channel.phase, channel.problem]);
+
+  const retry = async () => {
+    setRetrying(true);
+    setError(null);
+    try {
+      await onRetry();
+    } catch (failure) {
+      setError(channelErrorKey(failure));
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-4"
+    >
+      <div className="flex flex-col gap-1">
+        <p className="text-sm font-semibold text-red-800">{t(`${K}.channel.stopped`)}</p>
+        <p className="text-[13px] leading-5 text-red-800">{text}</p>
+      </div>
+      {owner ? (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+          <button
+            type="button"
+            onClick={() => void retry()}
+            disabled={retrying}
+            className={primaryButton}
+          >
+            {retrying && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
+            {t(`${K}.setup.${retrying ? "retrying" : "retry"}`)}
+          </button>
+          <p className="text-[13px] leading-5 text-gray-600">{t(`${K}.setup.retryHint`)}</p>
+        </div>
+      ) : (
+        <p className="text-[13px] leading-5 text-gray-700">{t(`${K}.setup.askOwnerRetry`)}</p>
+      )}
+      {error && <p className="text-[13px] leading-5 text-red-700">{t(error)}</p>}
+      <p className="text-[13px] leading-5 text-gray-600">{t(`${K}.setup.stillStuck`)}</p>
+      <ContactLink />
+    </div>
   );
 }
