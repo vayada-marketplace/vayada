@@ -952,6 +952,12 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
   await page.route(`**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager`, (route) =>
     route.fulfill({ json: pmsWebChannelManagerView }),
   );
+  // VAY-2659: self-serve is open only to the pilot hotel; every other hotel reads `available: false`,
+  // and the Channel manager stays as it was.
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/self-serve`,
+    (route) => route.fulfill({ json: { available: false, owner: true, canStart: false } }),
+  );
   let inboxThread = { ...pmsWebInboxThread };
   let providerActionAccepted = false;
   let inboxTimeline: Array<Record<string, unknown>> = [
