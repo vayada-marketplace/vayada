@@ -85,6 +85,12 @@ function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
       expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString(),
     })),
     retry: vi.fn(async () => undefined),
+    getMatching: vi.fn(async () => {
+      throw new Error("not read on screen 3");
+    }),
+    saveMatching: vi.fn(async () => {
+      throw new Error("not saved on screen 3");
+    }),
     ...overrides,
   };
 }
@@ -245,7 +251,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     const booking = card(renderer, "Booking.com");
     expect(text(booking)).toContain("Connected");
     expect(text(booking)).toContain("Hotel ID 7742783 · 3 rooms");
-    expect(text(booking)).toContain("Matching your rooms opens here next.");
+    expect(button(booking, "Match rooms")).toBeTruthy();
     expect(booking.findAllByType("input")).toHaveLength(0);
     expect(text(card(renderer, "Airbnb"))).toContain("Sunbird Villas · 1 listing");
   });
@@ -360,7 +366,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     );
   });
 
-  it("says matching comes next only while a channel is matching", () => {
+  it("offers matching only while a channel is matching (screens 5-6 come later)", () => {
     const renderer = render([
       channel({
         phase: "live",
@@ -369,10 +375,8 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       }),
       airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 0, notSold: 0 } }),
     ]);
-    expect(text(card(renderer, "Booking.com"))).not.toContain(
-      "Matching your rooms opens here next.",
-    );
-    expect(text(card(renderer, "Airbnb"))).toContain("Matching your rooms opens here next.");
+    expect(card(renderer, "Booking.com").findAllByType("button")).toHaveLength(0);
+    expect(button(card(renderer, "Airbnb"), "Match rooms")).toBeTruthy();
   });
 });
 

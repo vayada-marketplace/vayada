@@ -1,25 +1,30 @@
 "use client";
 
 import { ArrowPathIcon, ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
-import type {
-  ChannelManagerOta,
-  SelfServeAirbnbSignInRefusal,
-  SelfServeChannelRetryRefusal,
-  SelfServeConnectRefusal,
-} from "@vayada/domain-pms-channex";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
-import { ApiErrorResponse } from "@/services/api/client";
 import type {
   SelfServeBookingComCheckResponse,
   SelfServeChannel,
 } from "@/services/channelManager/selfServe";
 
-import { ContactLink, K, Panel, Stepper, primaryButton, secondaryButton } from "./selfServeParts";
+import { MatchRooms, type MatchActions } from "./SelfServeMatch";
+import {
+  ContactLink,
+  K,
+  Panel,
+  Stepper,
+  channelErrorKey,
+  primaryButton,
+  secondaryButton,
+} from "./selfServeParts";
+
+export { channelErrorKey };
 
 /** What the owner's presses do; the page calls the API and keeps the channels it reads up to date. */
-export type ChannelActions = {
+export type ChannelActions = MatchActions & {
   /** Reads the Booking.com hotel through Channex; changes nothing. */
   checkBookingCom: (hotelId: string) => Promise<SelfServeBookingComCheckResponse>;
   connectBookingCom: (hotelId: string) => Promise<void>;
@@ -28,41 +33,6 @@ export type ChannelActions = {
   /** Runs the channel's stopped step again. */
   retry: (ota: ChannelManagerOta) => Promise<void>;
 };
-
-// Every refusal code screen 3's routes answer with (typed against the contract, so a new code doesn't build
-// until it has words), plus the 503 any route can answer with.
-const CHANNEL_REFUSALS: Record<
-  | SelfServeConnectRefusal
-  | SelfServeAirbnbSignInRefusal
-  | SelfServeChannelRetryRefusal
-  | "channex_unavailable",
-  true
-> = {
-  hotel_id_invalid: true,
-  provider_not_selected: true,
-  hotel_id_in_use: true,
-  channel_exists: true,
-  setup_not_ready: true,
-  sign_in_failed: true,
-  sign_in_expired: true,
-  no_listings: true,
-  nothing_to_retry: true,
-  channel_busy: true,
-  channex_unavailable: true,
-};
-
-/** The message key for a channel press the API refused, or that didn't arrive. */
-export function channelErrorKey(error: unknown): string {
-  if (error instanceof ApiErrorResponse) {
-    if (error.status === 403) return `${K}.error.forbidden`;
-    if (error.status === 404) return `${K}.channel.refusal.unavailable`;
-    const code = (error.data as { code?: unknown } | undefined)?.code;
-    if (code === "not_in_pilot") return `${K}.error.not_in_pilot`;
-    if (typeof code === "string" && Object.prototype.hasOwnProperty.call(CHANNEL_REFUSALS, code))
-      return `${K}.channel.refusal.${code}`;
-  }
-  return `${K}.error.other`;
-}
 
 type Stage = "not_connected" | "connecting" | "connected";
 const stageOf = (channel: SelfServeChannel | undefined): Stage =>
@@ -86,8 +56,34 @@ export function ConnectChannels({
   actions: ChannelActions;
 }) {
   const { t } = useTranslation();
+  const [matchOta, setMatchOta] = useState<ChannelManagerOta | null>(null);
   const bookingCom = channels.find((channel) => channel.ota === "booking_com");
   const airbnb = channels.find((channel) => channel.ota === "airbnb");
+  // Back from screen 4: focus returns to the button that opened it.
+  const [returnTo, setReturnTo] = useState<ChannelManagerOta | null>(null);
+  const matched = matchOta ? channels.find((channel) => channel.ota === matchOta) : undefined;
+  const matchOpen = matchOta !== null && stageOf(matched) === "connected";
+  // A channel that is no longer connected closes screen 4 for good (it doesn't reopen if it comes back).
+  useEffect(() => {
+    if (matchOta !== null && !matchOpen) setMatchOta(null);
+  }, [matchOta, matchOpen]);
+  // The button took focus when the cards came back (a child's effect runs first): later remounts don't.
+  useEffect(() => {
+    if (returnTo !== null && matchOta === null) setReturnTo(null);
+  }, [returnTo, matchOta]);
+  // Screen 4 for a connected channel; it closes by itself if the channel is no longer connected.
+  if (matchOta && matchOpen)
+    return (
+      <MatchRooms
+        ota={matchOta}
+        owner={owner}
+        actions={actions}
+        onBack={() => {
+          setReturnTo(matchOta);
+          setMatchOta(null);
+        }}
+      />
+    );
   return (
     <Panel label={t(`${K}.connect.title`)}>
       <Stepper current={2} />
@@ -98,8 +94,20 @@ export function ConnectChannels({
           <p className="text-sm leading-[22px] text-gray-600">{t(`${K}.connect.ownerOnly`)}</p>
         )}
       </div>
-      <BookingComCard channel={bookingCom} owner={owner} actions={actions} />
-      <AirbnbCard channel={airbnb} owner={owner} actions={actions} />
+      <BookingComCard
+        channel={bookingCom}
+        owner={owner}
+        actions={actions}
+        onMatch={setMatchOta}
+        focusMatch={returnTo === "booking_com"}
+      />
+      <AirbnbCard
+        channel={airbnb}
+        owner={owner}
+        actions={actions}
+        onMatch={setMatchOta}
+        focusMatch={returnTo === "airbnb"}
+      />
       {owner && (
         <p className="rounded-lg bg-gray-50 px-3 py-2.5 text-[13px] leading-5 text-gray-600">
           {t(`${K}.connect.otherManager`)}
@@ -227,8 +235,22 @@ function Plural({ kind, count }: { kind: "rooms" | "listings"; count: number }) 
   return <>{t(`channelManager.channels.${kind}.${count === 1 ? "one" : "other"}`, { count })}</>;
 }
 
-function ConnectedDetail({ channel }: { channel: SelfServeChannel }) {
+function ConnectedDetail({
+  channel,
+  owner,
+  onMatch,
+  focusMatch,
+}: {
+  channel: SelfServeChannel;
+  owner: boolean;
+  onMatch: (ota: ChannelManagerOta) => void;
+  focusMatch: boolean;
+}) {
   const { t } = useTranslation();
+  const matchButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (focusMatch) matchButton.current?.focus();
+  }, [focusMatch]);
   const count = channel.rooms.onChannel;
   return (
     <div className="flex flex-col gap-1">
@@ -245,9 +267,16 @@ function ConnectedDetail({ channel }: { channel: SelfServeChannel }) {
           </>
         )}
       </p>
-      {/* Screens 4–6 come later; until then the later phases only read "Connected". */}
-      {channel.phase === "matching" && (
-        <p className="text-[13px] leading-5 text-gray-500">{t(`${K}.connect.nextMatching`)}</p>
+      {/* Screens 5–6 come later; until then the later phases only read "Connected". */}
+      {channel.phase === "matching" && !channel.problem && (
+        <button
+          ref={matchButton}
+          type="button"
+          onClick={() => onMatch(channel.ota)}
+          className={`${owner ? primaryButton : secondaryButton} mt-2 w-full sm:w-fit`}
+        >
+          {t(`${K}.match.${owner ? "open" : "openStaff"}`)}
+        </button>
       )}
     </div>
   );
@@ -257,10 +286,14 @@ function BookingComCard({
   channel,
   owner,
   actions,
+  onMatch,
+  focusMatch,
 }: {
   channel: SelfServeChannel | undefined;
   owner: boolean;
   actions: ChannelActions;
+  onMatch: (ota: ChannelManagerOta) => void;
+  focusMatch: boolean;
 }) {
   const { t } = useTranslation();
   const inputId = useId();
@@ -299,7 +332,14 @@ function BookingComCard({
 
   return (
     <ChannelCard ota="booking_com" channel={channel} owner={owner} actions={actions}>
-      {stage === "connected" && channel && <ConnectedDetail channel={channel} />}
+      {stage === "connected" && channel && (
+        <ConnectedDetail
+          channel={channel}
+          owner={owner}
+          onMatch={onMatch}
+          focusMatch={focusMatch}
+        />
+      )}
       {stage === "not_connected" && owner && (
         <div className="flex flex-col gap-3">
           <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-[13px] leading-5 text-gray-700">
@@ -382,10 +422,14 @@ function AirbnbCard({
   channel,
   owner,
   actions,
+  onMatch,
+  focusMatch,
 }: {
   channel: SelfServeChannel | undefined;
   owner: boolean;
   actions: ChannelActions;
+  onMatch: (ota: ChannelManagerOta) => void;
+  focusMatch: boolean;
 }) {
   const { t } = useTranslation();
   const stage = stageOf(channel);
@@ -431,7 +475,14 @@ function AirbnbCard({
 
   return (
     <ChannelCard ota="airbnb" channel={channel} owner={owner} actions={actions}>
-      {stage === "connected" && channel && <ConnectedDetail channel={channel} />}
+      {stage === "connected" && channel && (
+        <ConnectedDetail
+          channel={channel}
+          owner={owner}
+          onMatch={onMatch}
+          focusMatch={focusMatch}
+        />
+      )}
       {stage === "not_connected" && owner && (
         <div className="flex flex-col gap-3">
           <p className="text-[13px] leading-5 text-gray-700">{t(`${K}.airbnb.body`)}</p>

@@ -4,6 +4,8 @@ import type {
   SelfServeBookingComCheckResponse,
   SelfServeChannelResponse,
   SelfServeChannelsResponse,
+  SelfServeMatching,
+  SelfServeMatchingUpdate,
   SelfServeReadyCheckResponse,
   SelfServeSetup,
   SelfServeSetupResponse,
@@ -25,6 +27,11 @@ export {
   type SelfServeChannel,
   type SelfServeChannelPhase,
   type SelfServeChannelProblem,
+  type SelfServeChannelRoom,
+  type SelfServeMatching,
+  type SelfServeMatchingUpdate,
+  type SelfServeRoomMatch,
+  type SelfServeVayadaRoom,
   type SelfServeBookingComCheckResponse,
   type SelfServeReadyCheckResponse,
   type SelfServeSetup,
@@ -126,4 +133,32 @@ export async function retrySelfServeChannel(propertyId: string, ota: ChannelMana
     pmsOperationsRequestOptions,
   );
   return answer.channel;
+}
+
+// Screen 4: match ----------------------------------------------------------------------------
+
+/** The channel's rooms, vayada's rooms with their published offers, and the matches as saved or suggested. */
+export function getSelfServeMatching(
+  propertyId: string,
+  ota: ChannelManagerOta,
+  signal?: AbortSignal,
+) {
+  return pmsOperationsClient.get<SelfServeMatching>(
+    `${base(propertyId)}/channels/${ota}/matching`,
+    read(signal),
+  );
+}
+
+/** Saves the whole set (Channex replaces a channel's mappings as a whole); it reaches Channex only when
+ * the go-live check starts. Answers the matching as saved, with the API's rate placements. */
+export function saveSelfServeMatching(
+  propertyId: string,
+  ota: ChannelManagerOta,
+  update: SelfServeMatchingUpdate,
+) {
+  return pmsOperationsClient.put<SelfServeMatching>(
+    `${base(propertyId)}/channels/${ota}/matching`,
+    update,
+    pmsOperationsRequestOptions,
+  );
 }

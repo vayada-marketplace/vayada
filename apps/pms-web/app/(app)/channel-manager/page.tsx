@@ -36,10 +36,12 @@ import {
   checkBookingComHotel,
   connectBookingCom,
   getSelfServeChannels,
+  getSelfServeMatching,
   getSelfServeReadiness,
   getSelfServeSetup,
   retrySelfServeChannel,
   retrySelfServeSetup,
+  saveSelfServeMatching,
   startAirbnbSignIn,
   startSelfServeSetup,
   type SelfServeChannel,
@@ -391,6 +393,23 @@ export default function ChannelManagerPage() {
           return link;
         }),
       retry: (ota) => orReread(async () => put(await retrySelfServeChannel(propertyId, ota))),
+      // A refused read may mean self-serve went away (404): the re-read takes the page back then. A read
+      // the screen cancelled (Back while loading) says nothing about the channels.
+      getMatching: async (ota, signal) => {
+        try {
+          return await getSelfServeMatching(propertyId, ota, signal);
+        } catch (error) {
+          if (!signal?.aborted) await rereadChannels(propertyId);
+          throw error;
+        }
+      },
+      // A save bumps the channel (updatedAt); a refusal may mean it moved on (a go-live check running).
+      saveMatching: (ota, update) =>
+        orReread(async () => {
+          const matching = await saveSelfServeMatching(propertyId, ota, update);
+          void rereadChannels(propertyId);
+          return matching;
+        }),
     };
   }
 
