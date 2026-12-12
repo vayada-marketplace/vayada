@@ -308,6 +308,7 @@ type Message = {
     channel: "ota" | "email" | null;
     reasonCode: string | null;
     providerAcknowledgedAt: string | null;
+    origin: "vayada" | "channel" | "unknown";
   };
 };
 
@@ -327,8 +328,21 @@ When present, `accessPath` is an authenticated Platform Media route, not a
 durable signed URL. New attachments must return `available` with complete
 metadata. An incomplete migrated attachment returns `unavailable` with nullable
 metadata and no raw source URL. `Message.delivery` is `null` for inbound
-messages. Thread detail returns chronological `TimelineItem` values; internal
-notes never appear in guest-facing adapters or exports.
+messages. `delivery.origin` says where a hotel message was written:
+
+- `vayada`: vayada sent it (it has a delivery state). Reply responses always
+  say `vayada`.
+- `channel`: the Channex import brought it in after vayada held the hotel's
+  channel, and it is no echo of a vayada send, so the hotel wrote it in the
+  channel's own tools (an automatic message or the extranet). vayada holds the
+  channel from the later of the connection row's creation and, for a
+  handed-over hotel, the handover's `channexAttach.legacyDisabledAt`.
+- `unknown`: history copied from the old system or imported from before that
+  moment, where an old vayada reply and a channel message look alike.
+
+Clients only fold `channel` messages (VAY-2650). Thread detail returns
+chronological `TimelineItem` values; internal notes never appear in
+guest-facing adapters or exports.
 
 ### Mutation idempotency
 

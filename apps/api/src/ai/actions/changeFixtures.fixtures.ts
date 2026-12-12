@@ -438,6 +438,7 @@ const replyPort: PmsInboxReplyPort = {
           channel: "email",
           reasonCode: null,
           providerAcknowledgedAt: null,
+          origin: "vayada",
         },
         acceptedAt: NOW,
       },

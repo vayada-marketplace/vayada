@@ -4,7 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPgPmsInboxReadPort } from "./pmsInboxReadModel.js";
 
 // VAY-2650: the Inbox list says who wrote last and whether an AI draft waits; the unread count
-// carries the tabs' counts. Read against a real database.
+// carries the tabs' counts; each hotel message says where it was written. Read against a real
+// database.
 const URL = process.env["TEST_DATABASE_URL"];
 const PROPERTY = "26500000-0000-4000-8000-000000000001";
 const OTHER_PROPERTY = "26500000-0000-4000-8000-000000000002";
@@ -18,6 +19,8 @@ const SNOOZE_JOB = "26500000-0000-4000-8000-000000000009";
 const USER = "26500000-0000-4000-8000-000000000010";
 const MEMBERSHIP = "26500000-0000-4000-8000-000000000011";
 const AI_OPERATION = "26500000-0000-4000-8000-000000000012";
+const OTA_THREAD = "26500000-0000-4000-8000-000000000013";
+const MIGRATED_THREAD = "26500000-0000-4000-8000-000000000014";
 const PROPERTIES = [PROPERTY, OTHER_PROPERTY];
 
 describe.skipIf(!URL)("PostgreSQL PMS Inbox list fields and tab counts (VAY-2650)", () => {
@@ -138,6 +141,117 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox list fields and tab counts (VAY-2650
     );
   });
 
+  it("says where each hotel message was written: vayada, the channel's own tools, or unknown history", async () => {
+    await admin.query(
+      `INSERT INTO pms.channel_binding_claims
+         (property_id, provider, external_property_id, claim_state, claim_source)
+       VALUES ($1::uuid, 'channex', 'chx-vay2650', 'active', 'repair'),
+              ($2::uuid, 'channex', 'chx-vay2650-other', 'active', 'repair')`,
+      [PROPERTY, OTHER_PROPERTY],
+    );
+    // The hotel's Channex connection row exists from 5 Dec; the handover turned the old system
+    // off at the start of 6 Dec, so vayada holds the channel from then on. Another hotel's
+    // connection, and this hotel's other provider, from 1 Dec, change nothing here.
+    await admin.query(
+      `INSERT INTO pms.channel_connections
+         (property_id, provider, connection_status, external_property_id, capabilities,
+          messaging_app_installed, connection_metadata, created_at)
+       VALUES ($1::uuid, 'channex', 'connected', 'chx-vay2650', ARRAY['message'], TRUE,
+               '{"channexAttach":{"legacyDisabledAt":"2026-12-06T00:00:00.000Z"}}'::jsonb,
+               '2026-12-05T00:00:00Z'),
+              ($2::uuid, 'channex', 'connected', 'chx-vay2650-other', ARRAY['message'], TRUE,
+               '{}'::jsonb, '2026-12-01T00:00:00Z'),
+              ($1::uuid, 'custom', 'connected', NULL, ARRAY['message'], FALSE,
+               '{}'::jsonb, '2026-12-01T00:00:00Z')`,
+      [PROPERTY, OTHER_PROPERTY],
+    );
+    await admin.query(
+      `INSERT INTO pms.message_threads
+         (id, property_id, source, source_thread_id, source_booking_id, provider_channel,
+          attention_state, delivery_channel, conversation_context_state, unread_count, version,
+          last_message_at)
+       VALUES ($1::uuid, $2::uuid, 'channex', 'chx-thread-vay2650', 'BDC-2650', 'booking.com',
+               'needs_attention', 'ota', 'unlinked', 0, 1, '2026-12-06T13:00:00Z'),
+              ($3::uuid, $2::uuid, 'migration', 'old-thread-vay2650', 'BDC-2650-OLD', 'booking.com',
+               'needs_attention', 'ota', 'unlinked', 0, 1, '2026-12-06T09:00:00Z')`,
+      [OTA_THREAD, PROPERTY, MIGRATED_THREAD],
+    );
+    const imported = JSON.stringify({ provider: "channex" });
+    for (const [thread, text, direction, sentAt, rawPayload, deliveryState, senderUser] of [
+      // Imported from Channex's history, before vayada held the connection: an old vayada reply
+      // and Booking.com's own message look alike.
+      [
+        OTA_THREAD,
+        "before the connection",
+        "outbound",
+        "2026-12-04T09:00:00Z",
+        imported,
+        null,
+        null,
+      ],
+      // The connection row existed, but the old system still sent until the handover.
+      [OTA_THREAD, "before the handover", "outbound", "2026-12-05T12:00:00Z", imported, null, null],
+      // A conversation the old system kept, not a Channex one.
+      [
+        MIGRATED_THREAD,
+        "on an old-system thread",
+        "outbound",
+        "2026-12-06T09:00:00Z",
+        imported,
+        null,
+        null,
+      ],
+      // Imported after, and no echo of a vayada send: written in Booking.com's own tools.
+      [OTA_THREAD, "automatic message", "outbound", "2026-12-06T09:00:00Z", imported, null, null],
+      // Copied from the old system.
+      [OTA_THREAD, "old-system copy", "outbound", "2026-12-06T10:00:00Z", "{}", null, null],
+      [OTA_THREAD, "has a staff user", "outbound", "2026-12-06T11:00:00Z", imported, null, USER],
+      [OTA_THREAD, "sent from vayada", "outbound", "2026-12-06T12:00:00Z", "{}", "sent", USER],
+      [OTA_THREAD, "from the guest", "inbound", "2026-12-06T13:00:00Z", imported, null, null],
+    ] as const)
+      await admin.query(
+        `INSERT INTO pms.messages
+           (property_id, thread_id, source_message_id, direction, sender_type, sender_user_id,
+            body, sent_at, received_at, raw_payload, delivery_state, delivery_channel)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $3, $7::timestamptz, $7::timestamptz,
+                 $8::jsonb, $9, CASE WHEN $9::text IS NULL THEN NULL ELSE 'ota' END)`,
+        [
+          PROPERTY,
+          thread,
+          text,
+          direction,
+          direction === "inbound" ? "guest" : "property_user",
+          senderUser,
+          sentAt,
+          rawPayload,
+          deliveryState,
+        ],
+      );
+
+    const delivery: Record<string, unknown> = {};
+    for (const threadId of [OTA_THREAD, MIGRATED_THREAD]) {
+      const detail = await read.getThread({
+        propertyId: PROPERTY,
+        threadId,
+        canReadGuestContact: false,
+        messageLimit: 20,
+      });
+      if (!detail.ok) throw new Error(detail.error.message);
+      for (const { item } of detail.value.timeline)
+        if (item.kind === "message") delivery[item.message.text ?? ""] = item.message.delivery;
+    }
+    expect(delivery).toMatchObject({
+      "before the connection": { state: "sent", origin: "unknown" },
+      "before the handover": { state: "sent", origin: "unknown" },
+      "on an old-system thread": { state: "sent", origin: "unknown" },
+      "automatic message": { state: "sent", channel: "ota", origin: "channel" },
+      "old-system copy": { state: "sent", origin: "unknown" },
+      "has a staff user": { state: "sent", origin: "unknown" },
+      "sent from vayada": { state: "sent", origin: "vayada" },
+      "from the guest": null,
+    });
+  });
+
   async function seed(): Promise<void> {
     await admin.query(
       `INSERT INTO identity.users (id, email, name, status)
@@ -249,6 +363,13 @@ describe.skipIf(!URL)("PostgreSQL PMS Inbox list fields and tab counts (VAY-2650
       await admin.query("DELETE FROM pms.message_threads WHERE property_id = ANY($1::uuid[])", [
         PROPERTIES,
       ]);
+      await admin.query("DELETE FROM pms.channel_connections WHERE property_id = ANY($1::uuid[])", [
+        PROPERTIES,
+      ]);
+      await admin.query(
+        "DELETE FROM pms.channel_binding_claims WHERE property_id = ANY($1::uuid[])",
+        [PROPERTIES],
+      );
       await admin.query("DELETE FROM platform.jobs WHERE property_id = ANY($1::uuid[])", [
         PROPERTIES,
       ]);

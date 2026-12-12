@@ -279,6 +279,7 @@ describe("PostgreSQL PMS Inbox manual replies", () => {
           channel: "ota",
           reasonCode: null,
           providerAcknowledgedAt: null,
+          origin: "vayada",
         },
         acceptedAt: NOW.toISOString(),
       },
@@ -366,6 +367,22 @@ describe("PostgreSQL PMS Inbox manual replies", () => {
     expect(
       database.calls.filter((call) => call.text.includes("UPDATE pms.message_threads")),
     ).toHaveLength(1);
+  });
+
+  it("replays a reply stored before delivery.origin existed as sent from vayada (VAY-2650)", async () => {
+    const database = new FakeDatabase({ thread: { attentionState: "needs_attention" } });
+    const { reply } = port(database);
+    const first = await reply.reply(command({ text: "Hello", attachmentMediaIds: [] }));
+    if (!first.ok) throw new Error("the first reply was refused");
+    const stored = database.replay!["idempotencyMetadata"] as {
+      result: { value: { delivery: Record<string, unknown> } };
+    };
+    delete stored.result.value.delivery["origin"];
+
+    await expect(reply.reply(command({ text: "Hello", attachmentMediaIds: [] }))).resolves.toEqual(
+      first,
+    );
+    expect(first.value.delivery.origin).toBe("vayada");
   });
 
   it("stores stale-version and missing-thread outcomes without creating a send", async () => {

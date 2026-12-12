@@ -1050,7 +1050,12 @@ function parseStoredResult(value: unknown): ReplyResult | null {
     delivery["providerAcknowledgedAt"] !== null
   )
     return null;
-  return { ok: true, value: stored as ReplySuccess["value"] };
+  // Replays stored before VAY-2650 have no origin; every reply is vayada's.
+  const accepted = stored as ReplySuccess["value"];
+  return {
+    ok: true,
+    value: { ...accepted, delivery: { ...accepted.delivery, origin: "vayada" } },
+  };
 }
 
 function deliveryProjection(route: PmsInboxReplyRoute): NonNullable<PmsInboxMessage["delivery"]> {
@@ -1060,12 +1065,14 @@ function deliveryProjection(route: PmsInboxReplyRoute): NonNullable<PmsInboxMess
         channel: route.channel,
         reasonCode: null,
         providerAcknowledgedAt: null,
+        origin: "vayada",
       }
     : {
         state: "held",
         channel: null,
         reasonCode: route.reasonCode,
         providerAcknowledgedAt: null,
+        origin: "vayada",
       };
 }
 

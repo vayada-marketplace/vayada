@@ -10,6 +10,7 @@ import type {
   PmsInboxDirectBooking,
   PmsInboxEmailReplyRoute,
   PmsInboxEmailReplyRouteReadPort,
+  PmsInboxMessageOrigin,
   PmsInboxReadPort,
   PmsInboxReplyRoute,
   PmsInboxThreadSummary,
@@ -98,6 +99,7 @@ type TimelineRow = {
   deliveryChannel: NonNullable<PmsInboxMessage["delivery"]>["channel"];
   deliveryReasonCode: string | null;
   providerAcknowledgedAt: Date | string | null;
+  deliveryOrigin: PmsInboxMessageOrigin | null;
   authorMembershipId: string | null;
   authorDisplayName: string | null;
 };
@@ -413,6 +415,28 @@ export function createPgPmsInboxReadPort(config: {
                       THEN timeline_thread.delivery_channel END) AS "deliveryChannel",
                   message.delivery_reason_code AS "deliveryReasonCode",
                   message.latest_provider_receipt_at AS "providerAcknowledgedAt",
+                  CASE
+                    WHEN message.direction <> 'outbound' THEN NULL
+                    WHEN message.delivery_state IS NOT NULL THEN 'vayada'
+                    WHEN timeline_thread.source = 'channex'
+                     AND message.sender_user_id IS NULL
+                     AND message.raw_payload ->> 'provider' = 'channex'
+                     AND EXISTS (SELECT 1 FROM pms.channel_connections connection
+                                 WHERE connection.property_id = message.property_id
+                                   AND connection.provider = 'channex'
+                                   AND connection.created_at <= message.sent_at
+                                   -- A handed-over hotel: the old system sent until then.
+                                   AND COALESCE(
+                                     CASE WHEN connection.connection_metadata -> 'channexAttach'
+                                                 ->> 'legacyDisabledAt'
+                                               ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'
+                                       THEN (connection.connection_metadata -> 'channexAttach'
+                                               ->> 'legacyDisabledAt')::timestamptz
+                                     END,
+                                     connection.created_at) <= message.sent_at)
+                      THEN 'channel'
+                    ELSE 'unknown'
+                  END AS "deliveryOrigin",
                   NULL::uuid AS "authorMembershipId", NULL::text AS "authorDisplayName"
            FROM pms.messages message
            JOIN pms.message_threads timeline_thread
@@ -423,7 +447,7 @@ export function createPgPmsInboxReadPort(config: {
            UNION ALL
            SELECT note.id, 'internal_note'::text, note.created_at,
                   NULL::text, NULL::text, NULL::text, note.body, NULL::timestamptz,
-                  NULL::text, NULL::text, NULL::text, NULL::timestamptz,
+                  NULL::text, NULL::text, NULL::text, NULL::timestamptz, NULL::text,
                   note.author_membership_id, note.author_display_name
            FROM pms.message_internal_notes note
            WHERE note.property_id = $1::uuid AND note.thread_id = $2::uuid
@@ -431,7 +455,7 @@ export function createPgPmsInboxReadPort(config: {
          SELECT id::text, kind,
                 to_char("occurredAtValue" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
                 direction, "senderType", "senderName", text, "readAt", "deliveryState",
-                "deliveryChannel", "deliveryReasonCode", "providerAcknowledgedAt",
+                "deliveryChannel", "deliveryReasonCode", "providerAcknowledgedAt", "deliveryOrigin",
                 "authorMembershipId"::text, "authorDisplayName"
          FROM timeline ${before}
          ORDER BY "occurredAtValue" DESC, kind DESC, id DESC LIMIT $${values.length}`,
@@ -703,6 +727,7 @@ function toTimelineItem(row: TimelineRow, attachments: PmsInboxAttachment[]): Pm
               channel: row.deliveryChannel,
               reasonCode: row.deliveryReasonCode,
               providerAcknowledgedAt: instant(row.providerAcknowledgedAt),
+              origin: row.deliveryOrigin ?? "unknown",
             },
     },
   };

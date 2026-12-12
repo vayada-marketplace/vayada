@@ -15133,12 +15133,14 @@ describe("vayada-api", () => {
                     channel: null,
                     reasonCode: "channel_connection_inactive",
                     providerAcknowledgedAt: null,
+                    origin: "vayada" as const,
                   }
                 : {
                     state: "queued" as const,
                     channel: "ota" as const,
                     reasonCode: null,
                     providerAcknowledgedAt: null,
+                    origin: "vayada" as const,
                   },
             acceptedAt:
               input.threadId === "bad-result" ? "not-an-instant" : "2026-09-03T00:00:00.000Z",

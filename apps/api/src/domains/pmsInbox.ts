@@ -186,8 +186,16 @@ export type PmsInboxMessage = {
     channel: "ota" | "email" | "instagram" | null;
     reasonCode: string | null;
     providerAcknowledgedAt: string | null;
+    /** Where the hotel's message was written (VAY-2650). "vayada": sent from vayada. "channel":
+     * the channel import brought it in after the hotel's channel connection existed and it is
+     * no echo of a vayada send, so the hotel sent it in the channel's own tools (an automatic
+     * message, the extranet). "unknown": history copied from the old system or imported from
+     * before the connection, where an old vayada reply and a channel message look alike. */
+    origin: PmsInboxMessageOrigin;
   };
 };
+
+export type PmsInboxMessageOrigin = "vayada" | "channel" | "unknown";
 
 export type PmsInboxTimelineItem =
   | { kind: "message"; message: PmsInboxMessage }
