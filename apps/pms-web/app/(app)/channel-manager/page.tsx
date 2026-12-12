@@ -7,6 +7,13 @@ import {
   ChannelManagerView,
   type SyncNowState,
 } from "@/components/channel-manager/ChannelManagerView";
+import type { ChannelActions } from "@/components/channel-manager/SelfServeConnect";
+import {
+  channelsMoving,
+  mergeChannels,
+  putChannel,
+  type Channels,
+} from "@/components/channel-manager/selfServeChannels";
 import {
   SelfServeScreens,
   selfServeErrorKey,
@@ -24,11 +31,18 @@ import {
   syncChannelPrices,
   type ChannelManagerView as View,
 } from "@/services/channelManager";
+import { rememberAirbnbSignIn } from "@/services/channelManager/airbnbSignIn";
 import {
+  checkBookingComHotel,
+  connectBookingCom,
+  getSelfServeChannels,
   getSelfServeReadiness,
   getSelfServeSetup,
+  retrySelfServeChannel,
   retrySelfServeSetup,
+  startAirbnbSignIn,
   startSelfServeSetup,
+  type SelfServeChannel,
   type SelfServeSetup,
 } from "@/services/channelManager/selfServe";
 
@@ -36,9 +50,16 @@ import {
 const SYNC_FOLLOW_MS = 10 * 60_000;
 /** VAY-2659: how often a running self-serve set-up is read again. */
 const SETUP_POLL_MS = 10_000;
+/** VAY-2659: how often the channels are read again while one is connecting or going live (contract: 3–5 s). */
+const CHANNELS_POLL_MS = 4_000;
 
 /** VAY-2659: present only where the API says self-serve is available for the hotel (today the pilot). */
-type SelfServe = { readiness: AvailableReadiness; setup: SelfServeSetup | null };
+type SelfServe = {
+  readiness: AvailableReadiness;
+  setup: SelfServeSetup | null;
+  /** Read once the set-up is done; null before that and while the channel routes aren't there (404). */
+  channels: Channels | null;
+};
 
 type State =
   | { kind: "loading" }
@@ -47,6 +68,22 @@ type State =
   | { kind: "ready"; propertyId: string; view: View; selfServe: SelfServe | null };
 
 const notFound = (error: unknown) => error instanceof ApiErrorResponse && error.status === 404;
+
+/** VAY-2659: the channels, once the set-up is done. A 404 (the channel routes aren't live yet) is null;
+ * any other failure throws. */
+async function readChannels(
+  propertyId: string,
+  setup: SelfServeSetup | null,
+  signal?: AbortSignal,
+): Promise<Channels | null> {
+  if (setup?.status !== "done") return null;
+  try {
+    return await getSelfServeChannels(propertyId, signal);
+  } catch (error) {
+    if (notFound(error)) return null;
+    throw error;
+  }
+}
 
 /**
  * VAY-2659: self-serve as the page loads. Anything but a ready check that answers `available: true` (404
@@ -58,7 +95,8 @@ async function loadSelfServe(propertyId: string, signal?: AbortSignal): Promise<
   const readiness = await getSelfServeReadiness(propertyId, signal).catch(() => null);
   if (readiness?.available !== true) return null;
   try {
-    return { readiness, setup: await getSelfServeSetup(propertyId, signal) };
+    const setup = await getSelfServeSetup(propertyId, signal);
+    return { readiness, setup, channels: await readChannels(propertyId, setup, signal) };
   } catch (error) {
     if (notFound(error)) return null;
     throw error;
@@ -230,13 +268,13 @@ export default function ChannelManagerPage() {
   // VAY-2659: reads self-serve again (after a refused Start or Retry, the hotel may have moved on). Only the
   // API's own answer (not available, 404) takes the screens away; a failed read keeps them as they are.
   const refreshSelfServe = useCallback(async (propertyId: string) => {
-    let selfServe: SelfServe | null;
+    let selfServe: SelfServe | null = null;
     try {
       const readiness = await getSelfServeReadiness(propertyId);
-      selfServe =
-        readiness?.available === true
-          ? { readiness, setup: await getSelfServeSetup(propertyId) }
-          : null;
+      if (readiness?.available === true) {
+        const setup = await getSelfServeSetup(propertyId);
+        selfServe = { readiness, setup, channels: await readChannels(propertyId, setup) };
+      }
     } catch (error) {
       if (!notFound(error)) return;
       selfServe = null;
@@ -248,18 +286,20 @@ export default function ChannelManagerPage() {
     );
   }, []);
 
-  // VAY-2659: a running set-up is read again every 10 s; a failed look waits for the next one.
+  // VAY-2659: a running set-up is read again every 10 s; a failed look waits for the next one. The look
+  // that finds it done also reads the channels (screen 3), and counts only if both answered.
   const setupRunning = state.kind === "ready" && state.selfServe?.setup?.status === "running";
   useEffect(() => {
     if (!setupRunning || !readyPropertyId) return;
     let stopped = false;
     const timer = setInterval(() => {
       void getSelfServeSetup(readyPropertyId)
-        .then((setup) => {
+        .then(async (setup) => ({ setup, channels: await readChannels(readyPropertyId, setup) }))
+        .then(({ setup, channels }) => {
           if (stopped) return;
           setState((current) =>
             current.kind === "ready" && current.propertyId === readyPropertyId && current.selfServe
-              ? { ...current, selfServe: { ...current.selfServe, setup } }
+              ? { ...current, selfServe: { ...current.selfServe, setup, channels } }
               : current,
           );
         })
@@ -278,6 +318,84 @@ export default function ChannelManagerPage() {
       clearInterval(timer);
     };
   }, [setupRunning, readyPropertyId]);
+
+  // VAY-2659: the channels as the API reads them now (after a press, or while one is connecting).
+  const setChannels = useCallback(
+    (propertyId: string, update: (channels: Channels) => Channels) =>
+      setState((current) =>
+        current.kind === "ready" && current.propertyId === propertyId && current.selfServe?.channels
+          ? {
+              ...current,
+              selfServe: { ...current.selfServe, channels: update(current.selfServe.channels) },
+            }
+          : current,
+      ),
+    [],
+  );
+  const rereadChannels = useCallback(
+    async (propertyId: string) => {
+      try {
+        const channels = await getSelfServeChannels(propertyId);
+        setChannels(propertyId, (current) => mergeChannels(current, channels));
+      } catch (error) {
+        // Switched off (404): the page goes back to how it was; any other failure waits for the next look.
+        if (!notFound(error)) return;
+        setState((current) =>
+          current.kind === "ready" && current.propertyId === propertyId
+            ? { ...current, selfServe: null }
+            : current,
+        );
+      }
+    },
+    [setChannels],
+  );
+
+  // VAY-2659: a channel that is connecting (Booking.com being created, or Airbnb's sign-in not back yet) or
+  // going live, with no stopped step, is read again every 4 s while the page is in view, and at once when
+  // it comes back into view (the owner signs in to Airbnb in another tab).
+  const moving = state.kind === "ready" && channelsMoving(state.selfServe?.channels ?? null);
+  useEffect(() => {
+    if (!moving || !readyPropertyId) return;
+    const look = () => {
+      if (document.visibilityState === "visible") void rereadChannels(readyPropertyId);
+    };
+    const timer = setInterval(look, CHANNELS_POLL_MS);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [moving, readyPropertyId, rereadChannels]);
+
+  function channelActionsFor(propertyId: string): ChannelActions {
+    const put = (channel: SelfServeChannel) =>
+      setChannels(propertyId, (current) => putChannel(current, channel));
+    // A refused press may mean the channel moved on (connected meanwhile, a step running): show it as it is.
+    const orReread = async <T,>(press: () => Promise<T>) => {
+      try {
+        return await press();
+      } catch (error) {
+        await rereadChannels(propertyId);
+        throw error;
+      }
+    };
+    return {
+      checkBookingCom: (hotelId) => checkBookingComHotel(propertyId, hotelId),
+      connectBookingCom: (hotelId) =>
+        orReread(async () => put(await connectBookingCom(propertyId, hotelId))),
+      signInAirbnb: () =>
+        orReread(async () => {
+          const link = await startAirbnbSignIn(propertyId);
+          rememberAirbnbSignIn(link.attemptId, propertyId, link.expiresAt);
+          void rereadChannels(propertyId);
+          return link;
+        }),
+      retry: (ota) => orReread(async () => put(await retrySelfServeChannel(propertyId, ota))),
+    };
+  }
+
+  const channelActions: ChannelActions | null =
+    state.kind === "ready" ? channelActionsFor(state.propertyId) : null;
 
   // VAY-2659: a Start or Retry message is about the set-up as it was; once the set-up moves on, it goes.
   const setupKey =
@@ -390,6 +508,8 @@ export default function ChannelManagerPage() {
         retrying={retrying}
         retryError={retryError}
         onRetry={() => void pressRetry()}
+        channels={selfServe.channels}
+        channelActions={channelActions}
       />
     );
 
