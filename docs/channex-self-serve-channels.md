@@ -57,7 +57,8 @@ The screens poll `GET /channels` while a channel is `connecting` or `going_live`
   - The API places every rate on one of that room's published offers: by meal plan and cancellation terms where the channel names them, otherwise by name. A room with one offer sells every rate at it.
   - A rate no offer fits isn't sold. A matched room with no placeable rate is refused (`no_rate_placed`).
   - The owner never picks or types a rate. The screen shows the placement read-only.
-- **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`).
+- **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`). The rule is `selfServeGuestWarning` in the package, shared by the API and the screens: a count either side doesn't give never warns.
+- **Refusals that name rooms:** the matching update's 409 body is `SelfServeMatchingRefusalBody`; its room codes list the refused rooms in `externalRoomIds`.
 - **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.
 - **Matches reach Channex only at the go-live check**, never on save. The update always sends the whole set, because Channex replaces a channel's mappings as a whole. On a live channel, saved changes wait for the next go live; the channel shows `changesPending`.
 - **The go-live check:**

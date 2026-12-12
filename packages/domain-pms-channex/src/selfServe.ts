@@ -308,7 +308,7 @@ export type SelfServeRoomMatch = Readonly<{
   rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
   /** `roomTypeId` is proposed by name and not yet saved (only while not `decided`). */
   suggested: boolean;
-  /** The channel sells the room for more guests than the vayada room takes. */
+  /** `selfServeGuestWarning(channel room, chosen vayada room)`. */
   guestWarning: boolean;
   guestWarningConfirmed: boolean;
 }>;
@@ -355,6 +355,33 @@ export type SelfServeMatchingRefusal =
   | "channel_rooms_changed"
   /** A go-live check or go live runs right now. */
   | "channel_busy";
+
+/**
+ * The 409 body of the matching update. The codes about rooms (`matches_incomplete`, `no_rate_placed`,
+ * `room_not_sellable`, `guest_warning_unconfirmed`) name the channel rooms they refuse, so the screen can mark
+ * those rows.
+ */
+export type SelfServeMatchingRefusalBody = Readonly<{
+  code: SelfServeMatchingRefusal;
+  externalRoomIds?: readonly string[];
+}>;
+
+/**
+ * Whether a match needs the owner's guest-count confirmation: the channel sells the room for more guests
+ * than the chosen vayada room takes. A count either side doesn't give can't be compared, so it never warns;
+ * "Don't sell" (no vayada room) never warns. The API and the screens use this one rule.
+ */
+export function selfServeGuestWarning(
+  channelRoom: Readonly<{ maxGuests: number | null }>,
+  vayadaRoom: Readonly<{ maxGuests: number | null }> | null,
+): boolean {
+  return (
+    vayadaRoom !== null &&
+    channelRoom.maxGuests !== null &&
+    vayadaRoom.maxGuests !== null &&
+    channelRoom.maxGuests > vayadaRoom.maxGuests
+  );
+}
 
 // Screen 5: check and go live -------------------------------------------------------------------
 
