@@ -34,69 +34,32 @@ import type { ChannexSelfServeReadinessReader } from "./channexSelfServeReadines
 import { enqueuePmsChannexManagementCommandInTransaction } from "./pmsChannexManagementCommandStore.js";
 import type { PmsChannexManagementCommandInput } from "./pmsChannexManagementCommands.js";
 
-export const CHANNEX_SELF_SERVE_STEPS = [
-  "create_property",
-  "convert_claim",
-  "create_room_types",
-  "create_rates",
-  "open_sales",
-  "send",
-  "ready",
-] as const;
-export type ChannexSelfServeStep = (typeof CHANNEX_SELF_SERVE_STEPS)[number];
+// VAY-2657: the steps, codes and status the screens read live in the shared self-serve contract.
+export { SELF_SERVE_SETUP_STEPS as CHANNEX_SELF_SERVE_STEPS } from "@vayada/domain-pms-channex";
+export type {
+  SelfServeSetupStep as ChannexSelfServeStep,
+  SelfServeSetupFailure as ChannexSelfServeFailure,
+  SelfServeSetupProgress as ChannexSelfServeProgress,
+  SelfServeSetup as ChannexSelfServeSetup,
+} from "@vayada/domain-pms-channex";
+import {
+  SELF_SERVE_SETUP_STEPS as CHANNEX_SELF_SERVE_STEPS,
+  type SelfServeSetupStep as ChannexSelfServeStep,
+  type SelfServeSetupFailure as ChannexSelfServeFailure,
+  type SelfServeSetupProgress as ChannexSelfServeProgress,
+  type SelfServeSetup as ChannexSelfServeSetup,
+  type SelfServeRetryRefusal,
+  type SelfServeStartRefusal,
+} from "@vayada/domain-pms-channex";
 
-/** Why a step stopped. The status screen words each one; Retry runs that step again. */
-export type ChannexSelfServeFailure =
-  | "channex_property_failed"
-  | "channex_property_missing"
-  | "channex_currency_mismatch"
-  | "claim_guard_missing"
-  | "claim_changed"
-  | "room_types_failed"
-  | "room_types_incomplete"
-  | "rates_failed"
-  | "sales_not_opened"
-  | "send_failed"
-  | "step_timed_out"
-  /** VAY-2656: vayada released the hotel's Channex binding (the handover CLI's revoke); final. */
-  | "revoked";
-
-type Progress = Readonly<{ done: number; total: number }>;
-export type ChannexSelfServeProgress = Readonly<{
-  roomTypes?: Progress;
-  rates?: Progress;
-  nights?: Progress;
-}>;
-
-export type ChannexSelfServeSetup = Readonly<{
-  propertyId: string;
-  step: ChannexSelfServeStep;
-  status: "running" | "stopped" | "done";
-  failureCode: ChannexSelfServeFailure | null;
-  attempt: number;
-  stepStartedAt: string;
-  salesOpenedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  /** The advancer's last counts for screen 2 (stored; reading the status checks nothing). */
-  progress: ChannexSelfServeProgress;
-}>;
-
+// The 409 codes come from the shared contract, so the screens word every one of them.
 export type ChannexSelfServeStartResult =
   | { ok: true; setup: ChannexSelfServeSetup }
-  | {
-      ok: false;
-      code:
-        | "not_ready"
-        | "setup_exists"
-        | "channex_binding_exists"
-        | "channex_historical_binding_required"
-        | "command_refused";
-    };
+  | { ok: false; code: SelfServeStartRefusal };
 
 export type ChannexSelfServeRetryResult =
   | { ok: true; setup: ChannexSelfServeSetup }
-  | { ok: false; code: "setup_missing" | "not_stopped" | "revoked" | "command_refused" };
+  | { ok: false; code: SelfServeRetryRefusal };
 
 type Client = pg.PoolClient;
 type Pool = Pick<pg.Pool, "connect" | "query">;
