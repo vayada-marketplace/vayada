@@ -407,7 +407,9 @@ export type SelfServeGoLiveBlocker =
   /** Channex doesn't hold the PMS's free rooms for every night of the next 12 months. */
   | "availability_mismatch"
   | "prices_not_published"
-  | "check_failed";
+  | "check_failed"
+  /** The owner paused the channel before the check finished. */
+  | "check_stopped";
 
 /** Why an upcoming channel booking couldn't be placed (the alert codes the Channel manager already words). */
 export type SelfServeBookingNotPlaced = Readonly<{
@@ -424,11 +426,14 @@ export type SelfServeBookingNotPlaced = Readonly<{
  * POST …/channels/:ota/go-live-check starts it (202); GET …/channels/:ota/go-live-check reads the last
  * one; the screen polls it while `running`. Before the
  * first go live it writes the matches to Channex (channel still off), imports the channel's upcoming
- * bookings and reads back 12 months of free rooms. On a live channel the bookings already arrive, so
- * `bookings.status` is `skipped`. A new check tries the bookings again that the last one couldn't place.
+ * bookings and reads back 12 months of free rooms. While the channel sells, its bookings already arrive,
+ * so `bookings.status` is `skipped`. A paused channel imports them like the first go live: bookings made
+ * on the channel while it was off may not have reached the PMS. A new check tries the bookings again
+ * that the last one couldn't place.
  *
  * When a step fails, the channel stays `checking` with its `problem`, and the check reads `done` with the
  * blocker `check_failed`; steps it never reached stay `pending`. Retry continues the same `checkId`.
+ * A pause during the check ends it: `done` with the blocker `check_stopped`.
  */
 export type SelfServeGoLiveCheck = Readonly<{
   checkId: string;
@@ -473,7 +478,8 @@ export type SelfServeGoLiveRefusal =
   | "confirmation_required"
   /** No finished check, or the check found blockers. */
   | "check_required"
-  /** Matches, prices or rooms changed since the check: run it again. */
+  /** Matches, prices or rooms changed since the check: run it again. The refusal also takes the phase
+   * back from `ready_to_go_live` (to `matching`, `live` or `paused`); read the channels again. */
   | "check_outdated"
   | "channel_busy";
 
