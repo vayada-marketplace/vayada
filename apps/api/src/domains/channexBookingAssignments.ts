@@ -278,7 +278,7 @@ export async function persistChannexAssignments(
         keepUnit =
           prior.roomTypeId === stay.roomTypeId &&
           (sameStay(prior.providerStay, stay) ||
-            (await chosenRoomFits(client, {
+            (await roomFitsStay(client, {
               propertyId,
               roomId: chosenRoomId,
               roomTypeId: stay.roomTypeId,
@@ -365,25 +365,73 @@ export async function persistChannexAssignments(
   );
   if (!input.canceled) await assignChannexRoomUnits(client, propertyId, bookingId);
   if (movedPositions.length) {
+    // The Assign button's rule above also counts a closed night or the type's sale limit as "not
+    // free", but the OTA already sold those nights (VAY-2108 W1d): a moved room still without one
+    // takes the first room of its type, in the calendar's order, that no booking or block holds.
     const unplaced = (
-      await client.query<{ position: number }>(
-        `SELECT position FROM pms.operational_booking_assignments
-         WHERE property_id=$1::uuid AND guest_booking_id=$2::uuid AND position=ANY($3::int[]) AND room_id IS NULL
-         ORDER BY position`,
+      await client.query<{
+        id: string;
+        position: number;
+        roomTypeId: string;
+        checkIn: string;
+        checkOut: string;
+      }>(
+        `SELECT id::text,position,room_type_id::text AS "roomTypeId",check_in::text AS "checkIn",check_out::text AS "checkOut"
+         FROM pms.operational_booking_assignments
+         WHERE property_id=$1::uuid AND guest_booking_id=$2::uuid AND position=ANY($3::int[])
+           AND assignment_status='pending' AND room_id IS NULL
+         ORDER BY position FOR UPDATE`,
         [propertyId, bookingId, movedPositions],
       )
     ).rows;
-    if (unplaced.length)
+    const roomless: number[] = [];
+    for (const row of unplaced) {
+      const rooms = (
+        await client.query<{ roomId: string }>(
+          `SELECT id::text AS "roomId" FROM pms.rooms
+           WHERE property_id=$1::uuid AND room_type_id=$2::uuid AND status='available'
+             AND operational_label_status='verified' AND room_number IS NOT NULL
+           ORDER BY sort_order ASC, room_number ASC, id ASC`,
+          [propertyId, row.roomTypeId],
+        )
+      ).rows;
+      let placed = false;
+      for (const { roomId } of rooms) {
+        if (
+          !(await roomFitsStay(client, {
+            propertyId,
+            roomId,
+            roomTypeId: row.roomTypeId,
+            assignmentId: row.id,
+            checkIn: row.checkIn,
+            checkOut: row.checkOut,
+          }))
+        )
+          continue;
+        await client.query(
+          `UPDATE pms.operational_booking_assignments
+           SET room_id=$1::uuid,assignment_status='assigned',assigned_at=COALESCE(assigned_at,now()),
+             assignment_payload=COALESCE(assignment_payload,'{}'::jsonb)||$4::jsonb,updated_at=now()
+           WHERE id=$2::uuid AND property_id=$3::uuid AND assignment_status='pending' AND room_id IS NULL`,
+          [roomId, row.id, propertyId, JSON.stringify(AUTO_ASSIGNED_PAYLOAD)],
+        );
+        placed = true;
+        break;
+      }
+      if (!placed) roomless.push(row.position);
+    }
+    if (roomless.length)
       throw new ChannexRoomUnavailable(
-        `No room of its type is free for the whole changed stay (room ${unplaced.map((row) => row.position).join(", ")})`,
+        `No room of its type is free for the whole changed stay (room ${roomless.join(", ")})`,
       );
   }
   return true;
 }
 
-/** VAY-2665: the hotel's chosen room can take the changed stay: still an available, verified room of
- * the stay's type, with no other booking's room or a room block on it during the new nights. */
-async function chosenRoomFits(
+/** VAY-2665: the room can take the changed stay: still an available, verified room of the stay's
+ * type, with no other booking's room or a room block on it during the new nights. Closed nights and
+ * the type's capacity are not the room's (see the callers). */
+async function roomFitsStay(
   client: PoolClient,
   stay: Readonly<{
     propertyId: string;

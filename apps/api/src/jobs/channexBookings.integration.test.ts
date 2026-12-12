@@ -301,6 +301,13 @@ describe.skipIf(!URL)("Channex booking worker (PostgreSQL)",()=>{
     expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
     expect(await units("booking-closed")).toEqual([{position:1,status:"assigned",room:"202",checkIn:"2026-09-25",auto:null}]);
     expect(await alerts("booking-closed")).toEqual(["booking_on_closed_night"]);
+    // A chosen room another guest holds moves to a room no one holds, closed night or not.
+    await create("booking-closed-move","2026-09-24","2026-09-25");
+    await choose("booking-closed-move",UNIT.second,"reservation-v1");
+    await modify("booking-closed-move","closed-move-longer","2026-09-24","2026-09-27");
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    expect(await units("booking-closed-move")).toEqual([{position:1,status:"assigned",room:"201",checkIn:"2026-09-24",auto:"true"}]);
+    expect(await alerts("booking-closed-move")).toEqual(["booking_on_closed_night","booking_room_changed"]);
   });
 
   it("leaves the chosen room of a two-room booking alone when the OTA changes only the other room",async()=>{

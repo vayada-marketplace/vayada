@@ -460,7 +460,7 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("Booking.com changed a booking, and it moved to another room");
     expect(problems).toContain(
-      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room of the same type. Check the room in the calendar, then mark it as seen.",
+      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as seen.",
     );
     expect(buttons(root)).toEqual(["Mark as seen"]);
     expect(
