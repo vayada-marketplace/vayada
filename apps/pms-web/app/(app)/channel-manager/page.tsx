@@ -7,6 +7,11 @@ import {
   ChannelManagerView,
   type SyncNowState,
 } from "@/components/channel-manager/ChannelManagerView";
+import {
+  SelfServeScreens,
+  selfServeErrorKey,
+  type AvailableReadiness,
+} from "@/components/channel-manager/SelfServeScreens";
 import { useTranslation } from "@/lib/i18n";
 import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 import { ApiErrorResponse } from "@/services/api/client";
@@ -19,15 +24,54 @@ import {
   syncChannelPrices,
   type ChannelManagerView as View,
 } from "@/services/channelManager";
+import {
+  getSelfServeReadiness,
+  getSelfServeSetup,
+  retrySelfServeSetup,
+  startSelfServeSetup,
+  type SelfServeSetup,
+} from "@/services/channelManager/selfServe";
 
 /** VAY-2625: how long the page follows a Sync now it pressed before it falls back to the sync status it reads. */
 const SYNC_FOLLOW_MS = 10 * 60_000;
+/** VAY-2659: how often a running self-serve set-up is read again. */
+const SETUP_POLL_MS = 10_000;
+
+/** VAY-2659: present only where the API says self-serve is available for the hotel (today the pilot). */
+type SelfServe = { readiness: AvailableReadiness; setup: SelfServeSetup | null };
 
 type State =
   | { kind: "loading" }
   | { kind: "forbidden" }
   | { kind: "error" }
-  | { kind: "ready"; propertyId: string; view: View };
+  | { kind: "ready"; propertyId: string; view: View; selfServe: SelfServe | null };
+
+const notFound = (error: unknown) => error instanceof ApiErrorResponse && error.status === 404;
+
+/**
+ * VAY-2659: self-serve as the page loads. Anything but a ready check that answers `available: true` (404
+ * while switched off, `available: false` for every other hotel, an error) is null, and the page stays as it
+ * was before self-serve. Once the ready check said available, a failed set-up read fails the load (Try
+ * again) rather than showing today's page in the middle of a set-up.
+ */
+async function loadSelfServe(propertyId: string, signal?: AbortSignal): Promise<SelfServe | null> {
+  const readiness = await getSelfServeReadiness(propertyId, signal).catch(() => null);
+  if (readiness?.available !== true) return null;
+  try {
+    return { readiness, setup: await getSelfServeSetup(propertyId, signal) };
+  } catch (error) {
+    if (notFound(error)) return null;
+    throw error;
+  }
+}
+
+/** VAY-2659: whether the self-serve screens take the page (else it's the page as before self-serve). */
+function showsSelfServe(state: State) {
+  if (state.kind !== "ready" || !state.selfServe) return false;
+  const connected =
+    state.view.connection.status === "connected" || state.view.connection.status === "degraded";
+  return Boolean(state.selfServe.setup) || !connected;
+}
 
 /**
  * VAY-2606: the Channel manager, view only. Account admins and staff with the Channel manager permission open it
@@ -46,12 +90,19 @@ export default function ChannelManagerPage() {
   const [retryImportError, setRetryImportError] = useState<string | null>(null);
   const [syncNow, setSyncNow] = useState<SyncNowState>("idle");
   const [syncOperation, setSyncOperation] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const propertyId = await resolveSelectedPmsPropertyId("loading the Channel manager");
-      const view = await getChannelManagerView(propertyId, signal);
-      if (!signal?.aborted) setState({ kind: "ready", propertyId, view });
+      const [view, selfServe] = await Promise.all([
+        getChannelManagerView(propertyId, signal),
+        loadSelfServe(propertyId, signal),
+      ]);
+      if (!signal?.aborted) setState({ kind: "ready", propertyId, view, selfServe });
     } catch (error) {
       if (signal?.aborted) return;
       setState(
@@ -86,7 +137,11 @@ export default function ChannelManagerPage() {
   const refresh = useCallback(async (propertyId: string) => {
     try {
       const view = await getChannelManagerView(propertyId);
-      setState({ kind: "ready", propertyId, view });
+      setState((current) =>
+        current.kind === "ready" && current.propertyId === propertyId
+          ? { ...current, view }
+          : { kind: "ready", propertyId, view, selfServe: null },
+      );
     } catch {
       /* keep the page as it is; the next refresh or a reload shows the news */
     }
@@ -101,11 +156,12 @@ export default function ChannelManagerPage() {
   const priceSyncRunning =
     state.kind === "ready" && (Boolean(state.view.sync.prices.run) || followingSync);
   const readyPropertyId = state.kind === "ready" ? state.propertyId : null;
+  const selfServeShown = showsSelfServe(state);
   useEffect(() => {
-    if ((!importRunning && !priceSyncRunning) || !readyPropertyId) return;
+    if ((!importRunning && !priceSyncRunning) || !readyPropertyId || selfServeShown) return;
     const timer = setInterval(() => void refresh(readyPropertyId), 10_000);
     return () => clearInterval(timer);
-  }, [importRunning, priceSyncRunning, readyPropertyId, refresh]);
+  }, [importRunning, priceSyncRunning, readyPropertyId, selfServeShown, refresh]);
 
   // VAY-2625: the sync this page pressed (or joined) is followed by its own operation, as the bell's Retry sync
   // does: other syncs (scheduled, restrictions) change the page's status too, so the page alone can't tell how
@@ -171,6 +227,113 @@ export default function ChannelManagerPage() {
     setRetryingImport(null);
   };
 
+  // VAY-2659: reads self-serve again (after a refused Start or Retry, the hotel may have moved on). Only the
+  // API's own answer (not available, 404) takes the screens away; a failed read keeps them as they are.
+  const refreshSelfServe = useCallback(async (propertyId: string) => {
+    let selfServe: SelfServe | null;
+    try {
+      const readiness = await getSelfServeReadiness(propertyId);
+      selfServe =
+        readiness?.available === true
+          ? { readiness, setup: await getSelfServeSetup(propertyId) }
+          : null;
+    } catch (error) {
+      if (!notFound(error)) return;
+      selfServe = null;
+    }
+    setState((current) =>
+      current.kind === "ready" && current.propertyId === propertyId
+        ? { ...current, selfServe }
+        : current,
+    );
+  }, []);
+
+  // VAY-2659: a running set-up is read again every 10 s; a failed look waits for the next one.
+  const setupRunning = state.kind === "ready" && state.selfServe?.setup?.status === "running";
+  useEffect(() => {
+    if (!setupRunning || !readyPropertyId) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      void getSelfServeSetup(readyPropertyId)
+        .then((setup) => {
+          if (stopped) return;
+          setState((current) =>
+            current.kind === "ready" && current.propertyId === readyPropertyId && current.selfServe
+              ? { ...current, selfServe: { ...current.selfServe, setup } }
+              : current,
+          );
+        })
+        // Switched off (404): the page goes back to how it was; any other failure waits for the next look.
+        .catch((error: unknown) => {
+          if (stopped || !notFound(error)) return;
+          setState((current) =>
+            current.kind === "ready" && current.propertyId === readyPropertyId
+              ? { ...current, selfServe: null }
+              : current,
+          );
+        });
+    }, SETUP_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [setupRunning, readyPropertyId]);
+
+  // VAY-2659: a Start or Retry message is about the set-up as it was; once the set-up moves on, it goes.
+  const setupKey =
+    state.kind === "ready" && state.selfServe?.setup
+      ? [
+          state.selfServe.setup.step,
+          state.selfServe.setup.status,
+          state.selfServe.setup.attempt,
+          state.selfServe.setup.failureCode,
+        ].join(":")
+      : null;
+  useEffect(() => {
+    setStartError(null);
+    setRetryError(null);
+  }, [setupKey]);
+
+  const pressStart = async () => {
+    if (state.kind !== "ready" || !state.selfServe) return;
+    const { propertyId } = state;
+    setStarting(true);
+    setStartError(null);
+    try {
+      const setup = await startSelfServeSetup(propertyId);
+      setState((current) =>
+        current.kind === "ready" && current.propertyId === propertyId && current.selfServe
+          ? { ...current, selfServe: { ...current.selfServe, setup } }
+          : current,
+      );
+    } catch (error) {
+      setStartError(selfServeErrorKey(error));
+      await refreshSelfServe(propertyId);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const pressRetry = async () => {
+    if (state.kind !== "ready" || !state.selfServe) return;
+    const { propertyId } = state;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const setup = await retrySelfServeSetup(propertyId);
+      setState((current) =>
+        current.kind === "ready" && current.propertyId === propertyId && current.selfServe
+          ? { ...current, selfServe: { ...current.selfServe, setup } }
+          : current,
+      );
+    } catch (error) {
+      setRetryError(selfServeErrorKey(error));
+      await refreshSelfServe(propertyId);
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   if (state.kind === "loading")
     return (
       <div className="p-4 md:p-6" role="status" aria-label={t("channelManager.loading")}>
@@ -211,6 +374,23 @@ export default function ChannelManagerPage() {
           )}
         </div>
       </div>
+    );
+
+  // VAY-2659: the self-serve screens take the page only for a hotel self-serve is available to, once it has
+  // started, or while it isn't connected yet; every other hotel sees the page as before.
+  const { selfServe } = state;
+  if (selfServe && selfServeShown)
+    return (
+      <SelfServeScreens
+        readiness={selfServe.readiness}
+        setup={selfServe.setup}
+        starting={starting}
+        startError={startError}
+        onStart={() => void pressStart()}
+        retrying={retrying}
+        retryError={retryError}
+        onRetry={() => void pressRetry()}
+      />
     );
 
   return (
