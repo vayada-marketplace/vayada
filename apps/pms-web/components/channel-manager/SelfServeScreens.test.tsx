@@ -25,7 +25,7 @@ vi.mock("next/link", () => ({
 }));
 
 import { ApiErrorResponse } from "@/services/api/client";
-import type { SelfServeFailure, SelfServeSetup } from "@/services/channelManager/selfServe";
+import type { SelfServeSetup, SelfServeSetupFailure } from "@/services/channelManager/selfServe";
 
 import { SelfServeScreens, selfServeErrorKey, type AvailableReadiness } from "./SelfServeScreens";
 
@@ -383,7 +383,7 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
   });
 
   it("words every stop code in English and German", () => {
-    const codes: SelfServeFailure[] = [
+    const codes: SelfServeSetupFailure[] = [
       "channex_property_failed",
       "channex_property_missing",
       "channex_currency_mismatch",
@@ -411,7 +411,7 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
     i18n.lang = "en";
     const root = render({
       readiness: ready,
-      setup: setup({ status: "stopped", failureCode: "brand_new" as SelfServeFailure }),
+      setup: setup({ status: "stopped", failureCode: "brand_new" as SelfServeSetupFailure }),
     });
     expect(text(root)).toContain("Something went wrong in this step.");
   });

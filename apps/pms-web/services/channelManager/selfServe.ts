@@ -1,122 +1,56 @@
+import type {
+  ChannelManagerOta,
+  SelfServeAirbnbSignInResponse,
+  SelfServeBookingComCheckResponse,
+  SelfServeChannelResponse,
+  SelfServeChannelsResponse,
+  SelfServeReadyCheckResponse,
+  SelfServeSetup,
+  SelfServeSetupResponse,
+} from "@vayada/domain-pms-channex";
+
 import {
   pmsOperationsClient,
   pmsOperationsRequestOptions,
 } from "@/services/api/pmsOperationsClient";
 
 /**
- * VAY-2659 (self-serve part 5): the hotel connects Booking.com and Airbnb itself. These mirror the API's
- * shapes (apps/api domains/channexSelfServeReadiness.ts and channexSelfServeSetup.ts, VAY-2656).
+ * VAY-2659 (self-serve part 5): the hotel connects Booking.com and Airbnb itself. The shapes are the API's
+ * contract (`@vayada/domain-pms-channex` selfServe.ts, docs/channex-self-serve-channels.md). Reads are for
+ * everyone who reads the Channel manager; every POST is the account owner's. While self-serve is switched
+ * off (or before a route ships) each answers 404.
  */
-export type SelfServeRefusal =
-  | "channex_connected"
-  | "channex_binding_retained"
-  | "imported_hotel"
-  | "channex_enable_pending"
-  | "hotel_not_active"
-  | "reserved_test_property";
-
-export type SelfServePriceGap =
-  | "not_published"
-  | "placeholder"
-  | "rooms_changed"
-  | "terms_changed"
-  | "payments_changed"
-  | "unavailable";
-
-export type SelfServeChecks = {
-  rooms: { ok: boolean; roomTypes: number; rooms: number; withoutRooms: string[] };
-  prices: {
-    ok: boolean;
-    gaps: SelfServePriceGap[];
-    withoutPrice: string[];
-    unsupported: string[];
-  };
-  calendar: {
-    ok: boolean;
-    through: string | null;
-    problem: "not_open" | "auto_open_off" | "unavailable" | null;
-  };
-  timeZoneAndCurrency: {
-    ok: boolean;
-    timeZone: string | null;
-    currency: string | null;
-    problem: "time_zone_missing" | "currency_missing" | null;
-  };
-};
-
-/** The ready check (screen 1). `available: false` for every hotel self-serve isn't open to. */
-export type SelfServeReadiness =
-  | { available: false; owner: boolean; canStart: false }
-  | {
-      available: true;
-      owner: boolean;
-      canStart: boolean;
-      refusal: SelfServeRefusal | null;
-      checks: SelfServeChecks;
-      ready: boolean;
-    };
-
-export const SELF_SERVE_STEPS = [
-  "create_property",
-  "convert_claim",
-  "create_room_types",
-  "create_rates",
-  "open_sales",
-  "send",
-  "ready",
-] as const;
-export type SelfServeStep = (typeof SELF_SERVE_STEPS)[number];
-
-export type SelfServeFailure =
-  | "channex_property_failed"
-  | "channex_property_missing"
-  | "channex_currency_mismatch"
-  | "claim_guard_missing"
-  | "claim_changed"
-  | "room_types_failed"
-  | "room_types_incomplete"
-  | "rates_failed"
-  | "sales_not_opened"
-  | "send_failed"
-  | "step_timed_out"
-  | "revoked";
-
-type Progress = { done: number; total: number };
-
-/** The set-up's steps (screen 2), or null before Start. */
-export type SelfServeSetup = {
-  propertyId: string;
-  step: SelfServeStep;
-  status: "running" | "stopped" | "done";
-  failureCode: SelfServeFailure | null;
-  attempt: number;
-  stepStartedAt: string;
-  salesOpenedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  progress: { roomTypes?: Progress; rates?: Progress; nights?: Progress };
-};
+export {
+  SELF_SERVE_SETUP_STEPS,
+  type SelfServeChannel,
+  type SelfServeChannelPhase,
+  type SelfServeChannelProblem,
+  type SelfServeBookingComCheckResponse,
+  type SelfServeReadyCheckResponse,
+  type SelfServeSetup,
+  type SelfServeSetupFailure,
+} from "@vayada/domain-pms-channex";
 
 const base = (propertyId: string) =>
   `/api/pms/properties/${encodeURIComponent(propertyId)}/channel-manager/self-serve`;
+const read = (signal?: AbortSignal) => ({ ...pmsOperationsRequestOptions, signal });
 
-/** Everyone who reads the Channel manager. 404 while self-serve is switched off. */
+// Screens 1–2 ---------------------------------------------------------------------------------
+
+/** The ready check. `available: false` for every hotel self-serve isn't open to. */
 export function getSelfServeReadiness(propertyId: string, signal?: AbortSignal) {
-  return pmsOperationsClient.get<SelfServeReadiness>(base(propertyId), {
-    ...pmsOperationsRequestOptions,
-    signal,
-  });
+  return pmsOperationsClient.get<SelfServeReadyCheckResponse>(base(propertyId), read(signal));
 }
 
 export async function getSelfServeSetup(propertyId: string, signal?: AbortSignal) {
-  const answer = await pmsOperationsClient.get<{ setup: SelfServeSetup | null }>(
+  const answer = await pmsOperationsClient.get<SelfServeSetupResponse>(
     `${base(propertyId)}/setup`,
-    { ...pmsOperationsRequestOptions, signal },
+    read(signal),
   );
   return answer.setup;
 }
 
-/** The account owner only. 202 with the set-up, or 409 with a code. */
+/** 202 with the set-up, or 409 with a code. */
 export async function startSelfServeSetup(propertyId: string) {
   const answer = await pmsOperationsClient.post<{ setup: SelfServeSetup }>(
     `${base(propertyId)}/start`,
@@ -126,7 +60,7 @@ export async function startSelfServeSetup(propertyId: string) {
   return answer.setup;
 }
 
-/** The account owner only: runs the stopped step again. 202 with the set-up, or 409 with a code. */
+/** Runs the stopped step again. 202 with the set-up, or 409 with a code. */
 export async function retrySelfServeSetup(propertyId: string) {
   const answer = await pmsOperationsClient.post<{ setup: SelfServeSetup }>(
     `${base(propertyId)}/setup/retry`,
@@ -134,4 +68,62 @@ export async function retrySelfServeSetup(propertyId: string) {
     pmsOperationsRequestOptions,
   );
   return answer.setup;
+}
+
+// Screens 3–6: one channel at a time ----------------------------------------------------------
+
+/** Both channels, always (`not_connected` before anything was done). */
+export function getSelfServeChannels(propertyId: string, signal?: AbortSignal) {
+  return pmsOperationsClient.get<SelfServeChannelsResponse>(
+    `${base(propertyId)}/channels`,
+    read(signal),
+  );
+}
+
+/** Reads the Booking.com hotel through Channex and changes nothing ("Check connection"). */
+export function checkBookingComHotel(propertyId: string, hotelId: string) {
+  return pmsOperationsClient.post<SelfServeBookingComCheckResponse>(
+    `${base(propertyId)}/channels/booking_com/check`,
+    { hotelId },
+    pmsOperationsRequestOptions,
+  );
+}
+
+/** Checks again, then creates the Booking.com channel in Channex, switched off. */
+export async function connectBookingCom(propertyId: string, hotelId: string) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/booking_com/connect`,
+    { hotelId },
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
+}
+
+/** Airbnb's sign-in link (2 hours); Airbnb comes back to /channel-manager/airbnb-return/:attemptId. */
+export function startAirbnbSignIn(propertyId: string) {
+  return pmsOperationsClient.post<SelfServeAirbnbSignInResponse>(
+    `${base(propertyId)}/channels/airbnb/sign-in`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+}
+
+/** Called by the return page once Airbnb sent the owner back. */
+export async function completeAirbnbSignIn(propertyId: string, attemptId: string) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/airbnb/sign-in/${encodeURIComponent(attemptId)}/complete`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
+}
+
+/** Runs a channel's stopped step again. */
+export async function retrySelfServeChannel(propertyId: string, ota: ChannelManagerOta) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/${ota}/retry`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
 }

@@ -8,23 +8,21 @@ import {
   InformationCircleIcon,
 } from "@heroicons/react/24/outline";
 import Link from "next/link";
-import type { ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import {
-  SELF_SERVE_STEPS,
-  type SelfServeReadiness,
+  SELF_SERVE_SETUP_STEPS,
+  type SelfServeChannel,
+  type SelfServeReadyCheckResponse,
   type SelfServeSetup,
 } from "@/services/channelManager/selfServe";
 
 import { listText } from "./channelManagerText";
+import { ConnectChannels, type ChannelActions } from "./SelfServeConnect";
+import { ContactLink, K, Panel, Stepper, primaryButton } from "./selfServeParts";
 
-const MARKETING_BASE_URL = process.env.NEXT_PUBLIC_MARKETING_URL || "https://vayada.com";
-const CONTACT_URL = `${MARKETING_BASE_URL}/contact`;
-const K = "channelManager.selfServe";
-
-export type AvailableReadiness = Extract<SelfServeReadiness, { available: true }>;
+export type AvailableReadiness = Extract<SelfServeReadyCheckResponse, { available: true }>;
 
 /** The message key for a Start or Retry the API refused (409 code, 403) or that didn't arrive. */
 export function selfServeErrorKey(error: unknown): string {
@@ -46,9 +44,10 @@ export function selfServeErrorKey(error: unknown): string {
 }
 
 /**
- * VAY-2659 (self-serve part 5): the hotel's own way to Booking.com and Airbnb, screens 1 (ready check) and 2
- * (set-up in Channex) of the approved design (decision 275). Shown only where the API says self-serve is
- * available; the account owner starts and retries, everyone else who reads the page sees the same steps.
+ * VAY-2659 (self-serve part 5): the hotel's own way to Booking.com and Airbnb, screens 1 (ready check), 2
+ * (set-up in Channex) and 3 (connect) of the approved design (decision 275). Shown only where the API says
+ * self-serve is available; the account owner acts, everyone else who reads the page sees the same steps.
+ * Screen 3 shows once the set-up is done and the channel routes answer (until then, screen 2's "done").
  */
 export function SelfServeScreens({
   readiness,
@@ -59,9 +58,14 @@ export function SelfServeScreens({
   retrying = false,
   retryError = null,
   onRetry = () => undefined,
+  channels = null,
+  channelActions = null,
 }: {
   readiness: AvailableReadiness;
   setup: SelfServeSetup | null;
+  /** Both channels, once the set-up is done; null while the channel routes aren't there (404). */
+  channels?: { owner: boolean; channels: readonly SelfServeChannel[] } | null;
+  channelActions?: ChannelActions | null;
   starting?: boolean;
   /** Message key of the last Start that failed. */
   startError?: string | null;
@@ -81,7 +85,13 @@ export function SelfServeScreens({
             {t("channelManager.subtitle")}
           </p>
         </div>
-        {setup ? (
+        {setup?.status === "done" && channels && channelActions ? (
+          <ConnectChannels
+            channels={channels.channels}
+            owner={channels.owner}
+            actions={channelActions}
+          />
+        ) : setup ? (
           <SetupProgress
             setup={setup}
             owner={readiness.owner}
@@ -101,35 +111,6 @@ export function SelfServeScreens({
     </div>
   );
 }
-
-function Panel({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <section
-      aria-label={label}
-      className="flex w-full max-w-[720px] flex-col gap-5 rounded-xl border border-gray-200 bg-white p-5 sm:p-7"
-    >
-      {children}
-    </section>
-  );
-}
-
-function ContactLink() {
-  const { t } = useTranslation();
-  return (
-    <a
-      href={CONTACT_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex w-fit items-center gap-2 text-[13px] font-semibold leading-4 text-primary-600 hover:text-primary-700"
-    >
-      {t("channelManager.contactTeam")}
-      <ArrowRightIcon aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} />
-    </a>
-  );
-}
-
-const primaryButton =
-  "inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-gray-900 px-4 text-sm font-semibold text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-gray-300";
 
 type CheckState = "ok" | "todo" | "info";
 
@@ -372,54 +353,6 @@ function ReadyCheck({
   );
 }
 
-const STEPS = ["ready", "setUp", "connect", "match", "goLive"] as const;
-
-/** The five steps of the design's stepper; on a phone, "2 of 5 · Set up". */
-function Stepper({ current }: { current: number }) {
-  const { t } = useTranslation();
-  return (
-    <nav aria-label={t(`${K}.steps.label`)}>
-      <p className="text-[13px] font-semibold text-gray-600 lg:hidden">
-        {t(`${K}.steps.short`, {
-          current: current + 1,
-          total: STEPS.length,
-          name: t(`${K}.steps.${STEPS[current]}`),
-        })}
-      </p>
-      <ol className="hidden flex-wrap items-center gap-2 lg:flex">
-        {STEPS.map((step, index) => (
-          <li
-            key={step}
-            aria-current={index === current ? "step" : undefined}
-            className="flex items-center gap-2"
-          >
-            <span
-              aria-hidden="true"
-              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
-                index < current
-                  ? "bg-green-100 text-green-700"
-                  : index === current
-                    ? "bg-gray-900 text-white"
-                    : "bg-gray-100 text-gray-500"
-              }`}
-            >
-              {index < current ? <CheckIcon className="h-3 w-3" strokeWidth={3} /> : index + 1}
-            </span>
-            <span
-              className={`text-[13px] ${index === current ? "font-semibold text-gray-900" : "text-gray-500"}`}
-            >
-              {t(`${K}.steps.${step}`)}
-            </span>
-            {index < STEPS.length - 1 && (
-              <span aria-hidden="true" className="h-px w-6 shrink-0 bg-gray-200" />
-            )}
-          </li>
-        ))}
-      </ol>
-    </nav>
-  );
-}
-
 type RowState = "done" | "running" | "waiting" | "stopped";
 
 /** The design's four lines; each covers these set-up steps (open sales belongs to the free rooms). */
@@ -431,9 +364,9 @@ const ROWS = [
 ] as const;
 
 function rowState(setup: SelfServeSetup, from: string, to: string): RowState {
-  const at = SELF_SERVE_STEPS.indexOf(setup.step);
-  if (setup.status === "done" || at > SELF_SERVE_STEPS.indexOf(to as never)) return "done";
-  if (at < SELF_SERVE_STEPS.indexOf(from as never)) return "waiting";
+  const at = SELF_SERVE_SETUP_STEPS.indexOf(setup.step);
+  if (setup.status === "done" || at > SELF_SERVE_SETUP_STEPS.indexOf(to as never)) return "done";
+  if (at < SELF_SERVE_SETUP_STEPS.indexOf(from as never)) return "waiting";
   return setup.status === "stopped" ? "stopped" : "running";
 }
 

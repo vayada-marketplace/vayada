@@ -1,0 +1,338 @@
+import React from "react";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const i18n = vi.hoisted(() => ({ lang: "en" as "en" | "de" }));
+vi.mock("@/lib/i18n", async () => {
+  const catalogs = {
+    en: (await import("../../messages/en.json")).default as Record<string, string>,
+    de: (await import("../../messages/de.json")).default as Record<string, string>,
+  };
+  const t = (key: string, params: Record<string, string | number> = {}) =>
+    Object.entries(params).reduce(
+      (text, [name, value]) => text.split(`{${name}}`).join(String(value)),
+      catalogs[i18n.lang][key] ?? key,
+    );
+  return { useTranslation: () => ({ t, locale: i18n.lang }) };
+});
+
+import { ApiErrorResponse } from "@/services/api/client";
+import type { SelfServeChannel, SelfServeSetup } from "@/services/channelManager/selfServe";
+
+import { channelErrorKey, type ChannelActions } from "./SelfServeConnect";
+import { SelfServeScreens, type AvailableReadiness } from "./SelfServeScreens";
+
+const ready: AvailableReadiness = {
+  available: true,
+  owner: true,
+  canStart: false,
+  refusal: null,
+  ready: true,
+  checks: {
+    rooms: { ok: true, roomTypes: 4, rooms: 11, withoutRooms: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+    calendar: { ok: true, through: "2027-12-12", problem: null },
+    timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
+  },
+};
+
+const done: SelfServeSetup = {
+  propertyId: "property-1",
+  step: "ready",
+  status: "done",
+  failureCode: null,
+  attempt: 1,
+  stepStartedAt: "2026-12-12T10:00:00.000Z",
+  salesOpenedAt: "2026-12-12T10:00:10.000Z",
+  createdAt: "2026-12-12T09:58:00.000Z",
+  updatedAt: "2026-12-12T10:01:00.000Z",
+  progress: {},
+};
+
+const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel => ({
+  ota: "booking_com",
+  phase: "not_connected",
+  otaPropertyId: null,
+  otaPropertyName: null,
+  rooms: { onChannel: 0, matched: 0, notSold: 0 },
+  markupPercent: "0",
+  changesPending: false,
+  problem: null,
+  liveSince: null,
+  updatedAt: "2026-12-12T10:01:00.000Z",
+  ...overrides,
+});
+const airbnb = (overrides: Partial<SelfServeChannel> = {}) =>
+  channel({ ota: "airbnb", ...overrides });
+
+const refused = (code: string, status = 409) => new ApiErrorResponse(status, { code } as never);
+
+function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
+  return {
+    checkBookingCom: vi.fn(async () => ({
+      hotelId: "7742783",
+      hotelName: "Hotel Sunbird Ubud",
+      rooms: 3,
+      rates: 5,
+    })),
+    connectBookingCom: vi.fn(async () => undefined),
+    signInAirbnb: vi.fn(async () => ({
+      url: "https://www.airbnb.com/oauth2/auth?attempt=1",
+      expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+    })),
+    retry: vi.fn(async () => undefined),
+    ...overrides,
+  };
+}
+
+function render(
+  channels: readonly SelfServeChannel[],
+  channelActions = actions(),
+  owner = true,
+): ReactTestRenderer {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(
+      <SelfServeScreens
+        readiness={{ ...ready, owner }}
+        setup={done}
+        channels={{ owner, channels }}
+        channelActions={channelActions}
+      />,
+    );
+  });
+  return renderer;
+}
+
+const text = (node: ReactTestInstance | string): string =>
+  typeof node === "string" ? node : node.children.map(text).join("");
+const card = (renderer: ReactTestRenderer, name: string) =>
+  renderer.root.find((node) => node.type === "section" && node.props["aria-label"] === name);
+const button = (root: ReactTestInstance, label: string) =>
+  root.find((node) => node.type === "button" && text(node).includes(label));
+const press = async (root: ReactTestInstance, label: string) => {
+  await act(async () => {
+    button(root, label).props.onClick();
+  });
+};
+
+let opened: { opener: unknown; location: { href: string }; close: ReturnType<typeof vi.fn> };
+beforeEach(() => {
+  opened = { opener: "page", location: { href: "" }, close: vi.fn() };
+  vi.stubGlobal("window", { open: vi.fn(() => opened) });
+});
+afterEach(() => {
+  i18n.lang = "en";
+  vi.unstubAllGlobals();
+});
+
+describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
+  it("shows the screen once the set-up is done and the channels answer", () => {
+    const renderer = render([channel(), airbnb()]);
+    const root = renderer.root;
+    expect(text(root)).toContain("3 of 5 · Connect");
+    expect(text(root)).toContain("Connect your channels");
+    expect(text(card(renderer, "Booking.com"))).toContain("Not connected");
+    expect(text(card(renderer, "Airbnb"))).toContain("Not connected");
+    expect(text(root)).toContain("Switching to vayada ends your old channel manager's connection");
+    // Not screen 2's "done".
+    expect(text(root)).not.toContain("Setting up your rooms in Channex");
+  });
+
+  it("checks a Booking.com hotel ID first, then connects it", async () => {
+    const channelActions = actions();
+    const renderer = render([channel(), airbnb()], channelActions);
+    const booking = card(renderer, "Booking.com");
+    expect(button(booking, "Check connection").props.disabled).toBe(true);
+    act(() => {
+      booking.findByType("input").props.onChange({ target: { value: " 7742783 " } });
+    });
+    await act(async () => {
+      booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });
+    });
+    expect(channelActions.checkBookingCom).toHaveBeenCalledWith("7742783");
+    expect(text(booking)).toContain(
+      "Found “Hotel Sunbird Ubud” on Booking.com. It sells 3 rooms with 5 rates.",
+    );
+    expect(channelActions.connectBookingCom).not.toHaveBeenCalled();
+
+    await press(booking, "Connect Booking.com");
+    expect(channelActions.connectBookingCom).toHaveBeenCalledWith("7742783");
+  });
+
+  it("words a refused check plainly and forgets a found hotel once the ID changes", async () => {
+    const channelActions = actions({
+      checkBookingCom: vi
+        .fn()
+        .mockRejectedValueOnce(refused("provider_not_selected"))
+        .mockResolvedValue({ hotelId: "1", hotelName: "Sunbird", rooms: 1, rates: 1 }),
+    });
+    const renderer = render([channel(), airbnb()], channelActions);
+    const booking = card(renderer, "Booking.com");
+    act(() => booking.findByType("input").props.onChange({ target: { value: "1" } }));
+    await act(async () => {
+      booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });
+    });
+    expect(text(booking)).toContain(
+      "Booking.com doesn't let Channex read this hotel yet. Choose Channex as your connectivity provider",
+    );
+    await act(async () => {
+      booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });
+    });
+    expect(text(booking)).toContain("It sells 1 room with 1 rate.");
+    act(() => booking.findByType("input").props.onChange({ target: { value: "12" } }));
+    expect(text(booking)).not.toContain("Found");
+  });
+
+  it("opens Airbnb's sign-in in a tab that can't reach back, and waits for it", async () => {
+    const channelActions = actions();
+    const renderer = render([channel(), airbnb()], channelActions);
+    await press(card(renderer, "Airbnb"), "Sign in with Airbnb");
+    expect(window.open).toHaveBeenCalledWith("", "_blank");
+    expect(opened.opener).toBeNull();
+    expect(opened.location.href).toBe("https://www.airbnb.com/oauth2/auth?attempt=1");
+
+    // The page reads the channel again: Airbnb is connecting until the owner comes back.
+    act(() => {
+      renderer.update(
+        <SelfServeScreens
+          readiness={ready}
+          setup={done}
+          channels={{ owner: true, channels: [channel(), airbnb({ phase: "connecting" })] }}
+          channelActions={channelActions}
+        />,
+      );
+    });
+    const waiting = card(renderer, "Airbnb");
+    expect(text(waiting)).toContain("Connecting…");
+    expect(text(waiting)).toContain("Waiting for Airbnb. Finish signing in in the other tab.");
+    const link = waiting.find((node) => node.type === "a");
+    expect(link.props.href).toBe("https://www.airbnb.com/oauth2/auth?attempt=1");
+    expect(link.props.rel).toBe("noopener noreferrer");
+    expect(button(waiting, "Sign in again")).toBeTruthy();
+  });
+
+  it("closes the empty tab and says why when the sign-in can't start", async () => {
+    const renderer = render(
+      [channel(), airbnb()],
+      actions({ signInAirbnb: vi.fn().mockRejectedValue(refused("channex_unavailable", 503)) }),
+    );
+    await press(card(renderer, "Airbnb"), "Sign in with Airbnb");
+    expect(opened.close).toHaveBeenCalled();
+    expect(text(card(renderer, "Airbnb"))).toContain(
+      "Channex couldn't be reached just now, so nothing changed.",
+    );
+  });
+
+  it("shows what's connected, and that matching comes next", () => {
+    const renderer = render([
+      channel({
+        phase: "matching",
+        otaPropertyId: "7742783",
+        otaPropertyName: "Hotel Sunbird Ubud",
+        rooms: { onChannel: 3, matched: 0, notSold: 0 },
+      }),
+      airbnb({
+        phase: "matching",
+        otaPropertyName: "Sunbird Villas",
+        rooms: { onChannel: 1, matched: 0, notSold: 0 },
+      }),
+    ]);
+    const booking = card(renderer, "Booking.com");
+    expect(text(booking)).toContain("Connected");
+    expect(text(booking)).toContain("Hotel ID 7742783 · 3 rooms");
+    expect(text(booking)).toContain("Matching your rooms opens here next.");
+    expect(booking.findAllByType("input")).toHaveLength(0);
+    expect(text(card(renderer, "Airbnb"))).toContain("Sunbird Villas · 1 listing");
+  });
+
+  it("lets the owner retry the channel step that stopped", async () => {
+    const channelActions = actions({
+      retry: vi.fn().mockRejectedValueOnce(refused("channel_busy")).mockResolvedValue(undefined),
+    });
+    const renderer = render(
+      [channel({ phase: "connecting", problem: "channel_create_failed" }), airbnb()],
+      channelActions,
+    );
+    const booking = card(renderer, "Booking.com");
+    expect(text(booking)).toContain("Channex couldn't create the channel.");
+    await press(booking, "Retry");
+    expect(channelActions.retry).toHaveBeenCalledWith("booking_com");
+    expect(text(booking)).toContain("Another step is running for this channel.");
+  });
+
+  it("shows staff where each channel stands, with nothing to press", () => {
+    const renderer = render(
+      [
+        channel({ phase: "connecting", problem: "listings_read_failed" }),
+        airbnb({ phase: "connecting" }),
+      ],
+      actions(),
+      false,
+    );
+    const root = renderer.root;
+    expect(text(root)).toContain("Only the account owner can connect channels.");
+    expect(text(root)).toContain("The rooms couldn't be read from the channel.");
+    expect(text(root)).toContain("Ask the account owner to press Retry.");
+    expect(root.findAllByType("button")).toHaveLength(0);
+    expect(root.findAllByType("input")).toHaveLength(0);
+    expect(text(root)).not.toContain("Switching to vayada");
+  });
+
+  it("reads in German", () => {
+    i18n.lang = "de";
+    const renderer = render([
+      channel({ problem: "step_timed_out", phase: "connecting" }),
+      airbnb({ problem: "bookings_import_failed", phase: "matching" }),
+    ]);
+    const all = text(renderer.root);
+    expect(all).toContain("Verbinden Sie Ihre Kanäle");
+    expect(all).toContain("Dieser Schritt hat zu lange gedauert.");
+    expect(all).toContain("Die Buchungen des Kanals konnten nicht importiert werden.");
+    expect(all).not.toContain("channelManager.");
+  });
+
+  it("keeps screen 2's done while the channel routes aren't there", () => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <SelfServeScreens
+          readiness={ready}
+          setup={done}
+          channels={null}
+          channelActions={actions()}
+        />,
+      );
+    });
+    expect(text(renderer.root)).not.toContain("Connect your channels");
+  });
+});
+
+describe("channelErrorKey", () => {
+  const K = "channelManager.selfServe";
+  it("words each refusal, and everything else plainly", () => {
+    for (const code of [
+      "hotel_id_invalid",
+      "provider_not_selected",
+      "hotel_id_in_use",
+      "channel_exists",
+      "setup_not_ready",
+      "sign_in_failed",
+      "sign_in_expired",
+      "no_listings",
+      "nothing_to_retry",
+      "channel_busy",
+    ])
+      expect(channelErrorKey(refused(code))).toBe(`${K}.channel.refusal.${code}`);
+    expect(channelErrorKey(refused("channex_unavailable", 503))).toBe(
+      `${K}.channel.refusal.channex_unavailable`,
+    );
+    expect(channelErrorKey(refused("self_serve_unavailable", 404))).toBe(
+      `${K}.channel.refusal.unavailable`,
+    );
+    expect(channelErrorKey(refused("not_in_pilot"))).toBe(`${K}.error.not_in_pilot`);
+    expect(channelErrorKey(refused("forbidden", 403))).toBe(`${K}.error.forbidden`);
+    expect(channelErrorKey(refused("whatever"))).toBe(`${K}.error.other`);
+    expect(channelErrorKey(new Error("network"))).toBe(`${K}.error.other`);
+  });
+});
