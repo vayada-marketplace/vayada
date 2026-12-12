@@ -5,7 +5,10 @@ import {
   type ChannexOfferLink,
 } from "./channexOfferRateResolution.js";
 import { resolveStagingCatalogReference } from "./channexStagingCatalogReference.js";
-import { reconcilePmsOccupiedInventory } from "./pmsOccupiedInventory.js";
+import {
+  PmsOccupiedInventoryInvariantError,
+  reconcilePmsOccupiedInventory,
+} from "./pmsOccupiedInventory.js";
 import { reconcilePmsLinkedInventory } from "./pmsLinkedInventoryReconciler.js";
 import { enqueuePmsLinkedInventorySideEffects } from "./pmsLinkedInventorySideEffects.js";
 import { enqueueHostInventoryChanges } from "./pmsHostInventoryEffects.js";
@@ -56,6 +59,9 @@ export type ChannexRoomChange = {
   previousRoomId: string;
 };
 export class ChannexAssignmentConflict extends Error {}
+/** VAY-2665: a hotel-chosen room the changed stay no longer fits, and no other room of its type is
+ * free for the whole new stay. Retried like any capacity refusal, then dead-lettered with an alert. */
+export class ChannexRoomUnavailable extends PmsOccupiedInventoryInvariantError {}
 const conflict = () => new ChannexAssignmentConflict("operational_assignment_conflict");
 
 /** Caller holds the property inventory lock and booking/connection locks. */
@@ -111,6 +117,7 @@ export async function persistChannexAssignments(
     return false;
   }
   const spans: { roomTypeId: string; checkIn: string; checkOut: string }[] = [...existing];
+  const movedPositions: number[] = [];
   if (input.canceled) {
     if (existing.some((row) => !row.cancelable)) throw conflict();
     await client.query(
@@ -208,6 +215,20 @@ export async function persistChannexAssignments(
     // follow the OTA's change, and only the chosen room stays the hotel's when it still fits (below).
     // A row past those states (checked in or out, released, not the channel's) still refuses.
     if (existing.some((row) => !row.untouched && !row.cancelable)) throw conflict();
+    // A room the hotel moved to another room type (an upgrade) while the OTA kept the guest's room
+    // type stays refused, as before: the change would undo the hotel's choice of type.
+    if (
+      existing.some((row) => {
+        const stay = stays[row.position - 1];
+        return (
+          !row.untouched &&
+          stay !== undefined &&
+          row.roomTypeId !== stay.roomTypeId &&
+          row.providerStay?.externalRoomTypeId === stay.externalRoomTypeId
+        );
+      })
+    )
+      throw conflict();
     // VAY-2108 W1d: the OTA already sold these nights, so a closed or linked stop-sell night no
     // longer refuses the booking (VAY-1981 did). The room is saved with a marker and the caller
     // raises a PMS alert. Physical capacity is still enforced by the occupied-inventory reconcile.
@@ -245,33 +266,34 @@ export async function persistChannexAssignments(
       let keepUnit = Boolean(
         prior && prior.untouched && prior.roomId && prior.roomTypeId === stay.roomTypeId,
       );
-      // VAY-2665: the hotel's chosen room stays when it is the same room type and free for the new
-      // stay; otherwise the row turns pending, assignChannexRoomUnits gives it a free room of its
-      // type, and the caller raises an alert. No room free at all: the occupied-inventory
-      // reconcile below refuses the change, as for any booking.
+      // VAY-2665: the hotel's chosen room stays when the OTA left this room's stay as it was, or
+      // when the room is of the stay's type and no other booking or room block holds it on the new
+      // nights. Closed nights and type-wide capacity are not the room's: the closed-night alert and
+      // the occupied-inventory reconcile below handle them. Otherwise the row turns pending,
+      // assignChannexRoomUnits gives it a free room of its type and the caller raises an alert; with
+      // no room of its type free for the whole stay, the change is refused below.
       const chosenRoomId = prior && !prior.untouched ? prior.roomId : null;
       const hotelChosen = chosenRoomId !== null;
       if (prior && chosenRoomId) {
-        const room = await findAvailableRoomForAssignment(client, propertyId, chosenRoomId);
         keepUnit =
           prior.roomTypeId === stay.roomTypeId &&
-          room !== null &&
-          room.roomTypeId === stay.roomTypeId &&
-          (await isRoomFreeForAssignmentStay(client, {
-            propertyId,
-            roomId: chosenRoomId,
-            roomTypeId: stay.roomTypeId,
-            assignmentId: prior.id,
-            assignmentRoomTypeId: stay.roomTypeId,
-            checkIn: stay.checkIn,
-            checkOut: stay.checkOut,
-          }));
-        if (!keepUnit)
+          (sameStay(prior.providerStay, stay) ||
+            (await chosenRoomFits(client, {
+              propertyId,
+              roomId: chosenRoomId,
+              roomTypeId: stay.roomTypeId,
+              assignmentId: prior.id,
+              checkIn: stay.checkIn,
+              checkOut: stay.checkOut,
+            })));
+        if (!keepUnit) {
+          movedPositions.push(index + 1);
           input.roomChanges?.push({
             position: index + 1,
             roomTypeId: stay.roomTypeId,
             previousRoomId: chosenRoomId,
           });
+        }
       }
       const payload = {
         contractVersion: "channex-operational-assignment.v1",
@@ -342,7 +364,53 @@ export async function persistChannexAssignments(
     spans,
   );
   if (!input.canceled) await assignChannexRoomUnits(client, propertyId, bookingId);
+  if (movedPositions.length) {
+    const unplaced = (
+      await client.query<{ position: number }>(
+        `SELECT position FROM pms.operational_booking_assignments
+         WHERE property_id=$1::uuid AND guest_booking_id=$2::uuid AND position=ANY($3::int[]) AND room_id IS NULL
+         ORDER BY position`,
+        [propertyId, bookingId, movedPositions],
+      )
+    ).rows;
+    if (unplaced.length)
+      throw new ChannexRoomUnavailable(
+        `No room of its type is free for the whole changed stay (room ${unplaced.map((row) => row.position).join(", ")})`,
+      );
+  }
   return true;
+}
+
+/** VAY-2665: the hotel's chosen room can take the changed stay: still an available, verified room of
+ * the stay's type, with no other booking's room or a room block on it during the new nights. */
+async function chosenRoomFits(
+  client: PoolClient,
+  stay: Readonly<{
+    propertyId: string;
+    roomId: string;
+    roomTypeId: string;
+    assignmentId: string;
+    checkIn: string;
+    checkOut: string;
+  }>,
+): Promise<boolean> {
+  const room = await findAvailableRoomForAssignment(client, stay.propertyId, stay.roomId);
+  if (room === null || room.roomTypeId !== stay.roomTypeId) return false;
+  const taken = await client.query(
+    `SELECT 1 FROM pms.operational_booking_assignments other
+       JOIN booking.guest_bookings booking ON booking.id=other.guest_booking_id AND booking.property_id=other.property_id
+     WHERE other.property_id=$1::uuid AND other.room_id=$2::uuid AND other.id<>$3::uuid
+       AND other.assignment_status IN ('assigned','checked_in','in_house')
+       AND daterange(COALESCE(other.check_in,booking.check_in),COALESCE(other.check_out,booking.check_out),'[)')
+         && daterange($4::date,$5::date,'[)')
+     UNION ALL
+     SELECT 1 FROM pms.room_blocks block
+     WHERE block.property_id=$1::uuid AND block.room_id=$2::uuid AND block.status='active'
+       AND daterange(block.starts_on,block.ends_on+1,'[)') && daterange($4::date,$5::date,'[)')
+     LIMIT 1`,
+    [stay.propertyId, stay.roomId, stay.assignmentId, stay.checkIn, stay.checkOut],
+  );
+  return taken.rows.length === 0;
 }
 
 const AUTO_ASSIGNED_PAYLOAD = { autoAssigned: true } as const;
@@ -353,8 +421,8 @@ const AUTO_ASSIGNED_PAYLOAD = { autoAssigned: true } as const;
  * free unit of its type by the Assign button's rule (the VAY-2361 helper). A unit the host chose
  * (by hand or with the rearrangement) is never touched here: VAY-2665 keeps it above when the new
  * stay still fits it, and otherwise turns its row pending first (with an alert), so this gives it
- * a free unit. Runs in its own savepoint, so a failure only leaves rooms unassigned and never stops
- * the booking from reaching the PMS.
+ * a free unit; the caller refuses the change when it found none. Runs in its own savepoint, so a
+ * failure only leaves rooms unassigned and never stops a booking the hotel never moved.
  */
 async function assignChannexRoomUnits(client: PoolClient, propertyId: string, bookingId: string) {
   await client.query("SAVEPOINT channex_room_unit_auto_assign");

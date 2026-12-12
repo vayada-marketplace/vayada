@@ -308,7 +308,7 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});
     const inventoryWarnings:ChannexInventoryWarning[]=[],roomChanges:ChannexRoomChange[]=[];
     const rewritten=!alreadyCanceled&&!alterationApplied&&await persistChannexAssignments(client,{propertyId:job.propertyId,connectionId:connection[0]!.id,bookingId:guestBookingId,providerBookingId:job.channelBookingId,revisionId:revision.id,channel:canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource),canceled:revision.status==="canceled",rooms:assignmentRooms(plannedRooms),inventoryWarnings,roomChanges,...(scope?.catalogHash?{stagingCatalogBindingGeneration:scope.bindingGeneration,bootstrapHash:scope.catalogHash}:{})});
-    if(rewritten)await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_on_closed_night","booking_room_changed"]});
+    if(rewritten)await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_on_closed_night"]});
     if(inventoryWarnings.length)await alertClosedNights(client,job,rawRevision,inventoryWarnings);
     if(roomChanges.length)await alertRoomChanged(client,job,rawRevision,roomChanges);
     if(financialHistory&&!alterationApplied){
