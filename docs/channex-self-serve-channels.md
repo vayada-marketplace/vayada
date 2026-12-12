@@ -41,7 +41,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 6      | `POST /channels/:ota/pause`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServePauseRefusal`                                                                        |
 | any    | `POST /channels/:ota/retry`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServeChannelRetryRefusal`                                                                 |
 
-The screens poll `GET /channels` while a channel is `connecting` or `going_live`, and `GET /channels/:ota/go-live-check` while the check is `running`. Every 3 to 5 seconds is enough. A channel's `updatedAt` moves on every change of phase, problem, matches or markup, so the screens keep the newest answer.
+The screens poll `GET /channels` while a channel is `connecting`, `going_live` or `pausing` without a `problem`, and `GET /channels/:ota/go-live-check` while the check is `running`. Every 3 to 5 seconds is enough. A channel's `updatedAt` moves on every change of phase, problem, matches or markup, so the screens keep the newest answer.
 
 ## Rules the API enforces
 
@@ -66,8 +66,14 @@ The screens poll `GET /channels` while a channel is `connecting` or `going_live`
   2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
   3. It reads back 12 months of free rooms.
   4. It works out one night's price example from the same published price and markup that will go out.
-  - On a live channel, the bookings step is `skipped`.
+  - While the channel sells, the bookings step is `skipped`: its bookings already arrive. A paused channel runs it like the first go live, because bookings made on the channel while it was off may not have reached the PMS.
+  - "Check again" also retries the bookings the last check couldn't place. The owner doesn't need Retry import first.
+  - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry continues the same check.
+  - A pause during the check ends it: the check reads `done` with the blocker `check_stopped`.
 - **Go live** needs the last check's `checkId`, with `canGoLive` true and nothing changed since (otherwise `check_outdated`), plus `confirmReplace: true`. It runs one full send, then switches the channel on.
+  - Saving matches or markup takes the phase back from `ready_to_go_live`. A price or room change elsewhere in the PMS may not, so `check_outdated` can still answer a channel that reads `ready_to_go_live`. That refusal takes the phase back too, so the screens read the channels again after it.
+- **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
+- **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
 - **No Resume:** a paused channel goes live again through the screen 5 check.
 - **Problems:** a failed step keeps its phase, and sets `problem` on the channel. `retry` runs that step again. Nothing is undone automatically.
 - **Audit:** every action is audited, with the owner as the actor.
