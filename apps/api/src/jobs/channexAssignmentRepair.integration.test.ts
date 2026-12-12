@@ -127,7 +127,7 @@ describe.skipIf(!url)("Channex operational handoff and repair", () => {
   async function assignments(booking: string) {
     return (
       await db.query(
-        `SELECT a.*,a.check_in::text AS stay_start FROM pms.operational_booking_assignments a JOIN booking.guest_bookings b ON b.id=a.guest_booking_id WHERE b.source_booking_id=$1 ORDER BY a.position`,
+        `SELECT a.*,a.check_in::text AS stay_start,a.check_out::text AS stay_end FROM pms.operational_booking_assignments a JOIN booking.guest_bookings b ON b.id=a.guest_booking_id WHERE b.source_booking_id=$1 ORDER BY a.position`,
         [`channex:${propertyId}:${booking}`],
       )
     ).rows;
@@ -385,7 +385,7 @@ describe.skipIf(!url)("Channex operational handoff and repair", () => {
       [propertyId],
     );
   });
-  it("moves untouched stays and releases cancellation occupancy; rejects staff-conflicting changes", async () => {
+  it("moves untouched stays and releases cancellation occupancy; applies an OTA change to a stay staff touched", async () => {
     const f = fixture(2);
     await importChannexStagingReservation(config, f.input, f.request);
     const before = await inventory();
@@ -415,9 +415,11 @@ describe.skipIf(!url)("Channex operational handoff and repair", () => {
       'UPDATE pms.operational_booking_assignments SET assignment_payload=assignment_payload||\'{"version":"staff"}\' WHERE guest_booking_id=$1',
       [booking],
     );
-    const stable = await assignments(touched.input.channelBookingId);
+    // VAY-2665: staff choices on the stay no longer refuse the OTA's change: its new nights apply.
     touched.revision.attributes.departure_date = "2026-09-14";
-    expect(await update(touched)).toMatchObject({ deadLettered: 1 });
-    expect(await assignments(touched.input.channelBookingId)).toEqual(stable);
+    expect(await update(touched)).toMatchObject({ succeeded: 1 });
+    const moved = (await assignments(touched.input.channelBookingId)).map((a) => a.stay_end);
+    expect(moved.length).toBeGreaterThan(0);
+    expect(new Set(moved)).toEqual(new Set(["2026-09-14"]));
   });
 });

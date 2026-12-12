@@ -444,6 +444,30 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     ).toEqual(["Open calendar"]);
   });
 
+  it("tells the hotel when an OTA change moved a booking off the room it chose (VAY-2665)", () => {
+    const moved: View = {
+      ...connected,
+      problems: [
+        {
+          ...withProblems.problems[0]!,
+          channel: "BookingCom",
+          eventType: "booking_room_changed",
+          errorType: "chosen_room_not_free",
+        },
+      ],
+    };
+    const root = render(moved);
+    const problems = text(section(root, "Problems"));
+    expect(problems).toContain("Booking.com changed a booking, and it moved to another room");
+    expect(problems).toContain(
+      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as seen.",
+    );
+    expect(buttons(root)).toEqual(["Mark as seen"]);
+    expect(
+      root.findAll((node) => node.type === "a" && node.props.href === "/calendar").map(text),
+    ).toEqual(["Open calendar"]);
+  });
+
   it.each([
     [
       "channex_shows_more",

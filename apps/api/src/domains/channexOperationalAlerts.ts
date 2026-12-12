@@ -131,6 +131,8 @@ export const CHANNEX_BOOKING_ALERT_EVENTS = [
   "booking_not_imported",
   "booking_on_closed_night",
   "booking_cancel_unlinked",
+  // VAY-2665: an OTA change moved a booking off the room the hotel chose (it no longer fit).
+  "booking_room_changed",
 ] as const;
 export type ChannexBookingAlertEvent = (typeof CHANNEX_BOOKING_ALERT_EVENTS)[number];
 export type ChannexBookingAlertImpact = ReturnType<typeof alertImpact> & {
@@ -138,7 +140,7 @@ export type ChannexBookingAlertImpact = ReturnType<typeof alertImpact> & {
   reference: string | null;
   /** The provider's revision timestamp; a newer applied revision of the booking resolves the alert. */
   revisionInsertedAt: string | null;
-  /** Closed-night alerts: the hotel's own room types the booking landed in, comma-separated. */
+  /** Closed-night and room-changed alerts: the hotel's own room types, comma-separated. */
   roomTypeNames?: string | null;
 };
 

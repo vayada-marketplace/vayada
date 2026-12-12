@@ -268,6 +268,14 @@ function alertCard(
         ),
         { openCalendar: true },
       );
+    // VAY-2665: the OTA changed a booking whose room the hotel chose, and that room wasn't free for the
+    // new nights, so the booking moved to another free room.
+    case "booking_room_changed":
+      return card(
+        "roomChanged",
+        t("channelManager.problems.roomChangedBody", { channel, reference }),
+        { openCalendar: true },
+      );
     // VAY-2622: the OTA cancelled a booking the PMS has no link to; a hand-entered copy may hold a room.
     case "booking_cancel_unlinked":
       return card(
