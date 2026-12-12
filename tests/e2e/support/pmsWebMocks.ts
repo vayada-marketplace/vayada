@@ -795,6 +795,22 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
       },
     });
   });
+  // The test booking's own read: the Inbox's guest panel reads its payment (VAY-2650). A spec's
+  // later route for this path still wins.
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/reservations/${PMS_WEB_RESERVATION_ID}`,
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: {
+              contractVersion: "pms-operations.v1",
+              propertyId: PMS_WEB_PROPERTY_ID,
+              item: pmsWebReservation,
+              sourceFreshness: {},
+            },
+          })
+        : route.fallback(),
+  );
   // VAY-2360 part 3: no extras asked for after booking.
   await page.route(
     `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/reservations/*/extras-request`,

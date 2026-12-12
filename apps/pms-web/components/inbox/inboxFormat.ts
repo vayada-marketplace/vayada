@@ -1,4 +1,9 @@
-import type { InboxChannel, InboxReplyRoute, InboxThread } from "@/services/messaging";
+import type {
+  InboxChannel,
+  InboxMessage,
+  InboxReplyRoute,
+  InboxThread,
+} from "@/services/messaging";
 
 export function inboxGuestName(thread: Pick<InboxThread, "guest">): string {
   return thread.guest.displayName?.trim() || "Unknown guest";
@@ -200,6 +205,39 @@ export function formatInboxStayDates(
   return start.getUTCFullYear() === end.getUTCFullYear()
     ? format.formatRange(start, end)
     : `${format.format(start)}\u2009–\u2009${format.format(end)}`;
+}
+
+/** One calendar day of a stay ("2026-12-09"), whatever the browser's zone: "Wed 9 Dec". */
+export function formatInboxCalendarDay(day: string, language?: string, withWeekday = true): string {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return day;
+  return date.toLocaleDateString(inboxDateLocale(language), {
+    ...(withWeekday ? { weekday: "short" as const } : {}),
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+}
+
+/**
+ * VAY-2650 (pick B1): a long message the hotel sent outside vayada, in the channel's own tools.
+ * Booking.com's automatic messages arrive this way; the API says so with delivery.origin "channel"
+ * (only for messages imported after vayada held the hotel's connection, so an old vayada reply never
+ * folds). The conversation shows them folded to one line.
+ */
+export function inboxFoldsMessage(
+  message: Pick<InboxMessage, "direction" | "delivery" | "sender" | "text">,
+  channel: InboxChannel,
+): boolean {
+  if (
+    channel !== "ota" ||
+    message.direction !== "outbound" ||
+    message.delivery?.origin !== "channel"
+  )
+    return false;
+  if (message.sender.type === "concierge" || !message.text) return false;
+  const text = message.text.trim();
+  return text.split("\n").length > 4 || text.length > 320;
 }
 
 /** The list row's stay instead of the booking number: "6–9 Dec · Studio 1" (VAY-2650). */

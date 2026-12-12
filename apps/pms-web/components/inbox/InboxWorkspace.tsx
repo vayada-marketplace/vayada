@@ -10,6 +10,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ClockIcon,
+  DocumentDuplicateIcon,
   EllipsisHorizontalIcon,
   EnvelopeIcon,
   FunnelIcon,
@@ -34,11 +35,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import Modal from "@/components/Modal";
 import { cn } from "@/lib/utils";
-import { useCanReadPropertyProfile } from "@/lib/settings/PmsAccessContext";
+import { useCanReadPropertyProfile, useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
+import { bookingSettlementLabel } from "@/components/bookings/BookingStaySummary";
+import { bookingsService, type Booking } from "@/services/bookings";
+import { settingsService } from "@/services/settings";
+import { DEFAULT_CHECKIN_SETTINGS } from "@/lib/settings/checkinSettings";
 import { getPmsStaffRoster, type PmsStaffMember } from "@/services/api/pmsStaffClient";
 import {
   getPmsPropertyProfile,
@@ -66,6 +72,7 @@ import {
 
 import {
   formatFileSize,
+  formatInboxCalendarDay,
   formatInboxDate,
   formatInboxDateTime,
   formatInboxDay,
@@ -74,6 +81,7 @@ import {
   formatPropertyDateTimeInput,
   inboxContextLabel,
   inboxDateLocale,
+  inboxFoldsMessage,
   inboxGuestName,
   inboxPreview,
   inboxRouteLabel,
@@ -126,6 +134,14 @@ const INBOX_TABS: Array<{ value: InboxAttentionState; labelKey: string }> = [
 type AttentionCounts = { needsAttention: number; followUp: number };
 /** A Snooze menu choice: when, as the follow-up dialog's property-local "YYYY-MM-DDTHH:mm". */
 type SnoozeOption = { labelKey: string; value: string; when: string };
+/** The guest panel's reads for a linked booking: its payment line and the check-in staff note. */
+type GuestPanelData = { bookingId: string; booking: Booking | null; checkInNote: string | null };
+
+/**
+ * VAY-2650 (pick E1): Draft reply, Translate and Summarise stay hidden until the Inbox's AI is
+ * switched on (VAY-2505); today they only answer "unavailable". Drafts an AI app saves still show.
+ */
+const INBOX_AI_ASSISTANCE = false;
 
 const ASSISTANCE_LANGUAGES = [
   { value: "English", labelKey: "inbox.languageEnglish" },
@@ -223,6 +239,48 @@ export default function InboxWorkspace() {
 
   const draft = selectedThreadId ? (drafts[selectedThreadId] ?? EMPTY_DRAFT) : EMPTY_DRAFT;
   const activeDetail = detail?.thread.id === selectedThreadId ? detail : null;
+  // VAY-2650: the guest panel reads the linked booking (its payment line) and its check-in
+  // registrations (the staff note, pick H1, read-only here), once per opened booking, and only
+  // while the panel shows: beside the conversation from 1280px, or opened below that.
+  const canReadReservations = useHasPmsPermission("pms.reservation.read");
+  const panelBeside = usePanelBeside();
+  const panelShown = panelBeside || contextOpen;
+  const panelContext = activeDetail?.thread.conversationContext;
+  const panelBookingId = panelContext?.state === "linked" ? panelContext.bookingId : null;
+  const [panelData, setPanelData] = useState<GuestPanelData | null>(null);
+  const loadedPanelBookingId = panelData?.bookingId ?? null;
+  useEffect(() => {
+    if (!panelBookingId || !canReadReservations || !panelShown) return;
+    if (loadedPanelBookingId === panelBookingId) return;
+    let cancelled = false;
+    void Promise.allSettled([
+      bookingsService.get(panelBookingId),
+      bookingsService.listGuestRegistrations(panelBookingId),
+      // Settings → Check-in can switch the staff note off; its defaults when unreadable.
+      settingsService
+        .getCheckinSettings()
+        .then((response) => response.settings)
+        .catch(() => DEFAULT_CHECKIN_SETTINGS),
+    ]).then(([booking, registrations, settings]) => {
+      if (cancelled) return;
+      const read = registrations.status === "fulfilled" ? registrations.value : null;
+      const holder =
+        read?.guests.find((guest) => guest.role === "booker") ??
+        read?.guests.find((guest) => guest.role === "primary_guest");
+      const notesOn = settings.status === "fulfilled" ? settings.value.guestNotes : true;
+      setPanelData({
+        bookingId: panelBookingId,
+        booking: booking.status === "fulfilled" ? booking.value : null,
+        // As at check-in: the note shows to staff who may see the guest's ID details, when the
+        // hotel keeps notes on.
+        checkInNote: read?.canReadIdentity && notesOn ? (holder?.staffNotes?.trim() ?? "") : null,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadReservations, loadedPanelBookingId, panelBookingId, panelShown]);
+  const guestPanelData = panelData?.bookingId === panelBookingId ? panelData : null;
   // VAY-2648: a conversation opens at its latest message (once per opening, not on each refresh).
   const activeThreadId = activeDetail?.thread.id ?? null;
   const scrolledThreadId = useRef<string | null>(null);
@@ -1616,7 +1674,8 @@ export default function InboxWorkspace() {
                 latestInboundId={latestInbound?.id ?? null}
                 translations={translations}
                 assistBusy={assistBusy}
-                canAssist={canReply === true}
+                canAssist={INBOX_AI_ASSISTANCE && canReply === true}
+                sourceThread={activeDetail.thread}
                 onLoadEarlier={() => void loadEarlier()}
                 onDismissSummary={() => setSummary(null)}
                 onDismissTranslation={(id) =>
@@ -1651,58 +1710,83 @@ export default function InboxWorkspace() {
                   {t("inbox.checkingReplyAccess")}
                 </div>
               ) : (
-                <Composer
-                  mode={composerMode}
-                  draft={draft}
-                  route={activeDetail.thread.replyRoute}
-                  quickReplies={quickReplies}
-                  busy={composerBusy}
-                  uploadName={uploadingName}
-                  assistBusy={assistBusy}
-                  assistLanguage={assistLanguage}
-                  error={composerError}
-                  latestInboundId={latestInbound?.id ?? null}
-                  waitingAiDraft={waitingAiDraft}
-                  onUseAiDraft={() =>
-                    waitingAiDraft &&
-                    updateDraft({
-                      reply: waitingAiDraft.text,
-                      aiDraft: waitingAiDraft,
-                      assisted: null,
-                    })
-                  }
-                  onDiscardAiDraft={() => void discardAiDraft()}
-                  onMode={setComposerMode}
-                  onReply={(reply) =>
-                    // VAY-2527: emptying the box of the AI's draft ends its mark; what the
-                    // person types next is theirs.
-                    updateDraft(
-                      !reply.trim() && draft.aiDraft
-                        ? { reply, aiDraft: null, dismissedAiDraftId: draft.aiDraft.id }
-                        : { reply },
-                    )
-                  }
-                  onNote={(note) => updateDraft({ note })}
-                  onRemoveAttachment={(mediaId) =>
-                    updateDraft({
-                      attachments: draft.attachments.filter((item) => item.mediaId !== mediaId),
-                    })
-                  }
-                  onAttachment={prepareAttachment}
-                  onQuickReply={(id) => void insertQuickReply(id)}
-                  onManageQuickReplies={() => setQuickManagerOpen(true)}
-                  onAssist={(kind) => void assist(kind)}
-                  onAssistLanguage={setAssistLanguage}
-                  onSubmit={() => void submitComposer()}
-                  onKeyDown={handleComposerKeyDown}
-                />
+                <>
+                  <ConversationHint
+                    mode={composerMode}
+                    draft={draft}
+                    waitingAiDraft={waitingAiDraft}
+                    latestInboundId={latestInbound?.id ?? null}
+                    busy={composerBusy}
+                    noReplyNeededSince={
+                      activeDetail.thread.conversationContext.state === "linked" &&
+                      inboxRowStatus(activeDetail.thread, propertyToday(propertyTimezone))?.kind ===
+                        "no_reply_needed"
+                        ? activeDetail.thread.conversationContext.stay.checkOut
+                        : null
+                    }
+                    doneBusy={mutationBusy !== null}
+                    onUseAiDraft={() =>
+                      waitingAiDraft &&
+                      updateDraft({
+                        reply: waitingAiDraft.text,
+                        aiDraft: waitingAiDraft,
+                        assisted: null,
+                      })
+                    }
+                    onDiscardAiDraft={() => void discardAiDraft()}
+                    onMarkDone={() => void markDone()}
+                  />
+                  <Composer
+                    mode={composerMode}
+                    draft={draft}
+                    thread={activeDetail.thread}
+                    route={activeDetail.thread.replyRoute}
+                    quickReplies={quickReplies}
+                    busy={composerBusy}
+                    uploadName={uploadingName}
+                    assistBusy={assistBusy}
+                    assistLanguage={assistLanguage}
+                    error={composerError}
+                    latestInboundId={latestInbound?.id ?? null}
+                    onMode={setComposerMode}
+                    onReply={(reply) =>
+                      // VAY-2527: emptying the box of the AI's draft ends its mark; what the
+                      // person types next is theirs.
+                      updateDraft(
+                        !reply.trim() && draft.aiDraft
+                          ? { reply, aiDraft: null, dismissedAiDraftId: draft.aiDraft.id }
+                          : { reply },
+                      )
+                    }
+                    onNote={(note) => updateDraft({ note })}
+                    onRemoveAttachment={(mediaId) =>
+                      updateDraft({
+                        attachments: draft.attachments.filter((item) => item.mediaId !== mediaId),
+                      })
+                    }
+                    onAttachment={prepareAttachment}
+                    onQuickReply={(id) => void insertQuickReply(id)}
+                    onManageQuickReplies={() => setQuickManagerOpen(true)}
+                    onAssist={(kind) => void assist(kind)}
+                    onAssistLanguage={setAssistLanguage}
+                    onSubmit={() => void submitComposer()}
+                    onKeyDown={handleComposerKeyDown}
+                  />
+                </>
               )}
             </div>
           ) : null}
         </div>
 
         <aside className="hidden min-w-0 border-l border-gray-200 bg-white min-[1280px]:block">
-          {activeDetail ? <ConversationContext thread={activeDetail.thread} /> : null}
+          {activeDetail ? (
+            <ConversationContext
+              key={activeDetail.thread.id}
+              thread={activeDetail.thread}
+              today={propertyToday(propertyTimezone)}
+              data={guestPanelData}
+            />
+          ) : null}
         </aside>
       </div>
 
@@ -1733,7 +1817,12 @@ export default function InboxWorkspace() {
       )}
 
       {contextOpen && activeDetail && (
-        <ContextDrawer thread={activeDetail.thread} onClose={() => setContextOpen(false)} />
+        <ContextDrawer
+          thread={activeDetail.thread}
+          today={propertyToday(propertyTimezone)}
+          data={guestPanelData}
+          onClose={() => setContextOpen(false)}
+        />
       )}
 
       {preapprovalReview?.inquiryPreapproval &&
@@ -2183,6 +2272,13 @@ const WAIT_KEYS = {
   days: "inbox.chipUnansweredDays",
 } as const;
 
+/** Stored booking statuses the guest panel names as they are, since the stay isn't settled yet
+ * (0005_booking_checkout.sql); the dates would say "Upcoming". */
+const PANEL_WAITING_STATUS_KEYS: Record<string, string> = {
+  draft: "bookings.statusPending",
+  pending_payment: "bookings.statusAwaitingPayment",
+};
+
 const STAY_STATUS: Record<
   Exclude<InboxStayStatus, null>,
   { labelKey: string; tone: keyof typeof CHIP_TONES }
@@ -2500,26 +2596,21 @@ function ConversationHeader(
             <span>{detail}</span>
           </span>
         ))}
-        {thread.concierge ? (
-          // Instagram: the bar under the chat says who answers; no reply state here.
-          thread.concierge.accountUsername && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{t("inbox.instagramTo", { account: thread.concierge.accountUsername })}</span>
-            </>
-          )
-        ) : (
-          <>
-            <span aria-hidden="true">·</span>
-            <span
-              className={
-                thread.replyRoute.state === "ready" ? "text-emerald-700" : "text-amber-700"
-              }
-            >
-              {thread.replyRoute.state === "ready" ? t("inbox.replyReady") : t("inbox.replyHeld")}
-            </span>
-          </>
-        )}
+        {thread.concierge
+          ? // Instagram: the bar under the chat says who answers; no reply state here.
+            thread.concierge.accountUsername && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{t("inbox.instagramTo", { account: thread.concierge.accountUsername })}</span>
+              </>
+            )
+          : // The reply box says where a reply goes (VAY-2650); the header only warns when it can't.
+            thread.replyRoute.state !== "ready" && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700">{t("inbox.replyHeld")}</span>
+              </>
+            )}
       </p>
     </header>
   );
@@ -2543,6 +2634,8 @@ function ConversationTimeline(
     onCopyToDraft: (text: string) => void;
     /** Instagram chats: the guest's name on their messages (they carry none). */
     guestName?: string;
+    /** The conversation's channel: long hotel messages sent in it, outside vayada, fold (B1). */
+    sourceThread: Pick<InboxThread, "channel" | "providerChannel">;
   },
   ref: ForwardedRef<HTMLDivElement>,
 ) {
@@ -2596,7 +2689,7 @@ function ConversationTimeline(
           return (
             <div key={`${item.kind}-${item.kind === "message" ? item.message.id : item.note.id}`}>
               {showDate && (
-                <div className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                <div className="my-4 flex items-center gap-2.5 text-[11px] font-semibold text-gray-400">
                   <span className="h-px flex-1 bg-gray-200" />
                   <span>{date}</span>
                   <span className="h-px flex-1 bg-gray-200" />
@@ -2615,6 +2708,8 @@ function ConversationTimeline(
               )}
               {item.kind === "internal_note" ? (
                 <InternalNoteItem note={item.note} />
+              ) : inboxFoldsMessage(item.message, props.sourceThread.channel) ? (
+                <FoldedMessage message={item.message} sourceThread={props.sourceThread} />
               ) : (
                 <MessageItem
                   message={item.message}
@@ -2635,6 +2730,91 @@ function ConversationTimeline(
   );
 }
 const ForwardedConversationTimeline = forwardRef(ConversationTimeline);
+
+/**
+ * VAY-2650 (pick B1): a long message the hotel sent in Booking.com (or another channel's own tools),
+ * such as its automatic check-in details, folded to its first line until opened.
+ */
+function FoldedMessage({
+  message,
+  sourceThread,
+}: {
+  message: InboxMessage;
+  sourceThread: Pick<InboxThread, "channel" | "providerChannel">;
+}) {
+  const { t, locale } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const text = message.text?.trim() ?? "";
+  const firstLine = text.split("\n").find((line) => line.trim()) ?? text;
+  return (
+    <article className="mb-3 ml-auto max-w-[88%] rounded-xl border border-dashed border-gray-300 bg-white px-3 py-2 md:max-w-[72%]">
+      <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
+        <SourceDot thread={sourceThread} />
+        <span className="font-semibold text-gray-600">
+          {t("inbox.sentIn", { channel: inboxSourceLabel(sourceThread) })}
+        </span>
+        <span>· {formatInboxDateTime(message.occurredAt, locale)}</span>
+      </div>
+      {open ? (
+        <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-gray-800">
+          {text}
+        </p>
+      ) : (
+        <p className="mt-1 truncate text-[13px] text-gray-700">{firstLine}</p>
+      )}
+      {open && message.attachments.length > 0 && <MessageAttachments message={message} />}
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="mt-1 min-h-8 text-xs font-semibold text-[#2F52F5] hover:underline"
+      >
+        {open ? t("inbox.showLess") : t("inbox.showFullMessage")}
+      </button>
+    </article>
+  );
+}
+
+function MessageAttachments({ message }: { message: InboxMessage }) {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-2 space-y-1.5">
+      {message.attachments.map((attachment) =>
+        attachment.availability === "available" && attachment.accessPath ? (
+          <a
+            key={attachment.id}
+            href={attachment.accessPath}
+            target="_blank"
+            rel="noreferrer"
+            className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-700 hover:border-[#2F52F5]"
+          >
+            <PaperClipIcon className="h-4 w-4" />
+            <span className="min-w-0 flex-1 truncate">{attachment.filename}</span>
+            <span className="text-gray-400">{formatFileSize(attachment.size)}</span>
+          </a>
+        ) : attachment.availability === "available" ? (
+          <div
+            key={attachment.id}
+            className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-600"
+          >
+            <PaperClipIcon className="h-4 w-4" />
+            <span className="min-w-0 flex-1 truncate">{attachment.filename}</span>
+            <span>{t("inbox.attachmentAccepted")}</span>
+          </div>
+        ) : (
+          <div
+            key={attachment.id}
+            aria-disabled="true"
+            className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2.5 text-xs text-gray-400"
+          >
+            <PaperClipIcon className="h-4 w-4" />
+            {t("inbox.fileUnavailable")}
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
 
 function MessageItem({
   message,
@@ -2682,43 +2862,7 @@ function MessageItem({
             <span>{formatInboxDateTime(message.occurredAt, locale)}</span>
           </div>
           {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
-          {message.attachments.length > 0 && (
-            <div className="mt-2 space-y-1.5">
-              {message.attachments.map((attachment) =>
-                attachment.availability === "available" && attachment.accessPath ? (
-                  <a
-                    key={attachment.id}
-                    href={attachment.accessPath}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-700 hover:border-[#2F52F5]"
-                  >
-                    <PaperClipIcon className="h-4 w-4" />
-                    <span className="min-w-0 flex-1 truncate">{attachment.filename}</span>
-                    <span className="text-gray-400">{formatFileSize(attachment.size)}</span>
-                  </a>
-                ) : attachment.availability === "available" ? (
-                  <div
-                    key={attachment.id}
-                    className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-600"
-                  >
-                    <PaperClipIcon className="h-4 w-4" />
-                    <span className="min-w-0 flex-1 truncate">{attachment.filename}</span>
-                    <span>{t("inbox.attachmentAccepted")}</span>
-                  </div>
-                ) : (
-                  <div
-                    key={attachment.id}
-                    aria-disabled="true"
-                    className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2.5 text-xs text-gray-400"
-                  >
-                    <PaperClipIcon className="h-4 w-4" />
-                    {t("inbox.fileUnavailable")}
-                  </div>
-                ),
-              )}
-            </div>
-          )}
+          {message.attachments.length > 0 && <MessageAttachments message={message} />}
           {!outbound && message.text && canTranslate && (
             <button
               type="button"
@@ -2823,9 +2967,109 @@ function ConciergeBar(props: {
   );
 }
 
+/**
+ * VAY-2650: the strip above the reply box. An AI app's draft (VAY-2527) comes first; otherwise a
+ * guest's thank-you after the stay says no reply is needed (pick C1), a hint: staff mark it done.
+ */
+function ConversationHint(props: {
+  mode: ComposerMode;
+  draft: Draft;
+  waitingAiDraft: InboxReplyDraft | null;
+  latestInboundId: string | null;
+  busy: boolean;
+  /** The check-out day, when the guest's last message is a thank-you after the stay. */
+  noReplyNeededSince: string | null;
+  doneBusy: boolean;
+  onUseAiDraft: () => void;
+  onDiscardAiDraft: () => void;
+  onMarkDone: () => void;
+}) {
+  const { t, locale } = useTranslation();
+  if (props.mode !== "reply") return null;
+  // VAY-2527: the AI draft in the box, or one that waits while the box holds other text.
+  const aiDraftInBox = Boolean(props.draft.aiDraft && props.draft.reply.trim());
+  const aiDraftWaiting = !aiDraftInBox && props.waitingAiDraft !== null;
+  const staleAiDraft = Boolean(
+    props.draft.aiDraft?.basedThroughMessageId &&
+    props.latestInboundId &&
+    props.draft.aiDraft.basedThroughMessageId !== props.latestInboundId,
+  );
+  const strip = (tone: "ai" | "warn" | "ok", icon: ReactNode, text: string, actions: ReactNode) => (
+    <div
+      className={cn(
+        "mx-3 mt-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border px-3 py-1.5 text-xs leading-5 sm:mx-4",
+        tone === "ai"
+          ? "border-[#C7D2FE] bg-[#EEF2FF] text-[#1E2F8A]"
+          : tone === "warn"
+            ? "border-amber-200 bg-amber-50 text-amber-900"
+            : "border-emerald-200 bg-emerald-50 text-emerald-900",
+      )}
+    >
+      {icon}
+      <p className="min-w-0 flex-1 font-medium">{text}</p>
+      <div className="flex items-center gap-1.5">{actions}</div>
+    </div>
+  );
+  const stripButton =
+    "min-h-11 rounded-md px-2.5 text-xs font-semibold disabled:opacity-40 md:min-h-8";
+  if (aiDraftInBox || aiDraftWaiting)
+    return strip(
+      aiDraftInBox && staleAiDraft ? "warn" : "ai",
+      <SparklesIcon className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      aiDraftWaiting
+        ? t("inbox.aiDraftWaiting")
+        : staleAiDraft
+          ? t("inbox.aiDraftStale")
+          : t("inbox.aiDraftReview"),
+      <>
+        {aiDraftWaiting && (
+          <button
+            type="button"
+            disabled={props.busy}
+            onClick={props.onUseAiDraft}
+            className={cn(stripButton, "bg-[#2F52F5] text-white hover:bg-[#2443D6]")}
+          >
+            {t("inbox.aiDraftUse")}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={props.busy}
+          onClick={props.onDiscardAiDraft}
+          className={cn(stripButton, "border border-current/20 bg-white hover:bg-gray-50")}
+        >
+          {t("inbox.aiDraftDiscard")}
+        </button>
+      </>,
+    );
+  if (props.noReplyNeededSince)
+    return strip(
+      "ok",
+      <CheckIcon className="h-4 w-4 shrink-0" aria-hidden="true" />,
+      t("inbox.hintNoReplyNeeded", {
+        date: formatInboxCalendarDay(props.noReplyNeededSince, locale, false),
+      }),
+      <button
+        type="button"
+        disabled={props.doneBusy}
+        onClick={props.onMarkDone}
+        className={cn(
+          stripButton,
+          "inline-flex items-center gap-1 border border-emerald-200 bg-white text-emerald-900 hover:bg-emerald-50",
+        )}
+      >
+        <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        {t("inbox.markDone")}
+      </button>,
+    );
+  return null;
+}
+
 function Composer(props: {
   mode: ComposerMode;
   draft: Draft;
+  /** The conversation: where the reply goes and whom it answers. */
+  thread: InboxThread;
   route: InboxThread["replyRoute"];
   quickReplies: InboxQuickReply[];
   busy: boolean;
@@ -2834,10 +3078,6 @@ function Composer(props: {
   assistLanguage: string;
   error: string | null;
   latestInboundId: string | null;
-  /** VAY-2527: a draft an AI app saved for this conversation, if one waits. */
-  waitingAiDraft: InboxReplyDraft | null;
-  onUseAiDraft: () => void;
-  onDiscardAiDraft: () => void;
   onMode: (mode: ComposerMode) => void;
   onReply: (value: string) => void;
   onNote: (value: string) => void;
@@ -2852,7 +3092,15 @@ function Composer(props: {
 }) {
   const { t } = useTranslation();
   const [quickOpen, setQuickOpen] = useState(false);
-  const { triggerRef: quickTriggerRef, panelRef: quickPanelRef } = usePopoverFocus(quickOpen);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Where focus goes when the templates close: the reply box after "/" or after picking one, so
+  // typing goes on there (and a letter never reaches the E shortcut); otherwise their button.
+  const quickReturnRef = useRef<HTMLElement | null>(null);
+  const quickReturnTo = useCallback(() => quickReturnRef.current, []);
+  const { triggerRef: quickTriggerRef, panelRef: quickPanelRef } = usePopoverFocus(
+    quickOpen,
+    quickReturnTo,
+  );
   const isReply = props.mode === "reply";
   const value = isReply ? props.draft.reply : props.draft.note;
   const canSend = isReply
@@ -2863,55 +3111,59 @@ function Composer(props: {
     props.latestInboundId &&
     props.draft.assisted.basedThroughMessageId !== props.latestInboundId,
   );
-  // VAY-2527: the AI draft in the box, or one that waits while the box holds other text.
   const aiDraftInBox = Boolean(props.draft.aiDraft && value.trim());
-  const aiDraftWaiting = !aiDraftInBox && props.waitingAiDraft !== null;
-  const staleAiDraft = Boolean(
-    props.draft.aiDraft?.basedThroughMessageId &&
-    props.latestInboundId &&
-    props.draft.aiDraft.basedThroughMessageId !== props.latestInboundId,
-  );
   const heldRecoveryPath =
     props.route.state === "held" ? heldRouteRecoveryPath(props.route.reasonCode) : null;
+  const guestFirstName = props.thread.guest.displayName?.trim().split(/\s+/)[0] ?? "";
   return (
     <div
       className={cn(
-        "shrink-0 border-t px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2.5 sm:px-4",
+        "mt-2 shrink-0 border-t px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-2.5 sm:px-4",
         isReply ? "border-gray-200 bg-white" : "border-amber-200 bg-amber-50",
       )}
     >
-      <div role="tablist" aria-label={t("inbox.composerMode")} className="mb-2 flex gap-1">
-        <button
-          role="tab"
-          aria-selected={isReply}
-          type="button"
-          onClick={() => props.onMode("reply")}
-          className={composerTab(isReply)}
-        >
-          {t("inbox.reply")}
-        </button>
-        <button
-          role="tab"
-          aria-selected={!isReply}
-          type="button"
-          onClick={() => props.onMode("note")}
-          className={composerTab(!isReply)}
-        >
-          {t("inbox.internalNote")}
-        </button>
-      </div>
-      <div className="mb-2 flex items-center gap-2 text-[11px] font-medium">
-        <span
-          className={isReply && props.route.state === "held" ? "text-amber-800" : "text-gray-600"}
-        >
-          {isReply ? inboxRouteLabel(props.route) : t("inbox.propertyStaffOnly")}
-        </span>
-        {isReply && props.route.state === "ready" && (
-          <span className="ml-auto text-emerald-700">
-            <CheckCircleIcon className="mr-1 inline h-3.5 w-3.5" />
-            {t("inbox.connected")}
+      <div className="mb-2 flex min-h-6 items-center gap-2 text-xs">
+        {isReply ? (
+          props.route.state === "ready" ? (
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-gray-700">
+              <span>{t("inbox.replyVia")}</span>
+              <SourceDot thread={props.thread} />
+              <span className="truncate">{inboxSourceLabel(props.thread)}</span>
+            </span>
+          ) : (
+            <span className="min-w-0 font-semibold text-amber-800">
+              {inboxRouteLabel(props.route)}
+            </span>
+          )
+        ) : (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800">
+            <LockClosedIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("inbox.onlyTeamSees")}
           </span>
         )}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!isReply}
+          onClick={() => props.onMode(isReply ? "note" : "reply")}
+          className="ml-auto inline-flex min-h-10 shrink-0 items-center gap-2 font-medium text-gray-600 md:min-h-6"
+        >
+          {t("inbox.internalNote")}
+          <span
+            aria-hidden="true"
+            className={cn(
+              "relative h-4 w-7 rounded-full transition-colors",
+              isReply ? "bg-gray-300" : "bg-amber-700",
+            )}
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
+                isReply ? "left-0.5" : "left-3.5",
+              )}
+            />
+          </span>
+        </button>
       </div>
       {isReply && props.route.state === "held" && (
         <div
@@ -2927,112 +3179,6 @@ function Composer(props: {
               {t("inbox.reviewSettings")}
             </Link>
           )}
-        </div>
-      )}
-      {isReply && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          <div className="relative">
-            <button
-              ref={quickTriggerRef}
-              type="button"
-              onClick={() => setQuickOpen((open) => !open)}
-              className="toolButton"
-            >
-              {t("inbox.quickReplies")} <ChevronDownIcon className="h-3 w-3" />
-            </button>
-            {quickOpen && (
-              <div
-                ref={quickPanelRef}
-                data-inbox-menu
-                onKeyDown={(event) =>
-                  trapFocus(event, quickPanelRef.current, () => setQuickOpen(false))
-                }
-                className="absolute bottom-9 left-0 z-30 w-64 rounded-lg border border-gray-200 bg-white p-1.5 shadow-xl"
-              >
-                {props.quickReplies.length ? (
-                  props.quickReplies.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setQuickOpen(false);
-                        props.onQuickReply(item.id);
-                      }}
-                      className="block w-full rounded-md px-2.5 py-2 text-left text-xs hover:bg-gray-50"
-                    >
-                      <span className="block font-semibold text-gray-800">{item.name}</span>
-                      <span className="mt-0.5 line-clamp-2 text-gray-500">{item.text}</span>
-                    </button>
-                  ))
-                ) : (
-                  <p className="px-2.5 py-2 text-xs text-gray-500">{t("inbox.noQuickReplies")}</p>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickOpen(false);
-                    props.onManageQuickReplies();
-                  }}
-                  className="mt-1 w-full border-t border-gray-100 px-2.5 py-2 text-left text-xs font-semibold text-[#2F52F5]"
-                >
-                  {t("inbox.manageQuickReplies")}
-                </button>
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={!props.latestInboundId || Boolean(props.assistBusy)}
-            onClick={() => props.onAssist("draft_reply")}
-            className="toolButton"
-          >
-            <SparklesIcon className="h-3.5 w-3.5" />
-            {t("inbox.draftReply")}
-          </button>
-          <button
-            type="button"
-            disabled={!props.draft.reply.trim() || Boolean(props.assistBusy)}
-            onClick={() => props.onAssist("translate_draft")}
-            className="toolButton"
-          >
-            {t("inbox.translateDraft")}
-          </button>
-          <button
-            type="button"
-            disabled={!props.latestInboundId || Boolean(props.assistBusy)}
-            onClick={() => props.onAssist("summarize")}
-            className="toolButton"
-          >
-            {t("inbox.summarize")}
-          </button>
-          <select
-            aria-label={t("inbox.assistanceLanguage")}
-            value={props.assistLanguage}
-            onChange={(event) => props.onAssistLanguage(event.target.value)}
-            className="min-h-11 rounded-md border border-gray-200 bg-white px-2 text-base font-semibold text-gray-600 outline-none sm:text-xs md:min-h-8"
-          >
-            {ASSISTANCE_LANGUAGES.map(({ value, labelKey }) => (
-              <option key={value} value={value}>
-                {t(labelKey)}
-              </option>
-            ))}
-          </select>
-          <label
-            className={cn(
-              "toolButton cursor-pointer",
-              props.uploadName && "cursor-not-allowed opacity-50",
-            )}
-          >
-            <PaperClipIcon className="h-3.5 w-3.5" />
-            {t("inbox.attach")}
-            <input
-              type="file"
-              disabled={Boolean(props.uploadName)}
-              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,application/pdf"
-              onChange={props.onAttachment}
-              className="sr-only"
-            />
-          </label>
         </div>
       )}
       {isReply && (props.uploadName || props.draft.attachments.length > 0) && (
@@ -3061,41 +3207,6 @@ function Composer(props: {
           ))}
         </div>
       )}
-      {isReply && (aiDraftInBox || aiDraftWaiting) && (
-        <div
-          className={cn(
-            "mb-1 flex flex-wrap items-center gap-x-2 text-[11px] font-medium",
-            aiDraftInBox && staleAiDraft ? "text-amber-700" : "text-violet-700",
-          )}
-        >
-          <span>
-            <SparklesIcon className="mr-1 inline h-3.5 w-3.5" />
-            {aiDraftWaiting
-              ? t("inbox.aiDraftWaiting")
-              : staleAiDraft
-                ? t("inbox.aiDraftStale")
-                : t("inbox.aiDraftReview")}
-          </span>
-          {aiDraftWaiting && (
-            <button
-              type="button"
-              disabled={props.busy}
-              onClick={props.onUseAiDraft}
-              className="underline underline-offset-2 hover:text-violet-900 disabled:opacity-40"
-            >
-              {t("inbox.aiDraftUse")}
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={props.busy}
-            onClick={props.onDiscardAiDraft}
-            className="underline underline-offset-2 hover:text-violet-900 disabled:opacity-40"
-          >
-            {t("inbox.aiDraftDiscard")}
-          </button>
-        </div>
-      )}
       {isReply && props.draft.assisted && !aiDraftInBox && (
         <div
           className={cn(
@@ -3107,59 +3218,195 @@ function Composer(props: {
           {staleAssistance ? t("inbox.assistedDraftStale") : t("inbox.assistedDraftReview")}
         </div>
       )}
-      <div className="flex items-end gap-2">
-        <label className="min-w-0 flex-1">
-          <span className="sr-only">{isReply ? t("inbox.reply") : t("inbox.internalNote")}</span>
-          <textarea
-            rows={2}
-            value={value}
-            onChange={(event) =>
-              isReply ? props.onReply(event.target.value) : props.onNote(event.target.value)
+      <label className="block">
+        <span className="sr-only">{isReply ? t("inbox.reply") : t("inbox.internalNote")}</span>
+        <textarea
+          ref={textareaRef}
+          rows={2}
+          value={value}
+          onChange={(event) =>
+            isReply ? props.onReply(event.target.value) : props.onNote(event.target.value)
+          }
+          onKeyDown={(event) => {
+            // "/" in an empty reply box opens the templates.
+            if (isReply && event.key === "/" && !value && !event.metaKey && !event.ctrlKey) {
+              event.preventDefault();
+              quickReturnRef.current = textareaRef.current;
+              setQuickOpen(true);
+              return;
             }
-            onKeyDown={props.onKeyDown}
-            placeholder={
-              isReply ? t("inbox.writeReplyPlaceholder") : t("inbox.privateNotePlaceholder")
-            }
-            className={cn(
-              "max-h-36 min-h-[56px] w-full resize-y rounded-md border bg-white px-3 py-2 text-base leading-5 outline-none focus:ring-2 sm:text-sm",
-              isReply
-                ? "border-gray-200 focus:border-[#2F52F5] focus:ring-[#2F52F5]/15"
-                : "border-amber-300 focus:border-amber-600 focus:ring-amber-200",
+            props.onKeyDown(event);
+          }}
+          placeholder={
+            !isReply
+              ? t("inbox.privateNotePlaceholder")
+              : guestFirstName
+                ? t("inbox.writeReplyTo", { name: guestFirstName })
+                : t("inbox.writeReply")
+          }
+          className={cn(
+            "max-h-36 min-h-[56px] w-full resize-y rounded-lg border bg-white px-3 py-2 text-base leading-5 outline-none focus:ring-2 sm:text-sm",
+            isReply
+              ? "border-gray-200 focus:border-[#2F52F5] focus:ring-[#2F52F5]/15"
+              : "border-amber-300 focus:border-amber-600 focus:ring-amber-200",
+          )}
+        />
+      </label>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {isReply && (
+          <div className="relative">
+            <button
+              ref={quickTriggerRef}
+              type="button"
+              aria-expanded={quickOpen}
+              onClick={() => {
+                quickReturnRef.current = null;
+                setQuickOpen((open) => !open);
+              }}
+              className="toolButton"
+            >
+              {t("inbox.quickReplies")} <ChevronDownIcon className="h-3 w-3" />
+            </button>
+            {quickOpen && (
+              <div
+                ref={quickPanelRef}
+                data-inbox-menu
+                onKeyDown={(event) =>
+                  trapFocus(event, quickPanelRef.current, () => setQuickOpen(false))
+                }
+                className="absolute bottom-full left-0 z-30 mb-1 w-64 rounded-lg border border-gray-200 bg-white p-1.5 shadow-xl"
+              >
+                {props.quickReplies.length ? (
+                  props.quickReplies.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        quickReturnRef.current = textareaRef.current;
+                        setQuickOpen(false);
+                        props.onQuickReply(item.id);
+                      }}
+                      className="block w-full rounded-md px-2.5 py-2 text-left text-xs hover:bg-gray-50"
+                    >
+                      <span className="block font-semibold text-gray-800">{item.name}</span>
+                      <span className="mt-0.5 line-clamp-2 text-gray-500">{item.text}</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="px-2.5 py-2 text-xs text-gray-500">{t("inbox.noQuickReplies")}</p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickOpen(false);
+                    props.onManageQuickReplies();
+                  }}
+                  className="mt-1 w-full border-t border-gray-100 px-2.5 py-2 text-left text-xs font-semibold text-[#2F52F5]"
+                >
+                  {t("inbox.manageQuickReplies")}
+                </button>
+              </div>
             )}
-          />
-        </label>
+          </div>
+        )}
+        {isReply && INBOX_AI_ASSISTANCE && (
+          <>
+            <button
+              type="button"
+              disabled={!props.latestInboundId || Boolean(props.assistBusy)}
+              onClick={() => props.onAssist("draft_reply")}
+              className="toolButton"
+            >
+              <SparklesIcon className="h-3.5 w-3.5" />
+              {t("inbox.draftReply")}
+            </button>
+            <button
+              type="button"
+              disabled={!props.draft.reply.trim() || Boolean(props.assistBusy)}
+              onClick={() => props.onAssist("translate_draft")}
+              className="toolButton"
+            >
+              {t("inbox.translateDraft")}
+            </button>
+            <button
+              type="button"
+              disabled={!props.latestInboundId || Boolean(props.assistBusy)}
+              onClick={() => props.onAssist("summarize")}
+              className="toolButton"
+            >
+              {t("inbox.summarize")}
+            </button>
+            <select
+              aria-label={t("inbox.assistanceLanguage")}
+              value={props.assistLanguage}
+              onChange={(event) => props.onAssistLanguage(event.target.value)}
+              className="min-h-10 rounded-md border border-gray-200 bg-white px-2 text-base font-semibold text-gray-600 outline-none sm:text-xs md:min-h-8"
+            >
+              {ASSISTANCE_LANGUAGES.map(({ value: language, labelKey }) => (
+                <option key={language} value={language}>
+                  {t(labelKey)}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {isReply && (
+          <label
+            className={cn(
+              "toolButton min-w-11 cursor-pointer justify-center px-2 focus-within:ring-2 focus-within:ring-[#2F52F5]/30 md:min-w-0",
+              props.uploadName && "cursor-not-allowed opacity-50",
+            )}
+          >
+            <PaperClipIcon className="h-4 w-4" aria-hidden="true" />
+            <span className="sr-only">{t("inbox.attach")}</span>
+            <input
+              type="file"
+              disabled={Boolean(props.uploadName)}
+              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,application/pdf"
+              onChange={props.onAttachment}
+              className="sr-only"
+            />
+          </label>
+        )}
+        <span className="flex-1" />
+        {isReply && (
+          <span className="hidden text-[11px] text-gray-400 sm:inline">
+            {t("inbox.keyboardShortcutSend")}
+          </span>
+        )}
         <button
           type="button"
           disabled={!canSend || props.busy}
           onClick={props.onSubmit}
           className={cn(
-            "flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40",
-            isReply ? "bg-[#2F52F5] hover:bg-blue-700" : "bg-amber-700 hover:bg-amber-800",
+            "flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-3.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40 md:min-h-9",
+            isReply ? "bg-[#2F52F5] hover:bg-[#2443D6]" : "bg-amber-700 hover:bg-amber-800",
           )}
         >
           {isReply && <PaperAirplaneIcon className="h-4 w-4" />}
           {props.busy ? t("inbox.saving") : isReply ? t("inbox.send") : t("inbox.addNote")}
         </button>
       </div>
-      <div className="mt-1.5 flex min-h-4 items-start justify-between gap-2">
-        {props.error ? (
-          <p role="alert" className="text-xs text-rose-700">
-            {props.error}
-          </p>
-        ) : (
-          <span />
-        )}
-        {isReply && (
-          <p className="hidden shrink-0 text-[10px] text-gray-400 sm:block">
-            {t("inbox.keyboardShortcutSend")}
-          </p>
-        )}
-      </div>
+      {props.error && (
+        <p role="alert" className="mt-1.5 text-xs text-rose-700">
+          {props.error}
+        </p>
+      )}
     </div>
   );
 }
 
-function ContextDrawer({ thread, onClose }: { thread: InboxThread; onClose: () => void }) {
+function ContextDrawer({
+  thread,
+  today,
+  data,
+  onClose,
+}: {
+  thread: InboxThread;
+  today: string;
+  data: GuestPanelData | null;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -3177,6 +3424,7 @@ function ContextDrawer({ thread, onClose }: { thread: InboxThread; onClose: () =
         aria-label={t("inbox.closeGuestAndStay")}
         onClick={onClose}
       />
+      {/* A sheet from the bottom on a phone, a panel from the side from 768px (pick G1). */}
       <div
         ref={panelRef}
         role="dialog"
@@ -3184,9 +3432,9 @@ function ContextDrawer({ thread, onClose }: { thread: InboxThread; onClose: () =
         aria-label={t("inbox.guestAndStayDialog")}
         tabIndex={-1}
         onKeyDown={(event) => trapFocus(event, panelRef.current, onClose)}
-        className="absolute inset-y-0 right-0 flex w-full max-w-[400px] flex-col bg-white shadow-2xl outline-none"
+        className="absolute inset-x-0 bottom-0 flex max-h-[85vh] flex-col rounded-t-2xl bg-white shadow-2xl outline-none md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:w-full md:max-w-[400px] md:rounded-none"
       >
-        <div className="flex h-16 shrink-0 items-center justify-between border-b border-gray-200 px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-gray-200 px-4 md:h-16">
           <h2 className="text-sm font-bold text-gray-950">{t("inbox.guestAndStay")}</h2>
           <button
             type="button"
@@ -3197,143 +3445,236 @@ function ContextDrawer({ thread, onClose }: { thread: InboxThread; onClose: () =
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
-        <ConversationContext thread={thread} showHeading={false} />
+        <ConversationContext key={thread.id} thread={thread} today={today} data={data} />
       </div>
     </div>
   );
 }
 
+/** VAY-2650: the guest panel: who the guest is, their stay or inquiry, and the team note. */
 function ConversationContext({
   thread,
-  showHeading = true,
+  today,
+  data,
 }: {
   thread: InboxThread;
-  showHeading?: boolean;
+  today: string;
+  data: GuestPanelData | null;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
   const context = thread.conversationContext;
-  return (
-    <div className="h-full overflow-y-auto px-4 py-5">
-      {showHeading && (
-        <h3 className="text-sm font-bold text-gray-950">{t("inbox.guestAndStay")}</h3>
-      )}
-      <section className="mt-5 border-b border-gray-100 pb-5">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-          {t("inbox.guest")}
-        </p>
-        <p className="mt-2 text-sm font-semibold text-gray-900">{inboxGuestName(thread)}</p>
-        {thread.guest.email && (
-          <p className="mt-1 break-all text-xs text-gray-600">{thread.guest.email}</p>
-        )}
-        {thread.guest.phone && <p className="mt-1 text-xs text-gray-600">{thread.guest.phone}</p>}
-        {!thread.guest.email && !thread.guest.phone && (
-          <p className="mt-1 text-xs text-gray-400">{t("inbox.contactDetailsUnavailable")}</p>
-        )}
-      </section>
-      <section className="border-b border-gray-100 py-5">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-          {t("inbox.source")}
-        </p>
-        <p className="mt-2 flex items-center gap-2 text-sm font-semibold text-gray-900">
-          <SourceDot thread={thread} />
-          {inboxSourceLabel(thread)}
-        </p>
-        <p className="mt-1 text-xs text-gray-500">{inboxContextLabel(thread)}</p>
-      </section>
-      <section className="border-b border-gray-100 py-5">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-          {t("inbox.reservationContext")}
-        </p>
-        {context.state === "linked" ? (
-          <>
-            <p className="mt-2 text-xs text-gray-600">{t("inbox.linkedBooking")}</p>
-            <p className="mt-1 font-mono text-sm font-semibold text-gray-900">
-              {context.reference}
-            </p>
-            <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-              <div>
-                <dt className="text-gray-400">{t("inbox.stay")}</dt>
-                <dd className="mt-0.5 text-gray-700">
-                  {context.stay.checkIn} – {context.stay.checkOut}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-gray-400">{t("inbox.nights")}</dt>
-                <dd className="mt-0.5 text-gray-700">{context.stay.nights}</dd>
-              </div>
-              <div>
-                <dt className="text-gray-400">{t("inbox.party")}</dt>
-                <dd className="mt-0.5 text-gray-700">
-                  {partyLabel(context.stay.adults, context.stay.children, t)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-gray-400">{t("inbox.status")}</dt>
-                <dd className="mt-0.5 text-gray-700">{humanizeCode(context.stay.status)}</dd>
-              </div>
-              <div className="col-span-2">
-                <dt className="text-gray-400">{t("inbox.room")}</dt>
-                <dd className="mt-0.5 text-gray-700">
-                  {context.stay.roomName ||
-                    t(
-                      context.stay.roomCount === 1
-                        ? "inbox.roomCountSingle"
-                        : "inbox.roomCountPlural",
-                      { count: context.stay.roomCount },
-                    )}
-                  {context.stay.roomNumber
-                    ? t("inbox.roomNumberSuffix", { roomNumber: context.stay.roomNumber })
-                    : ""}
-                </dd>
-              </div>
-            </dl>
-            <Link
-              href={`/bookings/${encodeURIComponent(context.bookingId)}`}
-              className="mt-3 inline-flex min-h-11 items-center text-xs font-semibold text-[#2F52F5] hover:underline"
-            >
-              {t("inbox.openBooking")}
-            </Link>
-          </>
-        ) : context.state === "inquiry" ? (
-          <>
-            <p className="mt-2 text-sm font-semibold text-gray-900">
-              {t("inbox.inquiryNoBooking")}
-            </p>
-            <p className="mt-1 font-mono text-xs text-gray-500">{context.sourceReference}</p>
-            {(context.arrivalDate || context.departureDate) && (
-              <p className="mt-3 text-xs text-gray-600">
-                {context.arrivalDate || t("inbox.dateNotSupplied")} –{" "}
-                {context.departureDate || t("inbox.dateNotSupplied")}
-              </p>
-            )}
-            {context.adults !== null || context.children !== null ? (
-              <p className="mt-2 text-xs text-gray-600">
-                {partyLabel(context.adults ?? 0, context.children ?? 0, t)}
-              </p>
-            ) : (
-              <p className="mt-2 text-xs text-gray-400">{t("inbox.partySizeNotSupplied")}</p>
-            )}
-          </>
+  const name = inboxGuestName(thread);
+  const stayStatus = inboxStayStatus(context, today);
+  // A booking still waiting (a request, a payment) says so, not what its dates say.
+  const waitingStatusKey =
+    context.state === "linked" ? (PANEL_WAITING_STATUS_KEYS[context.stay.status] ?? null) : null;
+  const copyReference = (reference: string) => {
+    void navigator.clipboard
+      ?.writeText(reference)
+      .then(() => {
+        setCopied(true);
+        window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = window.setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => setCopied(false));
+  };
+  const card = "mt-4 rounded-xl border border-gray-200 p-3";
+  const cardTitle =
+    "flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wider text-gray-400";
+  const row = (label: string, value: ReactNode) => (
+    <>
+      <dt className="text-gray-400">{label}</dt>
+      <dd className="flex min-w-0 items-center gap-1.5 text-gray-800">{value}</dd>
+    </>
+  );
+  const reference = (value: string, booking: boolean) => (
+    <div className="mt-3 flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 py-1 pl-2.5 pr-1">
+      <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-gray-800">{value}</code>
+      <button
+        type="button"
+        onClick={() => copyReference(value)}
+        aria-label={t(booking ? "inbox.copyBookingNumber" : "inbox.copyReference")}
+        title={t(booking ? "inbox.copyBookingNumber" : "inbox.copyReference")}
+        className="flex h-8 w-8 items-center justify-center rounded text-gray-500 hover:bg-gray-200 hover:text-gray-800"
+      >
+        {copied ? (
+          <CheckIcon className="h-4 w-4 text-emerald-700" aria-hidden="true" />
         ) : (
-          <>
-            <p className="mt-2 text-sm font-semibold text-gray-900">
-              {t("inbox.unlinkedConversation")}
-            </p>
-            <p className="mt-1 text-xs leading-5 text-gray-500">{t("inbox.noReservationMatch")}</p>
-            {context.sourceReference && (
-              <p className="mt-2 font-mono text-xs text-gray-500">{context.sourceReference}</p>
-            )}
-          </>
+          <DocumentDuplicateIcon className="h-4 w-4" aria-hidden="true" />
         )}
-      </section>
-      <section className="py-5">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
-          {t("inbox.team")}
-        </p>
-        <p className="mt-2 text-sm text-gray-700">
-          {thread.assignedTo?.displayName ?? t("inbox.unassigned")}
-        </p>
-      </section>
+      </button>
+      <span className="sr-only" aria-live="polite">
+        {copied ? t(booking ? "inbox.bookingNumberCopied" : "inbox.referenceCopied") : ""}
+      </span>
+    </div>
+  );
+  return (
+    <div className="h-full overflow-y-auto px-4 pb-6 pt-4">
+      <div className="flex items-center gap-2.5">
+        <span
+          aria-hidden="true"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gray-100 text-xs font-bold text-gray-600"
+        >
+          {initials(name)}
+        </span>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-bold text-gray-950">{name}</p>
+          {thread.guest.email && (
+            <p className="truncate text-xs text-gray-500" title={thread.guest.email}>
+              {thread.guest.email}
+            </p>
+          )}
+          {thread.guest.phone && <p className="text-xs text-gray-500">{thread.guest.phone}</p>}
+          {!thread.guest.email && !thread.guest.phone && (
+            <p className="text-xs text-gray-400">{t("inbox.contactDetailsUnavailable")}</p>
+          )}
+        </div>
+      </div>
+
+      {context.state === "linked" ? (
+        <section className={card} aria-label={t("inbox.stay")}>
+          <div className={cardTitle}>
+            <span>{t("inbox.stay")}</span>
+            {waitingStatusKey ? (
+              <span className="normal-case tracking-normal">
+                <Chip tone="warn">{t(waitingStatusKey)}</Chip>
+              </span>
+            ) : (
+              stayStatus && (
+                <span className="normal-case tracking-normal">
+                  <Chip tone={STAY_STATUS[stayStatus].tone}>
+                    {t(STAY_STATUS[stayStatus].labelKey)}
+                  </Chip>
+                </span>
+              )
+            )}
+          </div>
+          <p className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-gray-900">
+            {formatInboxCalendarDay(context.stay.checkIn, locale)}
+            <span className="text-gray-400" aria-hidden="true">
+              →
+            </span>
+            {formatInboxCalendarDay(context.stay.checkOut, locale)}
+          </p>
+          <p className="mt-0.5 text-[11.5px] text-gray-500">
+            {t(context.stay.nights === 1 ? "inbox.nightCountSingle" : "inbox.nightCountPlural", {
+              count: context.stay.nights,
+            })}
+          </p>
+          <dl className="mt-2.5 grid grid-cols-[72px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
+            {row(
+              t("inbox.room"),
+              <span className="min-w-0 break-words">
+                {context.stay.roomName ||
+                  t(
+                    context.stay.roomCount === 1
+                      ? "inbox.roomCountSingle"
+                      : "inbox.roomCountPlural",
+                    { count: context.stay.roomCount },
+                  )}
+                {context.stay.roomNumber
+                  ? t("inbox.roomNumberSuffix", { roomNumber: context.stay.roomNumber })
+                  : ""}
+              </span>,
+            )}
+            {row(t("inbox.guests"), partyLabel(context.stay.adults, context.stay.children, t))}
+            {row(
+              t("inbox.channel"),
+              <>
+                <SourceDot thread={thread} />
+                {inboxSourceLabel(thread)}
+              </>,
+            )}
+            {data?.booking &&
+              row(t("inbox.payment"), <span>{bookingSettlementLabel(data.booking, t)}</span>)}
+          </dl>
+          {reference(context.reference, true)}
+          <Link
+            href={`/bookings/${encodeURIComponent(context.bookingId)}`}
+            className="mt-2 inline-flex min-h-10 items-center text-xs font-semibold text-[#2F52F5] hover:underline"
+          >
+            {t("inbox.openBooking")} →
+          </Link>
+        </section>
+      ) : context.state === "inquiry" ? (
+        <section className={card} aria-label={t("inbox.stayInquiry")}>
+          <div className={cardTitle}>
+            <span>{t("inbox.stayInquiry")}</span>
+          </div>
+          {context.arrivalDate && context.departureDate ? (
+            <p className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-gray-900">
+              {formatInboxCalendarDay(context.arrivalDate, locale)}
+              <span className="text-gray-400" aria-hidden="true">
+                →
+              </span>
+              {formatInboxCalendarDay(context.departureDate, locale)}
+            </p>
+          ) : context.arrivalDate || context.departureDate ? (
+            <p className="mt-2.5 text-xs text-gray-500">
+              {context.arrivalDate || t("inbox.dateNotSupplied")} –{" "}
+              {context.departureDate || t("inbox.dateNotSupplied")}
+            </p>
+          ) : null}
+          <dl className="mt-2.5 grid grid-cols-[72px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
+            {row(
+              t("inbox.guests"),
+              context.adults !== null || context.children !== null
+                ? partyLabel(context.adults ?? 0, context.children ?? 0, t)
+                : t("inbox.partySizeNotSupplied"),
+            )}
+            {row(
+              t("inbox.channel"),
+              <>
+                <SourceDot thread={thread} />
+                {inboxSourceLabel(thread)}
+              </>,
+            )}
+          </dl>
+          {reference(context.sourceReference, false)}
+          <p className="mt-2 text-xs text-gray-500">{t("inbox.noBookingYet")}</p>
+        </section>
+      ) : (
+        <section className={card}>
+          <p className="text-sm font-semibold text-gray-900">{t("inbox.unlinkedConversation")}</p>
+          <p className="mt-1 text-xs leading-5 text-gray-500">{t("inbox.noReservationMatch")}</p>
+          {context.sourceReference && (
+            <p className="mt-2 font-mono text-xs text-gray-500">{context.sourceReference}</p>
+          )}
+        </section>
+      )}
+
+      {/* Pick H1: the guest's staff note from check-in, the same note, so it is never in two places. */}
+      {context.state === "linked" && data && data.checkInNote !== null && (
+        <section className={card} aria-label={t("inbox.teamNote")}>
+          <div className={cardTitle}>
+            <span>{t("inbox.teamNote")}</span>
+            <span className="font-medium normal-case tracking-normal">{t("inbox.staffOnly")}</span>
+          </div>
+          <p
+            className={cn(
+              "mt-2 whitespace-pre-wrap break-words text-[13px]",
+              data.checkInNote ? "text-gray-800" : "text-gray-400",
+            )}
+          >
+            {data.checkInNote || t("inbox.noTeamNote")}
+          </p>
+          <p className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+            {t("inbox.teamNoteFromCheckIn")}
+            {/* Check-in opens for a confirmed booking only, as on the booking page. */}
+            {context.stay.status === "confirmed" && (
+              <Link
+                href={`/check-in/${encodeURIComponent(context.bookingId)}`}
+                className="inline-flex min-h-11 items-center font-semibold text-[#2F52F5] hover:underline md:min-h-6"
+              >
+                {t("inbox.editAtCheckIn")}
+              </Link>
+            )}
+          </p>
+        </section>
+      )}
     </div>
   );
 }
@@ -3950,12 +4291,6 @@ function filterClass(active: boolean) {
       : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
   );
 }
-function composerTab(active: boolean) {
-  return cn(
-    "min-h-8 rounded-md px-3 text-xs font-semibold",
-    active ? "bg-gray-950 text-white" : "text-gray-500 hover:bg-gray-100",
-  );
-}
 function heldRouteRecoveryPath(
   reason: Extract<InboxThread["replyRoute"], { state: "held" }>["reasonCode"],
 ): string | null {
@@ -3965,7 +4300,23 @@ function heldRouteRecoveryPath(
   }
   return null;
 }
-function usePopoverFocus(open: boolean) {
+/** True from 1280px, where the guest panel sits beside the conversation (VAY-2650). */
+function usePanelBeside() {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(PANEL_BESIDE);
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(PANEL_BESIDE).matches,
+    () => false,
+  );
+}
+const PANEL_BESIDE = "(min-width: 1280px)";
+
+/** Focus moves into the open popover and back when it closes: to its button, or to the element
+ * `returnTo` names at that moment (the reply box, when "/" opened the templates). */
+function usePopoverFocus(open: boolean, returnTo?: () => HTMLElement | null) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -3974,9 +4325,9 @@ function usePopoverFocus(open: boolean) {
     const timer = window.setTimeout(() => focusableElements(panelRef.current)[0]?.focus(), 0);
     return () => {
       window.clearTimeout(timer);
-      trigger?.focus();
+      (returnTo?.() ?? trigger)?.focus();
     };
-  }, [open]);
+  }, [open, returnTo]);
   return { triggerRef, panelRef };
 }
 function trapFocus(

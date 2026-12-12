@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { InboxChannel, InboxThread } from "@/services/messaging";
 
 import {
+  formatInboxCalendarDay,
+  inboxFoldsMessage,
   INBOX_CHANNELS,
   formatInboxStayDates,
   formatInboxTime,
@@ -325,6 +327,59 @@ describe("Inbox presentation helpers", () => {
       );
       expect(nextDay("2026-12-31")).toBe("2027-01-01");
       expect(formatInboxTime("2026-11-20T10:00:00.000Z", now, "en")).toBe("20 Nov");
+    });
+  });
+
+  describe("the conversation (VAY-2650 part 3)", () => {
+    const longText = [
+      "Dear guest,",
+      "",
+      "Check-in is from 14:00.",
+      "Parking is free.",
+      "Breakfast is 7–10.",
+      "See you soon!",
+    ].join("\n");
+    const delivery = (origin?: "vayada" | "channel" | "unknown") => ({
+      state: "sent" as const,
+      channel: "ota" as const,
+      reasonCode: null,
+      providerAcknowledgedAt: null,
+      ...(origin ? { origin } : {}),
+    });
+    const hotelMessage = {
+      direction: "outbound" as const,
+      delivery: delivery("channel"),
+      sender: { type: "property_user" as const, name: null },
+      text: longText,
+    };
+
+    it("folds long hotel messages sent in the channel's own tools, and nothing else", () => {
+      expect(inboxFoldsMessage(hotelMessage, "ota")).toBe(true);
+      expect(inboxFoldsMessage({ ...hotelMessage, text: "x".repeat(321) }, "ota")).toBe(true);
+      // Short, sent through vayada, from the guest, on email or Instagram: shown in full.
+      expect(inboxFoldsMessage({ ...hotelMessage, text: "See you at 14:00!" }, "ota")).toBe(false);
+      expect(inboxFoldsMessage({ ...hotelMessage, delivery: delivery("vayada") }, "ota")).toBe(
+        false,
+      );
+      // History where an old vayada reply and a channel message look alike, or an API from before
+      // the origin existed: shown in full.
+      expect(inboxFoldsMessage({ ...hotelMessage, delivery: delivery("unknown") }, "ota")).toBe(
+        false,
+      );
+      expect(inboxFoldsMessage({ ...hotelMessage, delivery: delivery() }, "ota")).toBe(false);
+      expect(inboxFoldsMessage({ ...hotelMessage, delivery: null }, "ota")).toBe(false);
+      expect(inboxFoldsMessage({ ...hotelMessage, direction: "inbound" }, "ota")).toBe(false);
+      expect(inboxFoldsMessage(hotelMessage, "email")).toBe(false);
+      expect(
+        inboxFoldsMessage({ ...hotelMessage, sender: { type: "concierge", name: null } }, "ota"),
+      ).toBe(false);
+    });
+
+    it("names a stay's calendar day the same in every browser zone", () => {
+      expect(formatInboxCalendarDay("2026-12-09", "en")).toBe("Wed 9 Dec");
+      expect(formatInboxCalendarDay("2026-12-09", "en", false)).toBe("9 Dec");
+      expect(formatInboxCalendarDay("2026-12-09", "de")).toBe("Mi., 9. Dez.");
+      expect(formatInboxCalendarDay("not a day", "en")).toBe("not a day");
     });
   });
 });

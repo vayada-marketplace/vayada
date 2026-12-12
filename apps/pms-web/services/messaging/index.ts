@@ -134,6 +134,9 @@ export type InboxMessage = {
     channel: InboxChannel | null;
     reasonCode: string | null;
     providerAcknowledgedAt: string | null;
+    /** Where the hotel's message was written (VAY-2650, #4537): "channel" means in the channel's
+     * own tools (an automatic message, the extranet). Missing before that API is live. */
+    origin?: "vayada" | "channel" | "unknown";
   };
 };
 
