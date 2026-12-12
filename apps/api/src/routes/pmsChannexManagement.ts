@@ -351,6 +351,7 @@ export async function registerPmsChannexManagementRoutes(
       if (
         alert.eventType === "booking_on_closed_night" ||
         alert.eventType === "booking_cancel_unlinked" ||
+        alert.eventType === "booking_room_changed" ||
         alert.eventType === "availability_drift"
       )
         return reply.code(409).send({ code: "alert_not_recoverable" });

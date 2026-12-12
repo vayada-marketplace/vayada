@@ -211,17 +211,70 @@ describe.skipIf(!URL)("Channex booking worker (PostgreSQL)",()=>{
     expect((await units("booking-pair")).map(({status,room})=>[status,room])).toEqual([["canceled",null],["canceled",null]]);
   });
 
-  it("still refuses a stay change on a unit the host chose by hand",async()=>{
+  // VAY-2665: a room the hotel chose (with the rearrangement, or by hand) stays its choice, but the OTA's
+  // change still applies: kept when the new stay fits the room, else another free unit plus an alert,
+  // and refused only when no room fits at all.
+  const roomType=async()=>(await db.query<{id:string}>("SELECT id::text FROM pms.room_types WHERE property_id=$1 AND name='Channel room'",[P])).rows[0]!.id;
+  const choose=(bookingId:string,unit:string,version:string,byHand:boolean)=>db.query(`UPDATE pms.operational_booking_assignments a SET room_id=$2,
+      assignment_payload=(a.assignment_payload-CASE WHEN $4::boolean THEN 'autoAssigned' ELSE '' END)||jsonb_build_object('version',$3::text)
+    FROM booking.guest_bookings b WHERE b.id=a.guest_booking_id AND b.source_booking_id=$1`,[`channex:${P}:${bookingId}`,unit,version,byHand]);
+  const modify=async(bookingId:string,revisionId:string,checkIn:string,checkOut:string,maxAttempts=5)=>{const value=stay(revision(revisionId,bookingId,"BookingCom"),checkIn,checkOut);value.attributes.status="modified";return job(bookingId,revisionId,false,value,maxAttempts);};
+  const errorCode=async(id:string)=>(await db.query("SELECT job_metadata->>'lastErrorCode' code FROM platform.jobs WHERE id=$1",[id])).rows[0].code;
+  const alerts=async(bookingId:string)=>(await db.query<{type:string}>("SELECT event_type AS type FROM pms.channel_operational_alerts WHERE property_id=$1 AND impact->>'bookingId'=$2 AND resolved_at IS NULL ORDER BY event_type",[P,bookingId])).rows.map(row=>row.type);
+
+  it("keeps a room the hotel chose, by rearrangement or by hand, when the OTA's new nights still fit it",async()=>{
+    // The rearrangement moves the room and bumps the version past the Channex revision (Tiga, 2026-12-11).
     await job("booking-host","host-create",false,stay(revision("host-create","booking-host","BookingCom"),"2026-09-27","2026-09-29"));
-    expect((await run()).succeeded).toBe(1);
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
     expect(await units("booking-host")).toEqual([{position:1,status:"assigned",room:"201",checkIn:"2026-09-27",auto:"true"}]);
-    // The Assign button moves the room and bumps the row's version past the Channex revision.
-    await db.query(`UPDATE pms.operational_booking_assignments a SET room_id=$2,assignment_payload=a.assignment_payload||'{"version":"reservation-v1"}'::jsonb
-      FROM booking.guest_bookings b WHERE b.id=a.guest_booking_id AND b.source_booking_id=$1`,[`channex:${P}:booking-host`,UNIT.second]);
-    const moved=stay(revision("host-move","booking-host","BookingCom"),"2026-09-28","2026-09-30");moved.attributes.status="modified";
-    await job("booking-host","host-move",false,moved);
+    await choose("booking-host",UNIT.second,"reservation-v1",false);
+    await modify("booking-host","host-move","2026-09-28","2026-09-30");
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    expect(await units("booking-host")).toEqual([{position:1,status:"assigned",room:"202",checkIn:"2026-09-28",auto:null}]);
+    expect(await alerts("booking-host")).toEqual([]);
+    // A host moving the room by hand (the Assign button drops the auto mark); the next change keeps it too.
+    await job("booking-handpicked","handpicked-create",false,stay(revision("handpicked-create","booking-handpicked","BookingCom"),"2026-09-17","2026-09-18"));
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    await choose("booking-handpicked",UNIT.second,"reservation-v1",true);
+    await modify("booking-handpicked","handpicked-longer","2026-09-17","2026-09-19");
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    expect(await units("booking-handpicked")).toEqual([{position:1,status:"assigned",room:"202",checkIn:"2026-09-17",auto:null}]);
+    await modify("booking-handpicked","handpicked-again","2026-09-16","2026-09-19");
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    expect(await units("booking-handpicked")).toEqual([{position:1,status:"assigned",room:"202",checkIn:"2026-09-16",auto:null}]);
+    expect(await alerts("booking-handpicked")).toEqual([]);
+  });
+
+  it("moves a chosen room the new nights don't fit to another free unit, with an alert",async()=>{
+    await job("booking-chosen","chosen-create",false,stay(revision("chosen-create","booking-chosen","BookingCom"),"2026-09-08","2026-09-09"));
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    await choose("booking-chosen",UNIT.second,"reservation-v2",false);
+    // The chosen room is blocked on a new night.
+    await fixture(`INSERT INTO pms.room_blocks(property_id,room_type_id,room_id,starts_on,ends_on,reason)
+      SELECT $1,room_type_id,id,'2026-09-09','2026-09-09','Repairs' FROM pms.rooms WHERE id=$2`,[P,UNIT.second]);
+    await modify("booking-chosen","chosen-longer","2026-09-08","2026-09-10");
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    expect(await units("booking-chosen")).toEqual([{position:1,status:"assigned",room:"201",checkIn:"2026-09-08",auto:"true"}]);
+    expect(await alerts("booking-chosen")).toEqual(["booking_room_changed"]);
+  });
+
+  it("refuses the change, with an alert, when no room of the type fits the new nights",async()=>{
+    // One night with room for one stay, already taken.
+    await job("booking-taken","taken-create",false,stay(revision("taken-create","booking-taken","BookingCom"),"2026-09-13","2026-09-14"));
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    // The hotel has as many rooms of the type that night as are already taken.
+    await fixture(`UPDATE pms.inventory_days SET total_count=assigned_count+blocked_count,generated_sellable_limit_count=assigned_count+blocked_count,
+        channel_sellable_limit_count=NULL,manual_sellable_limit_count=NULL,effective_sellable_limit_count=assigned_count+blocked_count,available_count=0
+      WHERE property_id=$1 AND stay_date='2026-09-13' AND room_type_id=$2`,[P,await roomType()]);
+    await job("booking-squeezed","squeezed-create",false,stay(revision("squeezed-create","booking-squeezed","BookingCom"),"2026-09-11","2026-09-13"));
+    expect(await run()).toEqual({succeeded:1,retryScheduled:0,deadLettered:0});
+    await choose("booking-squeezed",UNIT.second,"reservation-v3",true);
+    const before=await units("booking-squeezed");
+    const refused=await modify("booking-squeezed","squeezed-longer","2026-09-11","2026-09-14",1);
     expect(await run()).toEqual({succeeded:0,retryScheduled:0,deadLettered:1});
-    expect(await units("booking-host")).toEqual([{position:1,status:"assigned",room:"202",checkIn:"2026-09-27",auto:"true"}]);
+    expect(await errorCode(refused)).toBe("operational_inventory_unavailable");
+    expect(await units("booking-squeezed")).toEqual(before);
+    expect(await alerts("booking-squeezed")).toEqual(["booking_not_imported"]);
   });
 
   it("VAY-2647: a change without a rate plan keeps the plan of the room it holds; a new booking, another room type or room count without one stays refused",async()=>{

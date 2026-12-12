@@ -31,6 +31,7 @@ import {
   ChannexAssignmentConflict,
   persistChannexAssignments,
   type ChannexInventoryWarning,
+  type ChannexRoomChange,
   type ChannexRoomStay,
 } from "../domains/channexBookingAssignments.js";
 import { readChannexFeed } from "./channexRevisionFeed.js";
@@ -305,10 +306,11 @@ async function persist(pool:pg.Pool,job:Job,revision:Revision,rawRevision:unknow
     // VAY-2108 W1d: this revision imports the booking, so its earlier not-imported alerts close. Closed-night
     // alerts close only when the stay was rewritten or canceled; a stay still on closed nights raises a new one.
     await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_not_imported"]});
-    const inventoryWarnings:ChannexInventoryWarning[]=[];
-    const rewritten=!alreadyCanceled&&!alterationApplied&&await persistChannexAssignments(client,{propertyId:job.propertyId,connectionId:connection[0]!.id,bookingId:guestBookingId,providerBookingId:job.channelBookingId,revisionId:revision.id,channel:canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource),canceled:revision.status==="canceled",rooms:assignmentRooms(plannedRooms),inventoryWarnings,...(scope?.catalogHash?{stagingCatalogBindingGeneration:scope.bindingGeneration,bootstrapHash:scope.catalogHash}:{})});
-    if(rewritten)await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_on_closed_night"]});
+    const inventoryWarnings:ChannexInventoryWarning[]=[],roomChanges:ChannexRoomChange[]=[];
+    const rewritten=!alreadyCanceled&&!alterationApplied&&await persistChannexAssignments(client,{propertyId:job.propertyId,connectionId:connection[0]!.id,bookingId:guestBookingId,providerBookingId:job.channelBookingId,revisionId:revision.id,channel:canonicalChannel(mappings.length?mappings[0]!.providerSource:revision.providerSource),canceled:revision.status==="canceled",rooms:assignmentRooms(plannedRooms),inventoryWarnings,roomChanges,...(scope?.catalogHash?{stagingCatalogBindingGeneration:scope.bindingGeneration,bootstrapHash:scope.catalogHash}:{})});
+    if(rewritten)await resolveSupersededChannexBookingAlerts(client,{connectionId:connection[0]!.id,bookingId:job.channelBookingId,revisionInsertedAt:revision.insertedAt!,eventTypes:["booking_on_closed_night","booking_room_changed"]});
     if(inventoryWarnings.length)await alertClosedNights(client,job,rawRevision,inventoryWarnings);
+    if(roomChanges.length)await alertRoomChanged(client,job,rawRevision,roomChanges);
     if(financialHistory&&!alterationApplied){
       const rooms=revision.status==="canceled"?[]:(await client.query<{position:number;roomTypeId:string}>(`SELECT position,room_type_id::text AS "roomTypeId" FROM pms.operational_booking_assignments WHERE property_id=$1 AND guest_booking_id=$2 AND assignment_status IN ('pending','assigned') ORDER BY position`,[job.propertyId,guestBookingId])).rows;
       if(revision.status!=="canceled"&&(rooms.length!==revision.rooms.length||rooms.some((room,index)=>room.position!==index+1)))throw new Failure("alteration_finance_room_scope_unavailable",false);
@@ -426,6 +428,17 @@ async function alertClosedNights(client:pg.PoolClient,job:Job,rawRevision:unknow
     await raiseChannexBookingAlert(client,{propertyId:job.propertyId,providerPropertyId:job.providerPropertyId,eventType:"booking_on_closed_night",impact:{...bookingAlertImpact(job,rawRevision,warnings.some(warning=>warning.warning==="closed")?"inventory_closed":"inventory_linked_stop_sell"),roomTypeNames:names}});
   }catch(error){await client.query("ROLLBACK TO SAVEPOINT channex_closed_night_alert");job.alertError=pgCode(error)??"alert_write_failed"}
   await client.query("RELEASE SAVEPOINT channex_closed_night_alert");
+}
+/** VAY-2665: the OTA's new stay no longer fit the room the hotel chose, so another free room of its type
+ * took it; the hotel checks the move. A failed alert write never refuses the booking. */
+// prettier-ignore
+async function alertRoomChanged(client:pg.PoolClient,job:Job,rawRevision:unknown,changes:readonly ChannexRoomChange[]){
+  await client.query("SAVEPOINT channex_room_changed_alert");
+  try{
+    const names=(await client.query<{name:string}>("SELECT name FROM pms.room_types WHERE property_id=$1::uuid AND id=ANY($2::uuid[]) ORDER BY name",[job.propertyId,[...new Set(changes.map(change=>change.roomTypeId))]])).rows.map(row=>row.name).join(", ")||null;
+    await raiseChannexBookingAlert(client,{propertyId:job.propertyId,providerPropertyId:job.providerPropertyId,eventType:"booking_room_changed",impact:{...bookingAlertImpact(job,rawRevision,"chosen_room_not_free"),roomTypeNames:names}});
+  }catch(error){await client.query("ROLLBACK TO SAVEPOINT channex_room_changed_alert");job.alertError=pgCode(error)??"alert_write_failed"}
+  await client.query("RELEASE SAVEPOINT channex_room_changed_alert");
 }
 /** VAY-2622: written with the tombstone; a failed alert write never stops the cancellation's handling. */
 // prettier-ignore
