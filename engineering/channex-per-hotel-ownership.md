@@ -244,6 +244,16 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    (`GET .../self-serve/setup` shows it); the owner's `POST .../self-serve/setup/retry` runs that
    step again, queueing a failed command once more. Nothing is undone on its own. Order: the image
    with 0581 and the post-0582 catalog digest, then 0582 one release later, then the grant and
-   `PMS_CHANNEX_SELF_SERVE=true` with the pilot list.
+   `PMS_CHANNEX_SELF_SERVE=true` with the pilot list. Rollback of a self-serve hotel (VAY-2656), in this order: the switch off
+   (no new set-ups); `pnpm target:channex:handover close-sales` for the hotel, then wait until the
+   full sync has delivered the stop-sell (the hotel is still owned, so it does); then
+   `target:channex:handover revoke`. Revoke refuses a self-serve hotel with open sales (`sales_open`):
+   it would only close them in the database, since the revoke drops the hotel from the owned hotels
+   at once. It releases the self_serve claim like a handover one (disconnects the connection, disables
+   its mappings) without a handover marker, stops the hotel's set-up as `revoked` at the step it
+   reached, a finished one too (0583; Retry refuses it), and audits
+   `pms.channex.self_serve.revoked`. Then revoke the worker's self-serve grant. Enable, migration,
+   adoption and repair claims stay refused. The Channex property stays; starting over afterwards needs
+   reviewed SQL (Start, enable and attach all refuse the released claim).
 
 Kill switches: modes back to `observe_only` stop every hotel; `revoke` stops one.

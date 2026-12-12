@@ -57,7 +57,9 @@ export type ChannexSelfServeFailure =
   | "rates_failed"
   | "sales_not_opened"
   | "send_failed"
-  | "step_timed_out";
+  | "step_timed_out"
+  /** VAY-2656: vayada released the hotel's Channex binding (the handover CLI's revoke); final. */
+  | "revoked";
 
 type Progress = Readonly<{ done: number; total: number }>;
 export type ChannexSelfServeProgress = Readonly<{
@@ -94,7 +96,7 @@ export type ChannexSelfServeStartResult =
 
 export type ChannexSelfServeRetryResult =
   | { ok: true; setup: ChannexSelfServeSetup }
-  | { ok: false; code: "setup_missing" | "not_stopped" | "command_refused" };
+  | { ok: false; code: "setup_missing" | "not_stopped" | "revoked" | "command_refused" };
 
 type Client = pg.PoolClient;
 type Pool = Pick<pg.Pool, "connect" | "query">;
@@ -229,6 +231,11 @@ export function createChannexSelfServeSetup(dependencies: ChannexSelfServeSetupD
         if (!row || row.status !== "stopped") {
           await client.query("ROLLBACK");
           return { ok: false, code: row ? "not_stopped" : "setup_missing" };
+        }
+        // A revoked binding is final: starting over is vayada's decision, never a Retry.
+        if (row.failureCode === "revoked") {
+          await client.query("ROLLBACK");
+          return { ok: false, code: "revoked" };
         }
         const attempt = row.attempt + 1;
         let enableJobId = row.enableJobId,

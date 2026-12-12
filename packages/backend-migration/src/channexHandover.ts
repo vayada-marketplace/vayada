@@ -136,6 +136,8 @@ export type ChannexHandoverPlan = {
   bookingMappingIds: string[];
   /** Revoke closes every open offer target of the property in the same transaction. */
   salesOpenTargetIds?: string[];
+  /** VAY-2656: revoke also releases a hotel that connected itself (self_serve); absent means handover. */
+  claimSource?: "self_serve";
   evidence: Record<string, string>;
 };
 
@@ -216,7 +218,9 @@ export async function planChannexHandover(
   if (running.rowCount) refuse("management_job_running");
   const mappings = (sql: string, extraLock = "") =>
     client
-      .query<{ id: string }>(`${sql} ORDER BY m.id ${lock ? `FOR UPDATE OF m${extraLock}` : ""}`, [
+      .query<{
+        id: string;
+      }>(`${sql} ORDER BY m.id ${lock ? `FOR UPDATE OF m${extraLock}` : ""}`, [
         connection.id,
         input.propertyId,
       ])
@@ -283,10 +287,27 @@ export async function planChannexHandover(
     });
   }
 
-  if (metadata["channexHandover"] !== "completed") refuse("handover_not_completed");
-  if (!own || own.state !== "active" || own.source !== "handover") refuse("handover_claim_missing");
+  // VAY-2656: a hotel that connected itself (the self-serve set-up) is released the same way; it was
+  // never handed over, so it carries no handover marker. Any other claim (enable, migration,
+  // adoption, repair) stays refused.
+  const selfServe = own?.source === "self_serve";
+  if (!selfServe && metadata["channexHandover"] !== "completed") refuse("handover_not_completed");
+  if (!own || own.state !== "active" || !["handover", "self_serve"].includes(own.source))
+    refuse("handover_claim_missing");
   if (connection.external !== null && connection.external.toLowerCase() !== external)
     refuse("claim_conflict");
+  const salesOpenTargetIds = (
+    await client.query<{ id: string }>(
+      `SELECT target.id::text FROM pms.channex_offer_targets target
+       WHERE target.property_id = $1::uuid AND target.sales_state = 'open'
+       ORDER BY target.id ${lock ? "FOR UPDATE OF target" : ""}`,
+      [input.propertyId],
+    )
+  ).rows.map((row) => row.id);
+  // VAY-2656: a self-serve hotel has no other system behind it. Closing its sales here would only
+  // close them in the database: the revoke drops it from the owned hotels at once, so the stop-sell
+  // would never reach Channex. Its sales close first (close-sales, then their stop-sell confirmed).
+  if (selfServe && salesOpenTargetIds.length) refuse("sales_open");
   // Revoke disables everything live on the binding, including rows written after activation.
   return seal({
     command: "revoke",
@@ -309,14 +330,8 @@ export async function planChannexHandover(
        WHERE m.connection_id = $1::uuid AND m.property_id = $2::uuid AND m.sync_status = 'active'`,
     ),
     // After a revoke the worker no longer serves the hotel, so nothing could close them later.
-    salesOpenTargetIds: (
-      await client.query<{ id: string }>(
-        `SELECT target.id::text FROM pms.channex_offer_targets target
-         WHERE target.property_id = $1::uuid AND target.sales_state = 'open'
-         ORDER BY target.id ${lock ? "FOR UPDATE OF target" : ""}`,
-        [input.propertyId],
-      )
-    ).rows.map((row) => row.id),
+    salesOpenTargetIds,
+    ...(selfServe ? { claimSource: "self_serve" as const } : {}),
     evidence: { approvalRef: input.approvalRef, reason: input.reason },
   });
 }
@@ -336,6 +351,13 @@ export async function applyChannexHandover(
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
       `channex.management:${input.propertyId}`,
     ]);
+    // VAY-2656: the API's self-serve advancer and Retry lock the hotel's set-up row first, then its
+    // claim and connection; a revoke takes the same order, so neither waits on the other's half.
+    if (input.command === "revoke")
+      await client.query(
+        "SELECT 1 FROM pms.channex_self_serve_setups WHERE property_id = $1::uuid FOR UPDATE",
+        [input.propertyId],
+      );
     validateInput(input);
     // A reviewed plan applies once; re-running it reports the recorded result, unless a later
     // handover command has run since (an old revoke must not report a live hotel as revoked).
@@ -466,10 +488,11 @@ export async function applyChannexHandover(
           `UPDATE pms.channel_connections SET external_property_id = NULL,
              connection_status = 'disconnected', capabilities = '{}', messaging_app_installed = false,
              connection_metadata = (connection_metadata - 'connectedChannels' - 'inventoryRules'
-               - 'airbnbCreationEvidence') || '{"channexHandover":"pending"}'::jsonb,
+               - 'airbnbCreationEvidence')
+               || CASE WHEN $2::boolean THEN '{}'::jsonb ELSE '{"channexHandover":"pending"}'::jsonb END,
              updated_at = now()
            WHERE id = $1::uuid`,
-          [plan.connectionId],
+          [plan.connectionId, plan.claimSource === "self_serve"],
         ),
       );
       await setStatus(
@@ -510,12 +533,23 @@ export async function applyChannexHandover(
           ),
           closing.length,
         );
+      // VAY-2656: the hotel's self-serve set-up stops for good, a finished one too (0583); its runner
+      // and Retry refuse it.
+      if (plan.claimSource === "self_serve")
+        await client.query(
+          `UPDATE pms.channex_self_serve_setups SET status = 'stopped', failure_code = 'revoked',
+             updated_at = now()
+           WHERE property_id = $1::uuid`,
+          [plan.propertyId],
+        );
     }
     const auditId = await audit(
       client,
       input,
       planSha256,
-      `pms.channex.handover.${plan.command === "activate" ? "activated" : "revoked"}`,
+      plan.claimSource === "self_serve"
+        ? "pms.channex.self_serve.revoked"
+        : `pms.channex.handover.${plan.command === "activate" ? "activated" : "revoked"}`,
       { ...plan, claimId },
     );
     await client.query("COMMIT");
