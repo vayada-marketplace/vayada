@@ -32,7 +32,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 3      | `POST /channels/booking_com/check` `{ hotelId }`                  | `SelfServeBookingComCheckResponse`, or 409 `SelfServeConnectRefusal`. It only reads and changes nothing.                              |
 | 3      | `POST /channels/booking_com/connect` `{ hotelId }`                | 202 `SelfServeChannelResponse`, or 409 `SelfServeConnectRefusal`. It checks again, then creates the channel in Channex, switched off. |
 | 3      | `POST /channels/airbnb/sign-in`                                   | `SelfServeAirbnbSignInResponse`: the link works for 2 hours                                                                           |
-| 3      | `POST /channels/airbnb/sign-in/:attemptId/complete`               | 202 `SelfServeChannelResponse`, or 409 `SelfServeAirbnbSignInRefusal`                                                                 |
+| 3      | `POST /channels/airbnb/sign-in/:attemptId/complete`               | 202 `SelfServeChannelResponse`, or 409 `SelfServeAirbnbSignInRefusal`, or 404 `sign_in_not_found`                                     |
 | 4      | `GET /channels/:ota/matching`                                     | `SelfServeMatching`                                                                                                                   |
 | 4      | `PUT /channels/:ota/matching` `SelfServeMatchingUpdate`           | `SelfServeMatching`, or 409 `SelfServeMatchingRefusal`                                                                                |
 | 5      | `POST /channels/:ota/go-live-check`                               | 202 `{ check }`, or 409 `SelfServeGoLiveCheckRefusal`                                                                                 |
@@ -41,15 +41,19 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 6      | `POST /channels/:ota/pause`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServePauseRefusal`                                                                        |
 | any    | `POST /channels/:ota/retry`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServeChannelRetryRefusal`                                                                 |
 
-The screens poll `GET /channels` while a channel is `connecting` or `going_live`, and `GET /channels/:ota/go-live-check` while the check is `running`. Every 3 to 5 seconds is enough.
+The screens poll `GET /channels` while a channel is `connecting` or `going_live`, and `GET /channels/:ota/go-live-check` while the check is `running`. Every 3 to 5 seconds is enough. A channel's `updatedAt` moves on every change of phase, problem, matches or markup, so the screens keep the newest answer.
 
 ## Rules the API enforces
 
 - **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
+  - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
+  - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
 - **Matching** (screen 4):
   - The owner matches each channel room to one vayada room, or chooses "Don't sell" (`roomTypeId: null`).
+  - A room the owner hasn't saved a choice for has `decided: false`, and the screen shows "Choose a room". Before the first save, the API may suggest a room by name (`suggested: true`). `complete` needs every room decided.
+  - The owner saves once, with every room: the screen keeps the edits, and shows the rates placed for a changed room only after the save.
   - The API places every rate on one of that room's published offers: by meal plan and cancellation terms where the channel names them, otherwise by name. A room with one offer sells every rate at it.
   - A rate no offer fits isn't sold. A matched room with no placeable rate is refused (`no_rate_placed`).
   - The owner never picks or types a rate. The screen shows the placement read-only.

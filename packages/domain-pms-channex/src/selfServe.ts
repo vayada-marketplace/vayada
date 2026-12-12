@@ -201,6 +201,7 @@ export type SelfServeChannel = Readonly<{
   changesPending: boolean;
   problem: SelfServeChannelProblem | null;
   liveSince: string | null;
+  /** Moves on every change of phase, problem, matches or markup: the screens keep the newest answer. */
   updatedAt: string;
 }>;
 
@@ -245,13 +246,21 @@ export type SelfServeAirbnbSignInResponse = Readonly<{
   attemptId: string;
 }>;
 
-/** 409 codes of POST …/channels/airbnb/sign-in/:attemptId/complete. */
+/**
+ * 409 codes of POST …/channels/airbnb/sign-in/:attemptId/complete. An attempt belongs to the hotel that
+ * started it: an unknown attempt, or one started for another hotel, answers 404
+ * `SelfServeAirbnbSignInNotFound`. Completing the same attempt again after it succeeded answers 202 with the
+ * channel (a reload of the return page is harmless).
+ */
 export type SelfServeAirbnbSignInRefusal =
   | "sign_in_failed"
   | "sign_in_expired"
   | "no_listings"
   | "channel_exists"
   | "setup_not_ready";
+
+/** 404 code of the Airbnb complete: no such attempt for this hotel. */
+export type SelfServeAirbnbSignInNotFound = "sign_in_not_found";
 
 // Screen 4: match -------------------------------------------------------------------------------
 
@@ -280,7 +289,15 @@ export type SelfServeVayadaRoom = Readonly<{
 
 export type SelfServeRoomMatch = Readonly<{
   externalRoomId: string;
-  /** The vayada room it sells; null = "Don't sell this room". */
+  /**
+   * The owner has saved a choice for this room (a vayada room or "Don't sell"). False until a save names
+   * it; the screen shows an undecided room as "Choose a room".
+   */
+  decided: boolean;
+  /**
+   * The vayada room it sells. null with `decided` = "Don't sell this room"; null without = not chosen
+   * yet. Before the first save it may hold a suggestion by name (`suggested`).
+   */
   roomTypeId: string | null;
   /**
    * Each of the channel room's rates and the published offer it sells at, placed by the API (the owner
@@ -289,7 +306,7 @@ export type SelfServeRoomMatch = Readonly<{
    * Empty while `roomTypeId` is null.
    */
   rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
-  /** Proposed by name and not yet saved by the owner. */
+  /** `roomTypeId` is proposed by name and not yet saved (only while not `decided`). */
   suggested: boolean;
   /** The channel sells the room for more guests than the vayada room takes. */
   guestWarning: boolean;
@@ -303,8 +320,8 @@ export type SelfServeMatching = Readonly<{
   channelRooms: readonly SelfServeChannelRoom[];
   vayadaRooms: readonly SelfServeVayadaRoom[];
   matches: readonly SelfServeRoomMatch[];
-  /** Every channel room is matched (with at least one rate placed) or marked "Don't sell", and every
-   * guest warning is confirmed: Continue is enabled. */
+  /** Every channel room is decided: matched (with at least one rate placed) or marked "Don't sell", and
+   * every guest warning is confirmed. Continue is enabled. */
   complete: boolean;
 }>;
 
