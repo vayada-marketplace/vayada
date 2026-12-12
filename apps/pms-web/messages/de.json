@@ -4063,7 +4063,7 @@
   "channelManager.selfServe.setup.creating": "wird angelegt…",
   "channelManager.selfServe.setup.roomsProgress": "{done} von {total} Zimmertypen",
   "channelManager.selfServe.setup.pricesProgress": "{done} von {total} Raten, aus Ihren veröffentlichten Preisen",
-  "channelManager.selfServe.setup.nightsProgress": "für 365 Nächte gesendet, {done} von {total} geprüft…",
+  "channelManager.selfServe.setup.nightsProgress": "wird gesendet und geprüft, {done} von {total} geprüft…",
   "channelManager.selfServe.setup.nightsPreparing": "Senden wird vorbereitet…",
   "channelManager.selfServe.setup.nightsDone": "jede Nacht kommt richtig zurück",
   "channelManager.selfServe.setup.stopped": "Einrichtung angehalten",

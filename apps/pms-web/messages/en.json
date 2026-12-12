@@ -4049,7 +4049,7 @@
   "channelManager.selfServe.setup.creating": "creating…",
   "channelManager.selfServe.setup.roomsProgress": "{done} of {total} room types",
   "channelManager.selfServe.setup.pricesProgress": "{done} of {total} rates, from your published prices",
-  "channelManager.selfServe.setup.nightsProgress": "sent for 365 nights, checking {done} of {total}…",
+  "channelManager.selfServe.setup.nightsProgress": "sending and checking, {done} of {total} checked…",
   "channelManager.selfServe.setup.nightsPreparing": "getting ready to send…",
   "channelManager.selfServe.setup.nightsDone": "every night reads back right",
   "channelManager.selfServe.setup.stopped": "Set-up stopped",

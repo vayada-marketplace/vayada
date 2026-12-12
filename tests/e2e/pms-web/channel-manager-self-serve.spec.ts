@@ -75,6 +75,13 @@ function watchSelfServeCalls(page: Page) {
   return calls;
 }
 
+/** The app frame clips sideways overflow, so measure the main area itself, not the document. */
+async function expectNoSidewaysScroll(page: Page) {
+  expect(
+    await page.getByRole("main").evaluate((main) => main.scrollWidth - main.clientWidth),
+  ).toBeLessThanOrEqual(0);
+}
+
 async function expectTodaysUnconnectedPage(page: Page) {
   await expect(
     page.getByRole("heading", { name: "Booking.com and Airbnb aren't connected yet" }),
@@ -124,6 +131,26 @@ test.describe("stays dark for every hotel self-serve isn't open to", () => {
     await assertHealthy();
   });
 
+  test("keeps today's page for a pilot hotel that is already connected and has no set-up", async ({
+    page,
+  }, testInfo) => {
+    const assertHealthy = watchPageHealth(page, testInfo);
+    await mockPmsWebAuthenticatedSession(page);
+    await mockPmsWebTargetRoutes(page);
+    await page.route(`${base}`, (route) => route.fulfill({ json: connected }));
+    await page.route(readyCheckUrl, (route) =>
+      route.fulfill({
+        json: { ...ready, refusal: "channex_connected", ready: false, canStart: false },
+      }),
+    );
+    await page.route(setupUrl, (route) => route.fulfill({ json: { setup: null } }));
+
+    await page.goto("/channel-manager");
+    await expect(page.getByRole("region", { name: "Where your rooms sell" })).toBeVisible();
+    await expect(page.getByText("Sell on Booking.com and Airbnb")).toHaveCount(0);
+    await assertHealthy();
+  });
+
   test("keeps today's page when the ready check fails", async ({ page }) => {
     await mockPmsWebAuthenticatedSession(page);
     await mockPmsWebTargetRoutes(page);
@@ -136,6 +163,34 @@ test.describe("stays dark for every hotel self-serve isn't open to", () => {
     await expectTodaysUnconnectedPage(page);
     expect(calls).toEqual([]);
   });
+});
+
+test("asks to try again, rather than showing today's page, when the set-up can't be read", async ({
+  page,
+}) => {
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await page.route(`${base}`, (route) => route.fulfill({ json: connected }));
+  await page.route(readyCheckUrl, (route) =>
+    route.fulfill({
+      json: { ...ready, refusal: "channex_connected", ready: false, canStart: false },
+    }),
+  );
+  let fails = true;
+  await page.route(setupUrl, (route) =>
+    fails
+      ? route.fulfill({ status: 500, json: { code: "internal_error" } })
+      : route.fulfill({ json: { setup: setup({ step: "create_room_types" }) } }),
+  );
+
+  await page.goto("/channel-manager");
+  await expect(page.getByText("The Channel manager couldn't be loaded. Try again.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Where your rooms sell" })).toHaveCount(0);
+  fails = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(
+    page.getByRole("region", { name: "Setting up your rooms in Channex" }),
+  ).toBeVisible();
 });
 
 test("shows the owner what to fix first, on a phone", async ({ page }, testInfo) => {
@@ -168,9 +223,7 @@ test("shows the owner what to fix first, on a phone", async ({ page }, testInfo)
   await expect(screen.getByText("Every check has to be green first.")).toBeVisible();
   // Not today's "contact the vayada team" card.
   await expect(page.getByText("Booking.com and Airbnb aren't connected yet")).toHaveCount(0);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-    PHONE.width,
-  );
+  await expectNoSidewaysScroll(page);
   await assertHealthy();
 });
 
@@ -216,6 +269,7 @@ test("lets the owner start, follows the set-up and retries the step that stopped
     return route.fulfill({ status: 202, json: { setup: looks[0] } });
   });
 
+  await page.clock.install();
   await page.goto("/channel-manager");
   await page.getByRole("button", { name: "Start connecting" }).click();
 
@@ -224,12 +278,13 @@ test("lets the owner start, follows the set-up and retries the step that stopped
   await expect(screen.getByText("No channel sells anything yet.")).toBeVisible();
   await expect(screen.getByText("creating…")).toBeVisible();
   // The page looks again every 10 seconds while the set-up runs.
+  await page.clock.fastForward(10_000);
   await expect(screen.getByText("2 of 4 rates, from your published prices")).toBeVisible();
+  await page.clock.fastForward(10_000);
   await expect(screen.getByText("Some nights didn't read back right from Channex.")).toBeVisible();
+  await expect(screen.getByText("sending and checking, 1,112 of 1,460 checked…")).toBeVisible();
   await expect(screen.getByText("If it stops again, contact the vayada team.")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-    PHONE.width,
-  );
+  await expectNoSidewaysScroll(page);
 
   await screen.getByRole("button", { name: "Retry" }).click();
   await expect(screen.getByText("getting ready to send…")).toBeVisible();
@@ -273,5 +328,63 @@ test("shows staff every step read-only, on a laptop", async ({ page }, testInfo)
   await expect(screen.getByText("Ask the account owner to press Retry.")).toBeVisible();
   await expect(screen.getByRole("button", { name: "Retry" })).toHaveCount(0);
   expect(calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+  await assertHealthy();
+});
+
+test("reads in German on a phone, for staff", async ({ page }, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.addInitScript(() => localStorage.setItem("admin_language", "de"));
+  await page.setViewportSize(PHONE);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  await page.route(readyCheckUrl, (route) =>
+    route.fulfill({
+      json: {
+        ...ready,
+        owner: false,
+        canStart: false,
+        ready: false,
+        checks: {
+          ...checks,
+          calendar: { ok: false, through: null, problem: "auto_open_off" },
+        },
+      },
+    }),
+  );
+  let setupNow: Record<string, unknown> | null = null;
+  await page.route(setupUrl, (route) => route.fulfill({ json: { setup: setupNow } }));
+
+  await page.goto("/channel-manager");
+  const check = page.getByRole("region", { name: "Auf Booking.com und Airbnb verkaufen" });
+  await expect(
+    check.getByText(
+      "Nur der Kontoinhaber kann Kanäle verbinden. Sobald es losgeht, sehen Sie hier jeden Schritt.",
+    ),
+  ).toBeVisible();
+  await expect(
+    check.getByText(/^Schalten Sie „Zukünftigen Kalender automatisch öffnen“/),
+  ).toBeVisible();
+  await expect(check.getByRole("link", { name: "Kalendereinstellungen" })).toBeVisible();
+  await expect(
+    check.getByText("Bitten Sie den Kontoinhaber, die Kanäle zu verbinden"),
+  ).toBeVisible();
+  await expectNoSidewaysScroll(page);
+
+  setupNow = setup({
+    step: "send",
+    status: "stopped",
+    failureCode: "send_failed",
+    progress: { nights: { done: 1112, total: 1460 } },
+  });
+  await page.reload();
+  const progress = page.getByRole("region", { name: "Ihre Zimmer werden in Channex eingerichtet" });
+  await expect(progress.getByText("2 von 5 · Einrichten")).toBeVisible();
+  await expect(
+    progress.getByText("Einige Nächte kamen nicht richtig aus Channex zurück."),
+  ).toBeVisible();
+  await expect(
+    progress.getByText("Bitten Sie den Kontoinhaber, auf „Erneut versuchen“ zu klicken."),
+  ).toBeVisible();
+  await expectNoSidewaysScroll(page);
   await assertHealthy();
 });

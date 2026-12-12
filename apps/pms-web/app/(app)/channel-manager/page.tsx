@@ -46,19 +46,31 @@ type State =
   | { kind: "error" }
   | { kind: "ready"; propertyId: string; view: View; selfServe: SelfServe | null };
 
+const notFound = (error: unknown) => error instanceof ApiErrorResponse && error.status === 404;
+
 /**
- * VAY-2659: self-serve, read without ever failing the page. Anything but a ready check that answers
- * `available: true` (404 while switched off, `available: false` for every other hotel, an error) is null,
- * and the page stays as it was before self-serve.
+ * VAY-2659: self-serve as the page loads. Anything but a ready check that answers `available: true` (404
+ * while switched off, `available: false` for every other hotel, an error) is null, and the page stays as it
+ * was before self-serve. Once the ready check said available, a failed set-up read fails the load (Try
+ * again) rather than showing today's page in the middle of a set-up.
  */
 async function loadSelfServe(propertyId: string, signal?: AbortSignal): Promise<SelfServe | null> {
+  const readiness = await getSelfServeReadiness(propertyId, signal).catch(() => null);
+  if (readiness?.available !== true) return null;
   try {
-    const readiness = await getSelfServeReadiness(propertyId, signal);
-    if (readiness?.available !== true) return null;
     return { readiness, setup: await getSelfServeSetup(propertyId, signal) };
-  } catch {
-    return null;
+  } catch (error) {
+    if (notFound(error)) return null;
+    throw error;
   }
+}
+
+/** VAY-2659: whether the self-serve screens take the page (else it's the page as before self-serve). */
+function showsSelfServe(state: State) {
+  if (state.kind !== "ready" || !state.selfServe) return false;
+  const connected =
+    state.view.connection.status === "connected" || state.view.connection.status === "degraded";
+  return Boolean(state.selfServe.setup) || !connected;
 }
 
 /**
@@ -144,11 +156,12 @@ export default function ChannelManagerPage() {
   const priceSyncRunning =
     state.kind === "ready" && (Boolean(state.view.sync.prices.run) || followingSync);
   const readyPropertyId = state.kind === "ready" ? state.propertyId : null;
+  const selfServeShown = showsSelfServe(state);
   useEffect(() => {
-    if ((!importRunning && !priceSyncRunning) || !readyPropertyId) return;
+    if ((!importRunning && !priceSyncRunning) || !readyPropertyId || selfServeShown) return;
     const timer = setInterval(() => void refresh(readyPropertyId), 10_000);
     return () => clearInterval(timer);
-  }, [importRunning, priceSyncRunning, readyPropertyId, refresh]);
+  }, [importRunning, priceSyncRunning, readyPropertyId, selfServeShown, refresh]);
 
   // VAY-2625: the sync this page pressed (or joined) is followed by its own operation, as the bell's Retry sync
   // does: other syncs (scheduled, restrictions) change the page's status too, so the page alone can't tell how
@@ -225,7 +238,7 @@ export default function ChannelManagerPage() {
           ? { readiness, setup: await getSelfServeSetup(propertyId) }
           : null;
     } catch (error) {
-      if (!(error instanceof ApiErrorResponse && error.status === 404)) return;
+      if (!notFound(error)) return;
       selfServe = null;
     }
     setState((current) =>
@@ -250,13 +263,36 @@ export default function ChannelManagerPage() {
               : current,
           );
         })
-        .catch(() => undefined);
+        // Switched off (404): the page goes back to how it was; any other failure waits for the next look.
+        .catch((error: unknown) => {
+          if (stopped || !notFound(error)) return;
+          setState((current) =>
+            current.kind === "ready" && current.propertyId === readyPropertyId
+              ? { ...current, selfServe: null }
+              : current,
+          );
+        });
     }, SETUP_POLL_MS);
     return () => {
       stopped = true;
       clearInterval(timer);
     };
   }, [setupRunning, readyPropertyId]);
+
+  // VAY-2659: a Start or Retry message is about the set-up as it was; once the set-up moves on, it goes.
+  const setupKey =
+    state.kind === "ready" && state.selfServe?.setup
+      ? [
+          state.selfServe.setup.step,
+          state.selfServe.setup.status,
+          state.selfServe.setup.attempt,
+          state.selfServe.setup.failureCode,
+        ].join(":")
+      : null;
+  useEffect(() => {
+    setStartError(null);
+    setRetryError(null);
+  }, [setupKey]);
 
   const pressStart = async () => {
     if (state.kind !== "ready" || !state.selfServe) return;
@@ -343,9 +379,7 @@ export default function ChannelManagerPage() {
   // VAY-2659: the self-serve screens take the page only for a hotel self-serve is available to, once it has
   // started, or while it isn't connected yet; every other hotel sees the page as before.
   const { selfServe } = state;
-  const connected =
-    state.view.connection.status === "connected" || state.view.connection.status === "degraded";
-  if (selfServe && (selfServe.setup || !connected))
+  if (selfServe && selfServeShown)
     return (
       <SelfServeScreens
         readiness={selfServe.readiness}

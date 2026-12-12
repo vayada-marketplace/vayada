@@ -379,14 +379,14 @@ function Stepper({ current }: { current: number }) {
   const { t } = useTranslation();
   return (
     <nav aria-label={t(`${K}.steps.label`)}>
-      <p className="text-[13px] font-semibold text-gray-600 sm:hidden">
+      <p className="text-[13px] font-semibold text-gray-600 lg:hidden">
         {t(`${K}.steps.short`, {
           current: current + 1,
           total: STEPS.length,
           name: t(`${K}.steps.${STEPS[current]}`),
         })}
       </p>
-      <ol className="hidden items-center gap-2 sm:flex">
+      <ol className="hidden flex-wrap items-center gap-2 lg:flex">
         {STEPS.map((step, index) => (
           <li
             key={step}
@@ -395,7 +395,7 @@ function Stepper({ current }: { current: number }) {
           >
             <span
               aria-hidden="true"
-              className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ${
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
                 index < current
                   ? "bg-green-100 text-green-700"
                   : index === current
@@ -411,7 +411,7 @@ function Stepper({ current }: { current: number }) {
               {t(`${K}.steps.${step}`)}
             </span>
             {index < STEPS.length - 1 && (
-              <span aria-hidden="true" className="h-px w-6 bg-gray-200" />
+              <span aria-hidden="true" className="h-px w-6 shrink-0 bg-gray-200" />
             )}
           </li>
         ))}
@@ -480,28 +480,29 @@ function SetupProgress({
   const revoked = setup.failureCode === "revoked";
   const { roomTypes, rates, nights } = setup.progress ?? {};
 
+  // A count as the line stands: a done line is complete (later steps store other counts under the same
+  // name, e.g. open rates when opening sales stops); a stopped one shows how far it got.
+  const count = (progress: { done: number; total: number } | undefined, state: RowState) =>
+    progress && {
+      done: number(state === "done" ? progress.total : progress.done),
+      total: number(progress.total),
+    };
   const detail = (key: (typeof ROWS)[number]["key"], state: RowState): string | null => {
     if (state === "waiting") return null;
-    if (key === "hotel") return t(`${K}.setup.${state === "done" ? "created" : "creating"}`);
-    if (key === "rooms")
-      return roomTypes
-        ? t(`${K}.setup.roomsProgress`, {
-            done: number(roomTypes.done),
-            total: number(roomTypes.total),
-          })
-        : state === "done"
-          ? null
-          : t(`${K}.setup.creating`);
-    if (key === "prices")
-      return rates
-        ? t(`${K}.setup.pricesProgress`, { done: number(rates.done), total: number(rates.total) })
-        : state === "done"
-          ? null
-          : t(`${K}.setup.creating`);
+    const working = state === "running" ? t(`${K}.setup.creating`) : null;
+    if (key === "hotel") return state === "done" ? t(`${K}.setup.created`) : working;
+    if (key === "rooms") {
+      const rooms = count(roomTypes, state);
+      return rooms ? t(`${K}.setup.roomsProgress`, rooms) : working;
+    }
+    if (key === "prices") {
+      const prices = count(rates, state);
+      return prices ? t(`${K}.setup.pricesProgress`, prices) : working;
+    }
     if (state === "done") return t(`${K}.setup.nightsDone`);
-    return setup.step === "send" && nights
-      ? t(`${K}.setup.nightsProgress`, { done: number(nights.done), total: number(nights.total) })
-      : t(`${K}.setup.nightsPreparing`);
+    const checked = setup.step === "send" ? count(nights, state) : undefined;
+    if (checked) return t(`${K}.setup.nightsProgress`, checked);
+    return state === "running" ? t(`${K}.setup.nightsPreparing`) : null;
   };
 
   const failure = setup.failureCode

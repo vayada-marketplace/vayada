@@ -283,7 +283,7 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
       }),
     });
     expect(rows(root).slice(-1)).toEqual([
-      "Free rooms: In progress· sent for 365 nights, checking 1,112 of 1,460…",
+      "Free rooms: In progress· sending and checking, 1,112 of 1,460 checked…",
     ]);
   });
 
@@ -298,6 +298,45 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
     ).toBe(true);
     expect(buttons(root)).toEqual([]);
     expect(text(root)).toContain("3 of 5 · Connect");
+  });
+
+  it("keeps a finished line complete, and a stopped line without 'creating…'", () => {
+    // Opening sales stores its own count of open rates under `rates`: the ticked Prices line stays 4 of 4.
+    const opening = render({
+      readiness: ready,
+      setup: setup({
+        step: "open_sales",
+        status: "stopped",
+        failureCode: "sales_not_opened",
+        progress: { roomTypes: { done: 4, total: 4 }, rates: { done: 0, total: 4 } },
+      }),
+    });
+    expect(rows(opening).slice(-4)).toEqual([
+      "Your hotel in Channex: Done· created",
+      "Rooms: Done· 4 of 4 room types",
+      "Prices: Done· 4 of 4 rates, from your published prices",
+      "Free rooms: Stopped",
+    ]);
+    const creating = render({
+      readiness: ready,
+      setup: setup({
+        step: "create_property",
+        status: "stopped",
+        failureCode: "channex_property_failed",
+        progress: {},
+      }),
+    });
+    expect(rows(creating).slice(-4)[0]).toBe("Your hotel in Channex: Stopped");
+    const rooms = render({
+      readiness: ready,
+      setup: setup({
+        step: "create_room_types",
+        status: "stopped",
+        failureCode: "room_types_incomplete",
+        progress: { roomTypes: { done: 3, total: 4 } },
+      }),
+    });
+    expect(rows(rooms).slice(-3)[0]).toBe("Rooms: Stopped· 3 of 4 room types");
   });
 
   it("lets the owner retry the one step that stopped", () => {
@@ -385,6 +424,69 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
     expect(rows(root).slice(-2)[0]).toBe(
       "Preise: Läuft· 2 von 4 Raten, aus Ihren veröffentlichten Preisen",
     );
+  });
+});
+
+describe("self-serve wording (VAY-2659)", () => {
+  it("has every self-serve text in both English and German", async () => {
+    const en = (await import("../../messages/en.json")).default as Record<string, string>;
+    const de = (await import("../../messages/de.json")).default as Record<string, string>;
+    const keys = (catalog: Record<string, string>) =>
+      Object.keys(catalog)
+        .filter((key) => key.startsWith("channelManager.selfServe."))
+        .sort();
+    expect(keys(en).length).toBeGreaterThan(100);
+    expect(keys(de)).toEqual(keys(en));
+  });
+
+  it("words every refusal and price gap in German", () => {
+    i18n.lang = "de";
+    for (const refusal of [
+      "channex_connected",
+      "channex_binding_retained",
+      "imported_hotel",
+      "channex_enable_pending",
+      "hotel_not_active",
+      "reserved_test_property",
+    ] as const) {
+      const root = render({
+        readiness: { ...ready, refusal, ready: false, canStart: false },
+        setup: null,
+      });
+      expect(text(root)).not.toContain("channelManager.");
+      expect(text(root)).toContain("vayada-Team kontaktieren");
+    }
+    const root = render({
+      readiness: {
+        ...notReady,
+        checks: {
+          rooms: { ok: false, roomTypes: 0, rooms: 0, withoutRooms: ["A"] },
+          prices: {
+            ok: false,
+            gaps: [
+              "not_published",
+              "placeholder",
+              "rooms_changed",
+              "terms_changed",
+              "payments_changed",
+              "unavailable",
+            ],
+            withoutPrice: [],
+            unsupported: ["B"],
+          },
+          calendar: { ok: false, through: null, problem: "auto_open_off" },
+          timeZoneAndCurrency: {
+            ok: false,
+            timeZone: "Europe/Berlin",
+            currency: null,
+            problem: "currency_missing",
+          },
+        },
+      },
+      setup: null,
+    });
+    expect(text(root)).not.toContain("channelManager.");
+    expect(text(root)).toContain("Wählen Sie Ihre Währung.");
   });
 });
 
