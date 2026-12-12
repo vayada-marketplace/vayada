@@ -62,6 +62,7 @@ const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel =>
   markupPercent: "0",
   changesPending: false,
   problem: null,
+  selling: false,
   liveSince: null,
   updatedAt: "2026-12-12T10:01:00.000Z",
   ...overrides,

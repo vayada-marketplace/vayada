@@ -13,6 +13,7 @@ const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel =>
   markupPercent: "0",
   changesPending: false,
   problem: null,
+  selling: false,
   liveSince: null,
   updatedAt: "2026-12-12T10:00:00.000Z",
   ...overrides,
@@ -61,6 +62,7 @@ describe("self-serve channels as the page keeps them (VAY-2659)", () => {
     expect(channelsMoving(of(channel(), airbnb({ phase: "matching" })))).toBe(false);
     expect(channelsMoving(of(channel({ phase: "connecting" }), airbnb()))).toBe(true);
     expect(channelsMoving(of(channel(), airbnb({ phase: "going_live" })))).toBe(true);
+    expect(channelsMoving(of(channel({ phase: "pausing", selling: true }), airbnb()))).toBe(true);
     expect(
       channelsMoving(
         of(channel({ phase: "connecting", problem: "channel_create_failed" }), airbnb()),

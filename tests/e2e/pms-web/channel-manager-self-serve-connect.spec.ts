@@ -49,6 +49,7 @@ const channel = (overrides: Record<string, unknown> = {}) => ({
   markupPercent: "0",
   changesPending: false,
   problem: null,
+  selling: false,
   liveSince: null,
   updatedAt: new Date().toISOString(),
   ...overrides,

@@ -37,13 +37,16 @@ export function putChannel(current: Channels, channel: SelfServeChannel): Channe
     : { ...current, channels: [...current.channels, channel] };
 }
 
-/** Whether the page reads the channels again by itself: one is connecting or going live, and no step of
- * it stopped (a stopped step waits for Retry; reading again changes nothing). */
+/** Whether the page reads the channels again by itself: one is connecting, going live or pausing, and no
+ * step of it stopped (a stopped step waits for Retry; reading again changes nothing). */
 export function channelsMoving(channels: Channels | null): boolean {
   return Boolean(
     channels?.channels.some(
       (channel) =>
-        (channel.phase === "connecting" || channel.phase === "going_live") && !channel.problem,
+        (channel.phase === "connecting" ||
+          channel.phase === "going_live" ||
+          channel.phase === "pausing") &&
+        !channel.problem,
     ),
   );
 }
