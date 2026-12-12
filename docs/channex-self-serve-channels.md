@@ -1,0 +1,68 @@
+# Self-serve channel manager: API contract for the six screens
+
+VAY-2652 (parts 2–5). A hotel connects Booking.com and Airbnb itself, through Channex, in the PMS Channel manager. The types live in `packages/domain-pms-channex/src/selfServe.ts` (`@vayada/domain-pms-channex`). The API and pms-web both import them, so this page lists only the routes, who may call them, and the rules.
+
+All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve`.
+
+## Who may call what
+
+- **Reads (GET):** `pms.channel_manager.read`, for the owner, operators and front desk. Staff see every step read-only.
+- **Actions (POST and PUT):** the account owner only, the same as Start.
+- **While self-serve is off:** every route answers `404 self_serve_unavailable`.
+  - Until parts 3 and 4 are live, the channel routes don't exist at all, so they answer a plain 404. The screens treat any 404 as "not available" and keep today's page.
+- **During the pilot:** only pilot hotels may act. Others get `409 not_in_pilot`, and the ready check reads `available: false`.
+- **Common codes:** every route can answer `400 invalid_property` / `invalid_body`, and `503 channex_unavailable` (Channex couldn't be reached and nothing changed). The other 409 codes are listed per route in the types.
+
+## Screens 1–2 (part 2, live)
+
+| Route               | Answers                                         |
+| ------------------- | ----------------------------------------------- |
+| `GET /`             | `SelfServeReadyCheckResponse`                   |
+| `POST /start`       | 202 `{ setup }`, or 409 `SelfServeStartRefusal` |
+| `GET /setup`        | `SelfServeSetupResponse`                        |
+| `POST /setup/retry` | 202 `{ setup }`, or 409 `SelfServeRetryRefusal` |
+
+## Screens 3–6 (parts 3 and 4)
+
+`:ota` is `booking_com` or `airbnb`. One channel goes through these steps at a time; the other can be at any step.
+
+| Screen | Route                                                             | Answers                                                                                                                               |
+| ------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 3, 6   | `GET /channels`                                                   | `SelfServeChannelsResponse`: both channels, always                                                                                    |
+| 3      | `POST /channels/booking_com/check` `{ hotelId }`                  | `SelfServeBookingComCheckResponse`, or 409 `SelfServeConnectRefusal`. It only reads and changes nothing.                              |
+| 3      | `POST /channels/booking_com/connect` `{ hotelId }`                | 202 `SelfServeChannelResponse`, or 409 `SelfServeConnectRefusal`. It checks again, then creates the channel in Channex, switched off. |
+| 3      | `POST /channels/airbnb/sign-in`                                   | `SelfServeAirbnbSignInResponse`: the link works for 2 hours                                                                           |
+| 3      | `POST /channels/airbnb/sign-in/:attemptId/complete`               | 202 `SelfServeChannelResponse`, or 409 `SelfServeAirbnbSignInRefusal`                                                                 |
+| 4      | `GET /channels/:ota/matching`                                     | `SelfServeMatching`                                                                                                                   |
+| 4      | `PUT /channels/:ota/matching` `SelfServeMatchingUpdate`           | `SelfServeMatching`, or 409 `SelfServeMatchingRefusal`                                                                                |
+| 5      | `POST /channels/:ota/go-live-check`                               | 202 `{ check }`, or 409 `SelfServeGoLiveCheckRefusal`                                                                                 |
+| 5      | `GET /channels/:ota/go-live-check`                                | `SelfServeGoLiveCheckResponse`                                                                                                        |
+| 5      | `POST /channels/:ota/go-live` `{ checkId, confirmReplace: true }` | 202 `SelfServeChannelResponse`, or 409 `SelfServeGoLiveRefusal`                                                                       |
+| 6      | `POST /channels/:ota/pause`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServePauseRefusal`                                                                        |
+| any    | `POST /channels/:ota/retry`                                       | 202 `SelfServeChannelResponse`, or 409 `SelfServeChannelRetryRefusal`                                                                 |
+
+The screens poll `GET /channels` while a channel is `connecting` or `going_live`, and `GET /channels/:ota/go-live-check` while the check is `running`. Every 3 to 5 seconds is enough.
+
+## Rules the API enforces
+
+- **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
+- **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
+- **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
+- **Matching** (screen 4):
+  - The owner matches each channel room to one vayada room, or chooses "Don't sell" (`roomTypeId: null`).
+  - The API places every rate on one of that room's published offers: by meal plan and cancellation terms where the channel names them, otherwise by name. A room with one offer sells every rate at it.
+  - A rate no offer fits isn't sold. A matched room with no placeable rate is refused (`no_rate_placed`).
+  - The owner never picks or types a rate. The screen shows the placement read-only.
+- **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`).
+- **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.
+- **Matches reach Channex only at the go-live check**, never on save. The update always sends the whole set, because Channex replaces a channel's mappings as a whole. On a live channel, saved changes wait for the next go live; the channel shows `changesPending`.
+- **The go-live check:**
+  1. Before the first go live, it writes the matches to Channex while the channel is still off.
+  2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
+  3. It reads back 12 months of free rooms.
+  4. It works out one night's price example from the same published price and markup that will go out.
+  - On a live channel, the bookings step is `skipped`.
+- **Go live** needs the last check's `checkId`, with `canGoLive` true and nothing changed since (otherwise `check_outdated`), plus `confirmReplace: true`. It runs one full send, then switches the channel on.
+- **No Resume:** a paused channel goes live again through the screen 5 check.
+- **Problems:** a failed step keeps its phase, and sets `problem` on the channel. `retry` runs that step again. Nothing is undone automatically.
+- **Audit:** every action is audited, with the owner as the actor.

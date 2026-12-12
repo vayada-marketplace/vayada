@@ -26,58 +26,17 @@ import { isFirstRunPlaceholderPricingRequestId } from "./hotelFirstRunPricing.js
 import { planChannexOfferConfiguration } from "../integrations/channexOfferConfiguration.js";
 import type { PricingPublicationFreshness } from "./pricingPublicationFreshness.js";
 
-export type ChannexSelfServeRefusal =
-  | "channex_connected"
-  | "channex_binding_retained"
-  | "imported_hotel"
-  | "channex_enable_pending"
-  | "hotel_not_active"
-  | "reserved_test_property";
-
-/** Why the published prices can't go to Channex. Saving prices again fixes every one but
- * `unavailable` (the publication couldn't be read just now: try again). */
-export type ChannexSelfServePriceGap =
-  | "not_published"
-  | "placeholder"
-  | "rooms_changed"
-  | "terms_changed"
-  | "payments_changed"
-  | "unavailable";
-
-export type ChannexSelfServeReadiness = Readonly<{
-  refusal: ChannexSelfServeRefusal | null;
-  checks: Readonly<{
-    rooms: Readonly<{
-      ok: boolean;
-      roomTypes: number;
-      rooms: number;
-      /** Active room types without a sellable room: they are left out of Channex, not refused. */
-      withoutRooms: readonly string[];
-    }>;
-    prices: Readonly<{
-      ok: boolean;
-      gaps: readonly ChannexSelfServePriceGap[];
-      /** Room types (names) with sellable rooms but no published price. */
-      withoutPrice: readonly string[];
-      /** Room types (names) with a published offer Channex can't take (e.g. priced children). */
-      unsupported: readonly string[];
-    }>;
-    calendar: Readonly<{
-      ok: boolean;
-      /** The last night that must be open: the hotel's today plus 365. */
-      through: string | null;
-      problem: "not_open" | "auto_open_off" | "unavailable" | null;
-    }>;
-    timeZoneAndCurrency: Readonly<{
-      ok: boolean;
-      timeZone: string | null;
-      currency: string | null;
-      problem: "time_zone_missing" | "currency_missing" | null;
-    }>;
-  }>;
-  /** No refusal and every check green. */
-  ready: boolean;
-}>;
+// VAY-2657: the shapes the screens read live in the shared self-serve contract.
+export type {
+  SelfServeRefusal as ChannexSelfServeRefusal,
+  SelfServePriceGap as ChannexSelfServePriceGap,
+  SelfServeReadiness as ChannexSelfServeReadiness,
+} from "@vayada/domain-pms-channex";
+import type {
+  SelfServeRefusal as ChannexSelfServeRefusal,
+  SelfServePriceGap as ChannexSelfServePriceGap,
+  SelfServeReadiness as ChannexSelfServeReadiness,
+} from "@vayada/domain-pms-channex";
 
 export type ChannexSelfServeReadinessReader = {
   read(propertyId: string): Promise<ChannexSelfServeReadiness | null>;

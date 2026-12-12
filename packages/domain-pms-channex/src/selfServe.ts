@@ -1,0 +1,434 @@
+/**
+ * VAY-2652 (self-serve channel manager): what the PMS Channel manager's six self-serve screens read and
+ * send. The API and pms-web both build on these types; docs/channex-self-serve-channels.md lists the
+ * routes, who may call them and what each code means.
+ *
+ * Screens: 1 ready check, 2 set-up progress (part 2, live), 3 connect, 4 match, 5 check and go live,
+ * 6 live with pause (parts 3 and 4). Everyone who reads the Channel manager page reads every step;
+ * only the account owner acts.
+ */
+import type { ChannelManagerOta } from "./channelManagerView.js";
+
+export const SELF_SERVE_CONTRACT_VERSION = "pms-channex-self-serve.v1" as const;
+
+// ---------------------------------------------------------------------------------------------
+// Screen 1: the ready check. GET /properties/:propertyId/channel-manager/self-serve
+// ---------------------------------------------------------------------------------------------
+
+/** Why this hotel can't set up the channel manager itself (no saving or editing fixes these). */
+export type SelfServeRefusal =
+  | "channex_connected"
+  | "channex_binding_retained"
+  | "imported_hotel"
+  | "channex_enable_pending"
+  | "hotel_not_active"
+  | "reserved_test_property";
+
+/** Why the published prices can't go to Channex. Saving prices again fixes every one but
+ * `unavailable` (the publication couldn't be read just now: try again). */
+export type SelfServePriceGap =
+  | "not_published"
+  | "placeholder"
+  | "rooms_changed"
+  | "terms_changed"
+  | "payments_changed"
+  | "unavailable";
+
+export type SelfServeReadiness = Readonly<{
+  refusal: SelfServeRefusal | null;
+  checks: Readonly<{
+    rooms: Readonly<{
+      ok: boolean;
+      roomTypes: number;
+      rooms: number;
+      /** Active room types without a sellable room: they are left out of Channex, not refused. */
+      withoutRooms: readonly string[];
+    }>;
+    prices: Readonly<{
+      ok: boolean;
+      gaps: readonly SelfServePriceGap[];
+      /** Room types (names) with sellable rooms but no published price. */
+      withoutPrice: readonly string[];
+      /** Room types (names) with a published offer Channex can't take (e.g. priced children). */
+      unsupported: readonly string[];
+    }>;
+    calendar: Readonly<{
+      ok: boolean;
+      /** The last night that must be open: the hotel's today plus 365. */
+      through: string | null;
+      problem: "not_open" | "auto_open_off" | "unavailable" | null;
+    }>;
+    timeZoneAndCurrency: Readonly<{
+      ok: boolean;
+      timeZone: string | null;
+      currency: string | null;
+      problem: "time_zone_missing" | "currency_missing" | null;
+    }>;
+  }>;
+  /** No refusal and every check green. */
+  ready: boolean;
+}>;
+
+/** The ready check's response. Hotels outside the pilot read `available: false` and nothing else. */
+export type SelfServeReadyCheckResponse =
+  | Readonly<{ available: false; owner: boolean; canStart: false }>
+  | (Readonly<{ available: true; owner: boolean; canStart: boolean }> & SelfServeReadiness);
+
+// ---------------------------------------------------------------------------------------------
+// Screen 2: set-up progress. GET …/self-serve/setup; POST …/self-serve/start and …/setup/retry
+// ---------------------------------------------------------------------------------------------
+
+export const SELF_SERVE_SETUP_STEPS = [
+  "create_property",
+  "convert_claim",
+  "create_room_types",
+  "create_rates",
+  "open_sales",
+  "send",
+  "ready",
+] as const;
+export type SelfServeSetupStep = (typeof SELF_SERVE_SETUP_STEPS)[number];
+
+/** Why a step stopped. The status screen words each one; Retry runs that step again (not `revoked`). */
+export type SelfServeSetupFailure =
+  | "channex_property_failed"
+  | "channex_property_missing"
+  | "channex_currency_mismatch"
+  | "claim_guard_missing"
+  | "claim_changed"
+  | "room_types_failed"
+  | "room_types_incomplete"
+  | "rates_failed"
+  | "sales_not_opened"
+  | "send_failed"
+  | "step_timed_out"
+  /** vayada support switched the hotel's channel manager off again (the pilot's rollback). */
+  | "revoked";
+
+export type SelfServeCount = Readonly<{ done: number; total: number }>;
+export type SelfServeSetupProgress = Readonly<{
+  roomTypes?: SelfServeCount;
+  rates?: SelfServeCount;
+  nights?: SelfServeCount;
+}>;
+
+export type SelfServeSetup = Readonly<{
+  propertyId: string;
+  step: SelfServeSetupStep;
+  status: "running" | "stopped" | "done";
+  failureCode: SelfServeSetupFailure | null;
+  attempt: number;
+  stepStartedAt: string;
+  salesOpenedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** The set-up's last counts (stored; reading the status checks nothing). */
+  progress: SelfServeSetupProgress;
+}>;
+
+/** GET …/self-serve/setup: `setup` is null before Start. */
+export type SelfServeSetupResponse = Readonly<{ setup: SelfServeSetup | null }>;
+
+/** 409 codes of Start (`POST …/self-serve/start`). */
+export type SelfServeStartRefusal =
+  | "not_ready"
+  | "setup_exists"
+  | "channex_binding_exists"
+  | "channex_historical_binding_required"
+  | "command_refused";
+
+/** 409 codes of Retry (`POST …/self-serve/setup/retry`). */
+export type SelfServeRetryRefusal = "setup_missing" | "not_stopped" | "command_refused";
+
+// ---------------------------------------------------------------------------------------------
+// Screens 3–6 (parts 3 and 4): one channel at a time, Booking.com or Airbnb.
+// Routes under /properties/:propertyId/channel-manager/self-serve/channels; `:ota` is a
+// ChannelManagerOta ("booking_com" | "airbnb").
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where a channel stands. A channel exists in Channex from `matching` on and stays switched off there
+ * until `live`; `paused` is switched off again (bookings already made keep arriving).
+ *
+ * - `not_connected`: nothing yet (screen 3).
+ * - `connecting`: Booking.com's channel is being created, or Airbnb's sign-in hasn't come back yet.
+ * - `matching`: connected, switched off; the rooms aren't all matched yet (screen 4).
+ * - `checking`: the go-live check runs (screen 5).
+ * - `ready_to_go_live`: the last check passed and nothing changed since (screen 5, button enabled).
+ * - `going_live`: the full send runs, then the channel is switched on.
+ * - `live`: selling (screen 6).
+ * - `paused`: switched off after it was live (screen 6; going live again goes through screen 5).
+ */
+export type SelfServeChannelPhase =
+  | "not_connected"
+  | "connecting"
+  | "matching"
+  | "checking"
+  | "ready_to_go_live"
+  | "going_live"
+  | "live"
+  | "paused";
+
+/** A step that stopped. The screen words each one; `POST …/channels/:ota/retry` runs it again. */
+export type SelfServeChannelProblem =
+  | "channel_create_failed"
+  | "listings_read_failed"
+  | "matches_write_failed"
+  | "bookings_import_failed"
+  | "availability_check_failed"
+  | "send_failed"
+  | "activation_failed"
+  | "pause_failed"
+  | "step_timed_out";
+
+export type SelfServeChannel = Readonly<{
+  ota: ChannelManagerOta;
+  phase: SelfServeChannelPhase;
+  /** Booking.com's hotel ID; null for Airbnb and before connecting. */
+  otaPropertyId: string | null;
+  /** The hotel's name on Booking.com, or the Airbnb account's name, as the channel returned it. */
+  otaPropertyName: string | null;
+  /** Booking.com rooms or Airbnb listings: on the channel, matched to a vayada room, marked "Don't sell". */
+  rooms: Readonly<{ onChannel: number; matched: number; notSold: number }>;
+  /** The channel's one markup over vayada's published price, in percent ("0", "15", "12.5"). */
+  markupPercent: string;
+  /** Saved matches that differ from what the live channel uses; they apply at the next go live. */
+  changesPending: boolean;
+  problem: SelfServeChannelProblem | null;
+  liveSince: string | null;
+  updatedAt: string;
+}>;
+
+/** The 202 answer of connect, Airbnb's complete, go live, pause and retry. */
+export type SelfServeChannelResponse = Readonly<{ channel: SelfServeChannel }>;
+
+/** GET …/channels: always both channels, `not_connected` when nothing was done yet. */
+export type SelfServeChannelsResponse = Readonly<{
+  owner: boolean;
+  channels: readonly SelfServeChannel[];
+}>;
+
+// Screen 3: connect -------------------------------------------------------------------------------
+
+/** POST …/channels/booking_com/check, body `{ hotelId }`: reads Booking.com through Channex, changes nothing. */
+export type SelfServeBookingComCheckResponse = Readonly<{
+  hotelId: string;
+  hotelName: string;
+  rooms: number;
+  rates: number;
+}>;
+
+/** 409 codes of the Booking.com check and connect. */
+export type SelfServeConnectRefusal =
+  /** Not a Booking.com hotel ID (digits only). */
+  | "hotel_id_invalid"
+  /** Booking.com doesn't let Channex read this hotel: Channex isn't chosen as its connectivity provider yet. */
+  | "provider_not_selected"
+  /** The hotel ID is already connected to another Channex hotel. */
+  | "hotel_id_in_use"
+  /** This channel is already connected here. */
+  | "channel_exists"
+  /** The set-up (screen 2) hasn't finished. */
+  | "setup_not_ready";
+
+/** POST …/channels/airbnb/sign-in: Airbnb's sign-in link (it works for 2 hours) and where it comes back. */
+export type SelfServeAirbnbSignInResponse = Readonly<{
+  url: string;
+  expiresAt: string;
+  /** Airbnb returns to pms-web /channel-manager/airbnb-return/:attemptId (that tab), which calls
+   * complete and then shows the Channel manager page. The first tab polls GET …/channels meanwhile. */
+  attemptId: string;
+}>;
+
+/** 409 codes of POST …/channels/airbnb/sign-in/:attemptId/complete. */
+export type SelfServeAirbnbSignInRefusal =
+  | "sign_in_failed"
+  | "sign_in_expired"
+  | "no_listings"
+  | "channel_exists"
+  | "setup_not_ready";
+
+// Screen 4: match -------------------------------------------------------------------------------
+
+/** A Booking.com room or an Airbnb listing, with its rates (an Airbnb listing has one). */
+export type SelfServeChannelRoom = Readonly<{
+  externalRoomId: string;
+  name: string;
+  /** The most guests the channel sells it for; null when the channel doesn't say. */
+  maxGuests: number | null;
+  rates: readonly Readonly<{ externalRateId: string; name: string }>[];
+}>;
+
+/** A vayada room type the channel can sell, with its published offers (the only prices a rate maps to). */
+export type SelfServeVayadaRoom = Readonly<{
+  roomTypeId: string;
+  name: string;
+  maxGuests: number | null;
+  offers: readonly Readonly<{
+    /** The published offer's target id (ChannelManagerRoom.targetId). */
+    offerId: string;
+    name: string;
+    mealPlan: string | null;
+    maxGuests: number | null;
+  }>[];
+}>;
+
+export type SelfServeRoomMatch = Readonly<{
+  externalRoomId: string;
+  /** The vayada room it sells; null = "Don't sell this room". */
+  roomTypeId: string | null;
+  /**
+   * Each of the channel room's rates and the published offer it sells at, placed by the API (the owner
+   * doesn't pick rates): by meal plan and cancellation terms where the channel names them, otherwise by
+   * name; a room with one offer sells every rate at it. null = no offer fits, so the rate isn't sold.
+   * Empty while `roomTypeId` is null.
+   */
+  rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
+  /** Proposed by name and not yet saved by the owner. */
+  suggested: boolean;
+  /** The channel sells the room for more guests than the vayada room takes. */
+  guestWarning: boolean;
+  guestWarningConfirmed: boolean;
+}>;
+
+/** GET …/channels/:ota/matching. `matches` has one entry per channel room, in the channel's order. */
+export type SelfServeMatching = Readonly<{
+  ota: ChannelManagerOta;
+  markupPercent: string;
+  channelRooms: readonly SelfServeChannelRoom[];
+  vayadaRooms: readonly SelfServeVayadaRoom[];
+  matches: readonly SelfServeRoomMatch[];
+  /** Every channel room is matched (with at least one rate placed) or marked "Don't sell", and every
+   * guest warning is confirmed: Continue is enabled. */
+  complete: boolean;
+}>;
+
+/**
+ * PUT …/channels/:ota/matching: always the whole set (Channex replaces a channel's mappings as a whole).
+ * Saved matches go to Channex only when the go-live check starts (the channel is still off then);
+ * on a live channel they wait for the next go live (`changesPending`).
+ */
+export type SelfServeMatchingUpdate = Readonly<{
+  markupPercent: string;
+  rooms: readonly Readonly<{
+    externalRoomId: string;
+    roomTypeId: string | null;
+    /** Required true when the room has a guest warning. */
+    confirmGuestWarning?: boolean;
+  }>[];
+}>;
+
+/** 409 codes of the matching update. */
+export type SelfServeMatchingRefusal =
+  /** A channel room is missing from the set, or the set names a room the channel doesn't have. */
+  | "matches_incomplete"
+  /** No published offer of the chosen room fits any of the channel room's rates. */
+  | "no_rate_placed"
+  /** The chosen room isn't an active room type with published prices. */
+  | "room_not_sellable"
+  | "guest_warning_unconfirmed"
+  /** Not a number from 0 to 100 with at most two decimals. */
+  | "markup_invalid"
+  /** The channel's rooms changed on Booking.com or Airbnb since they were read: read matching again. */
+  | "channel_rooms_changed"
+  /** A go-live check or go live runs right now. */
+  | "channel_busy";
+
+// Screen 5: check and go live -------------------------------------------------------------------
+
+/** Why going live is blocked. */
+export type SelfServeGoLiveBlocker =
+  | "matches_incomplete"
+  /** An upcoming booking from the channel couldn't be placed in a room. */
+  | "booking_not_placed"
+  /** Channex doesn't hold the PMS's free rooms for every night of the next 12 months. */
+  | "availability_mismatch"
+  | "prices_not_published"
+  | "check_failed";
+
+/** Why an upcoming channel booking couldn't be placed (the alert codes the Channel manager already words). */
+export type SelfServeBookingNotPlaced = Readonly<{
+  /** The Channel manager problem card for it (GET …/channex/alerts), when one was raised. */
+  alertId: string | null;
+  /** The channel's booking reference. */
+  reference: string;
+  checkIn: string;
+  checkOut: string;
+  reason: "operational_inventory_unavailable" | "room_not_matched" | "booking_not_imported";
+}>;
+
+/**
+ * POST …/channels/:ota/go-live-check starts it (202); GET …/channels/:ota/go-live-check reads the last
+ * one; the screen polls it while `running`. Before the
+ * first go live it writes the matches to Channex (channel still off), imports the channel's upcoming
+ * bookings and reads back 12 months of free rooms. On a live channel the bookings already arrive, so
+ * `bookings.status` is `skipped`.
+ */
+export type SelfServeGoLiveCheck = Readonly<{
+  checkId: string;
+  status: "running" | "done";
+  startedAt: string;
+  finishedAt: string | null;
+  bookings: Readonly<{
+    status: "pending" | "ok" | "blocked" | "skipped";
+    imported: number;
+    notPlaced: readonly SelfServeBookingNotPlaced[];
+  }>;
+  availability: Readonly<{
+    status: "pending" | "ok" | "mismatch";
+    /** Nights read back so far, of the 12 months checked. */
+    nights: SelfServeCount;
+    /** The last night checked. */
+    through: string | null;
+    mismatchedNights: number;
+  }>;
+  rooms: Readonly<{ onChannel: number; matched: number; notSold: number }>;
+  /** One night's price as it will go out: the published price and the channel's markup. */
+  priceExample: Readonly<{
+    roomTypeName: string;
+    date: string;
+    currency: string;
+    price: string;
+    channelPrice: string;
+    markupPercent: string;
+  }> | null;
+  canGoLive: boolean;
+  blockers: readonly SelfServeGoLiveBlocker[];
+}>;
+
+/** 409 codes of POST …/channels/:ota/go-live-check. */
+export type SelfServeGoLiveCheckRefusal = "not_connected" | "matches_incomplete" | "channel_busy";
+
+/** GET …/channels/:ota/go-live-check: `check` is null before the first one. */
+export type SelfServeGoLiveCheckResponse = Readonly<{ check: SelfServeGoLiveCheck | null }>;
+
+/** POST …/channels/:ota/go-live, body `{ checkId, confirmReplace: true }` (202). 409 codes: */
+export type SelfServeGoLiveRefusal =
+  | "confirmation_required"
+  /** No finished check, or the check found blockers. */
+  | "check_required"
+  /** Matches, prices or rooms changed since the check: run it again. */
+  | "check_outdated"
+  | "channel_busy";
+
+// Screen 6: live and pause ----------------------------------------------------------------------
+
+/** 409 codes of POST …/channels/:ota/pause (202; switches the channel off in Channex, nothing is
+ * deleted). There is no Resume: a paused channel goes live again through the screen 5 check. */
+export type SelfServePauseRefusal = "not_live" | "channel_busy";
+
+/** 409 codes of POST …/channels/:ota/retry (202; runs the stopped step again). */
+export type SelfServeChannelRetryRefusal = "nothing_to_retry" | "channel_busy";
+
+/** Codes every self-serve route can answer with, besides its own. Until parts 3 and 4 are live the
+ * channel routes don't exist (a plain 404): treat any 404 as "not available", like the ready check's. */
+export type SelfServeRouteError =
+  /** 400 */
+  | "invalid_property"
+  | "invalid_body"
+  /** 404: self-serve is switched off in this environment. */
+  | "self_serve_unavailable"
+  /** 409: the hotel isn't in the pilot. */
+  | "not_in_pilot"
+  /** 503: Channex couldn't be reached just now; nothing changed. */
+  | "channex_unavailable";
