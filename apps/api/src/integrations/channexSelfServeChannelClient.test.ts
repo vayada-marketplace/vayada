@@ -218,11 +218,16 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         ).channex,
       ),
     );
-    expect([held.kind, held.inUse]).toEqual(["refused", true]);
+    expect([held.kind, held.inUse, held.code]).toEqual(["refused", true, "validation_error"]);
     const other = await failure(
       create(client(answer({ errors: { details: { group_id: ["is invalid"] } } }, 422)).channex),
     );
-    expect([other.kind, other.inUse]).toEqual(["refused", false]);
+    expect([other.kind, other.inUse, other.code]).toEqual(["refused", false, null]);
+    // Only a plain code is kept, never Channex's text: it may quote a setting.
+    const text = await failure(
+      create(client(answer({ errors: { code: "Hotel 7742783 is wrong" } }, 422)).channex),
+    );
+    expect([text.code, text.message]).toEqual([null, "channex_channel_create_refused_422"]);
     // Taken, but without an id: read Channex again rather than create another.
     expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
   });

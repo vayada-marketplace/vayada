@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { RequestContext } from "@vayada/backend-auth";
-import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import type { ChannelManagerOta, SelfServeConnectFailure } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
 import { lockSelfServeChannel, type SelfServeChannelRow } from "./channexSelfServeChannels.js";
@@ -107,6 +107,27 @@ export function createSelfServeLeases(pool: Pick<pg.Pool, "connect">) {
 /** A channel's title in Channex: the hotel's name for people, and our id, which says that we made it. */
 export function selfServeChannelTitle(hotelName: string, ref: string): string {
   return `${hotelName.slice(0, 120)} (vayada ${ref})`;
+}
+
+/** Our own id in a channel's title. Null: self-serve didn't make this channel. */
+export function selfServeChannelRef(title: string): string | null {
+  return /\(vayada ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(title)?.[1] ?? null;
+}
+
+/** Notes why a channel goes back to "not connected", in the transaction that deletes its row. */
+export async function endSelfServeChannel(
+  client: pg.PoolClient,
+  propertyId: string,
+  ota: ChannelManagerOta,
+  reason: SelfServeConnectFailure | "removed",
+): Promise<void> {
+  await client.query(
+    `INSERT INTO pms.channex_self_serve_channel_ends(property_id, ota, reason)
+     VALUES ($1::uuid, $2, $3)
+     ON CONFLICT (property_id, ota) DO UPDATE SET
+       reason = excluded.reason, ended_at = clock_timestamp()`,
+    [propertyId, ota, reason],
+  );
 }
 
 /** The hotel's Channex property, once its set-up is done and while its binding is its own. */

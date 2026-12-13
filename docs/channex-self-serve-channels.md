@@ -49,9 +49,13 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 - **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex, with one exception: the owner removes a connection that never went live (below).
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
-  - `provider_not_selected` covers three cases that Channex doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, the hotel ID is wrong, or the hotel is already connected to Channex elsewhere. The screen names them.
+  - `provider_not_selected` covers two cases that Channex doesn't tell apart: the hotel ID is wrong, or the hotel hasn't chosen Channex as its connectivity provider. The screen names both. A hotel that another Channex account already connected passes the check; only the create finds out, and answers `hotel_id_in_use`.
+  - A channel that self-serve didn't create is never taken over: the owner reads `channel_not_ours` and contacts support. Ours carry our own id in their title.
+  - Channex can refuse a create for another reason (`channex_refused`). That isn't `channex_unavailable`, where Channex couldn't be reached.
+  - A connect that ends without a channel goes back to `not_connected`. The list then says why (`connectFailed`), also when the background job ended it, and `updatedAt` moves.
   - The check answers no hotel name, because Booking.com gives none. It answers the first rooms' names, so the owner sees whether it's their hotel. A hotel without rooms is refused (`no_rooms`).
   - Connect never creates a second channel. It reads Channex before a create, notes every create before it goes out, and reads Channex again after a lost or refused answer.
+- **Airbnb is switched off for every hotel for now.** Signing in with an account that another hotel of ours uses might add this hotel to that one's live channel. Until that's tested, starting a sign-in answers 409 `airbnb_not_available_yet`, and the list says the same in `connectRefusal`, so the card shows it instead of a button.
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
@@ -117,5 +121,6 @@ The API runtime login owns all of it. No Channex worker login reads or writes th
 | `pms.channex_self_serve_rate_matches`    | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
 | `pms.channex_self_serve_go_live_checks`  | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
 | `pms.channex_self_serve_airbnb_sign_ins` | Screen 3's Airbnb sign-ins: the hotel, the 2-hour expiry, the channel Channex created. Only a hash of the state token is stored.                                                   |
+| `pms.channex_self_serve_channel_ends`    | Why and when a hotel's channel last went back to `not_connected` (0586): one row per hotel and channel, replaced each time.                                                        |
 
 The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has, and the placements of rates it lost. An empty read is refused.

@@ -234,9 +234,28 @@ export type SelfServeChannel = Readonly<{
   /** When this connection was started; null while `not_connected`. It stays the same until the connection is
    * removed, so it tells one connection of a channel from the next. */
   connectedAt: string | null;
-  /** Moves on every change of phase, problem, matches or markup: the screens keep the newest answer. */
+  /** Why this channel can't be connected right now, whatever the owner does; null when it can. Only while
+   * `not_connected`: the card shows it instead of the connect button. */
+  connectRefusal: SelfServeConnectClosed | null;
+  /** Why the last connect was taken back. Only while `not_connected`; null after a removal, or when nothing
+   * was tried yet. */
+  connectFailed: SelfServeConnectFailure | null;
+  /** Moves on every change of phase, problem, matches or markup, and when the channel goes back to
+   * `not_connected`: the screens keep the newest answer. */
   updatedAt: string;
 }>;
+
+/** Airbnb is switched off for every hotel (VAY-2657): signing in with an account that another hotel of ours
+ * uses might add this hotel to that one's live channel. Until that's tested, no sign-in starts. */
+export type SelfServeConnectClosed = "airbnb_not_available_yet";
+
+/** A connect that ended without a channel. The first three are also `SelfServeConnectRefusal`s. */
+export type SelfServeConnectFailure =
+  | "hotel_id_in_use"
+  | "channel_not_ours"
+  | "channex_refused"
+  /** Every Airbnb sign-in ran out (2 hours) without coming back. */
+  | "sign_in_expired";
 
 /** The 202 answer of connect, Airbnb's complete, go live, pause and retry. */
 export type SelfServeChannelResponse = Readonly<{ channel: SelfServeChannel }>;
@@ -264,12 +283,17 @@ export type SelfServeBookingComCheckResponse = Readonly<{
 export type SelfServeConnectRefusal =
   /** Not a Booking.com hotel ID (digits only). */
   | "hotel_id_invalid"
-  /** Booking.com doesn't let Channex read this hotel. It gives no reason: the hotel hasn't chosen Channex as
-   * its connectivity provider yet, the hotel ID is wrong, or the hotel is already connected to Channex
-   * elsewhere. The screen names them. */
+  /** Booking.com doesn't let Channex read this hotel. It gives no reason: the hotel ID is wrong, or the hotel
+   * hasn't chosen Channex as its connectivity provider yet. The screen names both. (A hotel connected to
+   * Channex elsewhere passes: that one is `hotel_id_in_use`.) */
   | "provider_not_selected"
-  /** The hotel ID is already connected to another Channex hotel. */
+  /** The hotel ID is already connected to another Channex hotel, maybe in someone else's Channex account. */
   | "hotel_id_in_use"
+  /** The hotel has a channel in Channex that self-serve didn't make. It's never taken over or removed: only
+   * vayada support can sort it out. */
+  | "channel_not_ours"
+  /** Channex answered, and refused to create the channel for another reason. Nothing was created. */
+  | "channex_refused"
   /** The hotel has no rooms on the channel, so there's nothing to match. */
   | "no_rooms"
   /** This channel is already connected here. */
@@ -299,7 +323,9 @@ export type SelfServeAirbnbSignInRefusal =
   /** This Airbnb account is already connected for another hotel: Channex allows one connection per account. */
   | "account_in_use"
   | "channel_exists"
-  | "setup_not_ready";
+  | "setup_not_ready"
+  /** Only starting a sign-in answers this; `SelfServeChannel.connectRefusal` says it before. */
+  | SelfServeConnectClosed;
 
 /**
  * Body of the Airbnb complete: the `token` from the return address. Only a finished sign-in has it, so a

@@ -52,6 +52,8 @@ const channel = (overrides: Record<string, unknown> = {}) => ({
   selling: false,
   liveSince: null,
   connectedAt: null,
+  connectRefusal: null,
+  connectFailed: null,
   updatedAt: new Date().toISOString(),
   ...overrides,
 });

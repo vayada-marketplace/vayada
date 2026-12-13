@@ -27,14 +27,19 @@ import {
   auditSelfServe,
   channexUnavailable,
   createSelfServeLeases,
+  endSelfServeChannel,
   refuseSelfServe,
+  selfServeChannelRef,
   selfServeUser,
 } from "./channexSelfServeLease.js";
+
+/** After a create without an answer, how long Channex gets to show the channel. */
+const SHOWS_WITHIN_MS = 2 * 60_000;
 
 export function createChannexSelfServeRemove(
   dependencies: Readonly<{
     pool: Pick<pg.Pool, "connect" | "query">;
-    channex: Pick<ChannexSelfServeChannelClient, "channels" | "testBookingCom" | "deleteChannel">;
+    channex: Pick<ChannexSelfServeChannelClient, "channels" | "deleteChannel">;
   }>,
 ) {
   const { pool, channex } = dependencies;
@@ -127,12 +132,11 @@ export function createChannexSelfServeRemove(
           if (left) return await release(channexUnavailable());
         }
       } else if (
-        ota === "booking_com" &&
         !row.channexChannelId &&
         lease.createSentAt &&
-        !(await channex.testBookingCom(row.otaPropertyId!))
+        Date.now() - lease.createSentAt.getTime() < SHOWS_WITHIN_MS
       ) {
-        // A create went out and the hotel ID is in use: our channel may still show up. Nothing to delete yet.
+        // A create went out without an answer: our channel may show up in a moment. Nothing to delete yet.
         return await release(channexUnavailable());
       }
       const removed = await write(lease, async (client) => {
@@ -142,6 +146,7 @@ export function createChannexSelfServeRemove(
             `DELETE FROM pms.channex_self_serve_${table} WHERE property_id = $1::uuid AND ota = $2`,
             keys,
           );
+        await endSelfServeChannel(client, propertyId, ota, "removed");
         await auditSelfServe(client, propertyId, actor, "channel_removed", {
           ota,
           channelId: channel?.id ?? row.channexChannelId,
@@ -165,7 +170,7 @@ async function isOurs(
   createRef: string | null,
   title: string,
 ): Promise<boolean> {
-  const ref = /\(vayada ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(title)?.[1];
+  const ref = selfServeChannelRef(title);
   if (!ref) return false;
   if (ref === createRef) return true;
   const attempt = await db.query(

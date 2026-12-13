@@ -65,6 +65,8 @@ const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel =>
   selling: false,
   liveSince: null,
   connectedAt: null,
+  connectRefusal: null,
+  connectFailed: null,
   updatedAt: "2026-12-12T10:01:00.000Z",
   ...overrides,
 });
@@ -424,6 +426,8 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
         selling: true,
         liveSince: "2026-12-12T11:00:00.000Z",
         connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
         markupPercent: "15",
       }),
     ]);
@@ -457,6 +461,8 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
         selling: true,
         liveSince: "2026-12-12T11:00:00.000Z",
         connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
         changesPending: true,
       }),
     ]);
@@ -543,6 +549,8 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
         selling: true,
         liveSince: "2026-12-12T11:00:00.000Z",
         connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
       }),
     ]);
     const booking = card(renderer, "Booking.com");
@@ -559,6 +567,8 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
         selling: true,
         liveSince: "2026-12-12T11:00:00.000Z",
         connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
       }),
     ]);
     const booking = text(card(renderer, "Booking.com"));

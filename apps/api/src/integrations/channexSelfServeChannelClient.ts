@@ -28,6 +28,8 @@ export class ChannexChannelError extends Error {
     readonly status: number | null = null,
     /** Channex refused a create because a channel for this hotel ID exists already, in any Channex account. */
     readonly inUse = false,
+    /** Channex's own word for a refusal ("validation_error"), never its text, which may quote a setting. */
+    readonly code: string | null = null,
   ) {
     super(`channex_${call}_${kind}${status === null ? "" : `_${status}`}`);
     this.name = "ChannexChannelError";
@@ -95,13 +97,18 @@ export function createChannexSelfServeChannelClient(config: {
             ? "refused"
             : "unavailable";
       // Channex's one answer that says something about the hotel itself, checked on staging 2026-12-13.
+      const answer = kind === "refused" ? await response.json().catch(() => null) : null;
       const inUse =
-        kind === "refused" &&
         response.status === 422 &&
-        JSON.stringify(await response.json().catch(() => null)).includes(
-          "channel with the same settings already exists",
-        );
-      throw new ChannexChannelError(kind, call, response.status, inUse);
+        JSON.stringify(answer).includes("channel with the same settings already exists");
+      const code = record(record(answer).errors).code;
+      throw new ChannexChannelError(
+        kind,
+        call,
+        response.status,
+        inUse,
+        typeof code === "string" && /^[a-z][a-z_]{0,63}$/.test(code) ? code : null,
+      );
     }
     try {
       return record(await response.json());

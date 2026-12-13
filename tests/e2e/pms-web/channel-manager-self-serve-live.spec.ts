@@ -52,6 +52,8 @@ const channel = (overrides: Record<string, unknown> = {}) => ({
   selling: false,
   liveSince: null,
   connectedAt: null,
+  connectRefusal: null,
+  connectFailed: null,
   // Every answer is newer than the last: the page keeps the newest.
   updatedAt: new Date((clock += 1_000)).toISOString(),
   ...overrides,

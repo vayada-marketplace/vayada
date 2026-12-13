@@ -16,6 +16,8 @@ const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel =>
   selling: false,
   liveSince: null,
   connectedAt: null,
+  connectRefusal: null,
+  connectFailed: null,
   updatedAt: "2026-12-12T10:00:00.000Z",
   ...overrides,
 });
