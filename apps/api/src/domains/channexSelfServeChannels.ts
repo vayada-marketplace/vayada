@@ -69,6 +69,7 @@ export type ChannexSelfServeChannelsPort = Readonly<{
     context: RequestContext,
     propertyId: string,
     attemptId: string,
+    token: string | null,
   ): Promise<SelfServeAnswer<SelfServeChannelResponse>>;
   matching?: Readonly<{
     read(propertyId: string, ota: ChannelManagerOta): Promise<SelfServeAnswer<SelfServeMatching>>;
@@ -79,6 +80,15 @@ export type ChannexSelfServeChannelsPort = Readonly<{
       update: SelfServeMatchingUpdate,
     ): Promise<SelfServeAnswer<SelfServeMatching>>;
   }>;
+  /** Reads the channel's rooms again and stores them; the route then answers `matching.read`. */
+  refreshRooms?(
+    context: RequestContext,
+    propertyId: string,
+    ota: ChannelManagerOta,
+  ): Promise<
+    | Readonly<{ status: 200 }>
+    | Readonly<{ status: 404 | 409 | 503; body: Readonly<{ code: string }> }>
+  >;
   goLiveCheck?: Readonly<{
     start(
       context: RequestContext,

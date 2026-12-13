@@ -37,7 +37,8 @@ export default function AirbnbReturnPage() {
       const remembered = airbnbSignInProperty(attemptId);
       const propertyId =
         remembered ?? (await resolveSelectedPmsPropertyId("finishing the Airbnb sign-in"));
-      await completeAirbnbSignIn(propertyId, attemptId);
+      const token = new URLSearchParams(window.location.search).get("token");
+      await completeAirbnbSignIn(propertyId, attemptId, token);
       forgetAirbnbSignIn(attemptId);
       if (propertyId !== getStoredPmsPropertyId())
         // A full load, so the app opens the hotel this link names before it reads anything.

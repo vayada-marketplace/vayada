@@ -218,6 +218,14 @@ import {
   createChannexSelfServeGet,
   createChannexSelfServeSetup,
 } from "./domains/channexSelfServeSetup.js";
+import {
+  createChannexSelfServeChannels,
+  SELF_SERVE_OTAS,
+  type ChannexSelfServeChannelsPort,
+} from "./domains/channexSelfServeChannels.js";
+import { createChannexSelfServeConnect } from "./domains/channexSelfServeConnect.js";
+import { createChannexSelfServeMatching } from "./domains/channexSelfServeMatching.js";
+import { createChannexSelfServeChannelClient } from "./integrations/channexSelfServeChannelClient.js";
 import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
 import { createPgPmsRecurringPricingReadModel } from "./domains/pmsRecurringPricingReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationReadModel } from "./domains/pmsMandatoryChargeConfirmationReadModel.js";
@@ -1710,6 +1718,37 @@ const channexSelfServeSetup =
         },
       })
     : undefined;
+// VAY-2657 (screens 3-4): Booking.com and Airbnb, their rooms and the matches. Airbnb sends the owner back to
+// pms-web, so its address has to be known.
+const channexSelfServePmsOrigin = config.authSession?.authSurfaceOrigins["pms-web"];
+if (channexSelfServePool && !channexSelfServePmsOrigin)
+  throw new Error("PMS_CHANNEX_SELF_SERVE needs AUTH_PMS_WEB_ORIGIN");
+const channexSelfServeConnect =
+  channexSelfServePool && channexSelfServePmsOrigin
+    ? createChannexSelfServeConnect({
+        pool: channexSelfServePool,
+        pilotIds: () => config.channexManagement.selfServePropertyIds ?? [],
+        pmsWebOrigin: channexSelfServePmsOrigin,
+        channex: createChannexSelfServeChannelClient({
+          apiBaseUrl: config.channexManagement.apiBaseUrl!,
+          apiKey: config.channexManagement.apiKey!,
+        }),
+      })
+    : undefined;
+const channexSelfServeChannels: ChannexSelfServeChannelsPort | undefined =
+  channexSelfServePool && channexSelfServeConnect
+    ? {
+        ...createChannexSelfServeChannels({ pool: channexSelfServePool }),
+        matching: createChannexSelfServeMatching({ pool: channexSelfServePool }),
+        bookingComCheck: channexSelfServeConnect.bookingComCheck,
+        bookingComConnect: channexSelfServeConnect.bookingComConnect,
+        airbnbSignIn: channexSelfServeConnect.airbnbSignIn,
+        airbnbComplete: channexSelfServeConnect.airbnbComplete,
+        refreshRooms: channexSelfServeConnect.refreshRooms,
+        // Other phases' Retry comes with their steps (part 4).
+        retry: channexSelfServeConnect.retryConnecting,
+      }
+    : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
 const channexClaimedAri = channexClaimedAriScope(config.channexManagement);
 // VAY-2108: set on shutdown, so a paced availability turn ends before its next send.
@@ -2577,8 +2616,7 @@ const app = buildApp({
               readiness: channexSelfServeReadiness,
               propertyIds: config.channexManagement.selfServePropertyIds ?? [],
               setup: channexSelfServeSetup,
-              // VAY-2657: `channels` (createChannexSelfServeChannels on channexSelfServePool) is wired with
-              // connect. Until then every channel route answers 404 and the screens stay on screen 2.
+              channels: channexSelfServeChannels,
             }
           : undefined,
       }
@@ -3082,8 +3120,25 @@ const channexSelfServeRunner =
         warn: (fields, message) => app.log.warn(fields, message),
       })
     : undefined;
+// VAY-2657: finishes a connect that a slow or lost answer from Channex left behind, and takes back Airbnb
+// rows whose sign-ins ran out.
+const channexSelfServeConnectRunner =
+  config.backgroundWorkersEnabled && channexSelfServeConnect
+    ? startChannexSelfServeSetupRunner({
+        subject: "channel connection",
+        setup: {
+          running: () => channexSelfServeConnect.running(),
+          advance: async (propertyId) => {
+            for (const ota of SELF_SERVE_OTAS)
+              await channexSelfServeConnect.advance(propertyId, ota);
+          },
+        },
+        warn: (fields, message) => app.log.warn(fields, message),
+      })
+    : undefined;
 app.addHook("onClose", async () => {
   channexSelfServeRunner?.close();
+  channexSelfServeConnectRunner?.close();
   await channexSelfServePool?.end();
 });
 

@@ -119,11 +119,15 @@ export function startAirbnbSignIn(propertyId: string) {
   );
 }
 
-/** Called by the return page once Airbnb sent the owner back. */
-export async function completeAirbnbSignIn(propertyId: string, attemptId: string) {
+/** Called by the return page once Airbnb sent the owner back; only a finished sign-in has a token. */
+export async function completeAirbnbSignIn(
+  propertyId: string,
+  attemptId: string,
+  token: string | null,
+) {
   const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
     `${base(propertyId)}/channels/airbnb/sign-in/${encodeURIComponent(attemptId)}/complete`,
-    undefined,
+    { token },
     pmsOperationsRequestOptions,
   );
   return answer.channel;

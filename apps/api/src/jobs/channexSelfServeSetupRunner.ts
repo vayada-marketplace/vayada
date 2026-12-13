@@ -1,6 +1,7 @@
 /**
  * VAY-2656: moves every running self-serve Channex set-up (channexSelfServeSetup.ts) on the API
- * login, one hotel at a time, every 30 s. A failure of one hotel is logged and never blocks the
+ * login, one hotel at a time, every 30 s. VAY-2657: the same for a channel still connecting
+ * (channexSelfServeConnect.ts). A failure of one hotel is logged and never blocks the
  * others; a tick never overlaps the one before it.
  */
 export type ChannexSelfServeSetupRunnerPort = {
@@ -10,9 +11,12 @@ export type ChannexSelfServeSetupRunnerPort = {
 
 export function startChannexSelfServeSetupRunner(input: {
   setup: ChannexSelfServeSetupRunnerPort;
+  /** What it moves, for the log ("set-up", "channel connection"). */
+  subject?: string;
   warn: (fields: Record<string, unknown>, message: string) => void;
   intervalMs?: number;
 }) {
+  const subject = input.subject ?? "set-up";
   let busy = false;
   const tick = async () => {
     if (busy) return;
@@ -24,14 +28,14 @@ export function startChannexSelfServeSetupRunner(input: {
         } catch (error) {
           input.warn(
             { propertyId, error: error instanceof Error ? error.message.slice(0, 200) : "unknown" },
-            "Channex self-serve set-up could not advance",
+            `Channex self-serve ${subject} could not advance`,
           );
         }
       }
     } catch (error) {
       input.warn(
         { error: error instanceof Error ? error.message.slice(0, 200) : "unknown" },
-        "Channex self-serve set-ups could not be listed",
+        `Channex self-serve ${subject}s could not be listed`,
       );
     } finally {
       busy = false;
