@@ -235,6 +235,12 @@
       "edit": "Edit"
     }
   },
+  "calendar": {
+    "title": "Select your dates",
+    "note": "Availability and prices are checked on the next step",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month"
+  },
   "rooms": {
     "title": "Our Rooms",
     "subtitle": "Find your perfect alpine retreat"

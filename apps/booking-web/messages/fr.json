@@ -235,6 +235,12 @@
       "edit": "Modifier"
     }
   },
+  "calendar": {
+    "title": "Choisissez vos dates",
+    "note": "Nous vérifions les disponibilités et les tarifs à l’étape suivante",
+    "previousMonth": "Mois précédent",
+    "nextMonth": "Mois suivant"
+  },
   "rooms": {
     "title": "Nos chambres",
     "subtitle": "Trouvez votre refuge alpin idéal"
