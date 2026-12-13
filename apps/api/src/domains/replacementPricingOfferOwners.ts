@@ -1,8 +1,16 @@
 import { readChannexInitialAriHistory } from "./channexInitialAriHistory.js";
+import {
+  channexInitialAriBatch,
+  channexInitialAriBatchNights,
+  refusedChannexInitialAriNight,
+  type ChannexInitialAriNight,
+} from "./channexInitialAriBatch.js";
+import { readChannexInitialAriBatch } from "../integrations/channexInitialAriBatchReadback.js";
 import { verifyChannexStagedNightPrices } from "../integrations/channexStagedPriceReadback.js";
 import { verifyChannexMinimumStayCapability } from "../integrations/channexMinimumStayCapability.js";
 import {
   ChannexReadUnavailableError,
+  observeChannexInitialAriBatchTaskEnd,
   verifyChannexAriTaskFinish,
 } from "../integrations/channexAriTaskReadback.js";
 import {
@@ -11,9 +19,11 @@ import {
 } from "./channexAriReceiptStore.js";
 import {
   admitChannexInitialAriDate,
+  channexPropertyLocalDate,
+  openChannexInitialAriDates,
   selectNextChannexInitialAriDate,
 } from "./channexInitialAriDate.js";
-import { prepareChannexAdultNightPrices } from "../integrations/channexNightlyPrices.js";
+import { prepareParsedChannexAdultNightPrices } from "../integrations/channexNightlyPrices.js";
 import {
   buildChannexOfferAriValue,
   computeChannexOfferDesiredAri,
@@ -358,8 +368,12 @@ export async function claimPublishedChannexInitialAri(
   });
   if (result.kind !== "available") return result;
   if (!result.ariClaim) throw new Error("Initial ARI claim missing");
-  return { kind: "ari_claimed" as const, ...result.ariClaim };
+  const { dates: _dates, ...claim } = result.ariClaim;
+  return { kind: "ari_claimed" as const, ...claim };
 }
+
+/** One night, or (VAY-2679) the first batch of every night still to send. */
+type InitialAriSelection = { date: string } | { batch: true };
 
 type TargetWork =
   | "reserve"
@@ -375,11 +389,13 @@ type TargetWork =
         state: "reconciled" | "outside_horizon";
       };
     }
-  | { kind: "ari_claim"; attemptId: string; date: string }
+  | ({ kind: "ari_claim"; attemptId: string } & InitialAriSelection)
   | {
       kind: "ari_dispatch";
       attemptId: string;
-      date: string;
+      /** The claimed nights: one, or a batch's (then with `batch`). */
+      dates: readonly string[];
+      batch: boolean;
       ariAttemptId: string;
       jobAttemptId: string;
       workerId: string;
@@ -1016,7 +1032,8 @@ export async function reconcileCurrentChannexInitialAri(
   if (!original?.taskIds || !identity || !initialAriWindow)
     throw new Error("Original ARI tasks missing");
   const room = before.publication.rooms.find((r) => r.roomTypeId === selected.roomTypeId)!;
-  const evidence = await boundedProviderCall(async (signal) => {
+  const batch = channexInitialAriBatchNights(original.request);
+  const singleNight = async (signal: AbortSignal) => {
     const read = (_method: "GET", path: string) => {
       signal.throwIfAborted();
       return get(path, signal);
@@ -1068,7 +1085,55 @@ export async function reconcileCurrentChannexInitialAri(
         .digest("hex"),
       restrictions,
     };
-  });
+  };
+  /** VAY-2679: every night of the batch is read back once its tasks ended; one Channex shows
+   * otherwise (or dropped with a warning) is named and sent again, the others are proven. */
+  const batchNights = async (nights: readonly ChannexInitialAriNight[]) => {
+    // A batch needs several reads, so each has its own time limit instead of one for all.
+    const read = (_method: "GET", path: string) =>
+      boundedProviderCall((signal) => get(path, signal));
+    const tasks = [];
+    for (const taskId of original.taskIds!)
+      tasks.push(
+        await observeChannexInitialAriBatchTaskEnd(
+          { taskId, externalPropertyId: identity.externalPropertyId, request: original.request },
+          read,
+        ),
+      );
+    // A night that passed since the send proves nothing and is never sent again.
+    const passed = nights.filter(({ date }) => date < before.propertyToday!);
+    const current = nights.slice(passed.length);
+    const observed = await readChannexInitialAriBatch(
+      room,
+      selected.offerId,
+      selected.primaryOccupancy,
+      identity,
+      current,
+      read,
+    );
+    if (observed.unconfirmed.length)
+      console.warn("Channex doesn't show some first closed nights as sent.", {
+        jobId: lease.jobId,
+        attemptNumber: lease.attemptNumber,
+        ariAttemptId,
+        nights: observed.unconfirmed.length,
+        firstNight: observed.unconfirmed[0],
+      });
+    return {
+      schemaVersion: 2,
+      completionBasis: "finished_task_fifo",
+      originalReceiptId: original.receiptId,
+      taskCount: tasks.length,
+      nightCount: nights.length,
+      confirmedCount: current.length - observed.unconfirmed.length,
+      unconfirmed: observed.unconfirmed,
+      passed: passed.map(({ date }) => date),
+      observationsSha256: createHash("sha256")
+        .update(JSON.stringify({ tasks, observed }))
+        .digest("hex"),
+    };
+  };
+  const evidence = batch ? await batchNights(batch) : await boundedProviderCall(singleNight);
   const state =
     evidence.completionBasis === "finished_task_outside_initial_horizon"
       ? ("outside_horizon" as const)
@@ -1122,12 +1187,32 @@ export async function prepareNextChannexInitialAriDispatch(
   return prepareChannexInitialAriDispatch(pool, lease, selected, attemptId, next.nextAriDate);
 }
 /** A fresh claim grants one closed upload; recovery cannot recreate this closure. */
-export async function prepareChannexInitialAriDispatch(
+export function prepareChannexInitialAriDispatch(
   pool: Pool,
   input: ChannexPricingJobLeaseInput,
   selection: TargetSelection,
   attemptId: string,
   date: string,
+) {
+  return prepareInitialAriDispatch(pool, input, selection, attemptId, { date });
+}
+
+/** VAY-2679: the same for the first batch of every night still to send. */
+export function prepareNextChannexInitialAriBatchDispatch(
+  pool: Pool,
+  input: ChannexPricingJobLeaseInput,
+  selection: TargetSelection,
+  attemptId: string,
+) {
+  return prepareInitialAriDispatch(pool, input, selection, attemptId, { batch: true });
+}
+
+async function prepareInitialAriDispatch(
+  pool: Pool,
+  input: ChannexPricingJobLeaseInput,
+  selection: TargetSelection,
+  attemptId: string,
+  nights: InitialAriSelection,
 ) {
   if (
     typeof attemptId !== "string" ||
@@ -1139,9 +1224,10 @@ export async function prepareChannexInitialAriDispatch(
   const claimed = await withSelectedChannexTarget(pool, lease, selected, {
     kind: "ari_claim",
     attemptId,
-    date,
+    ...nights,
   });
   if (claimed.kind !== "available") return claimed;
+  if (claimed.nextAriDate === null) return { kind: "initial_dates_reconciled" as const };
   const claim = claimed.ariClaim,
     request = claimed.ariRequest,
     identity = claimed.configurationIdentity;
@@ -1150,7 +1236,8 @@ export async function prepareChannexInitialAriDispatch(
   const work = {
     kind: "ari_dispatch" as const,
     attemptId,
-    date,
+    dates: claim.dates,
+    batch: "batch" in nights,
     ariAttemptId: claim.attemptId,
     jobAttemptId: claim.jobAttemptId,
     workerId: claim.workerId,
@@ -1516,9 +1603,11 @@ async function withPublishedChannexPricing(
           version: string;
           jobAttemptId: string;
           workerId: string;
+          dates: readonly string[];
         }
       | undefined;
     let nextAriDate: string | null | undefined;
+    let propertyToday: string | null | undefined;
     let initialAriWindow:
       | { propertyLocalDate: string; through: string; timeZone: unknown }
       | undefined;
@@ -1749,7 +1838,8 @@ async function withPublishedChannexPricing(
                  WHERE id=$1 AND creation_attempt_id=$2 AND state='unresolved'
                    AND request_body#>>'{values,0,property_id}'=external_property_id
                    AND request_body#>>'{values,0,rate_plan_id}'=external_rate_plan_id
-                   AND request_body#>>'{values,0,date}'=to_char(service_date,'YYYY-MM-DD')
+                   AND COALESCE(request_body#>>'{values,0,date_from}',request_body#>>'{values,0,date}')
+                     =to_char(service_date,'YYYY-MM-DD')
                  FOR SHARE NOWAIT`,
                   [work.ariAttemptId, attempt.id],
                 )
@@ -1782,15 +1872,15 @@ async function withPublishedChannexPricing(
                 attempt.id,
                 work.ariAttemptId,
               );
-              if (prior.rows.some((row) => row.verified !== true))
-                return unavailable("ari_reconciliation_required");
+              if (!prior.verified) return unavailable("ari_reconciliation_required");
               const window = selectNextChannexInitialAriDate(
                 location?.timezone,
                 now,
-                prior.rows.map((row) => row.date),
-                prior.rows[0]?.date,
+                prior.dates,
+                prior.firstSent,
               );
               if (window.kind !== "selected") return window;
+              propertyToday = channexPropertyLocalDate(location?.timezone, now);
               initialAriWindow = {
                 propertyLocalDate: window.propertyLocalDate,
                 through: window.through,
@@ -1799,7 +1889,7 @@ async function withPublishedChannexPricing(
               if (work.taskRead) {
                 const receipts = (
                   await client.query(
-                    "SELECT id,outcome,http_status,has_warnings,task_ids FROM pms.channex_offer_ari_receipts WHERE attempt_id=$1 ORDER BY id",
+                    "SELECT id,outcome,http_status,has_warnings,warning_reason,task_ids FROM pms.channex_offer_ari_receipts WHERE attempt_id=$1 ORDER BY id",
                     [stored.id],
                   )
                 ).rows;
@@ -1810,7 +1900,12 @@ async function withPublishedChannexPricing(
                   receipts.length !== 1 ||
                   receipt.outcome !== "complete_json" ||
                   receipt.http_status !== 200 ||
-                  receipt.has_warnings !== false ||
+                  // VAY-2679: a batch Channex took with warnings is judged night by night.
+                  (receipt.has_warnings !== false &&
+                    !(
+                      receipt.warning_reason === "provider_warnings" &&
+                      channexInitialAriBatchNights(stored.request_body)
+                    )) ||
                   !Array.isArray(tasks) ||
                   tasks.length === 0 ||
                   tasks.length > 100 ||
@@ -1839,15 +1934,31 @@ async function withPublishedChannexPricing(
                 attempt.id,
                 work.kind === "ari_dispatch" ? work.ariAttemptId : null,
               );
-              if (prior.rows.some((row) => row.verified !== true))
-                return unavailable("ari_reconciliation_required");
-              const dateAdmission = admitChannexInitialAriDate(
-                work.date,
-                location?.timezone,
-                now,
-                prior.rows[0]?.date,
-              );
-              if (dateAdmission.kind !== "admitted") return dateAdmission;
+              if (!prior.verified) return unavailable("ari_reconciliation_required");
+              const isBatch = "batch" in work && work.batch;
+              let dates: readonly string[];
+              if (work.kind === "ari_claim" && "batch" in work) {
+                const open = openChannexInitialAriDates(
+                  location?.timezone,
+                  now,
+                  prior.dates,
+                  prior.firstSent,
+                );
+                if (open.kind !== "open") return open;
+                dates = open.dates;
+              } else {
+                dates = work.kind === "ari_dispatch" ? work.dates : [work.date];
+                // A claimed batch's first night may pass before its POST; the read-back notes that.
+                if (!isBatch) {
+                  const dateAdmission = admitChannexInitialAriDate(
+                    dates[0]!,
+                    location?.timezone,
+                    now,
+                    prior.firstSent,
+                  );
+                  if (dateAdmission.kind !== "admitted") return dateAdmission;
+                }
+              }
               const evidence = JSON.stringify({
                 schemaVersion: 1,
                 attemptId: attempt.id,
@@ -1877,35 +1988,61 @@ async function withPublishedChannexPricing(
                 ].every((id) => uuid.test(id))
               )
                 return unavailable("restriction_scope_unavailable");
-              const prepared = prepareChannexAdultNightPrices(room, {
-                propertyId: lease.propertyId,
-                roomTypeId: room.roomTypeId,
-                offerId: selection.offerId,
-                date: work.date,
-                expectedRevision: snapshot.revision,
-                expectedTermsRevisions: Object.fromEntries(
-                  owners.terms
-                    .filter((t) => t.roomTypeId === room.roomTypeId)
-                    .map((t) => [t.offerId, t.revision]),
-                ),
-              });
-              if (prepared.kind !== "prepared") return prepared;
-              // Pending rates must remain closed regardless of the desired sell state.
-              // Opening sales is a separate activation operation, never initial ARI.
-              const built = buildChannexOfferAriValue(prepared, configurationIdentity, {
-                forceStopSell: true,
-              });
-              if (built.kind !== "value") return unavailable(built.reason);
-              const request = { values: [built.value] };
-              if (prior.rows.some((row) => row.date === work.date))
+              // Parse once: parsing dominates a night's cost, and a batch has up to 499 nights.
+              const config = parsePricingConfiguration(room);
+              if (!config) return unavailable("invalid_configuration");
+              const expectedTermsRevisions = Object.fromEntries(
+                owners.terms
+                  .filter((t) => t.roomTypeId === room.roomTypeId)
+                  .map((t) => [t.offerId, t.revision]),
+              );
+              const nights: ChannexInitialAriNight[] = [];
+              for (const date of dates) {
+                const prepared = prepareParsedChannexAdultNightPrices(config, {
+                  propertyId: lease.propertyId,
+                  roomTypeId: room.roomTypeId,
+                  offerId: selection.offerId,
+                  date,
+                  expectedRevision: snapshot.revision,
+                  expectedTermsRevisions,
+                });
+                if (prepared.kind !== "prepared") return prepared;
+                // Pending rates must remain closed regardless of the desired sell state.
+                // Opening sales is a separate activation operation, never initial ARI.
+                const built = buildChannexOfferAriValue(prepared, configurationIdentity, {
+                  forceStopSell: true,
+                });
+                if (built.kind !== "value") return unavailable(built.reason);
+                nights.push({ date, value: built.value });
+              }
+              const covered = new Set(prior.dates);
+              if (dates.some((date) => covered.has(date)))
                 return unavailable("ari_date_already_reconciled");
+              if (work.kind === "ari_claim" && isBatch) {
+                const settled = await client.query<{ request: unknown; unconfirmed: unknown }>(
+                  `SELECT a.request_body AS request,
+                     a.reconciliation_evidence->'unconfirmed' AS unconfirmed
+                   FROM pms.channex_offer_ari_attempts a
+                   JOIN platform.job_attempts j ON j.id=a.job_attempt_id AND j.job_id=$2
+                   WHERE a.creation_attempt_id=$1 AND a.state='reconciled'
+                     AND a.reconciliation_evidence->'unconfirmed'<>'[]'::jsonb`,
+                  [attempt.id, lease.jobId],
+                );
+                // This job's batches only: the cause may lie around the night (a wrong property
+                // setting), so once it is repaired the next sync or Retry sends the same value.
+                const refused = refusedChannexInitialAriNight(nights, settled.rows);
+                if (refused) return unavailable(`initial_night_refused ${refused.date}`);
+              }
+              const batch = isBatch ? channexInitialAriBatch(nights) : null;
+              const request = batch ? batch.request : { values: [nights[0]?.value] };
+              if (batch) dates = batch.dates;
               if (work.kind === "ari_dispatch") {
                 const permitted = await client.query(
                   `SELECT a.id FROM pms.channex_offer_ari_attempts a
                    JOIN platform.job_attempts j ON j.id=a.job_attempt_id
                    WHERE a.id=$1 AND a.creation_attempt_id=$2 AND a.job_attempt_id=$3
                      AND a.worker_id=$4 AND j.job_id=$5 AND j.attempt_number=$6
-                     AND a.state='unresolved' AND a.service_date=$7 AND a.request_body=$8::jsonb
+                     AND a.state='unresolved' AND a.service_date=$7::date AND a.request_body=$8::jsonb
                      AND NOT EXISTS (SELECT 1 FROM pms.channex_offer_ari_receipts r WHERE r.attempt_id=a.id)
                    FOR UPDATE OF a NOWAIT`,
                   [
@@ -1915,13 +2052,13 @@ async function withPublishedChannexPricing(
                     work.workerId,
                     lease.jobId,
                     lease.attemptNumber,
-                    work.date,
+                    dates[0],
                     JSON.stringify(request),
                   ],
                 );
                 if (!permitted.rowCount || work.workerId !== lease.workerId)
                   return unavailable("ari_dispatch_unavailable");
-              } else {
+              } else if (dates.length) {
                 const created = (
                   await client.query(
                     `INSERT INTO pms.channex_offer_ari_attempts
@@ -1932,7 +2069,7 @@ async function withPublishedChannexPricing(
                              DO NOTHING RETURNING id,job_attempt_id,worker_id`,
                     [
                       attempt.id,
-                      work.date,
+                      dates[0],
                       JSON.stringify(request),
                       lease.jobId,
                       lease.attemptNumber,
@@ -1946,7 +2083,10 @@ async function withPublishedChannexPricing(
                   attemptId: created.id,
                   jobAttemptId: created.job_attempt_id,
                   workerId: created.worker_id,
+                  dates,
                 };
+              } else {
+                nextAriDate = null;
               }
               ariRequest = { method: "POST", path: "/api/v1/restrictions", body: request };
             }
@@ -1978,8 +2118,7 @@ async function withPublishedChannexPricing(
                 configurationIdentity,
                 attempt.id,
               );
-              if (prior.rows.some((row) => row.verified !== true))
-                return unavailable("ari_reconciliation_required");
+              if (!prior.verified) return unavailable("ari_reconciliation_required");
               const location = (
                 await client.query(
                   "SELECT timezone FROM hotel_catalog.property_locations WHERE property_id=$1 FOR SHARE NOWAIT",
@@ -1991,8 +2130,8 @@ async function withPublishedChannexPricing(
               const selectedDate = selectNextChannexInitialAriDate(
                 location?.timezone,
                 now,
-                prior.rows.map((row) => row.date),
-                prior.rows[0]?.date,
+                prior.dates,
+                prior.firstSent,
               );
               if (selectedDate.kind !== "selected") return selectedDate;
               nextAriDate = selectedDate.date;
@@ -2051,7 +2190,7 @@ async function withPublishedChannexPricing(
                 configurationIdentity,
                 attempt.id,
               );
-              if (!initialAri.rows.length || initialAri.rows.some((row) => row.verified !== true))
+              if (!initialAri.dates.length || !initialAri.verified)
                 return unavailable("ari_reconciliation_required");
               const location = (
                 await client.query(
@@ -2064,8 +2203,8 @@ async function withPublishedChannexPricing(
               const horizon = selectNextChannexInitialAriDate(
                 location?.timezone,
                 now,
-                initialAri.rows.map((row) => row.date),
-                initialAri.rows[0]?.date,
+                initialAri.dates,
+                initialAri.firstSent,
               );
               if (horizon.kind !== "selected" || horizon.date !== null)
                 return unavailable("initial_ari_incomplete");
@@ -2082,9 +2221,9 @@ async function withPublishedChannexPricing(
                 schemaVersion: 1,
                 configuration: configurationEvidence,
                 initialAri: {
-                  from: initialAri.rows[0]!.date,
-                  through: initialAri.rows.at(-1)!.date,
-                  dayCount: initialAri.rows.length,
+                  from: initialAri.dates[0]!,
+                  through: initialAri.dates.at(-1)!,
+                  dayCount: initialAri.dates.length,
                   completionBasis: "verified_closed_readback",
                 },
                 availability,
@@ -2251,6 +2390,7 @@ async function withPublishedChannexPricing(
       stagedAri,
       nextAriDate,
       initialAriWindow,
+      propertyToday,
       activation,
     });
   } catch (error) {

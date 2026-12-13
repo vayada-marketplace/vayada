@@ -29,6 +29,7 @@ import {
   channexCutOffClosedDates,
   readChannexPropertyCutOff,
 } from "../integrations/channexPropertyCutOff.js";
+import { channexInitialAriNightsSql } from "./channexInitialAriBatch.js";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import type { ChannexSelfServeReadinessReader } from "./channexSelfServeReadiness.js";
 import { enqueuePmsChannexManagementCommandInTransaction } from "./pmsChannexManagementCommandStore.js";
@@ -781,12 +782,14 @@ async function sendProgress(
               AND day.external_rate_plan_id = rate_dates.external_rate_plan_id
               AND day.service_date = rate_dates.service_date)
           OR EXISTS (
+            -- VAY-2679: one upload may prove many nights (as readLastSent counts them).
             SELECT 1 FROM pms.channex_offer_ari_attempts attempt
+            CROSS JOIN ${channexInitialAriNightsSql("attempt")} proven
             WHERE attempt.target_id = rate_dates.target_id AND attempt.state = 'reconciled'
               AND attempt.reconciliation_evidence->>'completionBasis' = 'finished_task_fifo'
               AND attempt.binding_generation = $3::uuid
               AND attempt.external_rate_plan_id = rate_dates.external_rate_plan_id
-              AND attempt.service_date = rate_dates.service_date))::integer AS delivered,
+              AND proven.service_date = rate_dates.service_date))::integer AS delivered,
          EXISTS (SELECT 1 FROM platform.jobs job WHERE job.property_id = $1::uuid
            AND job.queue_name = 'pms.channex.management' AND job.job_type = 'channex.sync_ari'
            AND job.status = 'succeeded' AND job.created_at > $7::timestamptz
