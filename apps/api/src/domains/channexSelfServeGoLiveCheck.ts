@@ -28,7 +28,16 @@ import { selfServeMatchingComplete } from "./channexSelfServeMatching.js";
 type Db = Pick<pg.Pool | pg.PoolClient, "query">;
 /** What the steps fill in, each its own part. */
 export type SelfServeCheckResult = Partial<
-  Pick<SelfServeGoLiveCheck, "bookings" | "availability" | "rooms" | "priceExample">
+  Pick<
+    SelfServeGoLiveCheck,
+    | "bookings"
+    | "availability"
+    | "rooms"
+    | "priceExample"
+    | "priceBelowMinimum"
+    | "roomsWithoutPrice"
+    | "roomsWithChangedOffer"
+  >
 >;
 type CheckRow = Readonly<{
   checkId: string;
@@ -77,6 +86,9 @@ function view({ checkId, status, result, blockers, startedAt, finishedAt }: Chec
     },
     rooms: result.rooms ?? { onChannel: 0, matched: 0, notSold: 0 },
     priceExample: result.priceExample ?? null,
+    priceBelowMinimum: result.priceBelowMinimum ?? null,
+    roomsWithoutPrice: result.roomsWithoutPrice ?? [],
+    roomsWithChangedOffer: result.roomsWithChangedOffer ?? [],
     canGoLive: status === "done" && blockers.length === 0,
     blockers,
   } satisfies SelfServeGoLiveCheck;

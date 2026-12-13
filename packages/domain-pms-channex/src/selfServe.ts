@@ -683,6 +683,19 @@ export type SelfServeGoLiveCheck = Readonly<{
     channelPriceExact: boolean;
     markupPercent: string;
   }> | null;
+  /** With `price_below_minimum`: the lowest price that would go out, markup included. */
+  priceBelowMinimum: Readonly<{
+    roomTypeName: string;
+    date: string;
+    adults: number;
+    price: string;
+    currency: string;
+  }> | null;
+  /** With `prices_not_published`: the vayada rooms with a matched offer that has no price to send. Empty when
+   * the hotel has no published prices at all. */
+  roomsWithoutPrice: readonly string[];
+  /** With `offer_changed`: the vayada rooms with a matched offer that changed. */
+  roomsWithChangedOffer: readonly string[];
   canGoLive: boolean;
   blockers: readonly SelfServeGoLiveBlocker[];
 }>;

@@ -72,6 +72,9 @@ const passed: SelfServeGoLiveCheck = {
     adults: 2,
     markupPercent: "15",
   },
+  priceBelowMinimum: null,
+  roomsWithoutPrice: [],
+  roomsWithChangedOffer: [],
   canGoLive: true,
   blockers: [],
 };

@@ -903,6 +903,9 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         blockers: [],
         bookings: { status: "pending", imported: 0, notPlaced: [] },
         priceExample: null,
+        priceBelowMinimum: null,
+        roomsWithoutPrice: [],
+        roomsWithChangedOffer: [],
       });
       expect(await at.channel()).toEqual({ phase: "checking", problem: null });
       expect(await at.start()).toEqual({ ok: false, code: "channel_busy" });
