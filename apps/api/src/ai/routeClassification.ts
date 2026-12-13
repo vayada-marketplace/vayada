@@ -408,6 +408,40 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "self-serve Channex set-up (VAY-2656)",
   ),
+  "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels": later(
+    "self-serve Booking.com and Airbnb channels (VAY-2657)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/booking_com/check":
+    askLater("channel_connection", "self-serve Booking.com check, reads only (VAY-2657)"),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/booking_com/connect":
+    askLater("channel_connection", "self-serve Booking.com connect (VAY-2657)"),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/airbnb/sign-in":
+    askLater("channel_connection", "self-serve Airbnb sign-in (VAY-2657)"),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/airbnb/sign-in/:attemptId/complete":
+    askLater("channel_connection", "self-serve Airbnb sign-in (VAY-2657)"),
+  "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/matching": later(
+    "self-serve channel matching (VAY-2657)",
+  ),
+  "PUT /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/matching": askLater(
+    "channel_connection",
+    "self-serve channel matching (VAY-2657)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check":
+    askLater("channel_connection", "self-serve go-live check (VAY-2658)"),
+  "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check":
+    later("self-serve go-live check (VAY-2658)"),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live": askLater(
+    "channel_connection",
+    "self-serve go live, replaces the channel's own prices (VAY-2658)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/pause": askLater(
+    "channel_connection",
+    "self-serve pause (VAY-2658)",
+  ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/retry": askLater(
+    "channel_connection",
+    "self-serve channel step retry (VAY-2657)",
+  ),
   "GET /api/pms/properties/:propertyId/channex/alerts": later(),
   "POST /api/pms/properties/:propertyId/channex/alerts/:alertId/:action": later(),
   "GET /api/pms/properties/:propertyId/channex/alerts/:alertId/diagnostics": later(),

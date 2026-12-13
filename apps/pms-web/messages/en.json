@@ -4256,6 +4256,7 @@
   "channelManager.selfServe.match.refusal.guest_warning_unconfirmed": "Confirm the guest note on each marked room.",
   "channelManager.selfServe.match.refusal.markup_invalid": "Enter a number from 0 to 100, with at most two decimals.",
   "channelManager.selfServe.match.refusal.channel_rooms_changed": "The rooms on {channel} changed since you opened this page. They're shown again as they are now; check them and save again.",
+  "channelManager.selfServe.match.refusal.not_connected": "{channel} isn't connected yet. Connect it first, then match its rooms.",
   "auth.password.forgotDescription": "Enter your email and we will send you a reset link.",
   "auth.password.sent": "If an account exists with that email, you will receive instructions shortly.",
   "auth.password.backToSignIn": "Back to sign in",

@@ -288,6 +288,18 @@ export type SelfServeChannelRoom = Readonly<{
 }>;
 
 /** A vayada room type the channel can sell, with its published offers (the only prices a rate maps to). */
+/**
+ * How the PMS words an offer, the same as Rooms & Rates: `pricingOfferNameKeys` in @vayada/domain-booking
+ * (its `PricingOfferNameKey`). Copied here so this package keeps no dependencies; the shapes must stay equal.
+ */
+export type SelfServeOfferNameKey = Readonly<{
+  meal: "room_only" | "breakfast" | "half_board" | "full_board" | "all_inclusive";
+  cancellation: "free" | "non_refundable" | "partial_refund" | null;
+  days: number | null;
+  /** 2, 3, … for a later offer of the same room with the same name; null for the first. */
+  number: number | null;
+}>;
+
 export type SelfServeVayadaRoom = Readonly<{
   roomTypeId: string;
   name: string;
@@ -295,7 +307,9 @@ export type SelfServeVayadaRoom = Readonly<{
   offers: readonly Readonly<{
     /** The published offer's target id (ChannelManagerRoom.targetId). */
     offerId: string;
+    /** English, for logs and support; the screens word `nameKey`. */
     name: string;
+    nameKey: SelfServeOfferNameKey;
     mealPlan: string | null;
     maxGuests: number | null;
   }>[];
@@ -337,6 +351,8 @@ export type SelfServeMatching = Readonly<{
   /** Every channel room is decided: matched (with at least one rate placed) or marked "Don't sell", and
    * every guest warning is confirmed. Continue is enabled. */
   complete: boolean;
+  /** When the channel's rooms were last read from Booking.com or Airbnb. The update sends it back. */
+  roomsReadAt: string;
 }>;
 
 /**
@@ -346,6 +362,9 @@ export type SelfServeMatching = Readonly<{
  */
 export type SelfServeMatchingUpdate = Readonly<{
   markupPercent: string;
+  /** `SelfServeMatching.roomsReadAt` as the screen read it: the channel's rooms were read again since
+   * when it differs (`channel_rooms_changed`). */
+  roomsReadAt: string;
   rooms: readonly Readonly<{
     externalRoomId: string;
     roomTypeId: string | null;
@@ -356,6 +375,8 @@ export type SelfServeMatchingUpdate = Readonly<{
 
 /** 409 codes of the matching update. */
 export type SelfServeMatchingRefusal =
+  /** The channel isn't connected yet (also GET …/matching's 409). */
+  | "not_connected"
   /** A channel room is missing from the set, or the set names a room the channel doesn't have. */
   | "matches_incomplete"
   /** No published offer of the chosen room fits any of the channel room's rates. */

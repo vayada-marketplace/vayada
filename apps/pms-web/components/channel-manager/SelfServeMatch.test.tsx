@@ -55,6 +55,14 @@ const room = (overrides: Partial<SelfServeRoomMatch> = {}): SelfServeRoomMatch =
   ...overrides,
 });
 
+// How the PMS words an offer (the API sends it; screen 4 shows `name` until it words the key).
+const key = (cancellation: "free" | "non_refundable") => ({
+  meal: "room_only" as const,
+  cancellation,
+  days: null,
+  number: null,
+});
+
 // Three Booking.com rooms: one suggested by name (two rates placed), one suggested into a smaller room
 // (guest note), one without a suggestion.
 const matching = (overrides: Partial<SelfServeMatching> = {}): SelfServeMatching => ({
@@ -89,15 +97,23 @@ const matching = (overrides: Partial<SelfServeMatching> = {}): SelfServeMatching
       name: "Deluxe Room",
       maxGuests: 2,
       offers: [
-        { offerId: "o1", name: "Flexible", mealPlan: null, maxGuests: 2 },
-        { offerId: "o2", name: "Non-refundable", mealPlan: null, maxGuests: 2 },
+        { offerId: "o1", name: "Flexible", nameKey: key("free"), mealPlan: null, maxGuests: 2 },
+        {
+          offerId: "o2",
+          name: "Non-refundable",
+          nameKey: key("non_refundable"),
+          mealPlan: null,
+          maxGuests: 2,
+        },
       ],
     },
     {
       roomTypeId: "villa",
       name: "Garden Villa",
       maxGuests: 3,
-      offers: [{ offerId: "o3", name: "Flexible", mealPlan: null, maxGuests: 3 }],
+      offers: [
+        { offerId: "o3", name: "Flexible", nameKey: key("free"), mealPlan: null, maxGuests: 3 },
+      ],
     },
   ],
   matches: [
@@ -119,6 +135,7 @@ const matching = (overrides: Partial<SelfServeMatching> = {}): SelfServeMatching
     room({ externalRoomId: "r3" }),
   ],
   complete: false,
+  roomsReadAt: "2026-12-12T10:00:00.000Z",
   ...overrides,
 });
 
@@ -260,6 +277,7 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(actions.saveMatching).toHaveBeenCalledTimes(1);
     expect(actions.saveMatching).toHaveBeenCalledWith("booking_com", {
       markupPercent: "12.5",
+      roomsReadAt: "2026-12-12T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: "deluxe" },
         { externalRoomId: "r2", roomTypeId: "villa", confirmGuestWarning: true },
@@ -616,6 +634,7 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
 
   it("words every refusal of the save (typed against the contract)", () => {
     const codes: Record<SelfServeMatchingRefusal, true> = {
+      not_connected: true,
       matches_incomplete: true,
       no_rate_placed: true,
       room_not_sellable: true,

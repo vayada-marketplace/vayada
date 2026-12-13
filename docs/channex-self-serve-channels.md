@@ -58,6 +58,8 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   - A rate no offer fits isn't sold. A matched room with no placeable rate is refused (`no_rate_placed`).
   - The owner never picks or types a rate. The screen shows the placement read-only.
 - **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`). The rule is `selfServeGuestWarning` in the package, shared by the API and the screens: a count either side doesn't give never warns.
+- **Rooms read again:** the matching answer carries `roomsReadAt`, and the update sends it back. When the channel's rooms were read again since, the update answers `channel_rooms_changed`, and the screen reads matching again. Before the channel is connected, matching answers `not_connected`.
+- **Offer names:** each vayada offer has `nameKey`, the same meal and cancellation key Rooms & Rates words (`pricingOfferNameKeys`), so the screens show offers in the PMS's own words and language. `name` is English, for logs and support.
 - **Refusals that name rooms:** the matching update's 409 body is `SelfServeMatchingRefusalBody`; its room codes list the refused rooms in `externalRoomIds`.
 - **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.
 - **Matches reach Channex only at the go-live check**, never on save. The update always sends the whole set, because Channex replaces a channel's mappings as a whole. On a live channel, saved changes wait for the next go live; the channel shows `changesPending`.
@@ -77,3 +79,17 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **No Resume:** a paused channel goes live again through the screen 5 check.
 - **Problems:** a failed step keeps its phase, and sets `problem` on the channel. `retry` runs that step again. Nothing is undone automatically.
 - **Audit:** every action is audited, with the owner as the actor.
+
+## Storage (migration 0584)
+
+The API runtime login owns all of it. No Channex worker login reads or writes these tables.
+
+| Table                                   | What it holds                                                                                                                                                                      |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pms.channex_self_serve_channels`       | One row per channel a hotel started; no row is `not_connected`. Phase, problem, `selling`, markup, `applied` (what Channex has), `changes_pending`, `live_since`, `rooms_read_at`. |
+| `pms.channex_self_serve_channel_rooms`  | The channel's rooms as last read, with their rates (meal plan and refundability where the channel names them).                                                                     |
+| `pms.channex_self_serve_room_matches`   | The owner's saved choice per channel room: a vayada room, or "Don't sell" (`room_type_id` null). No row: not decided yet.                                                          |
+| `pms.channex_self_serve_rate_matches`   | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
+| `pms.channex_self_serve_go_live_checks` | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
+
+The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has.
