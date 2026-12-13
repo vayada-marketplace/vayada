@@ -249,7 +249,8 @@ export type SelfServeChannelsResponse = Readonly<{
 /** POST …/channels/booking_com/check, body `{ hotelId }`: reads Booking.com through Channex, changes nothing. */
 export type SelfServeBookingComCheckResponse = Readonly<{
   hotelId: string;
-  hotelName: string;
+  /** null when the channel doesn't give one (Booking.com doesn't): show the hotel ID. */
+  hotelName: string | null;
   rooms: number;
   rates: number;
 }>;

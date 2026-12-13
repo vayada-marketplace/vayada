@@ -560,7 +560,7 @@ function BookingComCard({
             <div role="status" className="flex flex-col gap-3 rounded-lg bg-green-50 p-3">
               <p className="text-[13px] leading-5 text-green-800">
                 {t(`${K}.bookingCom.found`, {
-                  name: found.hotelName,
+                  name: found.hotelName ?? found.hotelId,
                   rooms: t(`channelManager.channels.rooms.${found.rooms === 1 ? "one" : "other"}`, {
                     count: found.rooms,
                   }),

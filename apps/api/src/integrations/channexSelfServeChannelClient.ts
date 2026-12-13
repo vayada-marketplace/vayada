@@ -5,7 +5,7 @@
  *
  * Every failure is a `ChannexChannelError` with one of three kinds, so a caller never guesses:
  * - `unavailable`: Channex couldn't be read, or turned the call away before taking it. Nothing changed.
- * - `refused`: Channex answered and said no (4xx). Nothing changed.
+ * - `refused`: Channex took the call and said no to what it asks (4xx). Nothing changed.
  * - `unknown`: a write left and no clear answer came back (timeout, 5xx, an unreadable answer). It may have
  *   been taken: read Channex again before reporting a failure or sending it again.
  * Errors carry the call's name and HTTP status only, never the key, a body or a setting.
@@ -74,15 +74,15 @@ export function createChannexSelfServeChannelClient(config: {
       throw new ChannexChannelError(lost, call);
     }
     if (!response.ok) {
-      // 429: turned away before it was taken. 408 and 5xx: a write may have been taken.
-      const kind =
-        response.status === 429
-          ? "unavailable"
-          : response.status === 408 || response.status >= 500
-            ? lost
-            : options.writes
-              ? "refused"
-              : "unavailable";
+      // 401, 403 and 429: turned away before it was taken (our key, or the rate limit), which says nothing
+      // about the hotel. 408 and 5xx: a write may have been taken.
+      const kind = [401, 403, 429].includes(response.status)
+        ? "unavailable"
+        : response.status === 408 || response.status >= 500
+          ? lost
+          : options.writes
+            ? "refused"
+            : "unavailable";
       throw new ChannexChannelError(kind, call, response.status);
     }
     try {
