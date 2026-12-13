@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
+import { hasLocale } from "next-intl";
 import { headers } from "next/headers";
+import { notFound } from "next/navigation";
 
+import { routing } from "@/i18n/routing";
 import { getRequestHost } from "@/lib/requestHost";
 import { resolveSlugFromHost } from "@/lib/server/resolveSlug";
 import type { PublicHotelUrlPolicy } from "@/lib/server/publicUrls";
@@ -22,12 +25,19 @@ import {
 // public listing routes. Checkout routes inherit the minimal root metadata
 // plus their noindex child metadata instead of paying for public profile
 // lookups during task-focused navigation.
+//
+// VAY-2672: an address whose first part isn't a page language (a scanner's /.env or
+// /wp-login.php; dotted paths skip the middleware) is a 404, which the [locale] layout answers.
+// Next still asks this layout for its metadata and renders it alongside that layout, not after
+// it, and every such "language" was a new cache key, so each probe cost a host lookup, a hotel
+// fetch and a render. Both check the language first.
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
+  if (!hasLocale(routing.locales, locale)) return fallbackHotelMetadata;
   const headersList = await headers();
   const hostname = getRequestHost(headersList);
   const slug = await resolveSlugFromHost(hostname);
@@ -58,6 +68,7 @@ export default async function PublicHotelLayout({
   params: Promise<{ locale: string }>;
 }) {
   const { locale } = await params;
+  if (!hasLocale(routing.locales, locale)) notFound();
   const headersList = await headers();
   const hostname = getRequestHost(headersList);
   const slug = await resolveSlugFromHost(hostname);
