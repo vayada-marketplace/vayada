@@ -1592,6 +1592,14 @@ describe("api config", () => {
     );
   });
 
+  it("reads the booking page status without locks unless switched off", () => {
+    expect(loadConfig({}).bookingStatusLockFreeReadsEnabled).toBe(true);
+    expect(
+      loadConfig({ BOOKING_STATUS_LOCK_FREE_READS_ENABLED: "false" })
+        .bookingStatusLockFreeReadsEnabled,
+    ).toBe(false);
+  });
+
   it("checks published pricing freshness hourly unless switched off", () => {
     expect(loadConfig({})).toMatchObject({
       pricingPublicationFreshnessCheckEnabled: true,
