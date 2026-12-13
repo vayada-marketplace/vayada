@@ -333,7 +333,7 @@ function StayContent({ agency, stay }: { agency: AgencyPage; stay: AgencyStay })
                       discountValue: result.discountValue!,
                     });
                     setPanel(null);
-                  } else setPromoError(promoErrorText(result.message));
+                  } else setPromoError(promoErrorText(result));
                 } catch {
                   setPromoError(promoErrorText());
                 } finally {

@@ -253,7 +253,7 @@ function HomePageContent() {
                     });
                     setPanel(null);
                   } else {
-                    setPromoError(promoErrorText(result.message));
+                    setPromoError(promoErrorText(result));
                   }
                 } catch {
                   setPromoError(promoErrorText());
