@@ -23,8 +23,14 @@ import type {
   SelfServeSetup,
 } from "@/services/channelManager/selfServe";
 
+import de from "../../messages/de.json";
+import en from "../../messages/en.json";
 import { channelErrorKey, type ChannelActions } from "./SelfServeConnect";
 import { SelfServeScreens, type AvailableReadiness } from "./SelfServeScreens";
+
+const K = "channelManager.selfServe";
+const words = en as Record<string, string>;
+const wordsDe = de as Record<string, string>;
 
 const ready: AvailableReadiness = {
   available: true,
@@ -93,6 +99,9 @@ function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
     getMatching: vi.fn(async () => {
       throw new Error("not read on screen 3");
     }),
+    refreshMatching: vi.fn(async () => {
+      throw new Error("not used");
+    }),
     saveMatching: vi.fn(async () => {
       throw new Error("not saved on screen 3");
     }),
@@ -103,9 +112,13 @@ function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
     goLive: vi.fn(async () => undefined),
     refreshChannels: vi.fn(async () => undefined),
     pause: vi.fn(async () => undefined),
+    remove: vi.fn(async () => undefined),
     ...overrides,
   };
 }
+
+// Renders like the page does (Next.js): what changes together shows together.
+const LIKE_THE_PAGE = { unstable_isConcurrent: true } as never;
 
 function render(
   channels: readonly SelfServeChannel[],
@@ -121,6 +134,7 @@ function render(
         channels={{ owner, channels }}
         channelActions={channelActions}
       />,
+      LIKE_THE_PAGE,
     );
   });
   return renderer;
@@ -132,6 +146,7 @@ const card = (renderer: ReactTestRenderer, name: string) =>
   renderer.root.find((node) => node.type === "section" && node.props["aria-label"] === name);
 const button = (root: ReactTestInstance, label: string) =>
   root.find((node) => node.type === "button" && text(node).includes(label));
+const buttons = (root: ReactTestInstance) => root.findAllByType("button").map(text);
 const press = async (root: ReactTestInstance, label: string) => {
   await act(async () => {
     button(root, label).props.onClick();
@@ -384,7 +399,6 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     );
   });
 
-  const buttons = (root: ReactTestInstance) => root.findAllByType("button").map(text);
   const connected = (overrides: Partial<SelfServeChannel> = {}) =>
     channel({
       phase: "matching",
@@ -582,7 +596,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     ]);
     const booking = card(pausing, "Booking.com");
     expect(text(booking)).toContain("Pausing…");
-    expect(text(booking)).toContain("It keeps selling until Channex confirms it's off.");
+    expect(text(booking)).toContain("It keeps selling until Channex confirms.");
     expect(buttons(booking)).toEqual([]);
     const failed = render([
       connected({
@@ -647,8 +661,345 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
   });
 });
 
+describe("Self-serve: removing a connection that never went live (VAY-2657)", () => {
+  const connectedAt = "2026-12-12T10:00:30.000Z";
+  const wrong = (overrides: Partial<SelfServeChannel> = {}) =>
+    channel({
+      phase: "matching",
+      otaPropertyId: "7742783",
+      rooms: { onChannel: 3, matched: 1, notSold: 0 },
+      connectedAt,
+      ...overrides,
+    });
+  const screen = (channels: readonly SelfServeChannel[], channelActions: ChannelActions) => (
+    <SelfServeScreens
+      readiness={ready}
+      setup={done}
+      channels={{ owner: true, channels }}
+      channelActions={channelActions}
+    />
+  );
+
+  it("offers it to the owner only, and only before the channel ever went live", () => {
+    const offered = (one: SelfServeChannel, owner = true) =>
+      buttons(card(render([one], actions(), owner), "Booking.com")).includes(
+        "Remove this connection",
+      );
+    expect(offered(wrong())).toBe(true);
+    expect(offered(wrong({ phase: "ready_to_go_live" }))).toBe(true);
+    // Stuck while connecting: this is the way out.
+    expect(offered(wrong({ phase: "connecting", problem: "channel_create_failed" }))).toBe(true);
+    expect(offered(wrong(), false)).toBe(false);
+    for (const overrides of [
+      { liveSince: "2026-12-12T11:00:00.000Z", phase: "paused" },
+      { selling: true, phase: "live" },
+      { phase: "checking" },
+      { phase: "going_live" },
+      { phase: "not_connected", connectedAt: null },
+      { connectedAt: null },
+      // An API that doesn't send the field yet.
+      { connectedAt: undefined as unknown as null },
+    ] as const)
+      expect(offered(wrong(overrides)), JSON.stringify(overrides)).toBe(false);
+  });
+
+  it("names the hotel, removes exactly that connection, and says so only once it's done", async () => {
+    let finish!: () => void;
+    const channelActions = actions({
+      remove: vi.fn(() => new Promise<void>((resolve) => (finish = resolve))),
+    });
+    const renderer = render([wrong()], channelActions);
+    const booking = () => card(renderer, "Booking.com");
+    await press(booking(), "Remove this connection");
+    expect(text(booking())).toContain(
+      "Remove Booking.com hotel 7742783? Your room matches here are deleted too. You can connect again afterwards.",
+    );
+    expect(channelActions.remove).not.toHaveBeenCalled();
+    await press(booking(), "Keep it");
+    expect(text(booking())).not.toContain("Remove Booking.com hotel");
+
+    await press(booking(), "Remove this connection");
+    await press(booking(), "Remove connection");
+    expect(channelActions.remove).toHaveBeenCalledWith({
+      ota: "booking_com",
+      otaPropertyId: "7742783",
+      connectedAt,
+    });
+    expect(text(booking())).toContain("Removing…");
+    expect(text(booking())).not.toContain("is removed");
+    // The page shows the answered channel, then the press is done.
+    act(() => renderer.update(screen([channel(), airbnb()], channelActions)));
+    await act(async () => finish());
+    expect(text(booking())).toContain("The connection is removed. You can connect again.");
+    expect(buttons(booking())).toContain("Check connection");
+    // The right hotel connected next: no leftover question, and the notice is gone.
+    const right = wrong({ otaPropertyId: "1234567", connectedAt: "2026-12-12T10:30:00.000Z" });
+    act(() => renderer.update(screen([right, airbnb()], channelActions)));
+    expect(text(booking())).not.toContain("Remove Booking.com hotel");
+    expect(text(booking())).not.toContain("is removed");
+    expect(buttons(booking())).toContain("Remove this connection");
+  });
+
+  it("keeps asking about the connection the question was opened on", async () => {
+    const channelActions = actions({
+      remove: vi.fn(async () => {
+        throw refused("confirmation_required");
+      }),
+    });
+    const renderer = render([wrong()], channelActions);
+    const booking = () => card(renderer, "Booking.com");
+    await press(booking(), "Remove this connection");
+    // Meanwhile, in another tab, the right hotel was connected.
+    const right = wrong({ otaPropertyId: "1234567", connectedAt: "2026-12-12T10:30:00.000Z" });
+    act(() => renderer.update(screen([right, airbnb()], channelActions)));
+    expect(text(booking())).toContain("Remove Booking.com hotel 7742783?");
+    await press(booking(), "Remove connection");
+    expect(channelActions.remove).toHaveBeenCalledWith(
+      expect.objectContaining({ otaPropertyId: "7742783", connectedAt }),
+    );
+    expect(text(booking())).toContain("so nothing was removed");
+    // The next question is about what's connected now.
+    await press(booking(), "Remove this connection");
+    expect(text(booking())).toContain("Remove Booking.com hotel 1234567?");
+    expect(text(booking())).not.toContain("so nothing was removed");
+  });
+
+  it("never says removed when it wasn't, and says what to do", async () => {
+    for (const [failure, says, contact] of [
+      [refused("channex_unavailable", 503), "It isn't removed yet", false],
+      [refused("was_live"), "Pause it instead.", false],
+      [refused("contact_support"), "Contact the vayada team.", true],
+      [refused("channel_busy"), "Another step is running for this channel.", false],
+      [new Error("offline"), words[`${K}.error.other`], false],
+    ] as const) {
+      const renderer = render(
+        [wrong(), airbnb()],
+        actions({ remove: vi.fn(async () => Promise.reject(failure)) }),
+      );
+      const booking = card(renderer, "Booking.com");
+      await press(booking, "Remove this connection");
+      await press(booking, "Remove connection");
+      expect(text(booking)).toContain(says);
+      expect(text(booking)).not.toContain("The connection is removed");
+      const links = booking.findAll((node) => node.type === "a").map(text);
+      expect(links.some((link) => link.includes("Contact the vayada team"))).toBe(contact);
+    }
+  });
+
+  it("keeps a refusal on screen when the channel moved on meanwhile", async () => {
+    for (const [code, moved, says] of [
+      [
+        "was_live",
+        { phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" },
+        "Pause it instead.",
+      ],
+      ["channel_busy", { phase: "checking" }, "Another step is running for this channel."],
+      [
+        "not_connected",
+        { phase: "not_connected", connectedAt: null, otaPropertyId: null },
+        "There's nothing to remove any more",
+      ],
+      // Another tab removed it and connected the right hotel.
+      [
+        "confirmation_required",
+        { otaPropertyId: "1234567", connectedAt: "2026-12-12T10:30:00.000Z" },
+        "so nothing was removed",
+      ],
+    ] as const) {
+      // As the page does: the channels are read again just before the refusal arrives.
+      const channelActions = actions({
+        remove: vi.fn(async () => {
+          renderer.update(screen([wrong(moved), airbnb()], channelActions));
+          throw refused(code);
+        }),
+      });
+      const renderer = render([wrong(), airbnb()], channelActions);
+      await press(card(renderer, "Booking.com"), "Remove this connection");
+      await press(card(renderer, "Booking.com"), "Remove connection");
+      expect(text(card(renderer, "Booking.com")), code).toContain(says);
+      expect(text(card(renderer, "Booking.com"))).not.toContain("Remove Booking.com hotel");
+      // The next move ends it.
+      act(() =>
+        renderer.update(
+          screen(
+            [
+              wrong({ phase: "ready_to_go_live", connectedAt: "2026-12-12T12:00:00.000Z" }),
+              airbnb(),
+            ],
+            channelActions,
+          ),
+        ),
+      );
+      expect(text(card(renderer, "Booking.com")), code).not.toContain(says);
+    }
+  });
+
+  it("doesn't say the removal failed when only its answer was lost", async () => {
+    const channelActions = actions({
+      remove: vi.fn(async () => {
+        renderer.update(screen([channel(), airbnb()], channelActions));
+        throw new Error("offline");
+      }),
+    });
+    const renderer = render([wrong(), airbnb()], channelActions);
+    await press(card(renderer, "Booking.com"), "Remove this connection");
+    await press(card(renderer, "Booking.com"), "Remove connection");
+    expect(channelActions.remove).toHaveBeenCalled();
+    expect(buttons(card(renderer, "Booking.com"))).toContain("Check connection");
+    expect(text(card(renderer, "Booking.com"))).not.toContain(words[`${K}.error.other`]);
+  });
+
+  it("forgets the checked hotel once it's connected, so a removal starts with an empty form", async () => {
+    const channelActions = actions();
+    const renderer = render([channel(), airbnb()], channelActions);
+    const booking = () => card(renderer, "Booking.com");
+    const start = async () => {
+      act(() =>
+        booking()
+          .findByType("input")
+          .props.onChange({ target: { value: "7742783" } }),
+      );
+      await act(async () => {
+        booking()
+          .findByType("form")
+          .props.onSubmit({ preventDefault: () => undefined });
+      });
+      await press(booking(), "Connect Booking.com");
+    };
+    for (const [during, after, says] of [
+      // Our job ended the connect.
+      [
+        { phase: "connecting" },
+        { connectFailed: "hotel_id_in_use" },
+        words[`${K}.connect.lastTry.hotel_id_in_use`],
+      ],
+      // Connected, then removed as the wrong hotel.
+      [{ phase: "matching", otaPropertyId: "7742783", connectedAt }, {}, "Check connection"],
+    ] as const) {
+      act(() => renderer.update(screen([channel(), airbnb()], channelActions)));
+      await start();
+      act(() => renderer.update(screen([channel(during), airbnb()], channelActions)));
+      act(() => renderer.update(screen([channel(after), airbnb()], channelActions)));
+      expect(text(booking())).toContain(says);
+      expect(booking().findByType("input").props.value).toBe("");
+      expect(buttons(booking())).not.toContain("Connect Booking.com");
+    }
+  });
+
+  it("asks about an Airbnb account, which has no number to name", async () => {
+    const channelActions = actions();
+    const account = airbnb({
+      phase: "matching",
+      connectedAt,
+      rooms: { onChannel: 2, matched: 0, notSold: 0 },
+    });
+    const renderer = render([channel(), account], channelActions);
+    await press(card(renderer, "Airbnb"), "Remove this connection");
+    expect(text(card(renderer, "Airbnb"))).toContain("Remove this Airbnb account?");
+    // New Airbnb connections can be switched off, so it promises none.
+    expect(text(card(renderer, "Airbnb"))).not.toContain("connect again");
+    await press(card(renderer, "Airbnb"), "Remove connection");
+    expect(channelActions.remove).toHaveBeenCalledWith({
+      ota: "airbnb",
+      otaPropertyId: null,
+      connectedAt,
+    });
+  });
+});
+
+describe("Self-serve: why a channel isn't connected (VAY-2657)", () => {
+  const FAILURES = ["hotel_id_in_use", "channel_not_ours", "channex_refused"] as const;
+
+  it("says why the last try failed, with the vayada team where only they can help", () => {
+    for (const failure of FAILURES) {
+      const booking = card(render([channel({ connectFailed: failure }), airbnb()]), "Booking.com");
+      expect(text(booking)).toContain(words[`${K}.connect.lastTry.${failure}`]);
+      expect(text(booking)).toContain("The last try didn't work");
+      expect(
+        booking
+          .findAll((node) => node.type === "a")
+          .map(text)
+          .join(),
+      ).toContain("Contact the vayada team");
+      // The owner can still try another hotel ID.
+      expect(buttons(booking)).toContain("Check connection");
+    }
+    const expired = card(
+      render([channel(), airbnb({ connectFailed: "sign_in_expired" })]),
+      "Airbnb",
+    );
+    expect(text(expired)).toContain("Sign in again.");
+    expect(expired.findAll((node) => node.type === "a")).toEqual([]);
+  });
+
+  it("tells staff that the last try failed, and leaves the reason to the owner", () => {
+    const booking = card(
+      render([channel({ connectFailed: "channel_not_ours" }), airbnb()], actions(), false),
+      "Booking.com",
+    );
+    expect(text(booking)).toContain(words[`${K}.connect.lastTry.staff`]);
+    expect(text(booking)).not.toContain(words[`${K}.connect.lastTry.channel_not_ours`]);
+  });
+
+  it("drops the old reason once the owner tries again", async () => {
+    const renderer = render(
+      [channel({ connectFailed: "channex_refused" }), airbnb()],
+      actions({
+        checkBookingCom: vi.fn(async () => {
+          throw refused("provider_not_selected");
+        }),
+      }),
+    );
+    const booking = card(renderer, "Booking.com");
+    act(() => booking.findByType("input").props.onChange({ target: { value: "1" } }));
+    await act(async () => {
+      booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });
+    });
+    expect(text(booking)).toContain("Check the hotel ID, and that Channex is chosen");
+    expect(text(booking)).not.toContain("The last try didn't work");
+  });
+
+  it("shows Airbnb as not available yet instead of a button that's refused", async () => {
+    const off = airbnb({ connectRefusal: "airbnb_not_available_yet" });
+    const card_ = card(render([channel(), { ...off, connectFailed: "sign_in_expired" }]), "Airbnb");
+    expect(text(card_)).toContain("Connecting Airbnb isn't available yet.");
+    expect(buttons(card_)).toEqual([]);
+    // "Sign in again" would lead nowhere.
+    expect(text(card_)).not.toContain("The last try didn't work");
+    expect(text(card(render([channel(), off], actions(), false), "Airbnb"))).toContain(
+      "isn't available yet",
+    );
+    // A page loaded before it was switched off: the press is refused, and the re-read shows the same line once.
+    const channelActions = actions({
+      signInAirbnb: vi.fn(async () => {
+        act(() =>
+          renderer.update(
+            <SelfServeScreens
+              readiness={ready}
+              setup={done}
+              channels={{ owner: true, channels: [channel(), off] }}
+              channelActions={channelActions}
+            />,
+          ),
+        );
+        throw refused("airbnb_not_available_yet");
+      }),
+    });
+    const renderer = render([channel(), airbnb()], channelActions);
+    await press(card(renderer, "Airbnb"), "Sign in");
+    expect(text(card(renderer, "Airbnb")).split("isn't available yet")).toHaveLength(2);
+    expect(buttons(card(renderer, "Airbnb"))).toEqual([]);
+  });
+
+  it("words all of it in German too", () => {
+    for (const key of Object.keys(words).filter((one) =>
+      /\.selfServe\.(remove|connect\.lastTry)\./.test(one),
+    ))
+      expect(wordsDe[key], key).toBeTruthy();
+  });
+});
+
 describe("channelErrorKey", () => {
-  const K = "channelManager.selfServe";
   it("words each refusal, and everything else plainly", () => {
     for (const code of [
       "hotel_id_invalid",

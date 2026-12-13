@@ -181,16 +181,20 @@ function matchActions(overrides: Partial<MatchActions> = {}): MatchActions {
   return {
     getMatching: vi.fn(async () => matching()),
     saveMatching: vi.fn(async () => savedSet),
+    refreshMatching: vi.fn(async () => matching()),
     ...overrides,
   };
 }
 
-async function render(actions = matchActions(), owner = true, onBack = vi.fn()) {
+async function render(
+  actions = matchActions(),
+  owner = true,
+  onBack = vi.fn(),
+  ota: SelfServeMatching["ota"] = "booking_com",
+) {
   let renderer!: ReactTestRenderer;
   await act(async () => {
-    renderer = create(
-      <MatchRooms ota="booking_com" owner={owner} actions={actions} onBack={onBack} />,
-    );
+    renderer = create(<MatchRooms ota={ota} owner={owner} actions={actions} onBack={onBack} />);
   });
   return renderer;
 }
@@ -231,6 +235,8 @@ const save = async (root: ReactTestInstance) => {
 };
 const DONT_SELL = "__dont_sell__";
 
+// The refresh button takes the focus back; nothing is focusable here.
+vi.stubGlobal("document", { activeElement: null, body: null });
 afterEach(() => {
   i18n.lang = "en";
 });
@@ -363,13 +369,38 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(text(alert)).toContain(
       "The rooms on Booking.com changed since you opened this page. They're shown again as they are now",
     );
-    // The room that's gone is gone; the owner's choice and markup stay; the guest note asks again.
+    // The room that's gone is gone; the owner's choice and markup stay, and so does the answer to the guest
+    // note: both guest counts are still the ones it was given on.
     expect(root.findAll((node) => node.type === "select")).toHaveLength(2);
     expect(select(root, "Deluxe Double Room").props.value).toBe("villa");
     expect(markupInput(root).props.value).toBe("15");
     expect(
       root.find((node) => node.type === "input" && node.props.type === "checkbox").props.checked,
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it("asks the guest note again when a count changed, and keeps the owner's untick", () => {
+    const from = matching();
+    const edits = {
+      choices: { r1: "deluxe", r2: "villa", r3: undefined },
+      confirms: { r1: false, r2: true, r3: false },
+      markup: "0",
+    };
+    expect(editsFor(matching(), { edits, from }).confirms.r2).toBe(true);
+    // Booking.com now sells it for 6, or the villa takes only 2.
+    const [r1, r2, r3] = from.channelRooms;
+    const six = matching({ channelRooms: [r1, { ...r2, maxGuests: 6 }, r3] });
+    expect(editsFor(six, { edits, from }).confirms.r2).toBe(false);
+    const [deluxe, villa] = from.vayadaRooms;
+    const two = matching({ vayadaRooms: [deluxe, { ...villa, maxGuests: 2 }] });
+    expect(editsFor(two, { edits, from }).confirms.r2).toBe(false);
+    // Saved as confirmed, unticked by the owner: a re-read doesn't tick it again.
+    const unticked = {
+      ...edits,
+      choices: { r1: "deluxe", r2: "villa", r3: null },
+      confirms: { r2: false },
+    };
+    expect(editsFor(savedSet, { edits: unticked, from: savedSet }).confirms.r2).toBe(false);
   });
 
   it("keeps the rooms on screen and offers Try again when the re-read fails", async () => {
@@ -751,6 +782,101 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(button(root, "Save matches").props.disabled).toBe(false);
   });
 
+  it("reads the rooms again on request, keeps the owner's choices, and says what changed", async () => {
+    const base = matching();
+    const [first, second, third] = base.channelRooms;
+    // Renamed on Booking.com: the rate now says what it includes.
+    const renamed = matching({
+      roomsReadAt: "2026-12-12T11:00:00.000Z",
+      channelRooms: [
+        {
+          ...first,
+          rates: [
+            rate("a", "Standard Rate without breakfast", { meal: "room_only" }),
+            first.rates[1],
+          ],
+        },
+        second,
+        third,
+      ],
+    });
+    let done!: (answer: SelfServeMatching) => void;
+    const actions = matchActions({
+      refreshMatching: vi.fn(() => new Promise<SelfServeMatching>((resolve) => (done = resolve))),
+    });
+    const root = (await render(actions)).root;
+    await choose(root, "Budget Single", DONT_SELL);
+    await typeMarkup(root, "5");
+    await act(async () => {
+      button(root, "Read the rooms again").props.onClick();
+    });
+    // Nothing changes while the read is on its way.
+    expect(text(root)).toContain("Reading the rooms…");
+    expect(root.findAllByType("fieldset")[0].props.disabled).toBe(true);
+    await act(async () => done(renamed));
+    expect(text(root)).toContain("These are the rooms and rates on Booking.com now.");
+    expect(text(root)).toContain("Standard Rate without breakfast: sells at “Flexible rate”");
+    expect(select(root, "Budget Single").props.value).toBe(DONT_SELL);
+    expect(markupInput(root).props.value).toBe("5");
+    // A save goes out with the new read, not the old one, and ends what the refresh said.
+    await confirmNote(root);
+    await save(root);
+    expect(text(root)).not.toContain("These are the rooms and rates on Booking.com now.");
+    expect(actions.saveMatching).toHaveBeenCalledWith(
+      "booking_com",
+      expect.objectContaining({ roomsReadAt: "2026-12-12T11:00:00.000Z" }),
+    );
+  });
+
+  it("says when the rooms couldn't be read again, and keeps everything as it was", async () => {
+    for (const [error, words_] of [
+      [refused("channex_unavailable", 503), words[`${K}.channel.refusal.channex_unavailable`]],
+      [refused("channel_busy"), words[`${K}.channel.refusal.channel_busy`]],
+    ] as const) {
+      const root = (
+        await render(matchActions({ refreshMatching: vi.fn(async () => Promise.reject(error)) }))
+      ).root;
+      await choose(root, "Budget Single", "villa");
+      await act(async () => {
+        button(root, "Read the rooms again").props.onClick();
+      });
+      expect(words_).toBeTruthy();
+      expect(text(root)).toContain(words_);
+      expect(select(root, "Budget Single").props.value).toBe("villa");
+      expect(root.findAllByType("fieldset")[0].props.disabled).toBe(false);
+    }
+  });
+
+  it("words Airbnb's listings apart: no rate names, and listings of other hotels", async () => {
+    const base = matching();
+    const [deluxe, villa] = base.vayadaRooms;
+    const breakfast = {
+      ...deluxe.offers[0],
+      offerId: "o4",
+      nameKey: { ...key("free"), meal: "breakfast" as const },
+    };
+    const answer = matching({
+      ota: "airbnb",
+      channelRooms: [
+        { ...base.channelRooms[0], rates: [rate("r1", "Airbnb price")] },
+        ...base.channelRooms.slice(1),
+      ],
+      vayadaRooms: [{ ...deluxe, offers: [...deluxe.offers, breakfast] }, villa],
+    });
+    const airbnb = matchActions({ getMatching: async () => answer });
+    const { root } = await render(airbnb, true, vi.fn(), "airbnb");
+    const all = text(root);
+    expect(all).toContain(words[`${K}.match.otherHotels`]);
+    expect(all).toContain(words[`${K}.match.meals.body.airbnb`]);
+    expect(all).toContain(words[`${K}.match.meals.hint.airbnb`]);
+    expect(all).not.toContain("Booking.com");
+    // Staff can't choose, so they don't get the hint about other hotels, nor the refresh.
+    const staff = text((await render(airbnb, false, vi.fn(), "airbnb")).root);
+    expect(staff).toContain("Deluxe Double Room");
+    expect(staff).not.toContain(words[`${K}.match.otherHotels`]);
+    expect(staff).not.toContain("Read the rooms again");
+  });
+
   it("says why a rate isn't sold: its price isn't in Channex yet, or its name isn't clear", async () => {
     const base = matching();
     const [deluxe, villa] = base.vayadaRooms;
@@ -983,6 +1109,7 @@ describe("Screen 3 opens screen 4 (VAY-2659)", () => {
     goLive: vi.fn(),
     refreshChannels: vi.fn(),
     pause: vi.fn(),
+    remove: vi.fn(async () => undefined),
     ...matchActions(),
   });
   const renderScreens = async (owner: boolean, channelActions: ChannelActions) => {
