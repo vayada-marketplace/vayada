@@ -10,7 +10,8 @@
  *   been taken: read Channex again before reporting a failure or sending it again.
  * Errors carry the call's name and HTTP status only, never the key, a body or a setting.
  *
- * `test_connection` and `mapping_details` are POSTs that only read (docs.channex.io, Channel API).
+ * `test_connection` and `mapping_details` are POSTs that only read, and `connection_link` creates nothing
+ * until the owner signs in on Airbnb (docs.channex.io, Channel API and Airbnb).
  */
 import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
 
@@ -30,6 +31,10 @@ export class ChannexChannelError extends Error {
     this.name = "ChannexChannelError";
   }
 }
+
+/** An Airbnb listing has one price, and neither a name nor a meal for it. A neutral name, because rates are
+ * placed by what their name says: the listing's title ("Villa with breakfast terrace") is the room's. */
+const AIRBNB_RATE_NAME = "Airbnb price";
 
 /** A hotel's channel as Channex has it. */
 export type ChannexChannel = Readonly<{
@@ -172,34 +177,27 @@ export function createChannexSelfServeChannelClient(config: {
       return rooms.map(record).map((room) => {
         const externalRoomId = code(room.id);
         if (!externalRoomId || !Array.isArray(room.rates)) throw invalid();
-        const rates = room.rates.map(record).map((rate) => {
-          const externalRateId = code(rate.id);
-          if (!externalRateId) throw invalid();
-          return {
-            externalRateId,
-            name: title(rate.title, externalRateId),
-            mealPlan: null,
-            refundable: null,
-            guests: Math.max(
-              0,
-              ...[
-                rate.max_persons,
-                ...(Array.isArray(rate.occupancies) ? rate.occupancies : []),
-              ].filter((value): value is number => Number.isInteger(value)),
-            ),
-          };
-        });
-        const maxGuests = Math.max(0, ...rates.map((rate) => rate.guests));
         return {
           externalRoomId,
           name: title(room.title, externalRoomId),
-          maxGuests: maxGuests >= 1 && maxGuests <= 99 ? maxGuests : null,
-          rates: rates.map(({ externalRateId, name, mealPlan, refundable }) => ({
-            externalRateId,
-            name,
-            mealPlan,
-            refundable,
-          })),
+          maxGuests: guests(
+            room.rates
+              .map(record)
+              .flatMap((rate) => [
+                rate.max_persons,
+                ...(Array.isArray(rate.occupancies) ? rate.occupancies : []),
+              ]),
+          ),
+          rates: room.rates.map(record).map((rate) => {
+            const externalRateId = code(rate.id);
+            if (!externalRateId) throw invalid();
+            return {
+              externalRateId,
+              name: title(rate.title, externalRateId),
+              mealPlan: null,
+              refundable: null,
+            };
+          }),
         };
       });
     },
@@ -230,6 +228,60 @@ export function createChannexSelfServeChannelClient(config: {
       if (typeof id !== "string" || !id) throw new ChannexChannelError("unknown", "channel_create");
       return id;
     },
+
+    /**
+     * Airbnb's sign-in page for the owner; it works for two hours. When the owner signs in, Channex creates
+     * the hotel's Airbnb channel, switched off, or renews the sign-in of `channelId`.
+     */
+    async airbnbSignInUrl(input: {
+      externalPropertyId: string;
+      groupId: string;
+      channelId: string | null;
+      title: string;
+      returnUrl: string;
+      token: string;
+    }): Promise<string> {
+      const body = await send("airbnb_link", "POST", "/api/v1/meta/airbnb/connection_link", {
+        body: {
+          connection_link: {
+            group_id: input.groupId,
+            properties: [input.externalPropertyId],
+            ...(input.channelId ? { channel_id: input.channelId } : {}),
+            redirect_uri: input.returnUrl,
+            failure_redirect_uri: input.returnUrl,
+            token: input.token,
+            title: input.title,
+          },
+        },
+      });
+      const url = record(record(body.data).attributes).url;
+      if (typeof url !== "string" || !URL.canParse(url) || new URL(url).protocol !== "https:")
+        throw new ChannexChannelError("unavailable", "airbnb_link");
+      return url;
+    },
+
+    /** Every listing of the Airbnb account behind a channel, other hotels' listings included. */
+    async airbnbListings(channelId: string): Promise<SelfServeStoredChannelRoom[]> {
+      const body = await send(
+        "airbnb_listings",
+        "GET",
+        `/api/v1/channels/${encodeURIComponent(channelId)}/action/listings`,
+      );
+      const listings = record(
+        record(body.data).listing_id_dictionary ?? body.listing_id_dictionary,
+      ).values;
+      if (!Array.isArray(listings)) throw new ChannexChannelError("unavailable", "airbnb_listings");
+      return listings.map(record).map((listing) => {
+        const id = code(listing.id);
+        if (!id) throw new ChannexChannelError("unavailable", "airbnb_listings");
+        return {
+          externalRoomId: id,
+          name: title(listing.title, id),
+          maxGuests: guests(listing.occupancies),
+          rates: [{ externalRateId: id, name: AIRBNB_RATE_NAME, mealPlan: null, refundable: null }],
+        };
+      });
+    },
   };
 }
 
@@ -243,6 +295,17 @@ function code(value: unknown): string | null {
   const text =
     typeof value === "string" ? value.trim() : Number.isSafeInteger(value) ? String(value) : "";
   return text && text.length <= 100 ? text : null;
+}
+
+/** The most guests in a list of guest counts; null when it gives none we can use. */
+function guests(values: unknown): number | null {
+  const most = Math.max(
+    0,
+    ...(Array.isArray(values) ? values : []).filter((value): value is number =>
+      Number.isInteger(value),
+    ),
+  );
+  return most >= 1 && most <= 99 ? most : null;
 }
 
 function title(value: unknown, fallback: string): string {

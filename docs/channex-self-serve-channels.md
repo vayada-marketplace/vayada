@@ -35,6 +35,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 3      | `POST /channels/airbnb/sign-in/:attemptId/complete`               | 202 `SelfServeChannelResponse`, or 409 `SelfServeAirbnbSignInRefusal`, or 404 `sign_in_not_found`                                     |
 | 4      | `GET /channels/:ota/matching`                                     | `SelfServeMatching`                                                                                                                   |
 | 4      | `PUT /channels/:ota/matching` `SelfServeMatchingUpdate`           | `SelfServeMatching`, or 409 `SelfServeMatchingRefusal`                                                                                |
+| 4      | `POST /channels/:ota/matching/refresh`                            | `SelfServeMatching` with the channel's rooms read again, or 409 `SelfServeRoomsRefreshRefusal`                                        |
 | 5      | `POST /channels/:ota/go-live-check`                               | 202 `{ check }`, or 409 `SelfServeGoLiveCheckRefusal`                                                                                 |
 | 5      | `GET /channels/:ota/go-live-check`                                | `SelfServeGoLiveCheckResponse`                                                                                                        |
 | 5      | `POST /channels/:ota/go-live` `{ checkId, confirmReplace: true }` | 202 `SelfServeChannelResponse`, or 409 `SelfServeGoLiveRefusal`                                                                       |
@@ -51,6 +52,8 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
+  - The API looks for the new channel on the hotel's own Channex property. It never uses the channel id in Airbnb's return address, because that came through a browser.
+  - While a sign-in is open the channel is `connecting`. It's `not_connected` again when every sign-in has run out.
 - **Matching** (screen 4):
   - The owner matches each channel room to one vayada room, or chooses "Don't sell" (`roomTypeId: null`).
   - A room the owner hasn't saved a choice for has `decided: false`, and the screen shows "Choose a room". Before the first save, the API may suggest a room by name (`suggested: true`). `complete` needs every room decided.
@@ -60,6 +63,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   - The owner never picks or types a rate. The screen shows the placement read-only.
 - **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`). The rule is `selfServeGuestWarning` in the package, shared by the API and the screens: a count either side doesn't give never warns.
 - **Rooms read again:** the matching answer carries `roomsReadAt`, and the update sends it back. When the channel's rooms were read again since, the update answers `channel_rooms_changed`, and the screen reads matching again. Before the channel is connected, matching answers `not_connected`.
+- **Reading the rooms again:** the owner can do it on screen 4 (`matching/refresh`), for example after renaming a rate on Booking.com, and the go-live check does it first. A read that fails or comes back empty changes nothing. Airbnb's one price per listing is stored as "Airbnb price": the listing's title is the room's name, so words in it never place a rate.
 - **Offer names:** each vayada offer has `nameKey`, the same meal and cancellation key Rooms & Rates words (`pricingOfferNameKeys`), so the screens show offers in the PMS's own words and language. `name` is English, for logs and support.
 - **Refusals that name rooms:** the matching update's 409 body is `SelfServeMatchingRefusalBody`; its room codes list the refused rooms in `externalRoomIds`.
 - **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.

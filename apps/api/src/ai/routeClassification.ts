@@ -426,6 +426,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "self-serve channel matching (VAY-2657)",
   ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/matching/refresh":
+    askLater("channel_connection", "self-serve: read the channel's rooms again (VAY-2657)"),
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check":
     askLater("channel_connection", "self-serve go-live check (VAY-2658)"),
   "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check":

@@ -310,6 +310,7 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       ["POST", "/booking_com/connect", { hotelId: "7742783" }],
       ["POST", "/airbnb/sign-in", undefined],
       ["POST", `/airbnb/sign-in/${otherPropertyId}/complete`, undefined],
+      ["POST", "/booking_com/matching/refresh", undefined],
       ["POST", "/booking_com/go-live-check", undefined],
       ["GET", "/booking_com/go-live-check", undefined],
       ["POST", "/booking_com/go-live", { checkId: otherPropertyId, confirmReplace: true }],
@@ -371,6 +372,30 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       "booking_com",
       update,
     );
+  });
+
+  it("answers the new matching after reading the rooms again, or why it couldn't", async () => {
+    const channels = port();
+    const refreshRooms = vi.fn().mockResolvedValue({ status: 200 });
+    channels.matching.read.mockResolvedValue({ status: 200, body: { ota: "booking_com" } });
+    const harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      { ...channels, refreshRooms },
+    );
+    app = harness.app;
+    const refresh = () =>
+      app!.inject({ method: "POST", url: channelsUrl("/booking_com/matching/refresh"), headers });
+    let response = await refresh();
+    expect([response.statusCode, response.json()]).toEqual([200, { ota: "booking_com" }]);
+    expect(refreshRooms).toHaveBeenCalledWith(expect.anything(), propertyId, "booking_com");
+    channels.matching.read.mockClear();
+    refreshRooms.mockResolvedValue({ status: 503, body: { code: "channex_unavailable" } });
+    response = await refresh();
+    expect([response.statusCode, response.json()]).toEqual([503, { code: "channex_unavailable" }]);
+    expect(channels.matching.read).not.toHaveBeenCalled();
   });
 
   it("lets only the account owner of a pilot hotel act, and checks the body's shape", async () => {

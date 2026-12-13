@@ -394,6 +394,14 @@ export type SelfServeMatchingRefusal =
   | "channel_busy";
 
 /**
+ * 409 codes of POST …/channels/:ota/matching/refresh: reads the channel's rooms and rates again and answers the
+ * new `SelfServeMatching` (200). `roomsReadAt` moves every time, so a save made on the older answer is
+ * `channel_rooms_changed`. When the channel can't be read (503 `channex_unavailable`), nothing changes. A
+ * passed check no longer holds afterwards, as after a save.
+ */
+export type SelfServeRoomsRefreshRefusal = "not_connected" | "channel_busy";
+
+/**
  * The 409 body of the matching update. The codes about rooms (`matches_incomplete`, `no_rate_placed`,
  * `room_not_sellable`, `guest_warning_unconfirmed`) name the channel rooms they refuse, so the screen can mark
  * those rows.
