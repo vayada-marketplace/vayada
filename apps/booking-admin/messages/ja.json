@@ -2566,6 +2566,8 @@
   "concierge.connect.elsewhere.body": "1つのInstagramアカウントが回答できるのは1つのホテルだけです。先にそちらで接続を解除するか、ご自身のホテルでない場合はvayadaサポートにご連絡ください。",
   "concierge.connect.failed.title": "Instagramから応答がありません",
   "concierge.connect.failed.body": "Meta側で問題が発生しました。数分後にもう一度お試しください。問題が続く場合は、vayadaサポートにご連絡ください。",
+  "concierge.connect.refused.title": "接続を完了できませんでした",
+  "concierge.connect.refused.body": "Conciergeに必要なアクセスをMetaが拒否したため、何も接続されていません。もう一度試す前に、vayadaサポートにご連絡ください。",
   "concierge.settings.liveTitle": "Conciergeは稼働中です",
   "concierge.settings.liveText": "オフにするとすべての自動返信が止まります。ゲストは引き続きメッセージを送れます。",
   "concierge.settings.pausedTitle": "Conciergeは一時停止中です",

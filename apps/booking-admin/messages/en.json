@@ -2566,6 +2566,8 @@
   "concierge.connect.elsewhere.body": "One Instagram account can answer for one hotel. Disconnect it there first, or contact vayada support if that isn't your hotel.",
   "concierge.connect.failed.title": "Instagram didn't respond",
   "concierge.connect.failed.body": "Something went wrong on Meta's side. Try again in a few minutes. If it keeps happening, contact vayada support.",
+  "concierge.connect.refused.title": "We couldn't finish the connection",
+  "concierge.connect.refused.body": "Meta refused the access Concierge needs, so nothing was connected. Please contact vayada support before you try again.",
   "concierge.settings.liveTitle": "Concierge is live",
   "concierge.settings.liveText": "Turn off to stop all automatic replies. Guests can still message you.",
   "concierge.settings.pausedTitle": "Concierge is paused",

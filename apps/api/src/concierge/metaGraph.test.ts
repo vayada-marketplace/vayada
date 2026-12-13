@@ -2,7 +2,13 @@ import { createHmac } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createMetaGraph, MetaGraphError, verifyMetaSignedRequest } from "./metaGraph.js";
+import {
+  createMetaGraph,
+  isMetaPermissionError,
+  metaErrorFields,
+  MetaGraphError,
+  verifyMetaSignedRequest,
+} from "./metaGraph.js";
 
 const SECRET = "0123456789abcdef0123456789abcdef";
 const config = {
@@ -149,6 +155,76 @@ describe("Meta Graph client (VAY-2539)", () => {
     expect(calls[2]!.url.searchParams.get("appsecret_proof")).toBe(
       createHmac("sha256", SECRET).update(USER_TOKEN).digest("hex"),
     );
+  });
+
+  it("subscribes the Page only to fields our login configuration's permissions cover", async () => {
+    // "Vayada Concierge connect" in the Meta app; keep in step with it.
+    const granted = [
+      "business_management",
+      "instagram_basic",
+      "instagram_manage_messages",
+      "pages_manage_metadata",
+      "pages_read_engagement",
+      "pages_show_list",
+    ];
+    // Meta's "Webhooks for Pages": what subscribing a Page to each field needs.
+    const needs: Record<string, string[]> = {
+      feed: ["pages_manage_metadata", "pages_show_list"],
+      messages: ["pages_manage_metadata", "pages_show_list", "pages_messaging"],
+      messaging_postbacks: ["pages_manage_metadata", "pages_show_list", "pages_messaging"],
+    };
+    const { fetch, calls } = fakeFetch({
+      "POST /v27.0/100000000000001/subscribed_apps": { body: { success: true } },
+    });
+    await createMetaGraph(config, fetch).subscribePage("100000000000001", "EAAG-page-token");
+
+    // Meta requires the parameter.
+    const fields = calls[0]!.url.searchParams.get("subscribed_fields")!.split(",");
+    for (const field of fields) {
+      expect(needs, `add what "${field}" needs`).toHaveProperty(field);
+      expect(granted).toEqual(expect.arrayContaining(needs[field]!));
+    }
+  });
+
+  it("keeps Meta's text for the connect log only, without tokens", async () => {
+    const token = `EAAG${"a1B2".repeat(20)}`;
+    const { fetch } = fakeFetch({
+      "POST /v27.0/100000000000001/subscribed_apps": {
+        status: 403,
+        body: {
+          error: {
+            message: `(#200) instagram_business_manage_messages is missing for ${token}`,
+            type: "OAuthException",
+            code: 200,
+            fbtrace_id: "AbCdEf123",
+          },
+        },
+      },
+    });
+    const error = (await createMetaGraph(config, fetch)
+      .subscribePage("100000000000001", token)
+      .catch((caught: unknown) => caught)) as MetaGraphError;
+
+    expect(metaErrorFields(error)).toEqual({
+      metaStatus: 403,
+      metaCode: 200,
+      metaSubcode: null,
+      metaCall: "POST /100000000000001/subscribed_apps",
+      metaType: "OAuthException",
+      metaMessage: "(#200) instagram_business_manage_messages is missing for [removed]",
+      metaTraceId: "AbCdEf123",
+    });
+    // A logger copies an error's message and its enumerable fields.
+    const copied: Record<string, unknown> = { message: error.message };
+    for (const key in error) copied[key] = (error as unknown as Record<string, unknown>)[key];
+    expect(JSON.stringify(copied)).not.toMatch(/is missing|subscribed_apps|AbCdEf123/);
+  });
+
+  it("knows a permission error, which trying again can't fix", () => {
+    const permission = (code: number | null) =>
+      isMetaPermissionError(new MetaGraphError(403, code, null));
+    expect([3, 10, 200, 210, 299].map(permission)).not.toContain(false);
+    expect([null, 1, 2, 4, 100, 190, 300].map(permission)).not.toContain(true);
   });
 
   it("reports Meta's error codes only, never its message", async () => {

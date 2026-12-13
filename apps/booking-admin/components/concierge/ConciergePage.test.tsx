@@ -13,7 +13,8 @@ vi.mock("@/lib/i18n", async () => {
     );
   return { useTranslation: () => ({ t, locale: "en" }) };
 });
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+const query = vi.hoisted(() => ({ value: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query.value) }));
 vi.mock("@/components/layout/PageLayout", () => ({
   PageLayout: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
   PageHeader: ({ title, subtitle }: { title: React.ReactNode; subtitle: string }) => (
@@ -67,7 +68,36 @@ const button = (view: ReactTestRenderer, label: string) =>
 const handoverSwitch = (view: ReactTestRenderer) =>
   view.root.findByProps({ role: "switch", "aria-label": "Email me when a chat is handed over" });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  query.value = "";
+});
+
+describe("Concierge page: why a connect failed", () => {
+  it("doesn't ask to try again in a few minutes when Meta refused a permission", async () => {
+    vi.stubGlobal("window", {
+      history: { replaceState: vi.fn() },
+      location: { pathname: "/concierge" },
+    });
+    const none = { connection: null, live: false, firstReply: null };
+    query.value = "connect_error=meta_permission_refused";
+    const refused = await render(none);
+    expect(text(refused)).toContain("We couldn't finish the connection");
+    expect(text(refused)).not.toContain("in a few minutes");
+    expect(textOf(refused.root.findByProps({ href: "https://vayada.com/contact" }))).toBe(
+      "Contact support",
+    );
+    expect(button(refused, "Try again")).toBeUndefined();
+    refused.unmount();
+
+    query.value = "connect_error=meta_unavailable";
+    const down = await render(none);
+    expect(text(down)).toContain("Try again in a few minutes.");
+    expect(button(down, "Try again")).toBeDefined();
+    down.unmount();
+  });
+});
 
 describe("Concierge page: alerts for hotels (VAY-2552)", () => {
   it("shows the banner and 'Paused · not connected' when Meta ended the connection", async () => {
