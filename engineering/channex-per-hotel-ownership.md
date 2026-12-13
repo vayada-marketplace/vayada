@@ -262,10 +262,12 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    hotels keep syncing in batches. While it is on, the worker refuses to start without the batch
    grants, so before revoking them set it to `false` and empty the hotel list. Taken-over hotels
    follow only `PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS`.
-8. Free rooms before a new rate (VAY-2684): a full sync sends the hotel's free rooms before it creates
-   a rate or sends a new rate's closed nights, and again before the next closed night when a room was
-   taken or freed meanwhile. So neither a long first upload nor a stuck night holds them back. A rate
-   still opens only after a fresh free-room pass and with every closed night proven.
+8. What is live goes before a new rate (VAY-2684, VAY-2685): a full sync sends the hotel's free rooms,
+   then the changed prices and stop-sells of its live rates, before it creates a rate or sends a new
+   rate's closed nights, and again before the next closed night when something changed meanwhile. So
+   neither a long first upload nor a stuck night holds them back. A rate still opens only after a
+   fresh free-room pass and with every closed night proven. Channex takes 10 price requests a minute
+   per hotel: closed nights stop at 8, so a live price always finds room.
    `PMS_CHANNEX_FREE_ROOMS_FIRST`: `self_serve` (default) for hotels that connected themselves, `all`
    for the hotels on `PMS_CHANNEX_OWNED_PROPERTY_IDS` too, `off` for none (the old order).
 

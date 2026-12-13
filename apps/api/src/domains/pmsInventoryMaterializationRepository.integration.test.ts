@@ -6020,10 +6020,14 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         const hotel = await ownedHotel(undefined, { extraRooms: 4, nights: 366 });
         const restricted = await restrictedChannexLogin(hotel.f.propertyId);
         try {
-          const counts = (await channexFreeRoomsFirst(restricted.pool, hotel.f.propertyId, {
-            mode: "all",
-            listedPropertyIds: [hotel.f.propertyId],
-          }))!;
+          const { rooms: counts } = (await channexFreeRoomsFirst(
+            restricted.pool,
+            hotel.f.propertyId,
+            {
+              mode: "all",
+              listedPropertyIds: [hotel.f.propertyId],
+            },
+          ))!;
           const took: number[] = [];
           for (let read = 0; read < 7; read += 1) {
             const started = performance.now();
@@ -7718,6 +7722,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             )
           ).rows,
         ).toEqual([{ sales_state: "open" }]);
+        // VAY-2685: the small read of live prices, on the worker login: the published revision and
+        // the open rate. A stop-sell is a new revision, so it shows.
+        const reads = await channexFreeRoomsFirst(worker, propertyId, {
+          mode: "self_serve",
+          listedPropertyIds: [],
+        });
+        expect(await reads!.prices()).toMatch(/^1 [0-9a-f-]{36} 1 open$/);
       } finally {
         // Each step runs, also after one that failed: the next case and the other suites need the role gone.
         for (const step of [
