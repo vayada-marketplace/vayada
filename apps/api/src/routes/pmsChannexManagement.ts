@@ -5,6 +5,7 @@ import {
 } from "../domains/pmsNoShowReporting.js";
 import {
   CHANNEX_MANAGEMENT_OPERATION_TYPES,
+  type ChannelManagerOta,
   type ChannexManagementCapabilityModes,
   type ChannexManagementOperationType,
 } from "@vayada/domain-pms-channex";
@@ -19,6 +20,11 @@ import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
 import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 import { channexOwnedIds, type ChannexOwnedIds } from "../channexOwnedHotels.js";
 import type { ChannexSelfServeReadinessReader } from "../domains/channexSelfServeReadiness.js";
+import {
+  isSelfServeOta,
+  type ChannexSelfServeChannelsPort,
+  type SelfServeAnswer,
+} from "../domains/channexSelfServeChannels.js";
 import type {
   ChannexSelfServeRetryResult,
   ChannexSelfServeSetup,
@@ -59,6 +65,8 @@ export type PmsChannexManagementRoutesOptions = {
       start(context: RequestContext, propertyId: string): Promise<ChannexSelfServeStartResult>;
       retry(context: RequestContext, propertyId: string): Promise<ChannexSelfServeRetryResult>;
     };
+    /** VAY-2657/2658 (parts 3 and 4): Booking.com and Airbnb (screens 3-6). */
+    channels?: ChannexSelfServeChannelsPort;
   }>;
 };
 
@@ -284,6 +292,213 @@ export async function registerPmsChannexManagementRoutes(
           : reply.code(409).send({ code: result.code });
       },
     );
+
+  // VAY-2657/2658 (self-serve parts 3 and 4, screens 3-6): Booking.com and Airbnb, one channel at a
+  // time (docs/channex-self-serve-channels.md). Reads for everyone who reads the Channel manager page;
+  // actions for the account owner on a pilot hotel. A step that isn't built yet answers 404
+  // `self_serve_unavailable`, which the screens treat as "not available".
+  const channelsPath = "/properties/:propertyId/channel-manager/self-serve/channels";
+  type ChannelParams = { propertyId: string; ota?: string; attemptId?: string };
+  const channelRequest = async (
+    request: FastifyRequest<{ Params: ChannelParams }>,
+    reply: FastifyReply,
+    action: boolean,
+  ) => {
+    const { propertyId, ota } = request.params;
+    if (!z.uuid().safeParse(propertyId).success) {
+      await reply.code(400).send({ code: "invalid_property" });
+      return null;
+    }
+    if (ota !== undefined && !isSelfServeOta(ota)) {
+      await reply.code(400).send({ code: "invalid_body" });
+      return null;
+    }
+    if (!options.propertyAccessRepository) {
+      await reply.code(503).send({ code: "authorization_unavailable" });
+      return null;
+    }
+    const context = await enforcePmsPropertyRoutePolicy(
+      request,
+      action
+        ? { propertyId, permission: "finance.billing.manage", allowedRelationships: ["owner"] }
+        : {
+            propertyId,
+            permission: "pms.channel_manager.read",
+            allowedRelationships: ["owner", "operator", "front_desk"],
+          },
+      options.propertyAccessRepository,
+    );
+    reply.header("Cache-Control", "private, no-store");
+    const channels = options.selfServe?.channels;
+    if (!channels) {
+      await reply.code(404).send({ code: "self_serve_unavailable" });
+      return null;
+    }
+    if (action && !options.selfServe!.propertyIds.includes(propertyId.toLowerCase())) {
+      await reply.code(409).send({ code: "not_in_pilot" });
+      return null;
+    }
+    return { context, propertyId, ota: ota as ChannelManagerOta, channels };
+  };
+  const answer = (reply: FastifyReply, result: SelfServeAnswer<unknown> | undefined) =>
+    result
+      ? reply.code(result.status).send(result.body)
+      : reply.code(404).send({ code: "self_serve_unavailable" });
+  const invalidBody = (reply: FastifyReply) => reply.code(400).send({ code: "invalid_body" });
+
+  app.get<{ Params: ChannelParams }>(channelsPath, async (request, reply) => {
+    const call = await channelRequest(request, reply, false);
+    if (!call) return reply;
+    const owner = await isAccountOwner(request, call.propertyId, options.propertyAccessRepository!);
+    return { owner, channels: await call.channels.list(call.propertyId) };
+  });
+
+  const hotelIdBody = z.object({ hotelId: z.string().max(64) }).strict();
+  for (const step of ["check", "connect"] as const)
+    app.post<{ Params: ChannelParams; Body: unknown }>(
+      `${channelsPath}/booking_com/${step}`,
+      async (request, reply) => {
+        const call = await channelRequest(request, reply, true);
+        if (!call) return reply;
+        const body = hotelIdBody.safeParse(request.body);
+        if (!body.success) return invalidBody(reply);
+        const run =
+          step === "check" ? call.channels.bookingComCheck : call.channels.bookingComConnect;
+        return answer(reply, await run?.(call.context, call.propertyId, body.data.hotelId.trim()));
+      },
+    );
+
+  app.post<{ Params: ChannelParams }>(`${channelsPath}/airbnb/sign-in`, async (request, reply) => {
+    const call = await channelRequest(request, reply, true);
+    if (!call) return reply;
+    return answer(reply, await call.channels.airbnbSignIn?.(call.context, call.propertyId));
+  });
+
+  app.post<{ Params: ChannelParams }>(
+    `${channelsPath}/airbnb/sign-in/:attemptId/complete`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      if (!call.channels.airbnbComplete) return answer(reply, undefined);
+      // An attempt id is always a UUID: anything else is no attempt of this hotel.
+      if (!z.uuid().safeParse(request.params.attemptId).success)
+        return reply.code(404).send({ code: "sign_in_not_found" });
+      return answer(
+        reply,
+        await call.channels.airbnbComplete(
+          call.context,
+          call.propertyId,
+          request.params.attemptId!,
+        ),
+      );
+    },
+  );
+
+  app.get<{ Params: ChannelParams }>(`${channelsPath}/:ota/matching`, async (request, reply) => {
+    const call = await channelRequest(request, reply, false);
+    if (!call) return reply;
+    return answer(reply, await call.channels.matching?.read(call.propertyId, call.ota));
+  });
+
+  const matchingBody = z
+    .object({
+      markupPercent: z.string().max(20),
+      roomsReadAt: z.string().max(40),
+      rooms: z
+        .array(
+          z
+            .object({
+              externalRoomId: z.string().min(1).max(100),
+              roomTypeId: z.uuid().nullable(),
+              confirmGuestWarning: z.boolean().optional(),
+              // The meals the owner confirmed, each for the offer the screen showed (VAY-2657).
+              confirmMeals: z
+                .array(
+                  z
+                    .object({
+                      externalRateId: z.string().min(1).max(100),
+                      offerId: z.uuid(),
+                      meal: z.enum([
+                        "room_only",
+                        "breakfast",
+                        "half_board",
+                        "full_board",
+                        "all_inclusive",
+                      ]),
+                    })
+                    .strict(),
+                )
+                .max(100)
+                .optional(),
+            })
+            .strict(),
+        )
+        .max(500),
+    })
+    .strict();
+  app.put<{ Params: ChannelParams; Body: unknown }>(
+    `${channelsPath}/:ota/matching`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      if (!call.channels.matching) return answer(reply, undefined);
+      const body = matchingBody.safeParse(request.body);
+      if (!body.success) return invalidBody(reply);
+      return answer(
+        reply,
+        await call.channels.matching.save(call.context, call.propertyId, call.ota, body.data),
+      );
+    },
+  );
+
+  app.post<{ Params: ChannelParams }>(
+    `${channelsPath}/:ota/go-live-check`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      return answer(
+        reply,
+        await call.channels.goLiveCheck?.start(call.context, call.propertyId, call.ota),
+      );
+    },
+  );
+  app.get<{ Params: ChannelParams }>(
+    `${channelsPath}/:ota/go-live-check`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, false);
+      if (!call) return reply;
+      return answer(reply, await call.channels.goLiveCheck?.read(call.propertyId, call.ota));
+    },
+  );
+
+  const goLiveBody = z
+    .object({ checkId: z.uuid(), confirmReplace: z.unknown().optional() })
+    .strict();
+  app.post<{ Params: ChannelParams; Body: unknown }>(
+    `${channelsPath}/:ota/go-live`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      if (!call.channels.goLive) return answer(reply, undefined);
+      const body = goLiveBody.safeParse(request.body);
+      if (!body.success) return invalidBody(reply);
+      // Going live replaces the channel's own rooms and prices: the owner confirms it every time.
+      if (body.data.confirmReplace !== true)
+        return reply.code(409).send({ code: "confirmation_required" });
+      return answer(
+        reply,
+        await call.channels.goLive(call.context, call.propertyId, call.ota, body.data.checkId),
+      );
+    },
+  );
+
+  for (const step of ["pause", "retry"] as const)
+    app.post<{ Params: ChannelParams }>(`${channelsPath}/:ota/${step}`, async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      const run = step === "pause" ? call.channels.pause : call.channels.retry;
+      return answer(reply, await run?.(call.context, call.propertyId, call.ota));
+    });
 
   app.get<{ Params: { propertyId: string } }>(
     "/properties/:propertyId/channex/alerts",

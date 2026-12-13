@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import type { ChannexSelfServeReadiness } from "./domains/channexSelfServeReadiness.js";
 import type { PmsChannexManagementReadRepository } from "./domains/pmsChannexManagementReadModel.js";
+import type { ChannexSelfServeChannelsPort } from "./domains/channexSelfServeChannels.js";
 
 const propertyId = "26560000-0000-4000-8000-000000000001";
 const otherPropertyId = "26560000-0000-4000-8000-000000000002";
@@ -232,11 +233,244 @@ const OBSERVE_ONLY = {
   iframe: "observe_only",
 } as const;
 
+describe("Self-serve channel routes (VAY-2657/2658)", () => {
+  let app: Awaited<ReturnType<typeof testApp>>["app"] | null = null;
+  afterEach(async () => {
+    await app?.close();
+    app = null;
+  });
+  const channelsUrl = (rest = "", id = propertyId) =>
+    `/api/pms/properties/${id}/channel-manager/self-serve/channels${rest}`;
+  const bookingCom = {
+    ota: "booking_com" as const,
+    phase: "matching" as const,
+    otaPropertyId: "7742783",
+    otaPropertyName: "Hotel Sunbird",
+    rooms: { onChannel: 3, matched: 0, notSold: 0 },
+    markupPercent: "0",
+    changesPending: false,
+    problem: null,
+    selling: false,
+    liveSince: null,
+    updatedAt: "2026-12-13T10:00:00.000Z",
+  };
+  const port = () => ({
+    list: vi.fn().mockResolvedValue([bookingCom]),
+    matching: {
+      read: vi.fn().mockResolvedValue({ status: 409, body: { code: "not_connected" } }),
+      save: vi.fn().mockResolvedValue({
+        status: 409,
+        body: { code: "no_rate_placed", externalRoomIds: ["r2"] },
+      }),
+    },
+  });
+
+  it("reads both channels for everyone who reads the page, uncached", async () => {
+    for (const [access, owner] of [
+      [{ permissions: OWNER, relationship: "owner" as const }, true],
+      [{ permissions: HOTEL_ADMIN, relationship: "operator" as const }, false],
+    ] as const) {
+      const channels = port();
+      const harness = await testApp(access, [propertyId], ready, true, channels);
+      app = harness.app;
+      const response = await app.inject({ method: "GET", url: channelsUrl(), headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ owner, channels: [bookingCom] });
+      expect(channels.list).toHaveBeenCalledWith(propertyId);
+      await app.close();
+      app = null;
+    }
+  });
+
+  it("is unknown while self-serve is off, and for a step that isn't built yet", async () => {
+    let harness = await testApp({ permissions: OWNER, relationship: "owner" }, null);
+    app = harness.app;
+    for (const [method, rest] of [
+      ["GET", ""],
+      ["GET", "/booking_com/matching"],
+      ["POST", "/airbnb/pause"],
+    ] as const) {
+      const response = await app.inject({ method, url: channelsUrl(rest), headers });
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toEqual({ code: "self_serve_unavailable" });
+    }
+    await app.close();
+    // On, but only the list and matching exist: the other steps are unknown.
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      port(),
+    );
+    app = harness.app;
+    for (const [method, rest, payload] of [
+      ["POST", "/booking_com/check", { hotelId: "7742783" }],
+      ["POST", "/booking_com/connect", { hotelId: "7742783" }],
+      ["POST", "/airbnb/sign-in", undefined],
+      ["POST", `/airbnb/sign-in/${otherPropertyId}/complete`, undefined],
+      ["POST", "/booking_com/go-live-check", undefined],
+      ["GET", "/booking_com/go-live-check", undefined],
+      ["POST", "/booking_com/go-live", { checkId: otherPropertyId, confirmReplace: true }],
+      ["POST", "/booking_com/pause", undefined],
+      ["POST", "/booking_com/retry", undefined],
+    ] as const) {
+      const response = await app.inject({ method, url: channelsUrl(rest), headers, payload });
+      expect([rest, response.statusCode, response.json()]).toEqual([
+        rest,
+        404,
+        { code: "self_serve_unavailable" },
+      ]);
+    }
+  });
+
+  it("passes the step's own answer through, refusals with the rooms they name", async () => {
+    const channels = port();
+    const harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      channels,
+    );
+    app = harness.app;
+    let response = await app.inject({
+      method: "GET",
+      url: channelsUrl("/airbnb/matching"),
+      headers,
+    });
+    expect([response.statusCode, response.json()]).toEqual([409, { code: "not_connected" }]);
+    expect(channels.matching.read).toHaveBeenCalledWith(propertyId, "airbnb");
+    const update = {
+      markupPercent: "12.5",
+      roomsReadAt: "2026-12-13T10:00:00.000Z",
+      rooms: [
+        { externalRoomId: "r1", roomTypeId: otherPropertyId },
+        {
+          externalRoomId: "r2",
+          roomTypeId: otherPropertyId,
+          confirmGuestWarning: true,
+          confirmMeals: [{ externalRateId: "c", offerId: otherPropertyId, meal: "room_only" }],
+        },
+      ],
+    };
+    response = await app.inject({
+      method: "PUT",
+      url: channelsUrl("/booking_com/matching"),
+      headers,
+      payload: update,
+    });
+    expect([response.statusCode, response.json()]).toEqual([
+      409,
+      { code: "no_rate_placed", externalRoomIds: ["r2"] },
+    ]);
+    expect(channels.matching.save).toHaveBeenCalledWith(
+      expect.objectContaining({ actor: expect.anything() }),
+      propertyId,
+      "booking_com",
+      update,
+    );
+  });
+
+  it("lets only the account owner of a pilot hotel act, and checks the body's shape", async () => {
+    let channels = port();
+    let harness = await testApp(
+      { permissions: HOTEL_ADMIN, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      channels,
+    );
+    app = harness.app;
+    const put = async (payload: object, rest = "/booking_com/matching", id = propertyId) =>
+      await app!.inject({ method: "PUT", url: channelsUrl(rest, id), headers, payload });
+    const valid = { markupPercent: "0", roomsReadAt: "2026-12-13T10:00:00.000Z", rooms: [] };
+    expect((await put(valid)).statusCode).toBe(403);
+    await app.close();
+    channels = port();
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [otherPropertyId],
+      ready,
+      true,
+      channels,
+    );
+    app = harness.app;
+    let response = await put(valid);
+    expect([response.statusCode, response.json()]).toEqual([409, { code: "not_in_pilot" }]);
+    await app.close();
+    channels = port();
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      { ...channels, goLive: vi.fn(), airbnbComplete: vi.fn() },
+    );
+    app = harness.app;
+    for (const [payload, rest, code] of [
+      [valid, "/expedia/matching", "invalid_body"],
+      [
+        { ...valid, rooms: [{ externalRoomId: "r1", roomTypeId: "suite" }] },
+        undefined,
+        "invalid_body",
+      ],
+      [{ markupPercent: "0", rooms: [] }, undefined, "invalid_body"],
+      [{ ...valid, extra: true }, undefined, "invalid_body"],
+      [
+        { ...valid, rooms: [{ externalRoomId: "r1", roomTypeId: null, confirmMeals: true }] },
+        undefined,
+        "invalid_body",
+      ],
+      [
+        {
+          ...valid,
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: null,
+              confirmMeals: [{ externalRateId: "c", offerId: otherPropertyId, meal: "brunch" }],
+            },
+          ],
+        },
+        undefined,
+        "invalid_body",
+      ],
+    ] as const) {
+      response = await put(payload, rest);
+      expect([response.statusCode, response.json()]).toEqual([400, { code }]);
+    }
+    response = await put(valid, undefined, "not-a-uuid");
+    expect([response.statusCode, response.json()]).toEqual([400, { code: "invalid_property" }]);
+    expect(channels.matching.save).not.toHaveBeenCalled();
+    // Go live needs the owner's confirmation every time.
+    response = await app.inject({
+      method: "POST",
+      url: channelsUrl("/booking_com/go-live"),
+      headers,
+      payload: { checkId: otherPropertyId },
+    });
+    expect([response.statusCode, response.json()]).toEqual([
+      409,
+      { code: "confirmation_required" },
+    ]);
+    // An Airbnb attempt id is a UUID; anything else is no attempt of this hotel.
+    response = await app.inject({
+      method: "POST",
+      url: channelsUrl("/airbnb/sign-in/abc/complete"),
+      headers,
+    });
+    expect([response.statusCode, response.json()]).toEqual([404, { code: "sign_in_not_found" }]);
+  });
+});
+
 async function testApp(
   access: { permissions: PermissionKey[]; relationship: "owner" | "operator" },
   pilot: readonly string[] | null = [propertyId],
   readiness: ChannexSelfServeReadiness | null = ready,
   withSetup = true,
+  channels?: ChannexSelfServeChannelsPort,
 ) {
   const read = vi.fn().mockResolvedValue(readiness);
   const setup = {
@@ -316,6 +550,7 @@ async function testApp(
               readiness: { read },
               propertyIds: pilot,
               ...(withSetup ? { setup } : {}),
+              ...(channels ? { channels } : {}),
             },
           }
         : {}),

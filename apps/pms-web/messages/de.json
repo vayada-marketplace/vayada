@@ -4270,6 +4270,7 @@
   "channelManager.selfServe.match.refusal.guest_warning_unconfirmed": "Bestätigen Sie den Hinweis zu den Gästen bei jedem markierten Zimmer.",
   "channelManager.selfServe.match.refusal.markup_invalid": "Geben Sie eine Zahl von 0 bis 100 mit höchstens zwei Nachkommastellen ein.",
   "channelManager.selfServe.match.refusal.channel_rooms_changed": "Die Zimmer auf {channel} haben sich geändert, seit Sie diese Seite geöffnet haben. Sie werden jetzt neu angezeigt; prüfen Sie sie und speichern Sie erneut.",
+  "channelManager.selfServe.match.refusal.not_connected": "{channel} ist noch nicht verbunden. Verbinden Sie den Kanal zuerst und ordnen Sie dann die Zimmer zu.",
   "auth.password.forgotDescription": "Geben Sie Ihre E-Mail-Adresse ein und wir senden Ihnen einen Link zum Zurücksetzen.",
   "auth.password.sent": "Wenn ein Konto mit dieser E-Mail-Adresse existiert, erhalten Sie in Kürze Anweisungen.",
   "auth.password.backToSignIn": "Zurück zur Anmeldung",

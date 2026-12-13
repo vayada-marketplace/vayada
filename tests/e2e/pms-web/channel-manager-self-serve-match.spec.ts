@@ -88,21 +88,47 @@ const channelRooms = [
     rates: [{ externalRateId: "d", name: "Standard Rate" }],
   },
 ];
+const key = (meal: string, cancellation: string) => ({
+  meal,
+  cancellation,
+  days: null,
+  number: null,
+});
 const vayadaRooms = [
   {
     roomTypeId: "deluxe",
     name: "Deluxe Room",
     maxGuests: 2,
     offers: [
-      { offerId: "o1", name: "Flexible", mealPlan: null, maxGuests: 2 },
-      { offerId: "o2", name: "Non-refundable", mealPlan: null, maxGuests: 2 },
+      {
+        offerId: "o1",
+        name: "Flexible",
+        nameKey: key("room_only", "free"),
+        mealPlan: null,
+        maxGuests: 2,
+      },
+      {
+        offerId: "o2",
+        name: "Non-refundable",
+        nameKey: key("room_only", "non_refundable"),
+        mealPlan: null,
+        maxGuests: 2,
+      },
     ],
   },
   {
     roomTypeId: "villa",
     name: "Garden Villa",
     maxGuests: 3,
-    offers: [{ offerId: "o3", name: "Bed and breakfast", mealPlan: "breakfast", maxGuests: 3 }],
+    offers: [
+      {
+        offerId: "o3",
+        name: "Bed and breakfast",
+        nameKey: key("breakfast", "free"),
+        mealPlan: "breakfast",
+        maxGuests: 3,
+      },
+    ],
   },
 ];
 const suggested = {
@@ -129,6 +155,7 @@ const suggested = {
     room({ externalRoomId: "r3" }),
   ],
   complete: false,
+  roomsReadAt: "2026-12-12T10:00:00.000Z",
 };
 const saved = {
   ...suggested,
@@ -213,6 +240,7 @@ test("matches Booking.com's rooms and saves the whole set once, on a phone", asy
   expect(puts).toEqual([
     {
       markupPercent: "15",
+      roomsReadAt: "2026-12-12T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: "deluxe" },
         { externalRoomId: "r2", roomTypeId: "villa", confirmGuestWarning: true },

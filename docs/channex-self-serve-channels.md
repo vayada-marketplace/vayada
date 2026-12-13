@@ -9,7 +9,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 - **Reads (GET):** `pms.channel_manager.read`, for the owner, operators and front desk. Staff see every step read-only.
 - **Actions (POST and PUT):** the account owner only, the same as Start.
 - **While self-serve is off:** every route answers `404 self_serve_unavailable`.
-  - Until parts 3 and 4 are live, the channel routes don't exist at all, so they answer a plain 404. The screens treat any 404 as "not available" and keep today's page.
+  - Until parts 3 and 4 are live, the channel routes answer 404 `self_serve_unavailable`, and so does each step until it's built. The screens treat any 404 as "not available" and keep today's page.
 - **During the pilot:** only pilot hotels may act. Others get `409 not_in_pilot`, and the ready check reads `available: false`.
 - **Common codes:** every route can answer `400 invalid_property` / `invalid_body`, and `503 channex_unavailable` (Channex couldn't be reached and nothing changed). The other 409 codes are listed per route in the types.
 
@@ -47,6 +47,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 - **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
+  - `provider_not_selected` covers two cases that Booking.com doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, or the hotel ID is wrong. The screen names both.
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
@@ -58,6 +59,8 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   - A rate no offer fits isn't sold. A matched room with no placeable rate is refused (`no_rate_placed`).
   - The owner never picks or types a rate. The screen shows the placement read-only.
 - **Guest-count warning:** a room the channel sells for more guests than the vayada room takes has a warning. It must be confirmed (`confirmGuestWarning: true`). The rule is `selfServeGuestWarning` in the package, shared by the API and the screens: a count either side doesn't give never warns.
+- **Rooms read again:** the matching answer carries `roomsReadAt`, and the update sends it back. When the channel's rooms were read again since, the update answers `channel_rooms_changed`, and the screen reads matching again. Before the channel is connected, matching answers `not_connected`.
+- **Offer names:** each vayada offer has `nameKey`, the same meal and cancellation key Rooms & Rates words (`pricingOfferNameKeys`), so the screens show offers in the PMS's own words and language. `name` is English, for logs and support.
 - **Refusals that name rooms:** the matching update's 409 body is `SelfServeMatchingRefusalBody`; its room codes list the refused rooms in `externalRoomIds`.
 - **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.
 - **Matches reach Channex only at the go-live check**, never on save. The update always sends the whole set, because Channex replaces a channel's mappings as a whole. On a live channel, saved changes wait for the next go live; the channel shows `changesPending`.
@@ -66,6 +69,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
   3. It reads back 12 months of free rooms.
   4. It works out one night's price example from the same published price and markup that will go out.
+  5. Booking.com refuses prices below 5 EUR. Part 4 adds a blocker for a price that would go out below that.
   - While the channel sells, the bookings step is `skipped`: its bookings already arrive. A paused channel runs it like the first go live, because bookings made on the channel while it was off may not have reached the PMS.
   - "Check again" also retries the bookings the last check couldn't place. The owner doesn't need Retry import first.
   - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry continues the same check.
@@ -75,5 +79,24 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
 - **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
 - **No Resume:** a paused channel goes live again through the screen 5 check.
+- **Opening offers for sale (part 4):** an offer starts closed for sale in Channex, and closes again when it gets a new version there.
+  - Go live opens exactly the offers it maps.
+  - When an offer that a live channel already sells gets a new version, it opens again by itself only after the new version passed its check in Channex and its prices were delivered.
+  - Until then it stays closed, and screen 6 says so with the reason. It never stays closed silently.
 - **Problems:** a failed step keeps its phase, and sets `problem` on the channel. `retry` runs that step again. Nothing is undone automatically.
 - **Audit:** every action is audited, with the owner as the actor.
+
+## Storage (migration 0584)
+
+The API runtime login owns all of it. No Channex worker login reads or writes these tables.
+
+| Table                                    | What it holds                                                                                                                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pms.channex_self_serve_channels`        | One row per channel a hotel started; no row is `not_connected`. Phase, problem, `selling`, markup, `applied` (what Channex has), `changes_pending`, `live_since`, `rooms_read_at`. |
+| `pms.channex_self_serve_channel_rooms`   | The channel's rooms as last read, with their rates (meal plan and refundability where the channel names them).                                                                     |
+| `pms.channex_self_serve_room_matches`    | The owner's saved choice per channel room: a vayada room, or "Don't sell" (`room_type_id` null). No row: not decided yet.                                                          |
+| `pms.channex_self_serve_rate_matches`    | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
+| `pms.channex_self_serve_go_live_checks`  | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
+| `pms.channex_self_serve_airbnb_sign_ins` | Screen 3's Airbnb sign-ins: the hotel, the 2-hour expiry, the channel Channex created. Only a hash of the state token is stored.                                                   |
+
+The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has, and the placements of rates it lost. An empty read is refused.

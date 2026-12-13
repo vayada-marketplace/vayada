@@ -39,6 +39,7 @@ export type MatchActions = {
 // The matching update's own refusals (typed against the contract); channel_busy and the common codes are
 // worded as for every channel press.
 const MATCHING_REFUSALS: Record<Exclude<SelfServeMatchingRefusal, "channel_busy">, true> = {
+  not_connected: true,
   matches_incomplete: true,
   no_rate_placed: true,
   room_not_sellable: true,
@@ -295,6 +296,7 @@ export function MatchRooms({
     try {
       const next = await actionsRef.current.saveMatching(ota, {
         markupPercent,
+        roomsReadAt: matching.roomsReadAt,
         rooms: rows.map((row) => ({
           externalRoomId: row.room.externalRoomId,
           roomTypeId: row.choice ?? null,

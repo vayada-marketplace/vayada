@@ -2577,6 +2577,8 @@ const app = buildApp({
               readiness: channexSelfServeReadiness,
               propertyIds: config.channexManagement.selfServePropertyIds ?? [],
               setup: channexSelfServeSetup,
+              // VAY-2657: `channels` (createChannexSelfServeChannels on channexSelfServePool) is wired with
+              // connect. Until then every channel route answers 404 and the screens stay on screen 2.
             }
           : undefined,
       }
