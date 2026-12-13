@@ -336,17 +336,17 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
         if (mine === "other")
           return await stop("channel_create_failed", "channel_already_in_channex");
         if (mine) return await keepChannel(mine, "channel_adopted");
-        // The test passes only while no channel in Channex uses the hotel ID: then no create of ours went
-        // through either. In use, after an earlier create without an answer: it may be ours, not shown yet.
-        const free = await channex.testBookingCom(hotelId);
-        if (!free && sent) return await wait();
-        return await result(free ? "gone" : "taken", async (client) => {
+        // Only Channex's own words say the hotel ID is in use: the test passes for an ID another Channex account
+        // holds. In use after an earlier create without an answer: it may be ours, not shown yet.
+        const inUse = error.inUse;
+        if (inUse && sent) return await wait();
+        return await result(inUse ? "taken" : "gone", async (client) => {
           await removeUnconnected(client, propertyId, ota);
           await audit(client, propertyId, system, "channel_connect_refused", {
             ota,
             hotelId,
             status: error.status,
-            inUse: !free,
+            inUse,
           });
         });
       }

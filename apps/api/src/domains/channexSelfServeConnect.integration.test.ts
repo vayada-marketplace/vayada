@@ -28,7 +28,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
 
   // Channex, as far as connect sees it: the channels it holds, and how its next answers go wrong. As the
   // real one, it allows one channel per Booking.com hotel ID, and its test fails for an ID in use.
-  type Held = ChannexChannel & { property: string; hidden?: boolean };
+  type Held = ChannexChannel & { property: string; hidden?: boolean; elsewhere?: boolean };
   type Create = "ok" | "lost_after" | "lost_before" | "refused" | "unavailable" | "crash";
   let held: Held[] = [];
   let creates = 0;
@@ -72,7 +72,12 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       propertyGroup: async () => reading("group"),
       channels: async (property) =>
         reading(held.filter((channel) => channel.property === property && !channel.hidden)),
-      testBookingCom: async (hotelId) => reading(allowed && !inUse(hotelId)),
+      // As on staging: the test passes for an ID that another Channex account holds.
+      testBookingCom: async (hotelId) =>
+        reading(
+          allowed &&
+            !held.some((channel) => channel.otaPropertyId === hotelId && !channel.elsewhere),
+        ),
       bookingComRooms: readRooms,
       airbnbListings: readRooms,
       airbnbSignInUrl: async (input) => {
@@ -84,8 +89,8 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
         titles.push(title);
         // Wide enough that a second press would overlap it.
         await new Promise((resolve) => setTimeout(resolve, 50));
-        if (onCreate === "refused" || inUse(hotelId))
-          throw new ChannexChannelError("refused", "channel_create", 422);
+        if (inUse(hotelId)) throw new ChannexChannelError("refused", "channel_create", 422, true);
+        if (onCreate === "refused") throw new ChannexChannelError("refused", "channel_create", 422);
         if (onCreate === "unavailable")
           throw new ChannexChannelError("unavailable", "channel_create", 403);
         if (onCreate === "lost_before") throw new ChannexChannelError("unknown", "channel_create");
@@ -299,6 +304,27 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     expect((await channelOf(id)).phase).toBe("not_connected");
     onCreate = "ok";
     expect((await connect.bookingComConnect(context, id, hotelNumber())).status).toBe(202);
+  });
+
+  it("says a hotel ID is in use when another Channex account holds it, though the check passed", async () => {
+    const { id, context } = await hotel();
+    const hotelId = hotelNumber();
+    held.push({
+      id: randomUUID(),
+      ota: "booking_com",
+      otaPropertyId: hotelId,
+      active: true,
+      shared: false,
+      property: "another-account",
+      elsewhere: true,
+    });
+    expect(await connect.bookingComCheck(context, id, hotelId)).toMatchObject({ status: 200 });
+    expect(await connect.bookingComConnect(context, id, hotelId)).toEqual({
+      status: 409,
+      body: { code: "hotel_id_in_use" },
+    });
+    expect((await channelOf(id)).phase).toBe("not_connected");
+    expect([creates, held.length]).toEqual([1, 1]);
   });
 
   it("says a hotel ID is in use when someone else connected it right after the check", async () => {
