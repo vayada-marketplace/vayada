@@ -187,8 +187,13 @@ describe("api config", () => {
       expect(() => loadConfig({ ...selfServeEnv, ...missing })).toThrow(
         "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed",
       );
-    // VAY-2679: self-serve hotels send in batches unless the switch says no; nothing without self-serve.
+    // VAY-2679: self-serve hotels send in batches unless the switch says no. The connected ones keep
+    // batching while new set-ups are off; without ownership from claims there are none.
     expect(loadConfig(selfServeEnv).channexManagement.selfServeBatch).toBe(true);
+    expect(
+      loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE: "false" }).channexManagement
+        .selfServeBatch,
+    ).toBe(true);
     expect(
       loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_BATCH: "false" }).channexManagement
         .selfServeBatch,

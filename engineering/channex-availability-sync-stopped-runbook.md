@@ -42,7 +42,8 @@ the key from SSM in an environment variable that is never printed. No writes, no
 2. The hotel's latest `channex.sync_ari` jobs on `pms.channex.management`: `status`,
    `attempts_count`, and `job_metadata` `lastErrorCode` and `lastErrorMessage`. Also their
    `platform.dead_letter_events` row and its `reason_code`.
-3. For a hotel on batched sends (`PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS`), the latest
+3. For a hotel on batched sends (on `PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS`, or with an active
+   `self_serve` claim while `PMS_CHANNEX_SELF_SERVE_BATCH` isn't `false`), the latest
    `pms.channex_room_availability_deliveries` row (`state`), its receipt (`outcome`,
    `http_status`, `has_warnings`, `warning_reason`) and its night checks (`confirmed` or
    `mismatched`).

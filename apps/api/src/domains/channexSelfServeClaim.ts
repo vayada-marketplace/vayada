@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 /**
  * VAY-2679: whether the hotel connected itself, from its active Channex claim. Self-serve hotels
  * send in batches without a list someone maintains; a hotel taken over from the old system (Tiga,
- * Aether) has another claim source, so nothing here changes what it sends.
+ * Aether) has the claim source `handover`, so nothing here changes what it sends.
  */
 export async function isChannexSelfServeHotel(
   db: Pick<Pool | PoolClient, "query">,

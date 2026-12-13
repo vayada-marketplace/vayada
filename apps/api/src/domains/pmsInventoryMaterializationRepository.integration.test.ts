@@ -5256,14 +5256,14 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       expect(hotel.channex.postValues.splice(0)).toEqual([1]);
     }
 
-    /** VAY-2679: as the hotel's own set-up leaves its claim (0582 allows that change only there). */
-    async function claimAsSelfServe(propertyId: string) {
+    /** VAY-2679: how the hotel came to Channex (0582 allows this change only in a set-up). */
+    async function setClaimSource(propertyId: string, source: string) {
       await admin.query("BEGIN");
       try {
         await admin.query("SET LOCAL session_replication_role=replica");
         await admin.query(
-          "UPDATE pms.channel_binding_claims SET claim_source='self_serve' WHERE property_id=$1",
-          [propertyId],
+          "UPDATE pms.channel_binding_claims SET claim_source=$2 WHERE property_id=$1",
+          [propertyId, source],
         );
         await admin.query("COMMIT");
       } catch (error) {
@@ -5950,8 +5950,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         claimedOwnedPropertyIds: [f.propertyId],
       });
 
-      // VAY-2679: the exact text of each POST. The two "taken over" cases are Tiga and Aether's: they
-      // pin what those hotels send, whatever the self-serve switch says.
+      // VAY-2679: the exact text of each POST. "Taken over and listed" is Tiga and Aether: it pins what
+      // those hotels send, whatever the self-serve switch says.
       it.each([
         ["connected itself", { claim: "self_serve", listed: false, selfServe: true }, "batch"],
         [
@@ -5960,21 +5960,31 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           "night by night",
         ],
         [
+          "was taken over and is listed",
+          { claim: "handover", listed: true, selfServe: true },
+          "batch",
+        ],
+        [
+          "was taken over and is listed, with the switch off",
+          { claim: "handover", listed: true, selfServe: false },
+          "batch",
+        ],
+        [
           "was taken over and isn't listed",
-          { claim: "enable", listed: false, selfServe: true },
+          { claim: "handover", listed: false, selfServe: true },
           "night by night",
         ],
         [
-          "was taken over and is listed",
-          { claim: "enable", listed: true, selfServe: true },
-          "batch",
+          "has an enable claim",
+          { claim: "enable", listed: false, selfServe: true },
+          "night by night",
         ],
       ] as const)(
         "a hotel that %s sends its free rooms as expected",
         async (_hotel, { claim, listed, selfServe }, sends) => {
           const hotel = await ownedHotel(undefined, { batch: true });
           const { f, channex, schedule } = hotel;
-          if (claim === "self_serve") await claimAsSelfServe(f.propertyId);
+          await setClaimSource(f.propertyId, claim);
           const worker = managementWorker(f, channex, syncScope(f), undefined, channelPool, {
             batchPropertyIds: listed ? [f.propertyId] : [],
             batchSelfServe: selfServe,
