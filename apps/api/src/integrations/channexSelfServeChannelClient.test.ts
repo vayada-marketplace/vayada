@@ -51,6 +51,7 @@ const listed = (overrides: Record<string, unknown> = {}) => ({
   id: CHANNEL,
   attributes: {
     channel: "BookingCom",
+    title: "Opera",
     is_active: false,
     properties: [PROPERTY],
     settings: { hotel_id: "5868189" },
@@ -139,8 +140,15 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       }),
     );
     expect(await channex.channels(PROPERTY)).toEqual([
-      { id: CHANNEL, ota: "booking_com", otaPropertyId: "5868189", active: false, shared: false },
-      { id: "air", ota: "airbnb", otaPropertyId: null, active: true, shared: true },
+      {
+        id: CHANNEL,
+        ota: "booking_com",
+        otaPropertyId: "5868189",
+        active: false,
+        shared: false,
+        title: "Opera",
+      },
+      { id: "air", ota: "airbnb", otaPropertyId: null, active: true, shared: true, title: "Opera" },
     ]);
     expect(request.mock.calls.map(([url]) => url.searchParams.get("pagination[page]"))).toEqual([
       "1",
@@ -210,13 +218,50 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         ).channex,
       ),
     );
-    expect([held.kind, held.inUse]).toEqual(["refused", true]);
+    expect([held.kind, held.inUse, held.code]).toEqual(["refused", true, "validation_error"]);
     const other = await failure(
       create(client(answer({ errors: { details: { group_id: ["is invalid"] } } }, 422)).channex),
     );
-    expect([other.kind, other.inUse]).toEqual(["refused", false]);
+    expect([other.kind, other.inUse, other.code]).toEqual(["refused", false, null]);
+    // Only a plain code is kept, never Channex's text: it may quote a setting.
+    const text = await failure(
+      create(client(answer({ errors: { code: "Hotel 7742783 is wrong" } }, 422)).channex),
+    );
+    expect([text.code, text.message]).toEqual([null, "channex_channel_create_refused_422"]);
     // Taken, but without an id: read Channex again rather than create another.
     expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
+  });
+
+  it("deletes one channel by its id, and takes one that's already gone as deleted", async () => {
+    const { channex, request } = client(answer({ meta: { message: "Success" } }));
+    await channex.deleteChannel(CHANNEL);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname, init!.body]).toEqual([
+      "DELETE",
+      `/api/v1/channels/${CHANNEL}`,
+      undefined,
+    ]);
+    await client(answer({ errors: {} }, 404)).channex.deleteChannel(CHANNEL);
+    for (const [status, kind] of [
+      [422, "refused"],
+      [403, "unavailable"],
+      [502, "unknown"],
+    ] as const)
+      expect((await failure(client(answer({}, status)).channex.deleteChannel(CHANNEL))).kind).toBe(
+        kind,
+      );
+  });
+
+  it("takes only Channex's 404 for a channel that's gone", async () => {
+    const { channex, request } = client(answer({ data: { id: CHANNEL } }));
+    expect(await channex.channelExists(CHANNEL)).toBe(true);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual(["GET", `/api/v1/channels/${CHANNEL}`]);
+    expect(await client(answer({ errors: {} }, 404)).channex.channelExists(CHANNEL)).toBe(false);
+    for (const status of [401, 403, 429, 502])
+      expect((await failure(client(answer({}, status)).channex.channelExists(CHANNEL))).kind).toBe(
+        "unavailable",
+      );
   });
 
   it("gets Airbnb's sign-in page for this hotel, back to its own return address", async () => {

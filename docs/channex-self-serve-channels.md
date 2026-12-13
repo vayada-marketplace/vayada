@@ -36,6 +36,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 4      | `GET /channels/:ota/matching`                                     | `SelfServeMatching`                                                                                                                   |
 | 4      | `PUT /channels/:ota/matching` `SelfServeMatchingUpdate`           | `SelfServeMatching`, or 409 `SelfServeMatchingRefusal`                                                                                |
 | 4      | `POST /channels/:ota/matching/refresh`                            | `SelfServeMatching` with the channel's rooms read again, or 409 `SelfServeRoomsRefreshRefusal`                                        |
+| 3, 4   | `POST /channels/:ota/remove` `SelfServeRemove`                    | 200 `SelfServeChannelResponse`, or 409 `SelfServeRemoveRefusal`                                                                       |
 | 5      | `POST /channels/:ota/go-live-check`                               | 202 `{ check }`, or 409 `SelfServeGoLiveCheckRefusal`                                                                                 |
 | 5      | `GET /channels/:ota/go-live-check`                                | `SelfServeGoLiveCheckResponse`                                                                                                        |
 | 5      | `POST /channels/:ota/go-live` `{ checkId, confirmReplace: true }` | 202 `SelfServeChannelResponse`, or 409 `SelfServeGoLiveRefusal`                                                                       |
@@ -46,11 +47,15 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 ## Rules the API enforces
 
-- **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
+- **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel in Channex. A channel is deleted there only when self-serve made it, it's switched off and it never went live: when the owner removes the connection (below), or when a lost create left it behind for another hotel ID.
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
-  - `provider_not_selected` covers three cases that Channex doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, the hotel ID is wrong, or the hotel is already connected to Channex elsewhere. The screen names them.
+  - `provider_not_selected` covers two cases that Channex doesn't tell apart: the hotel ID is wrong, or the hotel hasn't chosen Channex as its connectivity provider. The screen names both. A hotel that another Channex account already connected passes the check; only the create finds out, and answers `hotel_id_in_use`.
+  - A channel that self-serve didn't create is never taken over: the owner reads `channel_not_ours` and contacts support. Ours carry an id in their title that follows from the hotel and the hotel ID.
+  - Channex can refuse a create for another reason (`channex_refused`). That isn't `channex_unavailable`, where Channex couldn't be reached.
+  - A connect that ends without a channel goes back to `not_connected`. The list then says why (`connectFailed`), also when the background job ended it, and `updatedAt` moves.
   - The check answers no hotel name, because Booking.com gives none. It answers the first rooms' names, so the owner sees whether it's their hotel. A hotel without rooms is refused (`no_rooms`).
   - Connect never creates a second channel. It reads Channex before a create, notes every create before it goes out, and reads Channex again after a lost or refused answer.
+- **Airbnb is switched off for every hotel for now.** Signing in with an account that another hotel of ours uses might add this hotel to that one's live channel. Until that's tested, starting or completing a sign-in answers 409 `airbnb_not_available_yet`, and the list says the same in `connectRefusal`, so the card shows it instead of a button.
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
@@ -89,6 +94,12 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   - Saving matches or markup takes the phase back from `ready_to_go_live`. A price or room change elsewhere in the PMS may not, so `check_outdated` can still answer a channel that reads `ready_to_go_live`. That refusal takes the phase back too, so the screens read the channels again after it.
 - **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
 - **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
+- **Removing a wrong connection:** the owner can remove a channel that never went live, for example after connecting the wrong hotel. It's deleted in Channex too.
+  - The owner confirms which channel, which Booking.com hotel ID and which connection (`connectedAt`). Anything else is refused (`confirmation_required`), so a confirmation left open in another tab never removes a newer connection.
+  - Right before the delete, Channex has to show the channel on our row, on this hotel's property only, switched off, and with our own id in its title. Otherwise it stays, and the owner is sent to support (`contact_support`).
+  - A channel that was ever live is never removed (`was_live`).
+  - After a delete without a clear answer, Channex is asked for that one channel. Until it's really gone, the answer is `channex_unavailable`. A channel that isn't on this hotel any more but still exists in Channex goes to support.
+  - Removing Airbnb also ends the sign-in links still open.
 - **No Resume:** a paused channel goes live again through the screen 5 check.
 - **Opening offers for sale (part 4):** an offer starts closed for sale in Channex, and closes again when it gets a new version there.
   - Go live opens exactly the offers it maps.
@@ -111,5 +122,6 @@ The API runtime login owns all of it. No Channex worker login reads or writes th
 | `pms.channex_self_serve_rate_matches`    | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
 | `pms.channex_self_serve_go_live_checks`  | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
 | `pms.channex_self_serve_airbnb_sign_ins` | Screen 3's Airbnb sign-ins: the hotel, the 2-hour expiry, the channel Channex created. Only a hash of the state token is stored.                                                   |
+| `pms.channex_self_serve_channel_ends`    | Why and when a hotel's channel last went back to `not_connected` (0586): one row per hotel and channel, replaced each time.                                                        |
 
 The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has, and the placements of rates it lost. An empty read is refused.

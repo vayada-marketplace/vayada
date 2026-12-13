@@ -16,10 +16,13 @@ import type {
   SelfServeChannelPhase,
   SelfServeChannelProblem,
   SelfServeChannelResponse,
+  SelfServeConnectClosed,
+  SelfServeConnectFailure,
   SelfServeGoLiveCheckResponse,
   SelfServeMatching,
   SelfServeMatchingUpdate,
   SelfServeOfferNameKey,
+  SelfServeRemove,
 } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
@@ -80,6 +83,12 @@ export type ChannexSelfServeChannelsPort = Readonly<{
       update: SelfServeMatchingUpdate,
     ): Promise<SelfServeAnswer<SelfServeMatching>>;
   }>;
+  remove?(
+    context: RequestContext,
+    propertyId: string,
+    ota: ChannelManagerOta,
+    confirmed: SelfServeRemove,
+  ): Promise<SelfServeAnswer<SelfServeChannelResponse>>;
   /** Reads the channel's rooms again and stores them; the route then answers `matching.read`. */
   refreshRooms?(
     context: RequestContext,
@@ -136,6 +145,7 @@ export type SelfServeChannelRow = Readonly<{
   roomsReadAt: Date | null;
   stepJobId: string | null;
   phaseStartedAt: Date;
+  createdAt: Date;
   updatedAt: Date;
 }>;
 
@@ -216,7 +226,8 @@ const CHANNEL_COLUMNS = `c.property_id::text AS "propertyId", c.ota, c.phase, c.
   c.channex_channel_id::text AS "channexChannelId", c.markup_percent::text AS "markupPercent",
   c.applied, c.changes_pending AS "changesPending", c.live_since AS "liveSince",
   c.rooms_read_at AS "roomsReadAt", c.step_job_id::text AS "stepJobId",
-  c.phase_started_at AS "phaseStartedAt", c.updated_at AS "updatedAt"`;
+  c.phase_started_at AS "phaseStartedAt", c.created_at AS "createdAt",
+  c.updated_at AS "updatedAt"`;
 
 const ROOM_COUNTS = `(SELECT count(*)::int FROM pms.channex_self_serve_channel_rooms r
     WHERE r.property_id = c.property_id AND r.ota = c.ota) AS "onChannel",
@@ -237,9 +248,10 @@ export async function readSelfServeChannels(
        FROM pms.channex_self_serve_channels c WHERE c.property_id = $1::uuid`,
     [propertyId],
   );
+  const ends = rows.length < SELF_SERVE_OTAS.length ? await readChannelEnds(db, propertyId) : [];
   return SELF_SERVE_OTAS.map((ota) => {
     const row = rows.find((candidate) => candidate.ota === ota);
-    return row ? selfServeChannelView(row, row) : notConnected(ota);
+    return row ? selfServeChannelView(row, row) : notConnected(ota, ends);
   });
 }
 
@@ -254,7 +266,9 @@ export async function readSelfServeChannel(
        FROM pms.channex_self_serve_channels c WHERE c.property_id = $1::uuid AND c.ota = $2`,
     [propertyId, ota],
   );
-  return rows[0] ? selfServeChannelView(rows[0], rows[0]) : notConnected(ota);
+  return rows[0]
+    ? selfServeChannelView(rows[0], rows[0])
+    : notConnected(ota, await readChannelEnds(db, propertyId));
 }
 
 /** Locks a channel's row for the caller's transaction; null when the hotel hasn't started it. */
@@ -491,11 +505,34 @@ export function selfServeChannelView(
     problem: row.problem,
     selling: row.selling,
     liveSince: row.liveSince?.toISOString() ?? null,
+    connectedAt: row.createdAt.toISOString(),
+    connectRefusal: null,
+    connectFailed: null,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
-function notConnected(ota: ChannelManagerOta): SelfServeChannel {
+/** What can't be connected for now, for every hotel. Connect refuses it too. */
+export const SELF_SERVE_CONNECT_CLOSED: Partial<Record<ChannelManagerOta, SelfServeConnectClosed>> =
+  { airbnb: "airbnb_not_available_yet" };
+
+type ChannelEnd = Readonly<{
+  ota: ChannelManagerOta;
+  reason: SelfServeConnectFailure | "removed";
+  endedAt: Date;
+}>;
+
+async function readChannelEnds(db: Db, propertyId: string): Promise<ChannelEnd[]> {
+  const { rows } = await db.query<ChannelEnd>(
+    `SELECT ota, reason, ended_at AS "endedAt" FROM pms.channex_self_serve_channel_ends
+      WHERE property_id = $1::uuid`,
+    [propertyId],
+  );
+  return rows;
+}
+
+function notConnected(ota: ChannelManagerOta, ends: readonly ChannelEnd[]): SelfServeChannel {
+  const end = ends.find((candidate) => candidate.ota === ota);
   return {
     ota,
     phase: "not_connected",
@@ -507,8 +544,11 @@ function notConnected(ota: ChannelManagerOta): SelfServeChannel {
     problem: null,
     selling: false,
     liveSince: null,
-    // Nothing has moved yet: the epoch, so any later answer is newer (the screens keep the newest).
-    updatedAt: new Date(0).toISOString(),
+    connectedAt: null,
+    connectRefusal: SELF_SERVE_CONNECT_CLOSED[ota] ?? null,
+    connectFailed: !end || end.reason === "removed" ? null : end.reason,
+    // The epoch while nothing has moved yet: any later answer is newer (the screens keep the newest).
+    updatedAt: (end?.endedAt ?? new Date(0)).toISOString(),
   };
 }
 
