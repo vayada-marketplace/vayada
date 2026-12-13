@@ -295,8 +295,8 @@ export type SelfServeChannelRoom = Readonly<{
  */
 export type SelfServeRateSays = Readonly<{
   meal: SelfServeOfferNameKey["meal"] | "unclear" | null;
-  /** False when the name has words beside the meal that the API doesn't know: there may be more to it, so
-   * the owner confirms. */
+  /** False when the name has words the API doesn't know. They may name a meal, or one more, also where
+   * `meal` is null ("Petit déjeuner inclus"), so the owner confirms. */
   mealSure: boolean;
   cancellation: NonNullable<SelfServeOfferNameKey["cancellation"]> | "unclear" | null;
 }>;
@@ -508,9 +508,9 @@ export function selfServePlaceRates(
       mealAssumed:
         offer !== null &&
         offer.offerId !== null &&
-        (says.meal === null
-          ? offers.some((other) => mealRank(other) > mealRank(offer))
-          : !says.mealSure && offer.nameKey.meal !== "all_inclusive"),
+        offer.nameKey.meal !== "all_inclusive" &&
+        (!says.mealSure ||
+          (says.meal === null && offers.some((other) => mealRank(other) > mealRank(offer)))),
     };
   });
 }

@@ -102,6 +102,9 @@ describe("selfServePlaceRates", () => {
     ]);
     expect(place({ meal: "room_only" }, [breakfast, flexible])).toEqual(["flex", false]);
     expect(place({}, [flexible, partial, fixed])).toEqual(["flex", false]);
+    // Words the API doesn't know may name a meal ("Petit déjeuner inclus"), whatever the room's offers.
+    expect(place({ mealSure: false }, [flexible, partial, fixed])).toEqual(["flex", true]);
+    expect(place({ mealSure: false }, [flexible])).toEqual(["flex", true]);
     // It already sells with the most meals the room has.
     expect(place({ cancellation: "non_refundable" }, [flexible, fixedBreakfast])).toEqual([
       "bbnr",

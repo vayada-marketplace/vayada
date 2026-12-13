@@ -8,8 +8,9 @@
  * - part of a known phrase, or known to change nothing: read.
  * - a word that may change it ("extra", "not", a number), or meals these rules don't know: "unclear", so
  *   the rate isn't sold. It is never taken as "says nothing".
- * - any other unknown word in a name with a meal ("Breakfast Seaside Package"): the meal is read, but not for
- *   sure (`mealSure` false), and the owner confirms that the rate includes no more.
+ * - any other unknown word, with a meal or without ("Breakfast Seaside Package", "Petit déjeuner inclus"):
+ *   what's read isn't sure (`mealSure` false), as the word may name a meal in another language. The owner
+ *   confirms that the rate includes no more.
  */
 import type { SelfServeOfferNameKey, SelfServeRateSays } from "@vayada/domain-pms-channex";
 
@@ -80,6 +81,9 @@ const PLAIN_WORDS = new Set(
     "king queen family deluxe superior executive premium comfort budget economy view garden sea ocean pool balcony " +
     "doppelzimmer einzelzimmer familienzimmer dreibettzimmer zweibettzimmer mehrbettzimmer ubernachtung uebernachtung " +
     "ubernachtungen bar sparpreis sparrate spartarif bestpreis sommer fruhling herbst wochenende termasuk dengan " +
+    "airbnb com days nights nachte hours getaway escape black friday corporate country company firmenrate " +
+    "wochenpreis wochenrate monatspreis monatsrate tagespreis tagesrate wochenendangebot sommerangebot " +
+    "winterangebot fruhbucherrabatt langzeitaufenthalt mindestaufenthalt " +
     "early late booker booking book bird fruhbucher last minute advance purchase long stay stays " +
     "week weekly weekend month monthly day daily taglich night nightly nacht summer winter spring autumn fall season " +
     "member members only mobile genius direct online website guest guests person persons people adult adults erwachsene " +
@@ -291,12 +295,16 @@ const PHRASES = [...CANCELLATION_PHRASES, ...MEAL_PHRASES];
 const KINDS: readonly Meal[] = ["all_inclusive", "half_board", "full_board", "room_only"];
 
 /** The meals a text states, null when it states none, "unclear" when it can't be read. `mealSure` is false
- * when a word in the name isn't known: the meal is read, whether there's more isn't. */
+ * when a word in the name isn't known: it may name a meal, or one more. */
 export function mealOf(text: string): Pick<SelfServeRateSays, "meal" | "mealSure"> {
   const parts = readParts(text);
   const about = (part: Part) =>
     MEAL_PHRASES.some(([name]) => part.found.has(name)) || has(part.left.join(" "), MEAL_WORD);
-  if (!parts.some(about)) return { meal: null, mealSure: true };
+  if (!parts.some(about)) {
+    // Says nothing about meals, or says it in words these rules don't know. Numbers and conditions aren't food.
+    const unknown = parts.some((part) => part.left.some((word) => !has(word, CHANGES_IT)));
+    return { meal: null, mealSure: !unknown };
+  }
   // "Breakfast, seafood platter": what stands apart may be more food too.
   const read = reading(parts, about, MEAL_WORD, "anywhere");
   const meal = read === "changed" ? "unclear" : mealKind(parts);

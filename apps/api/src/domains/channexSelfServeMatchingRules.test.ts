@@ -125,6 +125,19 @@ describe("VAY-2657 matching rules: the meals a text states", () => {
     ["Breakfast included", "breakfast", true],
     ["Übernachtung mit Frühstück", "breakfast", true],
     ["Standard Rate", null, true],
+    // What connect stores for every Airbnb listing.
+    ["Airbnb price", null, true],
+    ["Wochenpreis", null, true],
+    ["Advance Purchase 30 days", null, true],
+    // Breakfast in languages these rules don't know: not read, but never taken for "says nothing".
+    ["Petit déjeuner inclus", null, false],
+    ["Colazione inclusa", null, false],
+    ["Ontbijt inbegrepen", null, false],
+    ["Desayuno incluido", null, false],
+    ["Завтрак включен", null, false],
+    ["含早餐", null, false],
+    ["Mëngjes i përfshirë", null, false],
+    ["Seaside Escape", null, false],
     // An unknown word: the meal is known, whether there's more isn't. The owner confirms.
     ["Breakfast Seaside Package", "breakfast", false],
     ["Sunday breakfast special", "breakfast", false],
