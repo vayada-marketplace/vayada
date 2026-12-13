@@ -187,6 +187,16 @@ describe("api config", () => {
       expect(() => loadConfig({ ...selfServeEnv, ...missing })).toThrow(
         "PMS_CHANNEX_SELF_SERVE requires PMS_CHANNEX_SCOPE=claimed",
       );
+    // VAY-2679: self-serve hotels send in batches unless the switch says no; nothing without self-serve.
+    expect(loadConfig(selfServeEnv).channexManagement.selfServeBatch).toBe(true);
+    expect(
+      loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_BATCH: "false" }).channexManagement
+        .selfServeBatch,
+    ).toBe(false);
+    expect(loadConfig(production).channexManagement.selfServeBatch).toBe(false);
+    expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_BATCH: "off" })).toThrow(
+      "PMS_CHANNEX_SELF_SERVE_BATCH must be true or false",
+    );
     // The pilot list: only with self-serve on, never a listed owned hotel or a reserved test identity.
     const pilot = "26560000-0000-4000-8000-000000000001";
     expect(loadConfig(selfServeEnv).channexManagement.selfServePropertyIds).toEqual([]);

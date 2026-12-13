@@ -103,6 +103,10 @@ export type ChannexManagementConfig = {
   /** VAY-2656: during the pilot only these hotels may start the self-serve set-up (empty: none).
    * Needs PMS_CHANNEX_SELF_SERVE=true; never a listed owned hotel or a reserved test identity. */
   selfServePropertyIds?: readonly string[];
+  /** VAY-2679: hotels that connected themselves send in batches instead of one night per POST. On
+   * with self-serve; PMS_CHANNEX_SELF_SERVE_BATCH=false goes back to one night per POST. Listed
+   * owned hotels are not affected. */
+  selfServeBatch?: boolean;
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1229,6 +1233,8 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     env,
     "PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS",
   );
+  // VAY-2679: the way back to one night per POST without a release; on unless it says false.
+  const selfServeBatch = readBooleanEnv(env, "PMS_CHANNEX_SELF_SERVE_BATCH", true) && selfServe;
   if (selfServePropertyIds.length && !selfServe)
     throw new Error("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
   if (
@@ -1403,6 +1409,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
           ownership,
           selfServe,
           selfServePropertyIds,
+          selfServeBatch,
           messagePropertyIds,
           messageReplyPropertyIds,
         }
