@@ -100,6 +100,30 @@ for (const width of [1440, 390]) {
   });
 }
 
+// VAY-2164: a refused withdrawal said the API's English text on every page language.
+test("says why a request can't be withdrawn online in the guest's language", async ({ page }) => {
+  await mockBookingApis(page);
+  await page.route(`${hotelApi}/bookings/lookup`, (route) =>
+    route.fulfill({ json: { ...booking, status: "pending", confirmationToken: token } }),
+  );
+  const apiText =
+    "This booking's card payment can't be withdrawn online. Please contact the hotel.";
+  await page.route(`${hotelApi}/bookings/*/withdraw`, (route) =>
+    route.fulfill({
+      status: 409,
+      json: { statusCode: 409, code: "BOOKING_WITHDRAW_NOT_ONLINE", message: apiText },
+    }),
+  );
+  await page.goto(`/de/booking/VAY-1268?email=${encodeURIComponent(email)}`);
+  await page.getByRole("button", { name: /^Anfrage zurückziehen/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Diese Anfrage zurückziehen?" });
+  await dialog.getByRole("button", { name: "Ja, zurückziehen" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "Diese Anfrage kann nicht online zurückgezogen werden. Bitte kontaktieren Sie die Unterkunft.",
+  );
+  await expect(page.getByText(apiText)).toHaveCount(0);
+});
+
 for (const [status, heading, paymentStatus, paymentText] of [
   ["cancelled", "Your booking is cancelled.", "refunded", "Refunded"],
   ["declined", "Booking Request Declined", "unpaid", "Nothing was charged"],

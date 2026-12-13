@@ -24,6 +24,7 @@ import {
   type PaymentWay,
 } from "@/lib/confirmationDisplay";
 import { directPerks } from "@/lib/directPerks";
+import { useGuestErrorText } from "@/lib/guestError";
 import { fetchGuestNearby } from "@/lib/nearbyPlaces";
 import { hotelToday } from "@/lib/roomChoices";
 import { serverNow } from "@/lib/serverClock";
@@ -244,6 +245,7 @@ export default function BookingConfirmationPageClient({
   const [withdrawing, setWithdrawing] = useState(false);
   const [confirmingWithdraw, setConfirmingWithdraw] = useState(false);
   const [withdrawError, setWithdrawError] = useState("");
+  const errorText = useGuestErrorText();
   const [hydrateError, setHydrateError] = useState(false);
   const [changeRequest, setChangeRequest] = useState<BookingChangeRequest | null>(null);
   const [copied, setCopied] = useState(false);
@@ -478,9 +480,8 @@ export default function BookingConfirmationPageClient({
       setBooking(updated);
       saveLastBooking(updated);
     } catch (err: unknown) {
-      setWithdrawError(
-        err instanceof Error && err.message ? err.message : "Failed to withdraw booking",
-      );
+      // VAY-2164: in the page's language, as My Booking does; never the API's own text as it comes.
+      setWithdrawError(errorText(err));
     } finally {
       setWithdrawing(false);
     }
