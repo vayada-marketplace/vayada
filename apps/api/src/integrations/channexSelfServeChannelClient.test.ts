@@ -252,6 +252,18 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       );
   });
 
+  it("takes only Channex's 404 for a channel that's gone", async () => {
+    const { channex, request } = client(answer({ data: { id: CHANNEL } }));
+    expect(await channex.channelExists(CHANNEL)).toBe(true);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual(["GET", `/api/v1/channels/${CHANNEL}`]);
+    expect(await client(answer({ errors: {} }, 404)).channex.channelExists(CHANNEL)).toBe(false);
+    for (const status of [401, 403, 429, 502])
+      expect((await failure(client(answer({}, status)).channex.channelExists(CHANNEL))).kind).toBe(
+        "unavailable",
+      );
+  });
+
   it("gets Airbnb's sign-in page for this hotel, back to its own return address", async () => {
     const url = "https://www.airbnb.com/oauth2/auth?client_id=1";
     const link = (channelId: string | null, ...answers: Response[]) => {

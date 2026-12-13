@@ -323,8 +323,10 @@ export type SelfServeAirbnbSignInRefusal =
   /** This Airbnb account is already connected for another hotel: Channex allows one connection per account. */
   | "account_in_use"
   | "channel_exists"
+  /** The hotel has an Airbnb channel in Channex that self-serve didn't make. */
+  | "channel_not_ours"
   | "setup_not_ready"
-  /** Only starting a sign-in answers this; `SelfServeChannel.connectRefusal` says it before. */
+  /** Starting and completing a sign-in; `SelfServeChannel.connectRefusal` says it before. */
   | SelfServeConnectClosed;
 
 /**

@@ -3,11 +3,12 @@
  * on the channel's row (0585), calls Channex without holding a database connection, and writes its result
  * only while it still has the lease. A step whose process died is free again when the lease runs out.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { RequestContext } from "@vayada/backend-auth";
 import type { ChannelManagerOta, SelfServeConnectFailure } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
+import type { ChannexChannel } from "../integrations/channexSelfServeChannelClient.js";
 import { lockSelfServeChannel, type SelfServeChannelRow } from "./channexSelfServeChannels.js";
 
 /** Longer than every Channex call of one step together (15 s each). */
@@ -22,7 +23,6 @@ export type SelfServeLease = Readonly<{
   row: SelfServeChannelRow;
   connectedBy: string;
   createSentAt: Date | null;
-  createRef: string | null;
   scope: SelfServeScope | null;
 }>;
 
@@ -50,13 +50,8 @@ export function createSelfServeLeases(pool: Pick<pg.Pool, "connect">) {
     now: Date,
   ): Promise<SelfServeLease | null> {
     return transaction(async (client) => {
-      const free = await client.query<{
-        connectedBy: string;
-        createSentAt: Date | null;
-        createRef: string | null;
-      }>(
-        `SELECT connected_by::text AS "connectedBy", create_sent_at AS "createSentAt",
-                create_ref::text AS "createRef"
+      const free = await client.query<{ connectedBy: string; createSentAt: Date | null }>(
+        `SELECT connected_by::text AS "connectedBy", create_sent_at AS "createSentAt"
            FROM pms.channex_self_serve_channels
           WHERE property_id = $1::uuid AND ota = $2 AND (lease_until IS NULL OR lease_until <= $3)
             FOR UPDATE SKIP LOCKED`,
@@ -109,9 +104,47 @@ export function selfServeChannelTitle(hotelName: string, ref: string): string {
   return `${hotelName.slice(0, 120)} (vayada ${ref})`;
 }
 
-/** Our own id in a channel's title. Null: self-serve didn't make this channel. */
-export function selfServeChannelRef(title: string): string | null {
-  return /\(vayada ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(title)?.[1] ?? null;
+/** The id in the title of a hotel's Booking.com channel. It follows from the hotel and the hotel ID, so a channel
+ * of ours is known exactly, also when our row for it is long gone. */
+export function bookingComChannelRef(propertyId: string, hotelId: string): string {
+  const hex = createHash("sha256")
+    .update(`vayada.self-serve.booking_com:${propertyId.toLowerCase()}:${hotelId}`)
+    .digest("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join("-");
+}
+
+const titleRef = (title: string) =>
+  /\(vayada ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(title)?.[1] ?? null;
+
+/** Whether self-serve made this Booking.com channel, for this hotel and this hotel ID. */
+export function isOurBookingCom(propertyId: string, channel: ChannexChannel): boolean {
+  const { otaPropertyId } = channel;
+  return (
+    otaPropertyId !== null &&
+    titleRef(channel.title) === bookingComChannelRef(propertyId, otaPropertyId)
+  );
+}
+
+/** Whether self-serve made this channel for this hotel. Airbnb's carries the id of one of the hotel's sign-ins. */
+export async function isOurChannel(
+  db: Pick<pg.Pool, "query">,
+  propertyId: string,
+  channel: ChannexChannel,
+): Promise<boolean> {
+  if (channel.ota === "booking_com") return isOurBookingCom(propertyId, channel);
+  const ref = titleRef(channel.title);
+  if (!ref) return false;
+  const attempt = await db.query(
+    "SELECT 1 FROM pms.channex_self_serve_airbnb_sign_ins WHERE id = $1::uuid AND property_id = $2::uuid",
+    [ref, propertyId],
+  );
+  return attempt.rowCount === 1;
 }
 
 /** Notes why a channel goes back to "not connected", in the transaction that deletes its row. */

@@ -1,12 +1,12 @@
 /**
  * VAY-2657: the owner connected the wrong Booking.com hotel or Airbnb account and removes the connection,
- * before it ever went live. This is the one thing self-serve deletes in Channex: the switched-off channel
- * that self-serve itself created there.
+ * before it ever went live. Self-serve only ever deletes switched-off channels it created itself: this one, and
+ * one that a lost create left behind (channexSelfServeConnect.ts).
  *
  * Channex is read right before the delete, and every one of these has to hold: the channel is the one on our
  * row, on this hotel's Channex property and no other, switched off, and has our own id in its title. A channel
- * made by hand in Channex is never deleted: the owner is sent to support. A delete without a clear answer is
- * settled by reading Channex again before the owner hears anything.
+ * made by hand in Channex is never deleted: the owner is sent to support. "Gone" is only what Channex itself
+ * says about that one channel, never its absence from a list.
  */
 import type { RequestContext } from "@vayada/backend-auth";
 import type {
@@ -28,8 +28,8 @@ import {
   channexUnavailable,
   createSelfServeLeases,
   endSelfServeChannel,
+  isOurChannel,
   refuseSelfServe,
-  selfServeChannelRef,
   selfServeUser,
 } from "./channexSelfServeLease.js";
 
@@ -39,7 +39,7 @@ const SHOWS_WITHIN_MS = 2 * 60_000;
 export function createChannexSelfServeRemove(
   dependencies: Readonly<{
     pool: Pick<pg.Pool, "connect" | "query">;
-    channex: Pick<ChannexSelfServeChannelClient, "channels" | "deleteChannel">;
+    channex: Pick<ChannexSelfServeChannelClient, "channels" | "channelExists" | "deleteChannel">;
   }>,
 ) {
   const { pool, channex } = dependencies;
@@ -98,7 +98,7 @@ export function createChannexSelfServeRemove(
       if (channel.shared) return "shared";
       if (ota === "booking_com" && channel.otaPropertyId !== row.otaPropertyId)
         return "other_hotel";
-      return (await isOurs(pool, propertyId, lease.createRef, channel.title)) ? null : "not_ours";
+      return (await isOurChannel(pool, propertyId, channel)) ? null : "not_ours";
     };
 
     try {
@@ -127,12 +127,18 @@ export function createChannexSelfServeRemove(
         } catch (error) {
           if (!(error instanceof ChannexChannelError)) throw error;
           // Refused or no clear answer: what Channex has now decides.
-          const left = (await inChannex()).find((candidate) => candidate.id === channel.id);
-          if (left?.active) return await refuse("contact_support", "active");
-          if (left) return await release(channexUnavailable());
+          if (await channex.channelExists(channel.id)) {
+            const left = (await inChannex()).find((candidate) => candidate.id === channel.id);
+            return left?.active
+              ? await refuse("contact_support", "active")
+              : await release(channexUnavailable());
+          }
         }
+      } else if (row.channexChannelId) {
+        // Not among the hotel's channels: gone only when Channex doesn't have it at all.
+        if (await channex.channelExists(row.channexChannelId))
+          return await refuse("contact_support", "not_on_this_hotel");
       } else if (
-        !row.channexChannelId &&
         lease.createSentAt &&
         Date.now() - lease.createSentAt.getTime() < SHOWS_WITHIN_MS
       ) {
@@ -145,6 +151,13 @@ export function createChannexSelfServeRemove(
           await client.query(
             `DELETE FROM pms.channex_self_serve_${table} WHERE property_id = $1::uuid AND ota = $2`,
             keys,
+          );
+        // An Airbnb link still open doesn't bring the removed account back.
+        if (ota === "airbnb")
+          await client.query(
+            `UPDATE pms.channex_self_serve_airbnb_sign_ins SET failure_code = 'removed'
+              WHERE property_id = $1::uuid AND completed_at IS NULL AND failure_code IS NULL`,
+            [propertyId],
           );
         await endSelfServeChannel(client, propertyId, ota, "removed");
         await auditSelfServe(client, propertyId, actor, "channel_removed", {
@@ -160,22 +173,4 @@ export function createChannexSelfServeRemove(
     }
     return { status: 200, body: { channel: await readSelfServeChannel(pool, propertyId, ota) } };
   };
-}
-
-/** Whether self-serve created the channel for this hotel: its title ends with the id we gave it, the row's own
- * or one of the hotel's Airbnb sign-ins. */
-async function isOurs(
-  db: Pick<pg.Pool, "query">,
-  propertyId: string,
-  createRef: string | null,
-  title: string,
-): Promise<boolean> {
-  const ref = selfServeChannelRef(title);
-  if (!ref) return false;
-  if (ref === createRef) return true;
-  const attempt = await db.query(
-    "SELECT 1 FROM pms.channex_self_serve_airbnb_sign_ins WHERE id = $1::uuid AND property_id = $2::uuid",
-    [ref, propertyId],
-  );
-  return attempt.rowCount === 1;
 }

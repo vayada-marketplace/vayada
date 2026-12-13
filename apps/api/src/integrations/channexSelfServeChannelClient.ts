@@ -253,6 +253,17 @@ export function createChannexSelfServeChannelClient(config: {
       return id;
     },
 
+    /** Whether Channex still has this channel, whatever hotel it's on. Only its 404 says it's gone. */
+    async channelExists(channelId: string): Promise<boolean> {
+      try {
+        await send("channel_read", "GET", `/api/v1/channels/${encodeURIComponent(channelId)}`);
+        return true;
+      } catch (error) {
+        if (error instanceof ChannexChannelError && error.status === 404) return false;
+        throw error;
+      }
+    },
+
     /**
      * Deletes a channel and its mappings for good. Channex refuses one that's switched on. Safe to repeat:
      * one that's already gone counts as deleted.
