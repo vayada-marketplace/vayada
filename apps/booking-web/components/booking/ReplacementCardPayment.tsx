@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import { PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import StripeProvider from "@/components/StripeProvider";
+import BookingNotice from "./BookingNotice";
 import { ApiError } from "@/services/api/client";
 import { deviceTimeOf } from "@/lib/serverClock";
 import { trackEvent } from "@/services/api/tracking";
@@ -53,7 +55,26 @@ function CardForm({
   const stripe = useStripe();
   const elements = useElements();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  // VAY-2164: what went wrong, in the steps' box and the page's language. Stripe's own words name
+  // a refused card (in the page's language too, see StripeProvider).
+  const [error, setError] = useState<{
+    tone: "red" | "amber";
+    title: string;
+    body?: string;
+  } | null>(null);
+  const t = useTranslations("bookingErrors");
+  const unconfirmed = () =>
+    request
+      ? {
+          tone: "amber" as const,
+          title: t("authorisationUnconfirmedTitle"),
+          body: t("authorisationUnconfirmedBody"),
+        }
+      : {
+          tone: "amber" as const,
+          title: t("paymentUnconfirmedTitle"),
+          body: t("paymentUnconfirmedBody"),
+        };
   const started = useRef(false);
 
   async function confirmWithServer() {
@@ -77,7 +98,7 @@ function CardForm({
     if (!stripe || !elements || started.current) return;
     started.current = true;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       const { error: stripeError } = await stripe.confirmPayment({
         elements,
@@ -89,7 +110,20 @@ function CardForm({
         // code: it says something about the guest's card.
         if (stripeError.type !== "validation_error")
           trackEvent(slug, "booking_error", { step: "payment", reason: "payment_failed" });
-        setError(stripeError.message || "The card payment did not go through. Please try again.");
+        setError(
+          // A refused card: Stripe's words, and nothing was charged. An unfinished card form is
+          // not a refused payment: only Stripe's words. Anything else (a dropped connection, a
+          // payment already made or cancelled) may have gone through, so not "nothing charged".
+          stripeError.type === "card_error"
+            ? {
+                tone: "red",
+                title: stripeError.message || t("cardFailed"),
+                body: t("cardDeclinedBody"),
+              }
+            : stripeError.type === "validation_error"
+              ? { tone: "red", title: stripeError.message || t("cardFailed") }
+              : unconfirmed(),
+        );
         started.current = false;
         return;
       }
@@ -97,11 +131,7 @@ function CardForm({
       onPaid(await confirmWithServer());
     } catch {
       trackEvent(slug, "booking_error", { step: "payment", reason: "booking_uncertain" });
-      setError(
-        request
-          ? "We couldn’t confirm your card authorisation yet. If it went through, we’ll email you when we answer."
-          : "We couldn’t confirm your payment yet. If your card was charged, your booking will be confirmed by email.",
-      );
+      setError(unconfirmed());
       started.current = false;
     } finally {
       setBusy(false);
@@ -126,7 +156,11 @@ function CardForm({
         . Booking reference {required.bookingReference}.
       </p>
       <PaymentElement />
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <BookingNotice tone={error.tone} title={error.title}>
+          {error.body}
+        </BookingNotice>
+      )}
       <button className={button} type="button" onClick={pay} disabled={!stripe || busy}>
         {busy
           ? request

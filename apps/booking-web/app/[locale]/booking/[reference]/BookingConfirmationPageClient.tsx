@@ -25,6 +25,7 @@ import {
 } from "@/lib/confirmationDisplay";
 import { directPerks } from "@/lib/directPerks";
 import { useGuestErrorText } from "@/lib/guestError";
+import { withdrawMoney } from "@/lib/withdrawMoney";
 import { fetchGuestNearby } from "@/lib/nearbyPlaces";
 import { hotelToday } from "@/lib/roomChoices";
 import { serverNow } from "@/lib/serverClock";
@@ -234,6 +235,7 @@ export default function BookingConfirmationPageClient({
   const th = useTranslations("home");
   const roomLine = useBookedRoomLine();
   const withdrawTitleId = useId();
+  const withdrawTextId = useId();
   const withdrawDialog = useRef<HTMLDialogElement>(null);
   const { hotel } = useHotel();
   const { slug } = useSlug();
@@ -1311,6 +1313,7 @@ export default function BookingConfirmationPageClient({
       <dialog
         ref={withdrawDialog}
         aria-labelledby={withdrawTitleId}
+        aria-describedby={withdrawTextId}
         className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white p-6 shadow-xl backdrop:bg-black/50"
         onCancel={(event) => {
           if (withdrawing) event.preventDefault();
@@ -1323,6 +1326,18 @@ export default function BookingConfirmationPageClient({
         <h3 id={withdrawTitleId} className="text-lg font-bold text-gray-900 mb-3">
           {tm("withdrawConfirmTitle")}
         </h3>
+        {/* VAY-2164: what withdrawing does, and what happens to the money. */}
+        <p id={withdrawTextId} className="mb-4 text-sm text-gray-700">
+          {tm("withdrawExplain")}
+          {booking && withdrawMoney(booking) && (
+            <>
+              {" "}
+              {withdrawMoney(booking) === "hold"
+                ? tm("withdrawCardHold")
+                : tm("withdrawNothingCharged")}
+            </>
+          )}
+        </p>
         {withdrawError && (
           <p role="alert" className="mb-4 text-sm text-red-700">
             {withdrawError}

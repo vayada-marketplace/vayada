@@ -254,9 +254,11 @@ test("retries unavailable catalogue without inventing a room option", async ({
   await page.goto(
     `/en/book?slug=${SEEDED_BOOKING_SLUG}&checkIn=2026-10-01&checkOut=2026-10-03&adults=2&offer=${firstKey}`,
   );
-  await expect(page.getByRole("button", { name: "Retry room options" })).toBeVisible();
+  // VAY-2164: the steps' red box, with Try again.
+  const failed = page.getByRole("alert").filter({ hasText: "We couldn't load the rooms" });
+  await expect(failed).toHaveClass(/bg-red-50/);
   unavailable = false;
-  await page.getByRole("button", { name: "Retry room options" }).click();
+  await failed.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("Room options are currently unavailable.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
 });

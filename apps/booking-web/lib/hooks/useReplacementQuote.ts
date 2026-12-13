@@ -16,8 +16,12 @@ export function replacementQuoteErrorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/** The guest's message when a quote is refused. */
-export function replacementQuoteErrorMessage(error: unknown): string {
+/** Why a quote is refused or gone (VAY-2164): the `bookingErrors.quote.<key>` message, so the
+ * guest reads it in the page's language. */
+export type QuoteErrorKey = "expired" | "tooSoon" | "depositUnavailable" | "notPriced";
+
+/** The guest's message key when a quote is refused. */
+export function replacementQuoteErrorKey(error: unknown): QuoteErrorKey {
   // VAY-2145: bank transfer and PayPal need their payment deadline to end before check-in.
   if (
     error instanceof ApiError &&
@@ -26,11 +30,10 @@ export function replacementQuoteErrorMessage(error: unknown): string {
     typeof error.detail === "object" &&
     (error.detail as { code?: unknown }).code === "MANUAL_PAYMENT_TOO_SOON"
   )
-    return "This payment method isn’t available this close to check-in. Choose another way to pay.";
+    return "tooSoon";
   // VAY-2205: the rate takes part now by card and the rest at the hotel, and the hotel can't yet.
-  if (replacementQuoteErrorCode(error) === "CARD_DEPOSIT_UNAVAILABLE")
-    return "Paying part now by card isn’t available at this hotel yet. Choose another way to pay.";
-  return "We couldn't price this selection. Check your room choices and try again.";
+  if (replacementQuoteErrorCode(error) === "CARD_DEPOSIT_UNAVAILABLE") return "depositUnavailable";
+  return "notPriced";
 }
 
 /** Display only the submitted selection, and retire it on edit, tenant change or expiry. */
@@ -42,7 +45,7 @@ export function useReplacementQuote(slug: string, request: PublicBookingQuoteReq
     identity: string;
     attempt: number;
     quote?: PublicBookingQuote;
-    error?: string;
+    error?: QuoteErrorKey;
     /** The HTTP status of a refused quote, when the server answered. */
     errorStatus?: number;
     errorCode?: string;
@@ -67,7 +70,7 @@ export function useReplacementQuote(slug: string, request: PublicBookingQuoteReq
               identity,
               attempt,
               quote,
-              error: "This price has expired. Get an updated price.",
+              error: "expired",
             }),
           Math.max(0, Date.parse(quote.expiresAt) - serverNow()),
         );
@@ -77,7 +80,7 @@ export function useReplacementQuote(slug: string, request: PublicBookingQuoteReq
           setResult({
             identity,
             attempt,
-            error: replacementQuoteErrorMessage(error),
+            error: replacementQuoteErrorKey(error),
             errorStatus: error instanceof ApiError ? error.status : undefined,
             errorCode: replacementQuoteErrorCode(error),
           });

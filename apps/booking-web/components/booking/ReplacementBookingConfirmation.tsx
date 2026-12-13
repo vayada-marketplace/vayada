@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useTranslations } from "next-intl";
 import {
   isManualPricingPaymentMethod,
   type PublicBookingQuote,
@@ -21,6 +22,7 @@ import {
   type PricingManualPaymentPending,
 } from "@/services/api/pricingAcceptance";
 import { displayQuoteMoney } from "@/services/api/replacementOffers";
+import BookingNotice from "./BookingNotice";
 import ReplacementCardPayment from "./ReplacementCardPayment";
 
 const button = "rounded-full bg-primary-600 px-5 py-3 font-semibold text-white disabled:opacity-40";
@@ -31,6 +33,17 @@ export type BookingAttempt = {
   guest: PricingAcceptanceGuest;
   disclosure: PublicQuoteGuestDisclosure;
 };
+
+/** Why Confirm didn't book (VAY-2164): the `bookingErrors` messages' `<key>Title` and `<key>Body`.
+ * A price that is gone or an answer that didn't arrive (amber), or a way to book that is off (red). */
+type BookingFailure =
+  | "priceGone"
+  | "requestUnconfirmed"
+  | "bookingUnconfirmed"
+  | "bookingOff"
+  | "requestsOff"
+  | "cardOff"
+  | "manualOff";
 
 export default function ReplacementBookingConfirmation({
   slug,
@@ -44,6 +57,7 @@ export default function ReplacementBookingConfirmation({
   conciergeOffer,
   onConsentMissing,
   soldOutNotice,
+  onNewPrice,
   label,
   busyLabel,
   hints = { details: "Fill in your details to book.", agree: "Agree to the terms to book." },
@@ -75,6 +89,8 @@ export default function ReplacementBookingConfirmation({
   /** VAY-2320: a chosen room has no free room left for the dates; the page says which and how to
    * choose again. Nothing was stored. */
   soldOutNotice?: (roomTypeIds: string[]) => ReactNode;
+  /** Asks for a new price when this one is gone (VAY-2164); without it the box has no button. */
+  onNewPrice?: () => void;
   /** The button's words for the chosen way to pay (VAY-2347); the defaults below otherwise. */
   label?: string;
   /** What is still missing before booking, in the page's language (VAY-2347). */
@@ -91,7 +107,10 @@ export default function ReplacementBookingConfirmation({
   // VAY-2462: booked on the agency's page, which the booking then records.
   const { agency } = useAgencyPage();
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  // VAY-2164: what went wrong, said in the page's language in the steps' box.
+  const [failure, setFailure] = useState<BookingFailure | null>(null);
+  const tErrors = useTranslations("bookingErrors");
+  const tReview = useTranslations("reviewPay");
   const [soldOut, setSoldOut] = useState<string[] | null>(null);
   const [refreshRequired, setRefreshRequired] = useState(false);
   const [result, setResult] = useState<PricingAcceptanceResult | PricingCardPaymentResult | null>(
@@ -170,7 +189,7 @@ export default function ReplacementBookingConfirmation({
       });
     setPending({ quoteId: quote.quoteId, guest: attempted, disclosure: acceptedDisclosure });
     setLoading(true);
-    setError("");
+    setFailure(null);
     setSoldOut(null);
     try {
       const accepted = await acceptPricingQuote(
@@ -218,20 +237,20 @@ export default function ReplacementBookingConfirmation({
             : "booking_uncertain",
         code: funnelErrorCode(code),
       });
-      setError(
+      setFailure(
         conflict
-          ? "This price is no longer available. Get a new price and review its terms again."
+          ? "priceGone"
           : requestUnavailable
-            ? "We confirm each booking ourselves, and booking requests can’t be sent online yet. No room was reserved and no payment was taken."
+            ? "requestsOff"
             : cardUnavailable
-              ? "Paying by card online isn’t available right now. Get a new price with “Pay at the hotel”. No room was reserved and no payment was taken."
+              ? "cardOff"
               : manualUnavailable
-                ? "Paying by bank transfer or PayPal isn’t available right now. Get a new price with another payment method. No room was reserved."
+                ? "manualOff"
                 : unavailable
-                  ? "Online booking is not available for this hotel right now. No room was reserved and no payment was taken."
+                  ? "bookingOff"
                   : request
-                    ? "We couldn’t confirm your request was sent. It may still have reached us, so retry with the same details."
-                    : "We couldn’t confirm your booking. Your room may still have been booked, so retry with the same details.",
+                    ? "requestUnconfirmed"
+                    : "bookingUnconfirmed",
       );
     } finally {
       setLoading(false);
@@ -313,7 +332,23 @@ export default function ReplacementBookingConfirmation({
       ) : !ready && !refreshRequired && !consentMissing ? (
         <p role="status">{guest ? hints.agree : hints.details}</p>
       ) : null}
-      {soldOut && soldOutNotice ? soldOutNotice(soldOut) : error && <p role="alert">{error}</p>}
+      {soldOut && soldOutNotice ? (
+        soldOutNotice(soldOut)
+      ) : failure ? (
+        <BookingNotice
+          tone={failure.endsWith("Off") ? "red" : "amber"}
+          title={tErrors(`${failure}Title`)}
+          action={
+            failure === "priceGone" && onNewPrice
+              ? { label: tErrors("getNewPrice"), onClick: onNewPrice }
+              : undefined
+          }
+        >
+          {failure === "cardOff"
+            ? tErrors("cardOffBody", { method: tReview("method.pay_at_property.title") })
+            : tErrors(`${failure}Body`)}
+        </BookingNotice>
+      ) : null}
       <button
         className={buttonClassName}
         type="submit"

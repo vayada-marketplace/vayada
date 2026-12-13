@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   PublicBookingQuote,
@@ -9,6 +10,8 @@ import type {
 import { ApiError } from "@/services/api/client";
 import { acceptPricingQuote } from "@/services/api/pricingAcceptance";
 import { trackEvent } from "@/services/api/tracking";
+import de from "@/messages/de.json";
+import en from "@/messages/en.json";
 import ReplacementBookingConfirmation from "./ReplacementBookingConfirmation";
 
 vi.mock("@/services/api/tracking", async (importOriginal) => ({
@@ -74,13 +77,30 @@ const result = {
   checkedAt: "2026-09-14T12:01:02.000Z",
 };
 let root: Root;
+// The page's language (VAY-2164): every render sits in it, as on the booking page.
+let locale: "en" | "de" = "en";
+function pageRoot(): Root {
+  const host = createRoot(document.getElementById("root")!);
+  return {
+    render: (node) =>
+      host.render(
+        createElement(NextIntlClientProvider, {
+          locale,
+          messages: locale === "de" ? de : en,
+          children: node,
+        }),
+      ),
+    unmount: () => host.unmount(),
+  } as Root;
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
+  locale = "en";
   Object.assign(place, { agency: null, base: "" });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   document.body.innerHTML = '<div id="root"></div>';
-  root = createRoot(document.getElementById("root")!);
+  root = pageRoot();
   vi.mocked(acceptPricingQuote).mockResolvedValue(result);
 });
 afterEach(() => {
@@ -231,12 +251,56 @@ it("retires a rejected quote", async () => {
   ]);
 });
 
+// VAY-2164: in the steps' amber box, in the page's language, with a way to a new price.
+it("offers a new price in the guest's language when the price is gone", async () => {
+  locale = "de";
+  const onNewPrice = vi.fn();
+  act(() =>
+    root.render(
+      createElement(ReplacementBookingConfirmation, {
+        slug: "hotel",
+        quote,
+        disclosure,
+        guest: ada,
+        termsAccepted: true,
+        onNewPrice,
+      }),
+    ),
+  );
+  vi.mocked(acceptPricingQuote).mockRejectedValueOnce(new ApiError("Quote expired.", 409, null));
+  await submit();
+  const alert = document.querySelector('[role="alert"]')!;
+  expect(alert.className).toContain("bg-amber-50");
+  expect(alert.textContent).toContain("Dieser Preis ist nicht mehr verfügbar");
+  expect(alert.textContent).toContain("Es wurde nichts gebucht oder abgebucht.");
+  expect(document.body.textContent).not.toContain("Quote expired.");
+  const button = alert.querySelector("button")!;
+  expect(button.textContent).toBe("Neuen Preis holen");
+  act(() => button.click());
+  expect(onNewPrice).toHaveBeenCalledOnce();
+});
+
+it("names the way to pay in the guest's language when card payment is off", async () => {
+  locale = "de";
+  render();
+  vi.mocked(acceptPricingQuote).mockRejectedValueOnce(
+    new ApiError("hidden", 404, { code: "CARD_PAYMENT_UNAVAILABLE" }),
+  );
+  await submit();
+  const alert = document.querySelector('[role="alert"]')!;
+  expect(alert.className).toContain("bg-red-50");
+  expect(alert.textContent).toContain("Kartenzahlung online ist gerade nicht möglich");
+  expect(alert.textContent).toContain("„Im Hotel bezahlen“");
+  // Only a gone price offers a new one from here.
+  expect(alert.querySelector("button")).toBeNull();
+});
+
 it("says nothing was booked when online booking is unavailable", async () => {
   render();
   vi.mocked(acceptPricingQuote).mockRejectedValueOnce(new ApiError("hidden", 404, null));
   await submit();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-    "No room was reserved and no payment was taken",
+    "No room was reserved and nothing was charged.",
   );
   // VAY-2163: a retry can't succeed, so the button stays off like the card-off case.
   expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
@@ -259,7 +323,7 @@ it("stops a request the hotel cannot receive online yet, without inviting a retr
   );
   await submit();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-    "booking requests can’t be sent online yet",
+    "Booking requests can't be sent online yet",
   );
   expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
   expect(document.body.textContent).not.toContain("may still have reached us");
@@ -480,7 +544,7 @@ it("keeps an open attempt with the page, so a new form still retries it (VAY-219
   expect(open).toEqual({ quoteId: quote.quoteId, guest: ada, disclosure });
   // The guest left the step and came back: a fresh form gets the open attempt from the page.
   act(() => root.unmount());
-  root = createRoot(document.getElementById("root")!);
+  root = pageRoot();
   renderHeld(open, { ...ada, email: "other@example.test" });
   await submit();
   expect(vi.mocked(acceptPricingQuote).mock.calls[1]![3]).toEqual(ada);

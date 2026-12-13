@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { routing } from "./i18n/routing";
 import { getRequestHost } from "./lib/requestHost";
 import { stayNotFoundPage } from "./lib/stayNotFound";
+import { pageAddressKind, plainNotFoundPage } from "./lib/pageAddress";
 import { agencyStayPathSlug } from "./lib/stayPath";
 import {
   getCanonicalHostRedirectUrl,
@@ -113,6 +114,21 @@ async function admittedPublicOrigin(request: NextRequest): Promise<PublicOrigin 
 }
 
 export default async function middleware(request: NextRequest) {
+  // VAY-2164 / VAY-2672: scanners' addresses (`/wp-admin`, `/admin`, `/xmlrpc`…, hundreds a minute)
+  // get the plain 404 here, before any host lookup or layout. An unknown page after an explicit
+  // language (`/en/nope`, `/de/xyz`) gets the hotel's own 404 (app/not-found.tsx); for English the
+  // language's redirect to `/nope` would make it junk, so it goes there with its language set.
+  const addressKind = pageAddressKind(request.nextUrl.pathname);
+  if (addressKind === "junk") return plainNotFoundPage();
+  if (
+    addressKind === "unknown-in-language" &&
+    firstLocaleSegment(request.nextUrl.pathname) === routing.defaultLocale
+  ) {
+    const headers = new Headers(request.headers);
+    headers.set("x-next-intl-locale", routing.defaultLocale);
+    return NextResponse.next({ request: { headers } });
+  }
+
   const retiredPageRedirect = await retiredBookingPageRedirect(request);
   if (retiredPageRedirect) return retiredPageRedirect;
 

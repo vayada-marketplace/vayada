@@ -28,7 +28,10 @@ const STRIPE_FAKE = `
       submit: async () => ({}),
     };
     return {
-      elements: () => elements,
+      elements(options) {
+        window.__stripeElements = options;
+        return elements;
+      },
       createToken: async () => ({}),
       createPaymentMethod: async () => ({}),
       confirmCardPayment: async () => ({}),

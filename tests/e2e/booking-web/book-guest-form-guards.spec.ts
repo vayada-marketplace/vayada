@@ -18,11 +18,39 @@ test("keeps Confirm booking off after the general online-booking error", async (
   await acknowledge(page);
   const confirm = page.getByRole("button", { name: "Confirm booking" });
   await confirm.click();
-  await expect(
-    page.getByText("Online booking is not available for this hotel right now."),
-  ).toBeVisible();
+  // VAY-2164: the steps' red box, saying nothing was reserved or charged.
+  const off = page
+    .getByRole("alert")
+    .filter({ hasText: "Online booking isn't available right now" });
+  await expect(off).toContainText("No room was reserved and nothing was charged.");
+  await expect(off).toHaveClass(/bg-red-50/);
   await page.screenshot({ path: testInfo.outputPath("book-online-unavailable-1440.png") });
   await expect(confirm).toBeDisabled();
+});
+
+// VAY-2164: a price gone at Confirm said so in plain text, with nothing to do but go back.
+test("offers a new price when the price is gone at Confirm", async ({ page }, testInfo) => {
+  let quotes = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/bookings\/quote$/.test(request.url())) quotes++;
+  });
+  await openQuote(page);
+  await page.route("**/bookings/quotes/*/accept", (route) =>
+    route.fulfill({ status: 409, json: { statusCode: 409, message: "Quote expired." } }),
+  );
+  await acknowledge(page);
+  await page.getByRole("button", { name: "Confirm booking" }).click();
+  const gone = page.getByRole("alert").filter({ hasText: "This price is no longer available" });
+  await expect(gone).toContainText("Nothing was booked or charged.");
+  await expect(gone).toHaveClass(/bg-amber-50/);
+  await expect(page.getByText("Quote expired.")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("book-price-gone-1440.png") });
+  const before = quotes;
+  await gone.getByRole("button", { name: "Get a new price" }).click();
+  await expect.poll(() => quotes).toBe(before + 1);
+  await expect(gone).toHaveCount(0);
+  // The new price's terms are agreed again before booking.
+  await expect(page.getByLabel(/I agree to the cancellation policy/)).not.toBeChecked();
 });
 
 test("keeps the hotel's guest rules in the form when the price expires", async ({
