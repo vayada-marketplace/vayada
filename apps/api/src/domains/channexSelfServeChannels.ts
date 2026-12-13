@@ -38,7 +38,7 @@ export function isSelfServeOta(value: string): value is ChannelManagerOta {
 export type SelfServeAnswer<T> =
   | Readonly<{ status: 200 | 202; body: T }>
   | Readonly<{
-      status: 404 | 409;
+      status: 404 | 409 | 503;
       body: Readonly<{ code: string; externalRoomIds?: readonly string[] }>;
     }>;
 
@@ -291,7 +291,8 @@ export async function readSelfServeMatches(
 /**
  * Saves the whole set of matches and the markup, in the caller's transaction with the channel's row
  * locked (`lockSelfServeChannel`). Every channel room must be in `matches`, and nothing else; the caller
- * has checked the rooms, rates and offers. It also moves the channel the way every save does:
+ * has checked the rooms, rates and offers, and refuses a save while a check, go live or pause runs
+ * (`channel_busy`). It also moves the channel the way every save does:
  * - a passed check no longer holds, so `ready_to_go_live` goes back to `live` (selling), `paused` (was
  *   live) or `matching`;
  * - on a channel that was live, `changesPending` says whether the saved set differs from what Channex has;
@@ -317,7 +318,8 @@ export async function replaceSelfServeMatches(
       `INSERT INTO pms.channex_self_serve_room_matches
          (property_id, ota, external_room_id, room_type_id, guest_warning_confirmed, saved_by)
        SELECT $1::uuid, $2, room.id, room.type::uuid, room.confirmed, $6::uuid
-         FROM unnest($3::text[], $4::text[], $5::boolean[]) AS room(id, type, confirmed)`,
+         FROM unnest($3::text[], $4::text[], $5::boolean[]) AS room(id, type, confirmed)
+        ORDER BY room.id`,
       [
         propertyId,
         ota,
@@ -366,7 +368,9 @@ export async function replaceSelfServeMatches(
 /**
  * Writes the channel's rooms as just read (connect, or a later read): rooms it still has keep their
  * match, and a rate it no longer has loses its placement; a room it no longer has loses its match.
- * Moves `roomsReadAt` and `updatedAt`. In the caller's transaction, with the channel's row locked.
+ * Moves `roomsReadAt` (to the millisecond, as the screens send it back) and `updatedAt`, and
+ * recomputes `changesPending`. In the caller's transaction, with the channel's row locked. An empty
+ * read, or one that names a room twice, is refused: it would drop every match.
  */
 export async function replaceSelfServeChannelRooms(
   client: Db,
@@ -375,14 +379,15 @@ export async function replaceSelfServeChannelRooms(
   rooms: readonly SelfServeStoredChannelRoom[],
 ): Promise<void> {
   const ids = rooms.map((room) => room.externalRoomId);
+  if (!ids.length) throw new Error("Self-serve channel rooms read empty");
+  if (new Set(ids).size !== ids.length) throw new Error("Self-serve channel rooms read twice");
   await client.query(
     `DELETE FROM pms.channex_self_serve_channel_rooms
       WHERE property_id = $1::uuid AND ota = $2 AND NOT (external_room_id = ANY($3::text[]))`,
     [propertyId, ota, ids],
   );
-  if (rooms.length)
-    await client.query(
-      `INSERT INTO pms.channex_self_serve_channel_rooms
+  await client.query(
+    `INSERT INTO pms.channex_self_serve_channel_rooms
          (property_id, ota, external_room_id, position, name, max_guests, rates)
        SELECT $1::uuid, $2, room.id, room.position - 1, room.name, room.guests, room.rates
          FROM unnest($3::text[], $4::text[], $5::smallint[], $6::jsonb[])
@@ -390,15 +395,15 @@ export async function replaceSelfServeChannelRooms(
        ON CONFLICT (property_id, ota, external_room_id) DO UPDATE SET
          position = excluded.position, name = excluded.name, max_guests = excluded.max_guests,
          rates = excluded.rates`,
-      [
-        propertyId,
-        ota,
-        ids,
-        rooms.map((room) => room.name),
-        rooms.map((room) => room.maxGuests),
-        rooms.map((room) => JSON.stringify(room.rates)),
-      ],
-    );
+    [
+      propertyId,
+      ota,
+      ids,
+      rooms.map((room) => room.name),
+      rooms.map((room) => room.maxGuests),
+      rooms.map((room) => JSON.stringify(room.rates)),
+    ],
+  );
   await client.query(
     `DELETE FROM pms.channex_self_serve_rate_matches placed
       USING pms.channex_self_serve_channel_rooms room
@@ -408,11 +413,23 @@ export async function replaceSelfServeChannelRooms(
         AND NOT room.rates @> jsonb_build_array(jsonb_build_object('externalRateId', placed.external_rate_id))`,
     [propertyId, ota],
   );
-  await client.query(
-    `UPDATE pms.channex_self_serve_channels
-        SET rooms_read_at = clock_timestamp(), updated_at = clock_timestamp()
+  // A dropped match or placement can make the saved set differ from what Channex has.
+  const markup = await client.query<{ markupPercent: string }>(
+    `SELECT markup_percent::text AS "markupPercent" FROM pms.channex_self_serve_channels
       WHERE property_id = $1::uuid AND ota = $2`,
     [propertyId, ota],
+  );
+  const document = selfServeMatchesDocument(
+    markup.rows[0]?.markupPercent ?? "0",
+    await readSelfServeMatches(client, propertyId, ota),
+  );
+  await client.query(
+    `UPDATE pms.channex_self_serve_channels
+        SET rooms_read_at = date_trunc('milliseconds', clock_timestamp()),
+            changes_pending = live_since IS NOT NULL AND applied IS DISTINCT FROM $3::jsonb,
+            updated_at = clock_timestamp()
+      WHERE property_id = $1::uuid AND ota = $2`,
+    [propertyId, ota, JSON.stringify(document)],
   );
 }
 

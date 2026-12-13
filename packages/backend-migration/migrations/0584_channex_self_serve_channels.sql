@@ -1,12 +1,17 @@
 -- VAY-2657/2658 (self-serve parts 3 and 4, screens 3-6): a hotel connects Booking.com and Airbnb itself.
 -- One row per channel a hotel has started (no row = not connected), the channel's rooms as Booking.com
--- or Airbnb last returned them, the owner's matches with the rates the API placed, and the go-live
--- checks. The contract is packages/domain-pms-channex/src/selfServe.ts.
+-- or Airbnb last returned them, the owner's matches with the rates the API placed, the go-live checks,
+-- and the Airbnb sign-ins. The contract is packages/domain-pms-channex/src/selfServe.ts.
 --
 -- Only the API runtime login uses these (the migration owner's default privileges). No grant to any
 -- Channex worker login, no sequence, no policy named channex_management_worker_*, and no trigger on a
 -- table the worker reads. The foreign keys into worker tables add internal triggers only, which the
 -- worker's catalog digest leaves out. So no worker digest moves: this ships with the image.
+--
+-- Matches keep no foreign key to pms.room_types or pms.channex_offer_targets. Room-type safe delete
+-- refuses any inbound foreign key it doesn't know (pmsRoomFactsCommandRepository), and a matched room
+-- type is already undeletable through its Channex offer targets. A save also never takes a lock on a row
+-- the worker updates with NOWAIT. The matching save checks the room types and offers itself.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE pms.channex_self_serve_channels (
@@ -40,7 +45,8 @@ CREATE TABLE pms.channex_self_serve_channels (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (property_id, ota),
   CONSTRAINT channex_self_serve_channels_hotel_id CHECK (
-    CASE ota WHEN 'booking_com' THEN ota_property_id ~ '^[0-9]{1,20}$' ELSE ota_property_id IS NULL END),
+    CASE ota WHEN 'booking_com' THEN COALESCE(ota_property_id ~ '^[1-9][0-9]{0,19}$', false)
+      ELSE ota_property_id IS NULL END),
   CONSTRAINT channex_self_serve_channels_created CHECK (
     phase = 'connecting' OR (channex_channel_id IS NOT NULL AND rooms_read_at IS NOT NULL)),
   -- `matching` and `connecting` come before the first go live; after it, a channel is live or paused.
@@ -87,8 +93,7 @@ CREATE TABLE pms.channex_self_serve_room_matches (
   saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (property_id, ota, external_room_id),
   FOREIGN KEY (property_id, ota, external_room_id)
-    REFERENCES pms.channex_self_serve_channel_rooms(property_id, ota, external_room_id) ON DELETE CASCADE,
-  FOREIGN KEY (room_type_id, property_id) REFERENCES pms.room_types(id, property_id)
+    REFERENCES pms.channex_self_serve_channel_rooms(property_id, ota, external_room_id) ON DELETE CASCADE
 );
 
 -- The published offer the API placed each of a matched room's rates on (null: no offer fits, so the
@@ -100,7 +105,7 @@ CREATE TABLE pms.channex_self_serve_rate_matches (
   external_rate_id TEXT NOT NULL CHECK (
     external_rate_id <> '' AND external_rate_id = btrim(external_rate_id)
     AND char_length(external_rate_id) <= 100),
-  offer_target_id UUID REFERENCES pms.channex_offer_targets(id),
+  offer_target_id UUID,
   PRIMARY KEY (property_id, ota, external_room_id, external_rate_id),
   FOREIGN KEY (property_id, ota, external_room_id)
     REFERENCES pms.channex_self_serve_room_matches(property_id, ota, external_room_id) ON DELETE CASCADE
@@ -133,3 +138,26 @@ CREATE UNIQUE INDEX channex_self_serve_go_live_checks_running
   ON pms.channex_self_serve_go_live_checks (property_id, ota) WHERE status = 'running';
 CREATE INDEX channex_self_serve_go_live_checks_latest
   ON pms.channex_self_serve_go_live_checks (property_id, ota, started_at DESC);
+
+-- Screen 3's Airbnb sign-in: the attempt id goes into Channex's connection link and comes back on the
+-- return page. An attempt belongs to the hotel that started it and works for 2 hours (Channex's link);
+-- completing it again after it succeeded answers the same channel. `token_hash`: sha256 of the state
+-- token sent with the link, never the token itself.
+CREATE TABLE pms.channex_self_serve_airbnb_sign_ins (
+  id UUID PRIMARY KEY,
+  property_id UUID NOT NULL REFERENCES pms.channex_self_serve_setups(property_id),
+  started_by UUID NOT NULL REFERENCES identity.users(id),
+  token_hash TEXT NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at TIMESTAMPTZ NOT NULL,
+  -- The Airbnb channel Channex created, once the sign-in came back.
+  channex_channel_id UUID,
+  completed_at TIMESTAMPTZ,
+  failure_code TEXT CHECK (failure_code ~ '^[a-z][a-z_]{0,63}$'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT channex_self_serve_airbnb_sign_ins_done CHECK (
+    (completed_at IS NOT NULL) = (channex_channel_id IS NOT NULL)),
+  CONSTRAINT channex_self_serve_airbnb_sign_ins_outcome CHECK (
+    completed_at IS NULL OR failure_code IS NULL)
+);
+CREATE INDEX channex_self_serve_airbnb_sign_ins_hotel
+  ON pms.channex_self_serve_airbnb_sign_ins (property_id, created_at DESC);

@@ -9,7 +9,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 - **Reads (GET):** `pms.channel_manager.read`, for the owner, operators and front desk. Staff see every step read-only.
 - **Actions (POST and PUT):** the account owner only, the same as Start.
 - **While self-serve is off:** every route answers `404 self_serve_unavailable`.
-  - Until parts 3 and 4 are live, the channel routes don't exist at all, so they answer a plain 404. The screens treat any 404 as "not available" and keep today's page.
+  - Until parts 3 and 4 are live, the channel routes answer 404 `self_serve_unavailable`, and so does each step until it's built. The screens treat any 404 as "not available" and keep today's page.
 - **During the pilot:** only pilot hotels may act. Others get `409 not_in_pilot`, and the ready check reads `available: false`.
 - **Common codes:** every route can answer `400 invalid_property` / `invalid_body`, and `503 channex_unavailable` (Channex couldn't be reached and nothing changed). The other 409 codes are listed per route in the types.
 
@@ -84,12 +84,13 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 The API runtime login owns all of it. No Channex worker login reads or writes these tables.
 
-| Table                                   | What it holds                                                                                                                                                                      |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pms.channex_self_serve_channels`       | One row per channel a hotel started; no row is `not_connected`. Phase, problem, `selling`, markup, `applied` (what Channex has), `changes_pending`, `live_since`, `rooms_read_at`. |
-| `pms.channex_self_serve_channel_rooms`  | The channel's rooms as last read, with their rates (meal plan and refundability where the channel names them).                                                                     |
-| `pms.channex_self_serve_room_matches`   | The owner's saved choice per channel room: a vayada room, or "Don't sell" (`room_type_id` null). No row: not decided yet.                                                          |
-| `pms.channex_self_serve_rate_matches`   | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
-| `pms.channex_self_serve_go_live_checks` | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
+| Table                                    | What it holds                                                                                                                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pms.channex_self_serve_channels`        | One row per channel a hotel started; no row is `not_connected`. Phase, problem, `selling`, markup, `applied` (what Channex has), `changes_pending`, `live_since`, `rooms_read_at`. |
+| `pms.channex_self_serve_channel_rooms`   | The channel's rooms as last read, with their rates (meal plan and refundability where the channel names them).                                                                     |
+| `pms.channex_self_serve_room_matches`    | The owner's saved choice per channel room: a vayada room, or "Don't sell" (`room_type_id` null). No row: not decided yet.                                                          |
+| `pms.channex_self_serve_rate_matches`    | The published offer each rate of a matched room was placed on (null: not sold).                                                                                                    |
+| `pms.channex_self_serve_go_live_checks`  | Screen 5's checks, with what they checked (`basis`) and their result.                                                                                                              |
+| `pms.channex_self_serve_airbnb_sign_ins` | Screen 3's Airbnb sign-ins: the hotel, the 2-hour expiry, the channel Channex created. Only a hash of the state token is stored.                                                   |
 
-The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has.
+The steps write through `apps/api/src/domains/channexSelfServeChannels.ts`, so the phase rules stay in one place. A save of the matches takes the phase back from `ready_to_go_live` and sets `changes_pending`. A new read of the channel's rooms drops the matches of rooms the channel no longer has, and the placements of rates it lost. An empty read is refused.

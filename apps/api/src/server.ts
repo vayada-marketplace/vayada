@@ -218,7 +218,6 @@ import {
   createChannexSelfServeGet,
   createChannexSelfServeSetup,
 } from "./domains/channexSelfServeSetup.js";
-import { createChannexSelfServeChannels } from "./domains/channexSelfServeChannels.js";
 import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
 import { createPgPmsRecurringPricingReadModel } from "./domains/pmsRecurringPricingReadModel.js";
 import { createPgPmsMandatoryChargeConfirmationReadModel } from "./domains/pmsMandatoryChargeConfirmationReadModel.js";
@@ -1711,10 +1710,6 @@ const channexSelfServeSetup =
         },
       })
     : undefined;
-// VAY-2657/2658: Booking.com and Airbnb (screens 3-6), on the set-up's API-login pool.
-const channexSelfServeChannels = channexSelfServePool
-  ? createChannexSelfServeChannels({ pool: channexSelfServePool })
-  : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
 const channexClaimedAri = channexClaimedAriScope(config.channexManagement);
 // VAY-2108: set on shutdown, so a paced availability turn ends before its next send.
@@ -2582,7 +2577,8 @@ const app = buildApp({
               readiness: channexSelfServeReadiness,
               propertyIds: config.channexManagement.selfServePropertyIds ?? [],
               setup: channexSelfServeSetup,
-              channels: channexSelfServeChannels,
+              // VAY-2657: `channels` (createChannexSelfServeChannels on channexSelfServePool) is wired with
+              // connect. Until then every channel route answers 404 and the screens stay on screen 2.
             }
           : undefined,
       }

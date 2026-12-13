@@ -971,6 +971,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target schema migrations (integration)", ()
         "channex_room_availability_delivery_receipts",
         "channex_room_availability_receipts",
         "channex_room_availability_reconciliation_attestations",
+        "channex_self_serve_airbnb_sign_ins",
         "channex_self_serve_channel_rooms",
         "channex_self_serve_channels",
         "channex_self_serve_go_live_checks",

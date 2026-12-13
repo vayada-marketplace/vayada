@@ -287,7 +287,6 @@ export type SelfServeChannelRoom = Readonly<{
   rates: readonly Readonly<{ externalRateId: string; name: string }>[];
 }>;
 
-/** A vayada room type the channel can sell, with its published offers (the only prices a rate maps to). */
 /**
  * How the PMS words an offer, the same as Rooms & Rates: `pricingOfferNameKeys` in @vayada/domain-booking
  * (its `PricingOfferNameKey`). Copied here so this package keeps no dependencies; the shapes must stay equal.
@@ -300,6 +299,7 @@ export type SelfServeOfferNameKey = Readonly<{
   number: number | null;
 }>;
 
+/** A vayada room type the channel can sell, with its published offers (the only prices a rate maps to). */
 export type SelfServeVayadaRoom = Readonly<{
   roomTypeId: string;
   name: string;
@@ -516,7 +516,8 @@ export type SelfServePauseRefusal = "not_live" | "channel_busy";
 export type SelfServeChannelRetryRefusal = "nothing_to_retry" | "channel_busy";
 
 /** Codes every self-serve route can answer with, besides its own. Until parts 3 and 4 are live the
- * channel routes don't exist (a plain 404): treat any 404 as "not available", like the ready check's. */
+ * channel routes, and each step until it's built, answer 404 `self_serve_unavailable`: treat any 404 as
+ * "not available", like the ready check's. */
 export type SelfServeRouteError =
   /** 400 */
   | "invalid_property"

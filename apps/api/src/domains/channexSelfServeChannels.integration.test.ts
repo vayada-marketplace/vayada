@@ -97,7 +97,7 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
   ) => {
     const row = {
       ota: "booking_com",
-      ota_property_id: String(Math.floor(Math.random() * 1e9)),
+      ota_property_id: String(100_000_000 + Math.floor(Math.random() * 899_999_999)),
       phase: "matching",
       selling: false,
       live_since: null,
@@ -331,9 +331,12 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
     await refused({ phase: "pausing", selling: true }, /channels_selling/);
     await refused({ ota_property_id: "abc" }, /hotel_id/);
     await refused({ ota: "airbnb", ota_property_id: "123" }, /hotel_id/);
+    // A Booking.com row always has its hotel ID, written one way (no leading zero).
+    await refused({ ota_property_id: null }, /hotel_id/);
+    await refused({ ota_property_id: "07742783" }, /hotel_id/);
     await refused({ phase: "not_connected" }, /phase_check/);
 
-    const hotelId = String(Math.floor(Math.random() * 1e9));
+    const hotelId = String(100_000_000 + Math.floor(Math.random() * 899_999_999));
     await channel(id, user, { ota_property_id: hotelId });
     const other = await hotel();
     await expect(channel(other.id, other.user, { ota_property_id: hotelId })).rejects.toThrow(
@@ -347,5 +350,123 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
         [randomUUID(), user],
       ),
     ).rejects.toThrow(/foreign key/);
+  });
+
+  it("refuses an empty read or a room read twice, and keeps names exactly as read", async () => {
+    const { id, user } = await hotel();
+    await channel(id, user);
+    await inTransaction((client) => replaceSelfServeChannelRooms(client, id, "booking_com", rooms));
+    await expect(
+      inTransaction((client) => replaceSelfServeChannelRooms(client, id, "booking_com", [])),
+    ).rejects.toThrow(/empty/);
+    await expect(
+      inTransaction((client) =>
+        replaceSelfServeChannelRooms(client, id, "booking_com", [rooms[0]!, rooms[0]!]),
+      ),
+    ).rejects.toThrow(/twice/);
+    // The refused reads changed nothing.
+    expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(rooms);
+
+    const quoted: SelfServeStoredChannelRoom[] = [
+      {
+        externalRoomId: 'r"1\\',
+        name: 'King\'s "Suite" \\ {sea}',
+        maxGuests: null,
+        rates: [{ externalRateId: 'a"', name: 'B&B, "flex" \\', mealPlan: null, refundable: null }],
+      },
+    ];
+    await inTransaction((client) =>
+      replaceSelfServeChannelRooms(client, id, "booking_com", quoted),
+    );
+    expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(quoted);
+  });
+
+  it("stores when the rooms were read to the millisecond, as the screens send it back", async () => {
+    const { id, user } = await hotel();
+    await channel(id, user);
+    await inTransaction((client) => replaceSelfServeChannelRooms(client, id, "booking_com", rooms));
+    const row = await lockSelfServeChannel(db, id, "booking_com");
+    const micros = (
+      await db.query<{ micros: number }>(
+        `SELECT extract(microseconds FROM rooms_read_at)::int % 1000 AS micros
+           FROM pms.channex_self_serve_channels WHERE property_id = $1 AND ota = 'booking_com'`,
+        [id],
+      )
+    ).rows[0]!.micros;
+    expect(micros).toBe(0);
+    // The ISO text the screen gets back names the same instant.
+    const sent = row!.roomsReadAt!.toISOString();
+    expect(new Date(sent).getTime()).toBe(row!.roomsReadAt!.getTime());
+  });
+
+  it("recomputes changes pending when a new read drops a live channel's match", async () => {
+    const { id, user, roomType, offer } = await hotel();
+    await channel(id, user, { phase: "live", selling: true, live_since: new Date() });
+    await inTransaction((client) => replaceSelfServeChannelRooms(client, id, "booking_com", rooms));
+    const live: SelfServeStoredMatch[] = [
+      {
+        externalRoomId: "r1",
+        roomTypeId: roomType,
+        guestWarningConfirmed: false,
+        rates: [{ externalRateId: "a", offerId: offer }],
+      },
+      { externalRoomId: "r3", roomTypeId: null, guestWarningConfirmed: false, rates: [] },
+    ];
+    await db.query(
+      `UPDATE pms.channex_self_serve_channels SET applied = $2::jsonb
+        WHERE property_id = $1 AND ota = 'booking_com'`,
+      [id, JSON.stringify(selfServeMatchesDocument("0", live))],
+    );
+    await save(id, user, live, "0");
+    expect((await phaseOf(id)).changesPending).toBe(false);
+    // Booking.com no longer has r3: its "Don't sell" goes, and the set differs from Channex's.
+    await inTransaction((client) =>
+      replaceSelfServeChannelRooms(client, id, "booking_com", rooms.slice(0, 2)),
+    );
+    expect((await phaseOf(id)).changesPending).toBe(true);
+  });
+
+  it("keeps an Airbnb sign-in to its hotel, with the token only as a hash", async () => {
+    const { id, user } = await hotel();
+    const signIn = (values: Record<string, unknown> = {}) => {
+      const row = {
+        token_hash: "a".repeat(64),
+        channex_channel_id: null,
+        completed_at: null,
+        failure_code: null,
+        ...values,
+      };
+      return db.query(
+        `INSERT INTO pms.channex_self_serve_airbnb_sign_ins
+           (id, property_id, started_by, token_hash, expires_at, channex_channel_id, completed_at, failure_code)
+         VALUES ($1, $2, $3, $4, now() + interval '2 hours', $5, $6, $7)`,
+        [
+          randomUUID(),
+          id,
+          user,
+          row.token_hash,
+          row.channex_channel_id,
+          row.completed_at,
+          row.failure_code,
+        ],
+      );
+    };
+    const hash = (character: string) => character.repeat(64);
+    await signIn({ token_hash: hash("b") });
+    await expect(signIn({ token_hash: "plain-token" })).rejects.toThrow(/token_hash/);
+    await expect(signIn({ token_hash: hash("b") })).rejects.toThrow(/token_hash/);
+    // Completed means a channel came back, and never with a failure.
+    await expect(signIn({ token_hash: hash("c"), completed_at: new Date() })).rejects.toThrow(
+      /sign_ins_done/,
+    );
+    await expect(
+      signIn({
+        token_hash: hash("d"),
+        completed_at: new Date(),
+        channex_channel_id: randomUUID(),
+        failure_code: "sign_in_failed",
+      }),
+    ).rejects.toThrow(/sign_ins_outcome/);
+    await signIn({ token_hash: hash("e"), failure_code: "sign_in_failed" });
   });
 });
