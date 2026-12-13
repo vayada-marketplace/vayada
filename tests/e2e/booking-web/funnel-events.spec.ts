@@ -197,16 +197,16 @@ test("picking dates is the funnel's searched dates step, without the dates thems
   const sent = await mockFunnel(page);
   // No dates in the address, so the calendar opens on the (fixed) current month.
   await page.goto("/");
-  const pickDates = async (from: string, to: string, nights: string) => {
+  const pickDates = async (from: RegExp, to: RegExp, nights: string) => {
     await page.getByRole("button").filter({ hasText: "Your Stay" }).click();
-    await page.getByRole("button", { name: from, exact: true }).click();
-    await page.getByRole("button", { name: to, exact: true }).click();
+    await page.getByRole("button", { name: from }).click();
+    await page.getByRole("button", { name: to }).click();
     await expect(page.locator("#stay-search")).toContainText(nights);
   };
-  await pickDates("2028-03-10", "2028-03-13", "3 nights");
+  await pickDates(/ 10 March 2028$/, / 13 March 2028$/, "3 nights");
   await expect.poll(() => funnel(sent).map(([type]) => type)).toContain("dates_searched");
   // Picking again sends nothing more: only the first search counts.
-  await pickDates("2028-03-15", "2028-03-17", "2 nights");
+  await pickDates(/ 15 March 2028$/, / 17 March 2028$/, "2 nights");
   expect(funnel(sent)).toEqual([
     ["page_visit", {}],
     ["dates_searched", {}],

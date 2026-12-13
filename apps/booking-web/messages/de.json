@@ -235,6 +235,12 @@
       "edit": "Ändern"
     }
   },
+  "calendar": {
+    "title": "Wählen Sie Ihre Reisedaten",
+    "note": "Verfügbarkeit und Preise prüfen wir im nächsten Schritt",
+    "previousMonth": "Vorheriger Monat",
+    "nextMonth": "Nächster Monat"
+  },
   "rooms": {
     "title": "Unsere Zimmer",
     "subtitle": "Finden Sie Ihren perfekten alpinen Rückzugsort"
