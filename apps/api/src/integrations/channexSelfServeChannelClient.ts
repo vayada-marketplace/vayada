@@ -25,6 +25,8 @@ import type {
 const ADAPTER = { booking_com: "BookingCom" } as const;
 const PAGE_SIZE = 100;
 const PAGE_LIMIT = 5;
+/** Channex reads a hotel's bookings from Booking.com while we wait. */
+const BOOKINGS_TIMEOUT_MS = 120_000;
 
 export class ChannexChannelError extends Error {
   constructor(
@@ -84,7 +86,7 @@ export function createChannexSelfServeChannelClient(config: {
     call: string,
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
-    options: { body?: unknown; writes?: boolean } = {},
+    options: { body?: unknown; writes?: boolean; timeoutMs?: number } = {},
   ): Promise<Record<string, unknown>> => {
     const lost = options.writes ? "unknown" : "unavailable";
     let response: Response;
@@ -92,7 +94,7 @@ export function createChannexSelfServeChannelClient(config: {
       response = await request(new URL(path, config.apiBaseUrl), {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(config.timeoutMs ?? 15_000),
+        signal: AbortSignal.timeout(options.timeoutMs ?? config.timeoutMs ?? 15_000),
         headers: {
           "user-api-key": config.apiKey,
           accept: "application/json",
@@ -424,14 +426,18 @@ export function createChannexSelfServeChannelClient(config: {
       );
     },
 
-    /** Asks Channex to fetch the channel's upcoming bookings. They arrive later, through the booking feed. Safe to
-     * repeat: a booking we have already isn't taken twice. */
+    /**
+     * Has Channex fetch the channel's upcoming bookings. For Booking.com it answers once it's done, so a clear
+     * answer means that every one of them is in the hotel's booking feed. (For Airbnb it only starts.) Imported
+     * bookings come without the guest's contact, taxes and card, and change no free rooms in Channex. Safe to
+     * repeat: a booking we have already isn't taken twice.
+     */
     async loadFutureReservations(channelId: string): Promise<void> {
       await send(
         "channel_load_bookings",
         "POST",
         `/api/v1/channels/${encodeURIComponent(channelId)}/execute/load_future_reservations`,
-        { writes: true },
+        { writes: true, timeoutMs: BOOKINGS_TIMEOUT_MS },
       );
     },
 
