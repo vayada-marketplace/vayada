@@ -28,6 +28,8 @@ export class ChannexChannelError extends Error {
     readonly status: number | null = null,
     /** Channex refused a create because a channel for this hotel ID exists already, in any Channex account. */
     readonly inUse = false,
+    /** Channex's own word for a refusal ("validation_error"), never its text, which may quote a setting. */
+    readonly code: string | null = null,
   ) {
     super(`channex_${call}_${kind}${status === null ? "" : `_${status}`}`);
     this.name = "ChannexChannelError";
@@ -47,6 +49,8 @@ export type ChannexChannel = Readonly<{
   active: boolean;
   /** It serves other Channex properties too (one Airbnb account, several hotels). */
   shared: boolean;
+  /** Ours carry our own id in it (`selfServeChannelTitle`). */
+  title: string;
 }>;
 
 export type ChannexSelfServeChannelClient = ReturnType<typeof createChannexSelfServeChannelClient>;
@@ -61,7 +65,7 @@ export function createChannexSelfServeChannelClient(config: {
 
   const send = async (
     call: string,
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     options: { body?: unknown; writes?: boolean } = {},
   ): Promise<Record<string, unknown>> => {
@@ -93,13 +97,18 @@ export function createChannexSelfServeChannelClient(config: {
             ? "refused"
             : "unavailable";
       // Channex's one answer that says something about the hotel itself, checked on staging 2026-12-13.
+      const answer = kind === "refused" ? await response.json().catch(() => null) : null;
       const inUse =
-        kind === "refused" &&
         response.status === 422 &&
-        JSON.stringify(await response.json().catch(() => null)).includes(
-          "channel with the same settings already exists",
-        );
-      throw new ChannexChannelError(kind, call, response.status, inUse);
+        JSON.stringify(answer).includes("channel with the same settings already exists");
+      const code = record(record(answer).errors).code;
+      throw new ChannexChannelError(
+        kind,
+        call,
+        response.status,
+        inUse,
+        typeof code === "string" && /^[a-z][a-z_]{0,63}$/.test(code) ? code : null,
+      );
     }
     try {
       return record(await response.json());
@@ -155,6 +164,7 @@ export function createChannexSelfServeChannelClient(config: {
               ota === "booking_com" ? code(record(attributes.settings).hotel_id) : null,
             active: attributes.is_active === true,
             shared: attributes.properties.length > 1,
+            title: typeof attributes.title === "string" ? attributes.title : "",
           });
         }
         seen += body.data.length;
@@ -241,6 +251,36 @@ export function createChannexSelfServeChannelClient(config: {
       const id = record(body.data).id;
       if (typeof id !== "string" || !id) throw new ChannexChannelError("unknown", "channel_create");
       return id;
+    },
+
+    /** Whether Channex still has this channel, whatever hotel it's on. Only its 404 says it's gone. */
+    async channelExists(channelId: string): Promise<boolean> {
+      try {
+        await send("channel_read", "GET", `/api/v1/channels/${encodeURIComponent(channelId)}`);
+        return true;
+      } catch (error) {
+        if (error instanceof ChannexChannelError && error.status === 404) return false;
+        throw error;
+      }
+    },
+
+    /**
+     * Deletes a channel and its mappings for good. Channex refuses one that's switched on. Safe to repeat:
+     * one that's already gone counts as deleted.
+     */
+    async deleteChannel(channelId: string): Promise<void> {
+      try {
+        await send(
+          "channel_delete",
+          "DELETE",
+          `/api/v1/channels/${encodeURIComponent(channelId)}`,
+          {
+            writes: true,
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof ChannexChannelError && error.status === 404)) throw error;
+      }
     },
 
     /**

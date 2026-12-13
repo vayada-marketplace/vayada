@@ -8,7 +8,13 @@ import { z } from "zod";
 import type { ChannelEvent, ConciergeChannelAdapter } from "../concierge/channel.js";
 import type { ConciergeConnections } from "../concierge/connections.js";
 import type { createConnectStateSigner } from "../concierge/connectState.js";
-import { MetaGraphError, verifyMetaSignedRequest, type MetaGraph } from "../concierge/metaGraph.js";
+import {
+  isMetaPermissionError,
+  metaErrorFields,
+  MetaGraphError,
+  verifyMetaSignedRequest,
+  type MetaGraph,
+} from "../concierge/metaGraph.js";
 import { previewReply } from "../concierge/rulesResponder.js";
 import type { ConciergeTokenCodec } from "../concierge/tokenCodec.js";
 import { enforcePmsPropertyRoutePolicy } from "./pmsPropertyPolicy.js";
@@ -173,19 +179,16 @@ export async function registerConciergeConnectRoutes(
     } catch (error) {
       if (!(error instanceof MetaGraphError)) throw error;
       request.log.warn(
-        {
-          propertyId: scope.propertyId,
-          exchanging,
-          metaStatus: error.httpStatus,
-          metaCode: error.code,
-          metaSubcode: error.subcode,
-        },
+        { propertyId: scope.propertyId, exchanging, ...metaErrorFields(error) },
         "Concierge Instagram connect refused by Meta",
       );
+      // Trying again can't help: the page says so instead of "in a few minutes".
+      if (isMetaPermissionError(error))
+        return reply.code(409).send({ code: "meta_permission_refused" });
       // A used, expired or foreign code: Meta answers 400 (OAuth code 100 or 190).
-      return exchanging && error.httpStatus === 400
-        ? reply.code(409).send({ code: "connect_expired" })
-        : reply.code(502).send({ code: "meta_unavailable" });
+      if (exchanging && error.httpStatus === 400)
+        return reply.code(409).send({ code: "connect_expired" });
+      return reply.code(502).send({ code: "meta_unavailable" });
     }
   });
 
@@ -228,8 +231,11 @@ export async function registerConciergeConnectRoutes(
             active.token,
           );
           await options.graph.unsubscribePage(active.pageId, token);
-        } catch {
-          request.log.warn({ propertyId }, "Concierge could not unsubscribe a disconnected Page");
+        } catch (error) {
+          request.log.warn(
+            { propertyId, ...(error instanceof MetaGraphError ? metaErrorFields(error) : {}) },
+            "Concierge could not unsubscribe a disconnected Page",
+          );
         }
     }
     return summary(propertyId);

@@ -1,6 +1,9 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { daysBeforeMonth, weekdayNames } from "@/lib/calendarWeek";
+import { resolveLocale } from "@/lib/utils";
 
 // Stay dates only: availability, minimum and maximum stays are priced by the room
 // cards and /book. The retired public calendar is no longer consulted
@@ -18,12 +21,16 @@ function getDaysInMonth(year: number, month: number): number {
   return new Date(year, month + 1, 0).getDate();
 }
 
-function getFirstDayOfMonth(year: number, month: number): number {
-  return new Date(year, month, 1).getDay();
+function formatMonthYear(year: number, month: number, locale: string): string {
+  return new Date(year, month).toLocaleDateString(resolveLocale(locale), {
+    month: "long",
+    year: "numeric",
+  });
 }
 
-function formatMonthYear(year: number, month: number): string {
-  return new Date(year, month).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+/** A calendar day ("2027-01-12") in words: the same day in every guest's time zone. */
+function formatDay(date: string, locale: string, options: Intl.DateTimeFormatOptions): string {
+  return new Date(date).toLocaleDateString(resolveLocale(locale), { ...options, timeZone: "UTC" });
 }
 
 function toDateString(year: number, month: number, day: number): string {
@@ -54,8 +61,6 @@ function getTodayString(): string {
   return toDateString(t.getFullYear(), t.getMonth(), t.getDate());
 }
 
-const DAY_LABELS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
-
 function MonthGrid({
   year,
   month,
@@ -73,8 +78,9 @@ function MonthGrid({
   onDayClick: (date: string) => void;
   onDayHover: (date: string | null) => void;
 }) {
+  const locale = useLocale();
   const daysInMonth = getDaysInMonth(year, month);
-  const firstDay = getFirstDayOfMonth(year, month);
+  const firstDay = daysBeforeMonth(locale, year, month);
   const today = getTodayString();
 
   const cells: { day: number; dateStr: string; isCurrentMonth: boolean }[] = [];
@@ -108,12 +114,12 @@ function MonthGrid({
     <div className="w-full max-w-[252px] mx-auto">
       {/* Month title */}
       <h3 className="text-sm font-semibold text-gray-900 text-center mb-3">
-        {formatMonthYear(year, month)}
+        {formatMonthYear(year, month, locale)}
       </h3>
 
       {/* Day labels */}
       <div className="grid grid-cols-7 mb-1">
-        {DAY_LABELS.map((label) => (
+        {weekdayNames(locale).map((label) => (
           <div key={label} className="text-center text-xs font-medium text-gray-400 py-1">
             {label}
           </div>
@@ -154,7 +160,12 @@ function MonthGrid({
                 type="button"
                 disabled={isPast}
                 aria-disabled={isPast}
-                aria-label={cell.dateStr}
+                aria-label={formatDay(cell.dateStr, locale, {
+                  weekday: "long",
+                  day: "numeric",
+                  month: "long",
+                  year: "numeric",
+                })}
                 onClick={() => onDayClick(cell.dateStr)}
                 onMouseEnter={() => onDayHover(cell.dateStr)}
                 onMouseLeave={() => onDayHover(null)}
@@ -186,6 +197,10 @@ export default function DatePickerCalendar({
   onSelect,
 }: DatePickerCalendarProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const locale = useLocale();
+  const t = useTranslations("calendar");
+  const tHome = useTranslations("home");
+  const tCommon = useTranslations("common");
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const [selectionState, setSelectionState] = useState<"selectCheckIn" | "selectCheckOut">(
     checkIn ? "selectCheckOut" : "selectCheckIn",
@@ -289,10 +304,8 @@ export default function DatePickerCalendar({
         )
       : 0;
 
-  const formatSummaryDate = (dateStr: string) => {
-    const d = new Date(dateStr);
-    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  };
+  const formatSummaryDate = (date: string) =>
+    formatDay(date, locale, { day: "numeric", month: "short", year: "numeric" });
 
   const monthGridProps = {
     checkIn: tempCheckIn,
@@ -309,15 +322,14 @@ export default function DatePickerCalendar({
     >
       {/* Header */}
       <div className="mb-4">
-        <h3 className="text-base font-bold text-gray-900">Select your dates</h3>
-        <p className="text-sm text-gray-500">
-          Availability and prices are checked on the next step
-        </p>
+        <h3 className="text-base font-bold text-gray-900">{t("title")}</h3>
+        <p className="text-sm text-gray-500">{t("note")}</p>
       </div>
 
       {/* Mobile nav bar */}
       <div className="flex md:hidden items-center justify-between mb-3">
         <button
+          aria-label={t("previousMonth")}
           onClick={handlePrev}
           className="p-1.5 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors flex-shrink-0"
         >
@@ -336,6 +348,7 @@ export default function DatePickerCalendar({
           </svg>
         </button>
         <button
+          aria-label={t("nextMonth")}
           onClick={handleNext}
           className="p-1.5 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors flex-shrink-0"
         >
@@ -354,6 +367,7 @@ export default function DatePickerCalendar({
       <div className="flex items-start md:gap-6">
         {/* Prev button - desktop only */}
         <button
+          aria-label={t("previousMonth")}
           onClick={handlePrev}
           className="hidden md:block mt-1 p-1.5 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors flex-shrink-0"
         >
@@ -380,6 +394,7 @@ export default function DatePickerCalendar({
 
         {/* Next button - desktop only */}
         <button
+          aria-label={t("nextMonth")}
           onClick={handleNext}
           className="hidden md:block mt-1 p-1.5 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors flex-shrink-0"
         >
@@ -413,15 +428,15 @@ export default function DatePickerCalendar({
             </svg>
           </div>
           <div>
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Your Stay</p>
+            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+              {tHome("yourStay")}
+            </p>
             <p className="text-sm font-semibold text-gray-900">
               {formatSummaryDate(tempCheckIn)}
               {tempCheckOut && ` — ${formatSummaryDate(tempCheckOut)}`}
             </p>
             {nights > 0 && (
-              <p className="text-xs text-gray-500">
-                {nights} night{nights !== 1 ? "s" : ""}
-              </p>
+              <p className="text-xs text-gray-500">{tCommon("nights", { count: nights })}</p>
             )}
           </div>
         </div>

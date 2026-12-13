@@ -235,6 +235,12 @@
       "edit": "Ubah"
     }
   },
+  "calendar": {
+    "title": "Pilih tanggal Anda",
+    "note": "Ketersediaan dan harga kami periksa di langkah berikutnya",
+    "previousMonth": "Bulan sebelumnya",
+    "nextMonth": "Bulan berikutnya"
+  },
   "rooms": {
     "title": "Kamar Kami",
     "subtitle": "Temukan tempat peristirahatan pegunungan yang sempurna"

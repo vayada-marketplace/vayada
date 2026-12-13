@@ -6,8 +6,9 @@ import { z } from "zod";
  * The Meta Graph API calls Concierge needs (VAY-2539, VAY-2540): Facebook Login for Business,
  * the hotel's Pages with their Instagram accounts, the Page's app subscription, Instagram
  * messages and guest profiles. Tokens go in the Authorization header, never in a URL we log,
- * with an appsecret_proof so a leaked token is useless without the app secret. Meta's error text
- * is never passed on, only its numeric codes; no answer at all is HTTP status 0.
+ * with an appsecret_proof so a leaked token is useless without the app secret. An error's message
+ * has only Meta's numeric codes; Meta's own text is kept apart in `detail`, for the logs of
+ * connecting and disconnecting (`metaErrorFields`). No answer at all is HTTP status 0.
  */
 
 export const META_GRAPH_VERSION = "v27.0";
@@ -39,18 +40,66 @@ export type MetaPage = {
   instagram: MetaInstagramAccount | null;
 };
 
+/** What Meta said about a refused call: never sent to the browser, tokens cut out. */
+type MetaErrorDetail = {
+  /** The method and path, without the query (tokens are only ever in the query or a header). */
+  call: string;
+  type: string | null;
+  message: string | null;
+  fbtraceId: string | null;
+};
+
 export class MetaGraphError extends Error {
+  /** Private, so a log of the whole error (`{ err }`) doesn't copy it; see `metaErrorFields`. */
+  readonly #detail: MetaErrorDetail | null;
+
   constructor(
     readonly httpStatus: number,
     readonly code: number | null,
     readonly subcode: number | null,
+    detail: MetaErrorDetail | null = null,
   ) {
     super(
       `Meta Graph API error ${httpStatus} (code ${code ?? "none"}, subcode ${subcode ?? "none"})`,
     );
     this.name = "MetaGraphError";
+    this.#detail = detail;
+  }
+
+  get detail(): MetaErrorDetail | null {
+    return this.#detail;
   }
 }
+
+/**
+ * Meta refused for a missing permission (code 3, 10, or 200 to 299): the app, its login configuration
+ * or the person's role on the Page lacks it, so the same try fails again.
+ */
+export const isMetaPermissionError = (error: MetaGraphError): boolean =>
+  error.code === 3 ||
+  error.code === 10 ||
+  (error.code !== null && error.code >= 200 && error.code <= 299);
+
+/**
+ * For the logs of connecting and disconnecting, where no guest is involved. Calls about guests log
+ * only the codes, as Meta's text could name one.
+ */
+export const metaErrorFields = (error: MetaGraphError) => ({
+  metaStatus: error.httpStatus,
+  metaCode: error.code,
+  metaSubcode: error.subcode,
+  metaCall: error.detail?.call ?? null,
+  metaType: error.detail?.type ?? null,
+  metaMessage: error.detail?.message ?? null,
+  metaTraceId: error.detail?.fbtraceId ?? null,
+});
+
+/** Meta's text without anything that could be a token, a login code or a proof. */
+const withoutSecrets = (text: string): string =>
+  text
+    // A permission's name can be as long, but has only small letters and underscores.
+    .replace(/[A-Za-z0-9_|.-]{32,}/g, (word) => (/^[a-z_]+$/.test(word) ? word : "[removed]"))
+    .slice(0, 500);
 
 const id = z.string().regex(/^[0-9]{1,32}$/);
 const tokenResponse = z.object({ access_token: z.string().min(16).max(2048) });
@@ -81,7 +130,13 @@ const debugTokenResponse = z.object({
   }),
 });
 const errorBody = z.object({
-  error: z.object({ code: z.number().optional(), error_subcode: z.number().optional() }),
+  error: z.object({
+    code: z.number().optional(),
+    error_subcode: z.number().optional(),
+    type: z.string().optional().catch(undefined),
+    message: z.string().optional().catch(undefined),
+    fbtrace_id: z.string().optional().catch(undefined),
+  }),
 });
 
 export type MetaGraph = ReturnType<typeof createMetaGraph>;
@@ -116,16 +171,25 @@ export function createMetaGraph(config: MetaAppConfig, fetchImpl: typeof fetch =
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch {
-      throw new MetaGraphError(0, null, null);
+      throw new MetaGraphError(0, null, null, {
+        call: `${method} ${path}`,
+        type: null,
+        message: null,
+        fbtraceId: null,
+      });
     }
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const parsed = errorBody.safeParse(body);
-      throw new MetaGraphError(
-        response.status,
-        parsed.success ? (parsed.data.error.code ?? null) : null,
-        parsed.success ? (parsed.data.error.error_subcode ?? null) : null,
-      );
+      const error: Partial<z.infer<typeof errorBody>["error"]> = parsed.success
+        ? parsed.data.error
+        : {};
+      throw new MetaGraphError(response.status, error.code ?? null, error.error_subcode ?? null, {
+        call: `${method} ${path}`,
+        type: error.type ? withoutSecrets(error.type) : null,
+        message: error.message ? withoutSecrets(error.message) : null,
+        fbtraceId: error.fbtrace_id?.slice(0, 64) ?? null,
+      });
     }
     return body;
   }
@@ -202,11 +266,17 @@ export function createMetaGraph(config: MetaAppConfig, fetchImpl: typeof fetch =
       }));
     },
 
-    /** Lets the Page's Instagram messages reach our webhook (fields are set in the Meta app). */
+    /**
+     * Lets the Page's Instagram messages reach our webhook. Which Instagram events come is set in
+     * the Meta app (messages, messaging_postbacks). `subscribed_fields` only takes Page fields:
+     * "messages" there is Facebook Messenger and needs pages_messaging, which we don't ask for
+     * (Meta refused it with 403, code 200). Meta wants one field, so we name "feed"; the Meta app
+     * has no webhook for Pages, so no Page posts come.
+     */
     async subscribePage(pageId: string, pageToken: string): Promise<void> {
       await call("POST", `/${id.parse(pageId)}/subscribed_apps`, {
         token: pageToken,
-        query: { subscribed_fields: "messages,messaging_postbacks" },
+        query: { subscribed_fields: "feed" },
       });
     },
 

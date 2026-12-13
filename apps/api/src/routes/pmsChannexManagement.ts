@@ -517,6 +517,28 @@ export async function registerPmsChannexManagementRoutes(
     },
   );
 
+  const removeBody = z
+    .object({
+      ota: z.enum(["booking_com", "airbnb"]),
+      otaPropertyId: z.string().max(64).nullable(),
+      connectedAt: z.iso.datetime(),
+    })
+    .strict();
+  app.post<{ Params: ChannelParams; Body: unknown }>(
+    `${channelsPath}/:ota/remove`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      if (!call.channels.remove) return answer(reply, undefined);
+      const body = removeBody.safeParse(request.body);
+      if (!body.success) return invalidBody(reply);
+      return answer(
+        reply,
+        await call.channels.remove(call.context, call.propertyId, call.ota, body.data),
+      );
+    },
+  );
+
   for (const step of ["pause", "retry"] as const)
     app.post<{ Params: ChannelParams }>(`${channelsPath}/:ota/${step}`, async (request, reply) => {
       const call = await channelRequest(request, reply, true);

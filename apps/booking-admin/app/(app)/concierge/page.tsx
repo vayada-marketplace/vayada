@@ -48,6 +48,11 @@ const CONNECT_ERRORS: Record<string, { title?: string; body: string; support?: b
   connect_expired: { body: "concierge.connect.expired" },
   several_instagram_accounts: { body: "concierge.connect.severalAccounts" },
   page_messaging_not_allowed: { body: "concierge.connect.messagingNotAllowed" },
+  meta_permission_refused: {
+    title: "concierge.connect.refused.title",
+    body: "concierge.connect.refused.body",
+    support: true,
+  },
 };
 // "Before you connect"; the Facebook Page line is decision 257 (Facebook login only finds
 // Instagram accounts linked to a Page the person manages).

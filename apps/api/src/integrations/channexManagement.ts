@@ -428,10 +428,18 @@ export function createChannexManagementProvider(config: {
                 `Channex offer creation refused (SQLSTATE ${sqlState}): ${(error as Error).message}`,
               ),
             );
+          // Our own checks of Channex's answer, and a failed read, carry fixed texts: the job names
+          // them, so a stopped set-up says why (the pilot's second stop didn't).
+          const reason =
+            error instanceof ChannexMealSyncError
+              ? error.message
+              : error instanceof ChannexReadUnavailableError
+                ? channexReadReason(error)
+                : null;
           return failure(
             "provider_unavailable",
             new Error(
-              `Channex offer creation unavailable${sqlState ? ` (SQLSTATE ${sqlState})` : ""}.`,
+              `Channex offer creation unavailable${sqlState ? ` (SQLSTATE ${sqlState})` : reason ? `: ${reason}` : ""}.`,
             ),
           );
         }
@@ -581,7 +589,10 @@ export function createChannexManagementProvider(config: {
         if (result.kind !== "no_closed_upload")
           return failure(
             "invalid_state",
-            new Error("Initial Channex preparation does not complete full sync."),
+            // The fixed reason code names the refusing check, as for offer creation above.
+            new Error(
+              `Initial Channex preparation does not complete full sync (${result.reason}).`,
+            ),
           );
       }
       if (pricingDelivery && !job.input.restrictionsOnly) {

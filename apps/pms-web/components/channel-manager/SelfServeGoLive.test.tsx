@@ -38,6 +38,9 @@ const channel = (overrides: Partial<SelfServeChannel> = {}): SelfServeChannel =>
   problem: null,
   selling: false,
   liveSince: null,
+  connectedAt: null,
+  connectRefusal: null,
+  connectFailed: null,
   updatedAt: "2026-12-12T10:05:00.000Z",
   ...overrides,
 });
@@ -326,6 +329,9 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
         phase: "live",
         selling: true,
         liveSince: "2026-12-12T10:10:00.000Z",
+        connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
         updatedAt: "2026-12-12T10:10:00.000Z",
       }),
     });
@@ -402,6 +408,9 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
         phase: "paused",
         selling: false,
         liveSince: "2026-12-12T10:10:00.000Z",
+        connectedAt: null,
+        connectRefusal: null,
+        connectFailed: null,
         updatedAt: "2026-12-12T10:12:00.000Z",
       }),
     });

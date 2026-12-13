@@ -2566,6 +2566,8 @@
   "concierge.connect.elsewhere.body": "一个 Instagram 账户只能为一家酒店回复。请先在那里断开连接；如果那不是您的酒店，请联系 vayada 支持。",
   "concierge.connect.failed.title": "Instagram 没有响应",
   "concierge.connect.failed.body": "Meta 方面出现问题。请几分钟后重试。如果问题持续，请联系 vayada 支持。",
+  "concierge.connect.refused.title": "我们无法完成连接",
+  "concierge.connect.refused.body": "Meta 拒绝了 Concierge 所需的访问权限，因此未连接任何账户。请先联系 vayada 支持，然后再重试。",
   "concierge.settings.liveTitle": "Concierge 正在运行",
   "concierge.settings.liveText": "关闭后将停止所有自动回复。客人仍然可以给您发消息。",
   "concierge.settings.pausedTitle": "Concierge 已暂停",

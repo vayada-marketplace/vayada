@@ -286,7 +286,7 @@ test.describe("booking page location map", () => {
     await expect(
       page
         .locator("#stay-search")
-        .getByRole("button", { name: /^\d{4}-\d{2}-\d{2}$/ })
+        .getByRole("button", { name: /^\w+day,? \d{1,2} \w+ \d{4}$/ })
         .first(),
     ).toBeVisible();
   });

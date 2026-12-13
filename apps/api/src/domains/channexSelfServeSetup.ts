@@ -97,6 +97,15 @@ const STEP_LIMIT_MS: Readonly<Record<ChannexSelfServeStep, number>> = {
   send: 6 * 3_600_000,
   ready: Number.POSITIVE_INFINITY,
 };
+/** The first closed prices go to Channex one night per request, 8 s apart (499 nights a rate), and
+ * the free rooms about as slowly: creating the rates takes over an hour per rate. */
+const CREATE_RATES_EXTRA_MS = { rate: 75 * 60_000, roomType: 45 * 60_000 } as const;
+const stepLimitMs = (step: ChannexSelfServeStep, progress: ChannexSelfServeProgress) =>
+  STEP_LIMIT_MS[step] +
+  (step === "create_rates"
+    ? (progress.rates?.total ?? 0) * CREATE_RATES_EXTRA_MS.rate +
+      (progress.roomTypes?.total ?? 0) * CREATE_RATES_EXTRA_MS.roomType
+    : 0);
 const FAILED_JOB = ["dead_lettered", "failed", "canceled"];
 const WAITING_JOB = ["pending", "running"];
 
@@ -285,7 +294,10 @@ export function createChannexSelfServeSetup(dependencies: ChannexSelfServeSetupD
               [propertyId, JSON.stringify(next.progress)],
             );
           if (next.kind === "wait") {
-            if (row.now.getTime() - row.stepStartedAt.getTime() > STEP_LIMIT_MS[row.step])
+            if (
+              row.now.getTime() - row.stepStartedAt.getTime() >
+              stepLimitMs(row.step, { ...row.progress, ...next.progress })
+            )
               await stop(client, row, "step_timed_out");
             await client.query("COMMIT");
             return row.step;

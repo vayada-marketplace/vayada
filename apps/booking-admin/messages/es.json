@@ -2566,6 +2566,8 @@
   "concierge.connect.elsewhere.body": "Una cuenta de Instagram solo puede responder por un hotel. Desconéctala allí primero o contacta con el soporte de vayada si no es tu hotel.",
   "concierge.connect.failed.title": "Instagram no respondió",
   "concierge.connect.failed.body": "Algo salió mal por parte de Meta. Vuelve a intentarlo en unos minutos. Si sigue ocurriendo, contacta con el soporte de vayada.",
+  "concierge.connect.refused.title": "No pudimos completar la conexión",
+  "concierge.connect.refused.body": "Meta rechazó el acceso que Concierge necesita, así que no se conectó nada. Contacta con el soporte de vayada antes de volver a intentarlo.",
   "concierge.settings.liveTitle": "Concierge está activo",
   "concierge.settings.liveText": "Desactívalo para detener todas las respuestas automáticas. Los huéspedes pueden seguir escribiéndote.",
   "concierge.settings.pausedTitle": "Concierge está en pausa",

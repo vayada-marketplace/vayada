@@ -968,6 +968,9 @@ describe("Screen 3 opens screen 4 (VAY-2659)", () => {
     problem: null,
     selling: false,
     liveSince: null,
+    connectedAt: null,
+    connectRefusal: null,
+    connectFailed: null,
     updatedAt: "2026-12-12T10:01:00.000Z",
   };
   const actions = (): ChannelActions => ({

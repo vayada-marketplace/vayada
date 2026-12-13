@@ -99,8 +99,17 @@ type Auth = {
   userId?: string;
 };
 
-async function routeApp(f: ReturnType<typeof fakes>, auth: Auth = {}, now = Date.now) {
-  const app = Fastify({ logger: false });
+async function routeApp(
+  f: ReturnType<typeof fakes>,
+  auth: Auth = {},
+  now = Date.now,
+  logLines?: string[],
+) {
+  const app = Fastify({
+    logger: logLines
+      ? { level: "warn", stream: { write: (line: string) => void logLines.push(line) } }
+      : false,
+  });
   app.decorateRequest("authContext", null);
   app.addHook("onRequest", async (request) => {
     if (auth.signedIn === false || request.headers.authorization !== "Bearer valid-token") return;
@@ -388,9 +397,14 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     const down = await attempt();
     expect(down.statusCode).toBe(502);
     expect(down.json()).toEqual({ code: "meta_unavailable" });
-    // A 400 after the code worked (a missing permission) is not "expired".
-    f.graph.listPages.mockRejectedValueOnce(new MetaGraphError(400, 200, null));
+    // A 400 after the code worked is not "expired".
+    f.graph.listPages.mockRejectedValueOnce(new MetaGraphError(400, 1, null));
     expect((await attempt()).json()).toEqual({ code: "meta_unavailable" });
+    // A missing permission: trying again can't help.
+    f.graph.listPages.mockRejectedValueOnce(new MetaGraphError(400, 200, null));
+    const refused = await attempt();
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toEqual({ code: "meta_permission_refused" });
     f.connections.connect.mockResolvedValueOnce({ status: "connected_elsewhere" });
     expect((await attempt()).json()).toEqual({ code: "instagram_connected_elsewhere" });
     f.connections.connect.mockResolvedValueOnce({ status: "busy" });
@@ -399,26 +413,65 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
     await app.close();
   });
 
-  it("ends the new connection when the Page can't be subscribed", async () => {
+  it.each([
+    ["Meta doesn't answer", new MetaGraphError(0, null, null), 502, "meta_unavailable"],
+    ["a permission is missing", new MetaGraphError(403, 200, null), 409, "meta_permission_refused"],
+  ])(
+    "ends the new connection when the Page can't be subscribed: %s",
+    async (_why, error, status, code) => {
+      const f = fakes();
+      f.graph.subscribePage.mockRejectedValueOnce(error);
+      const app = await routeApp(f);
+      const response = await app.inject({
+        method: "POST",
+        url: `${url}/connect`,
+        headers,
+        payload: { code: "meta-code", state: await startState(app) },
+      });
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({ code });
+      // Ended as a connect that didn't finish (a reconnect's when Concierge was live, VAY-2552).
+      expect(f.connections.abandon).toHaveBeenCalledWith({
+        id: "30000000-0000-4000-8000-000000000001",
+        tokenRevision: 1,
+      });
+      expect(f.connections.end).not.toHaveBeenCalled();
+      // The note to turn Concierge back on stays for the next try (VAY-2552).
+      expect(f.connections.resumeAfterReconnect).not.toHaveBeenCalled();
+      await app.close();
+    },
+  );
+
+  it("logs why Meta refused a connect", async () => {
     const f = fakes();
-    f.graph.subscribePage.mockRejectedValueOnce(new MetaGraphError(0, null, null));
-    const app = await routeApp(f);
-    const response = await app.inject({
+    f.graph.subscribePage.mockRejectedValueOnce(
+      new MetaGraphError(403, 200, null, {
+        call: "POST /100000000000001/subscribed_apps",
+        type: "OAuthException",
+        message: "(#200) a permission is missing",
+        fbtraceId: "AbCdEf123",
+      }),
+    );
+    const lines: string[] = [];
+    const app = await routeApp(f, {}, Date.now, lines);
+    await app.inject({
       method: "POST",
       url: `${url}/connect`,
       headers,
       payload: { code: "meta-code", state: await startState(app) },
     });
-    expect(response.statusCode).toBe(502);
-    // Ended as a connect that didn't finish (a reconnect's when Concierge was live, VAY-2552).
-    expect(f.connections.abandon).toHaveBeenCalledWith({
-      id: "30000000-0000-4000-8000-000000000001",
-      tokenRevision: 1,
-    });
-    expect(f.connections.end).not.toHaveBeenCalled();
-    // The note to turn Concierge back on stays for the next try (VAY-2552).
-    expect(f.connections.resumeAfterReconnect).not.toHaveBeenCalled();
     await app.close();
+    const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        msg: "Concierge Instagram connect refused by Meta",
+        metaCall: "POST /100000000000001/subscribed_apps",
+        metaCode: 200,
+        metaMessage: "(#200) a permission is missing",
+        metaTraceId: "AbCdEf123",
+      }),
+    );
+    expect(lines.join("")).not.toContain(PAGE_TOKEN);
   });
 
   it("disconnects: unsubscribes the Page with the stored token and ends the connection, even if Meta fails", async () => {
