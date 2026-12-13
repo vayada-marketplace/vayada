@@ -16,10 +16,10 @@ import Providers from "./[locale]/providers";
  * every page; here only the address's hotel is looked up (cached), never fetched.
  *
  * Scanners' addresses never get here with a language (VAY-2672): the middleware answers one that
- * isn't a page language or a page (`/wp-admin`, `/admin`) with the plain 404 itself (see
- * lib/pageAddress.ts). A dotted one (`/.env`, `/wp-login.php`) skips the middleware, reaches the
- * [locale] layout with its first part as the "language" and comes here without one: the plain 404,
- * with nothing looked up.
+ * isn't a page language or a page (`/wp-admin`, `/.env`, `/wp-login.php`) with the plain 404 itself
+ * (see lib/pageAddress.ts). Any other dotted one (`/favicon.ico`, `/info.txt`) skips the middleware,
+ * reaches the [locale] layout with its first part as the "language" and comes here without one: the
+ * plain 404, with nothing looked up.
  *
  * A page that has nothing to show (a confirmation without its booking) has the same look from
  * ./[locale]/not-found.tsx.

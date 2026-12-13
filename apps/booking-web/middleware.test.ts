@@ -1,6 +1,9 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import middleware from "./middleware";
+import middleware, { config } from "./middleware";
 import { bookingWebPublicApi } from "./services/api/bookingWebPublic";
 
 vi.mock("next-intl/middleware", async () => {
@@ -302,5 +305,89 @@ describe("Booking Web addresses that aren't pages", () => {
     }
     const booked = await visit("/confirmation?booking=VAY-1&token=x");
     expect(booked.headers.get("x-middleware-rewrite")).toBeNull();
+  });
+});
+
+// VAY-2672: addresses with a dot reach the middleware only when they're files scanners look for.
+describe("Booking Web files scanners look for", () => {
+  beforeEach(() => vi.resetAllMocks());
+  const host = "hotel-alpenrose.next-booking.vayada.com";
+  const reachesMiddleware = (address: string) =>
+    unstable_doesMiddlewareMatch({ config, url: `https://${host}${address}` });
+
+  // Names from the bursts of 6-13 December 2026, and files inside hidden folders.
+  it.each([
+    "/.env",
+    "/.env.production",
+    "/.git/config",
+    "/.DS_Store",
+    "/.bash_history",
+    "/.composer-auth.json",
+    "/.aws/credentials",
+    "/app/.git/config",
+    "/backend/.env.production",
+    "/api/.env",
+    "/api.php",
+    "/apikeys.json",
+    "/%2F.env",
+    "/wp-login.php",
+    "/wp-content/plugins/x/info.php",
+    "/de/index.php",
+    "/book/config.yml",
+    "/docker-compose.yml",
+    "/config.yaml",
+    "/credentials.json",
+    "/config.toml",
+    "/web.config",
+    "/config.php.bak",
+    "/terraform.tfstate",
+    "/database.sql",
+    "/backup.zip",
+    "/backup.tar.gz",
+    "/server.key",
+    "/private.pem",
+    "/error.log",
+  ])("%s is the plain 404, with no host lookup", async (address) => {
+    expect(reachesMiddleware(address)).toBe(true);
+    const response = await middleware(
+      new NextRequest(`https://${host}${address}`, { headers: { host } }),
+    );
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("This page could not be found.");
+    expect(bookingWebPublicApi.resolveHost).not.toHaveBeenCalled();
+  });
+
+  it("never touches a real file, Next's own files or /.well-known", () => {
+    const publicFiles = readdirSync(path.join(__dirname, "public"), {
+      recursive: true,
+      withFileTypes: true,
+    })
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        path.join("/", path.relative(path.join(__dirname, "public"), entry.parentPath), entry.name),
+      );
+    expect(publicFiles).toContain("/vayada-logo.png");
+    for (const address of [
+      ...publicFiles,
+      "/robots.txt",
+      "/sitemap.xml",
+      "/favicon.ico",
+      "/apple-touch-icon.png",
+      "/.well-known",
+      "/.well-known/security.txt",
+      "/.well-known/assetlinks.json",
+      "/_next/static/chunks/main.js",
+      "/_next/static/chunks/data.json",
+      "/_next/image",
+      "/api/health",
+      "/api/booking-web/hosts/booking.hotel.pl",
+      "/api/hotels/x.json",
+    ])
+      expect(reachesMiddleware(address), address).toBe(false);
+  });
+
+  it("still runs for every page", () => {
+    for (const address of ["/", "/de", "/book", "/de/booking/VAY-1", "/wp-admin"])
+      expect(reachesMiddleware(address), address).toBe(true);
   });
 });
