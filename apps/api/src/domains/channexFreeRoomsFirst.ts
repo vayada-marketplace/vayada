@@ -30,12 +30,15 @@ export async function channexFreeRoomsFirst(
     return null;
   const from = (
     await pool.query<{ today: string }>(
-      `SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS today
-       FROM hotel_catalog.property_locations WHERE property_id=$1::uuid`,
+      `SELECT (clock_timestamp() AT TIME ZONE calendar.property_time_zone)::date::text AS today
+       FROM pms.inventory_materialization_coverage coverage
+       JOIN pms.operating_calendar_revisions calendar ON calendar.property_id=coverage.property_id
+         AND calendar.calendar_revision=coverage.calendar_revision
+       WHERE coverage.property_id=$1::uuid`,
       [propertyId],
     )
   ).rows[0]?.today;
-  // Without a time zone the pass itself refuses the hotel and names it.
+  // Without a calendar there is nothing to send first: the pass refuses the hotel and names it.
   if (!from) return null;
   return async () =>
     (
