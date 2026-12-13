@@ -23,6 +23,9 @@ export const channexManagementWorkerPrivileges: Record<string, Record<string, tr
   "finance.payment_provider_accounts": { SELECT: true, UPDATE: ["id"] },
   "finance.online_card_execution_evidence": { SELECT: true, UPDATE: ["id"] },
   "finance.online_card_readiness": { SELECT: ["property_id", "currency_eligible"] },
+  // VAY-2656: offer creation's payment readiness asks whether a bank-transfer hotel has an enabled
+  // destination (financeReplacementPricingReadiness); the bank details themselves stay closed.
+  "finance.bank_transfer_destinations": { SELECT: ["property_id", "enabled"] },
   "booking.pricing_v2_offer_term_heads": { SELECT: true, UPDATE: ["property_id"] },
   "booking.pricing_v2_offer_terms": { SELECT: true },
   "booking.fixed_charge_heads": { SELECT: true, UPDATE: ["property_id"] },
@@ -101,4 +104,12 @@ export const optionalChannexAvailabilityBatchRelations: ReadonlySet<string> = ne
  * requires them only with PMS_CHANNEX_SELF_SERVE=true; an image may list them before the grant exists. */
 export const optionalChannexClaimedGrants: ReadonlyMap<string, readonly string[]> = new Map([
   ["pms.channel_room_type_mappings", ["INSERT"]],
+]);
+
+/** VAY-2656: reads that the platform's self-serve grant mode installs and its revoke takes back;
+ * every other mode leaves them out. An image that lists one starts with or without it; an older
+ * image refuses to start while it exists. Offer creation for a hotel that needs one fails (and
+ * dead-letters) until the grant exists. */
+export const optionalChannexReadGrants: ReadonlyMap<string, readonly string[]> = new Map([
+  ["finance.bank_transfer_destinations", ["SELECT"]],
 ]);

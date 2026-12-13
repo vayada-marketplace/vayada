@@ -183,7 +183,12 @@ export function createPgPmsChannexManagementReadRepository(config: {
           )
         : null;
       const sync = emptySyncState();
-      for (const item of syncRows.rows) sync[item.domain] = item.state;
+      for (const item of syncRows.rows)
+        sync[item.domain] = {
+          ...item.state,
+          lastErrorMessage:
+            item.state.lastErrorMessage && withoutDatabaseCause(item.state.lastErrorMessage),
+        };
       if (row?.ariMappingMissing && (row.status === "connected" || row.status === "degraded")) {
         sync.ari = {
           ...sync.ari,
@@ -281,10 +286,18 @@ export function mapPmsChannexManagementOperation(
       typeof row.metadata.lastErrorCode === "string"
         ? {
             code: row.metadata.lastErrorCode,
-            message: String(row.metadata.lastErrorMessage ?? "Provider operation failed."),
+            message: withoutDatabaseCause(
+              String(row.metadata.lastErrorMessage ?? "Provider operation failed."),
+            ),
           }
         : null,
   };
+}
+
+/** VAY-2656: the job and its dead letter keep a database error's cause ("… (SQLSTATE 42501):
+ * permission denied for table …"). Hotel staff read this API, so it returns the part before it. */
+function withoutDatabaseCause(message: string): string {
+  return message.replace(/ \(SQLSTATE [0-9A-Z]{5}\)[\s\S]*$/, ".");
 }
 
 function operationStatus(row: PmsChannexManagementJobRow): ChannexManagementOperationStatus {

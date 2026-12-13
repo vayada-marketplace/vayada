@@ -6,6 +6,7 @@ import {
   optionalChannexAvailabilityBatchRelations,
   optionalChannexClaimedGrants,
   optionalChannexDeliveryRelations,
+  optionalChannexReadGrants,
 } from "./channexManagementWorkerPrivileges.js";
 
 // Worker policy catalog with the VAY-2108 claimed scope (0519), and with the ongoing offer ARI
@@ -39,6 +40,9 @@ const POLICY_DIGESTS = new Set([
 // database equalled the third value. This image refuses a database without 0560 (relation_missing).
 // VAY-2656 (sixth): 0582's claim-source guard on pms.channel_binding_claims (trigger and function),
 // on top of the fifth. Local PG16 and PG17 probe, 2026-12-11; accepted one release before 0582.
+// VAY-2656 (seventh): the matrix now lists finance.bank_transfer_destinations, so its update guard
+// (0151) joins the sixth. No migration. Local PG16 and PG17, 2026-12-12. Earlier catalogs are
+// unreachable for this image: the guard has been there since 0151.
 const CATALOG_DIGESTS = new Set([
   "64b538202053714d7a486cbdfd8940ce55a063db5618e6eef123859f9e0e1139",
   "3ffdd1b6dcb578a87c62bdcc7b04828fbaee45596cfaa1601a73f15f95f294bb",
@@ -46,6 +50,7 @@ const CATALOG_DIGESTS = new Set([
   "572e17666d673ce8f7f82eebef2e651182403ffafb2b885451695e09040dcb09",
   "48ec79e3b34ed5d3dbee7b568dae5d4fbedf2fabfd2affcb3ee1c45bc57eb9b2",
   "2daab0716c356cd1ff126dccb30478b23bfa604df7b93fd8b3e653d2b84b5b0c",
+  "f27bbd773b6f717abe3d09a9d6ce9d5d11d8e86d7047e211224e0958c8c73561",
 ]);
 export const channexManagementWorkerFunctions = [
   "platform.channex_management_worker_scope(text,text,uuid)",
@@ -241,6 +246,10 @@ export async function assertChannexManagementWorkerBoundary(
       name !== "platform.channex_management_worker_properties" &&
       name !== "platform.channex_management_worker_operations" &&
       name !== "finance.online_card_readiness" &&
+      // VAY-2656: this finance table has no row security, so the worker can read these two columns
+      // for every hotel: whether it has an enabled destination. Any other column, the encrypted
+      // bank details included, fails column_privileges above.
+      name !== "finance.bank_transfer_destinations" &&
       !deliveryPending &&
       !relations.find((row) => row.name === name)?.rls
     )
@@ -254,6 +263,8 @@ export async function assertChannexManagementWorkerBoundary(
         optionalChannexClaimedGrants.get(name)?.includes(privilege)
       )
         continue;
+      // VAY-2656: the platform grant may come after this image; it is never required here.
+      if (optionalChannexReadGrants.get(name)?.includes(privilege)) continue;
       if (
         columns === true
           ? !tableGrants.some((row) => row.name === name && row.privilege === privilege)

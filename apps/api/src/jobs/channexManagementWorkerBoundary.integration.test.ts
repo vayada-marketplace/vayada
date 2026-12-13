@@ -398,6 +398,32 @@ describe.skipIf(!url)("Channex worker effective permissions", () => {
       }
     }
   });
+  // VAY-2656: the image that lists the bank-transfer read ships before the platform's grant.
+  it("accepts the bank-transfer read before and after its grant, and only its two columns", async () => {
+    const table = "finance.bank_transfer_destinations";
+    const refused: [string, string][] = [
+      [`GRANT SELECT(ciphertext) ON ${table} TO ${role}`, "channex_worker_column_privileges"],
+      [`GRANT SELECT ON ${table} TO ${role}`, "channex_worker_table_privileges"],
+      [`GRANT UPDATE(enabled) ON ${table} TO ${role}`, "channex_worker_column_privileges"],
+    ];
+    await assertChannexManagementWorkerBoundary(owner);
+    for (const [sql, code] of refused) {
+      await owner.query("BEGIN");
+      try {
+        await owner.query(sql);
+        await expect(assertChannexManagementWorkerBoundary(owner)).rejects.toThrow(code);
+      } finally {
+        await owner.query("ROLLBACK");
+      }
+    }
+    await owner.query("BEGIN");
+    try {
+      await owner.query(`REVOKE SELECT(property_id,enabled) ON ${table} FROM ${role}`);
+      await assertChannexManagementWorkerBoundary(owner);
+    } finally {
+      await owner.query("ROLLBACK");
+    }
+  });
   // VAY-2055: production scope. Admission is the operation plus a live enable
   // job for an unbound hotel; nothing is keyed on the property allowlist.
   it("runs only unbound enable jobs in the connection-only scope", async () => {
