@@ -23,7 +23,11 @@ vi.mock("next/link", () => ({
 import { ApiErrorResponse } from "@/services/api/client";
 import type { SelfServeChannel, SelfServeGoLiveCheck } from "@/services/channelManager/selfServe";
 
+import en from "../../messages/en.json";
 import { GoLive, type GoLiveActions } from "./SelfServeGoLive";
+
+const K = "channelManager.selfServe";
+const words = en as Record<string, string>;
 
 // VAY-2659: screen 5 of the approved design (decision 275), check and go live.
 
@@ -82,6 +86,9 @@ function actions(overrides: Partial<GoLiveActions> = {}): GoLiveActions {
   };
 }
 
+// Renders like the page does (Next.js): what changes together shows together.
+const LIKE_THE_PAGE = { unstable_isConcurrent: true } as never;
+
 type Props = React.ComponentProps<typeof GoLive>;
 async function render(overrides: Partial<Props> = {}) {
   const props: Props = {
@@ -95,7 +102,7 @@ async function render(overrides: Partial<Props> = {}) {
   };
   let renderer!: ReactTestRenderer;
   await act(async () => {
-    renderer = create(<GoLive {...props} />);
+    renderer = create(<GoLive {...props} />, LIKE_THE_PAGE);
   });
   return {
     renderer,
@@ -278,6 +285,43 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     expect(text(renderer.root)).toContain(outdated);
   });
 
+  it("says why go live was refused when the channel moved at the same moment", async () => {
+    const at = (phase: "going_live" | "matching") => (
+      <GoLive {...view.props} channel={channel({ phase })} />
+    );
+    // As the page does: the channels are read again just before the refusal arrives.
+    const goLive = vi.fn(async () => {
+      view.renderer.update(at("going_live"));
+      throw refused("channel_busy");
+    });
+    const view = await render({ actions: actions({ goLive }) });
+    await tick(view.renderer.root);
+    await press(view.renderer.root, "Go live on Booking.com");
+    expect(text(view.renderer.root)).toContain("Another step is running for this channel.");
+    // The next move ends it.
+    await act(async () => view.renderer.update(at("matching")));
+    expect(text(view.renderer.root)).not.toContain("Another step is running for this channel.");
+  });
+
+  it("doesn't say go live failed when only its answer was lost", async () => {
+    const goLive = vi.fn(async () => {
+      view.renderer.update(<GoLive {...view.props} channel={channel({ phase: "going_live" })} />);
+      throw new Error("offline");
+    });
+    const view = await render({ actions: actions({ goLive }) });
+    await tick(view.renderer.root);
+    await press(view.renderer.root, "Go live on Booking.com");
+    expect(goLive).toHaveBeenCalled();
+    expect(text(view.renderer.root)).not.toContain(words[`${K}.error.other`]);
+    // Nothing moved: it's said.
+    const still = await render({
+      actions: actions({ goLive: vi.fn(async () => Promise.reject(new Error("offline"))) }),
+    });
+    await tick(still.renderer.root);
+    await press(still.renderer.root, "Go live on Booking.com");
+    expect(text(still.renderer.root)).toContain(words[`${K}.error.other`]);
+  });
+
   it("shows a passed check as outdated once the matches changed (the phase went back)", async () => {
     const { renderer } = await render({ channel: channel({ phase: "matching" }) });
     expect(text(renderer.root)).toContain("Something changed since this check.");
@@ -401,7 +445,7 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
       actions: actions({ getCheck: vi.fn(async () => stopped) }),
     });
     // While Channex confirms the pause, nothing can start.
-    expect(text(renderer.root)).toContain("Switching Booking.com off.");
+    expect(text(renderer.root)).toContain("Closing Booking.com for new bookings.");
     expect(buttons(renderer.root)).toEqual(["Back to your channels"]);
     await rerender({
       channel: channel({

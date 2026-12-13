@@ -441,3 +441,76 @@ test("lets the owner try the Airbnb return again when Channex was out of reach",
   await expect(page.getByRole("region", { name: "Airbnb" }).getByText("2 listings")).toBeVisible();
   expect(tries).toBe(2);
 });
+
+test("removes the wrong Booking.com hotel after naming it, and starts over, on a phone", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  const connectedAt = "2026-12-13T10:00:00.000Z";
+  let now = [
+    channel({
+      phase: "matching",
+      otaPropertyId: "7742783",
+      rooms: { onChannel: 3, matched: 2, notSold: 1 },
+      connectedAt,
+    }),
+    airbnb({ connectRefusal: "airbnb_not_available_yet" }),
+  ];
+  await openPilot(page, () => now);
+  const posts: unknown[] = [];
+  await page.route(`${selfServe}/channels/booking_com/remove`, (route) => {
+    posts.push(route.request().postDataJSON());
+    now = [channel({ updatedAt: new Date(Date.now() + 1_000).toISOString() }), now[1]];
+    return route.fulfill({ json: { channel: now[0] } });
+  });
+
+  await page.goto("/channel-manager");
+  const booking = page.getByRole("region", { name: "Booking.com", exact: true });
+  await booking.getByRole("button", { name: "Remove this connection" }).click();
+  const question = booking.getByText("Remove Booking.com hotel 7742783?", { exact: false });
+  await expect(question).toBeFocused();
+  await expect(question).toContainText("Your room matches here are deleted too.");
+  await expectNoSidewaysScroll(page);
+  expect(posts).toEqual([]);
+  // Keep it: nothing is sent, and focus goes back to where the question was opened.
+  await booking.getByRole("button", { name: "Keep it" }).click();
+  await expect(booking.getByRole("button", { name: "Remove this connection" })).toBeFocused();
+
+  await booking.getByRole("button", { name: "Remove this connection" }).click();
+  await booking.getByRole("button", { name: "Remove connection" }).click();
+  await expect(
+    booking.getByText("The connection is removed. You can connect again."),
+  ).toBeFocused();
+  await expect(booking.getByLabel("Hotel ID")).toBeVisible();
+  expect(posts).toEqual([{ ota: "booking_com", otaPropertyId: "7742783", connectedAt }]);
+  await expectNoSidewaysScroll(page);
+  await assertHealthy();
+});
+
+test("says in German that Airbnb isn't available yet, and why the last Booking.com try failed, on a phone", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  await page.addInitScript(() => localStorage.setItem("admin_language", "de"));
+  const now = [
+    channel({ connectFailed: "channel_not_ours" }),
+    airbnb({ connectRefusal: "airbnb_not_available_yet" }),
+  ];
+  await openPilot(page, () => now);
+
+  await page.goto("/channel-manager");
+  const airbnbCard = page.getByRole("region", { name: "Airbnb", exact: true });
+  await expect(airbnbCard.getByText("Airbnb lässt sich noch nicht verbinden.")).toBeVisible();
+  await expect(airbnbCard.getByRole("button")).toHaveCount(0);
+  const booking = page.getByRole("region", { name: "Booking.com", exact: true });
+  await expect(
+    booking.getByText("Der letzte Versuch hat nicht geklappt", { exact: false }),
+  ).toBeVisible();
+  await expect(booking.getByRole("link", { name: "vayada", exact: false })).toBeVisible();
+  // Another hotel ID can still be tried.
+  await expect(booking.getByLabel("Hotel-ID")).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  await assertHealthy();
+});

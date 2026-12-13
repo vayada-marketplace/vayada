@@ -9,6 +9,7 @@ import type {
   SelfServeMatching,
   SelfServeMatchingUpdate,
   SelfServeReadyCheckResponse,
+  SelfServeRemove,
   SelfServeSetup,
   SelfServeSetupResponse,
 } from "@vayada/domain-pms-channex";
@@ -171,6 +172,15 @@ export function saveSelfServeMatching(
   );
 }
 
+/** Reads the channel's rooms and rates from Booking.com or Airbnb again and answers the matching on them. */
+export function refreshSelfServeMatching(propertyId: string, ota: ChannelManagerOta) {
+  return pmsOperationsClient.post<SelfServeMatching>(
+    `${base(propertyId)}/channels/${ota}/matching/refresh`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+}
+
 // Screen 5: check and go live ----------------------------------------------------------------
 
 /** The last check, or null before the first one; read again while it is `running`. */
@@ -219,6 +229,16 @@ export async function pauseSelfServeChannel(propertyId: string, ota: ChannelMana
   const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
     `${base(propertyId)}/channels/${ota}/pause`,
     undefined,
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
+}
+
+/** Removes a connection that never went live, exactly the one the owner confirmed; answers the channel. */
+export async function removeSelfServeChannel(propertyId: string, confirmed: SelfServeRemove) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/${confirmed.ota}/remove`,
+    confirmed,
     pmsOperationsRequestOptions,
   );
   return answer.channel;
