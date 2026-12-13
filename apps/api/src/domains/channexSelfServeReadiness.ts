@@ -18,12 +18,16 @@
 import type { Pool } from "pg";
 import {
   PMS_INVENTORY_HORIZON_MAX_DAYS,
+  parsePricingConfiguration,
   type PmsCalendarAutoOpenSettingsPort,
   type PmsInventoryLaunchReadinessReadPort,
 } from "@vayada/domain-pms";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { isFirstRunPlaceholderPricingRequestId } from "./hotelFirstRunPricing.js";
-import { planChannexOfferConfiguration } from "../integrations/channexOfferConfiguration.js";
+import {
+  channexChildrenPriceProblems,
+  planChannexOfferConfiguration,
+} from "../integrations/channexOfferConfiguration.js";
 import type { PricingPublicationFreshness } from "./pricingPublicationFreshness.js";
 
 // VAY-2657: the shapes the screens read live in the shared self-serve contract.
@@ -170,7 +174,9 @@ export function createChannexSelfServeReadinessReader(dependencies: {
         else for (const source of report.stale) gaps.add(STALE_GAPS[source]);
       }
       // Offer creation plans each offer this way; an offer it can't plan never gets a Channex rate.
-      const unsupported = published
+      // A room type removed since the publication can't be fixed here: `rooms_changed` says to save again.
+      const unsupportedRooms = published
+        .filter((room) => room.active)
         .filter((room) =>
           ((room.configuration as { offers?: { id?: unknown }[] } | null)?.offers ?? []).some(
             (offer) =>
@@ -178,16 +184,26 @@ export function createChannexSelfServeReadinessReader(dependencies: {
               planChannexOfferConfiguration(room.configuration, offer.id, 1).kind !== "planned",
           ),
         )
-        .map((room) => room.name ?? room.roomTypeId);
+        .map((room) => {
+          const configuration = parsePricingConfiguration(room.configuration);
+          return {
+            roomTypeId: room.roomTypeId,
+            name: room.name ?? room.roomTypeId,
+            reasons: configuration
+              ? channexChildrenPriceProblems(configuration, configuration.offers)
+              : [],
+          };
+        });
       const publishedIds = new Set(published.map((room) => room.roomTypeId));
       const withoutPrice = sellable
         .filter((room) => !publishedIds.has(room.roomTypeId))
         .map((room) => room.name);
       const prices = {
-        ok: gaps.size === 0 && withoutPrice.length === 0 && unsupported.length === 0,
+        ok: gaps.size === 0 && withoutPrice.length === 0 && unsupportedRooms.length === 0,
         gaps: [...gaps],
         withoutPrice,
-        unsupported,
+        unsupported: unsupportedRooms.map((room) => room.name),
+        unsupportedRooms,
       };
 
       const autoOpen = await dependencies.autoOpen.find(propertyId);

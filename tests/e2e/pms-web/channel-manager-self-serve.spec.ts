@@ -20,7 +20,7 @@ const DESKTOP = { width: 1280, height: 900 };
 
 const checks = {
   rooms: { ok: true, roomTypes: 4, rooms: 11, withoutRooms: [] },
-  prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+  prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [], unsupportedRooms: [] },
   calendar: { ok: true, through: "2027-12-12", problem: null },
   timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
 };
@@ -206,7 +206,13 @@ test("shows the owner what to fix first, on a phone", async ({ page }, testInfo)
         ready: false,
         checks: {
           ...checks,
-          prices: { ok: false, gaps: [], withoutPrice: ["Garden Suite"], unsupported: [] },
+          prices: {
+            ok: false,
+            gaps: [],
+            withoutPrice: ["Garden Suite"],
+            unsupported: [],
+            unsupportedRooms: [],
+          },
         },
       },
     }),
@@ -223,6 +229,62 @@ test("shows the owner what to fix first, on a phone", async ({ page }, testInfo)
   await expect(screen.getByText("Every check has to be green first.")).toBeVisible();
   // Not today's "contact the vayada team" card.
   await expect(page.getByText("Booking.com and Airbnb aren't connected yet")).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+  await assertHealthy();
+});
+
+// VAY-2670: the pilot's Prices row said "a price for children" while the cause was the adult age.
+test("names the fix for each refused price and links to that room's prices, on a phone", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  await mockPmsWebAuthenticatedSession(page);
+  await mockPmsWebTargetRoutes(page);
+  const long = "Deluxe Family Suite with Ocean View and Private Plunge Pool";
+  await page.route(readyCheckUrl, (route) =>
+    route.fulfill({
+      json: {
+        ...ready,
+        canStart: false,
+        ready: false,
+        checks: {
+          ...checks,
+          prices: {
+            ok: false,
+            gaps: [],
+            withoutPrice: [],
+            unsupported: ["Test Room", long],
+            unsupportedRooms: [
+              {
+                roomTypeId: "rt-test",
+                name: "Test Room",
+                reasons: ["adult_age_under_18", "priced_children"],
+              },
+              { roomTypeId: "rt-long", name: long, reasons: ["priced_children"] },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  await page.route(setupUrl, (route) => route.fulfill({ json: { setup: null } }));
+
+  await page.goto("/channel-manager");
+
+  const screen = page.getByRole("region", { name: "Sell on Booking.com and Airbnb" });
+  await expect(
+    screen.getByRole("link", {
+      name: "Test Room: set “Children under” to 18 so Channex can sell it.",
+    }),
+  ).toHaveAttribute("href", "/rooms/rt-test?tab=prices");
+  await expect(
+    screen.getByRole("link", { name: "Test Room: make child prices 0 so Channex can sell it." }),
+  ).toHaveAttribute("href", "/rooms/rt-test?tab=prices");
+  await expect(
+    screen.getByRole("link", { name: `${long}: make child prices 0 so Channex can sell it.` }),
+  ).toHaveAttribute("href", "/rooms/rt-long?tab=prices");
+  await expect(screen.getByText("a price Channex can't take", { exact: false })).toHaveCount(0);
   await expectNoSidewaysScroll(page);
   await assertHealthy();
 });

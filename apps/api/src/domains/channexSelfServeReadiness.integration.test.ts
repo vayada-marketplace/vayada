@@ -85,7 +85,7 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
     propertyId: string,
     roomTypeIds: string[],
     requestId = randomUUID(),
-    pricedChildren = false,
+    children?: Children,
   ) => {
     const client = await db.connect();
     try {
@@ -101,11 +101,7 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
         await client.query(
           `INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration)
            VALUES($1,1,$2,'IDR',$3)`,
-          [
-            propertyId,
-            roomTypeId,
-            JSON.stringify(publishedRoom(propertyId, roomTypeId, pricedChildren)),
-          ],
+          [propertyId, roomTypeId, JSON.stringify(publishedRoom(propertyId, roomTypeId, children))],
         );
       await client.query("UPDATE pms.pricing_v2_heads SET revision=1 WHERE property_id=$1", [
         propertyId,
@@ -199,7 +195,7 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
       refusal: null,
       checks: {
         rooms: { ok: true, roomTypes: 2, rooms: 5, withoutRooms: ["Loft", "Old Wing"] },
-        prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+        prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [], unsupportedRooms: [] },
         calendar: { ok: true, through: "2027-12-12", problem: null },
         timeZoneAndCurrency: {
           ok: true,
@@ -225,24 +221,48 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
       gaps: [],
       withoutPrice: ["Bungalow"],
       unsupported: [],
+      unsupportedRooms: [],
     });
     expect(await prices(unpublished)).toEqual({
       ok: false,
       gaps: ["not_published"],
       withoutPrice: ["Suite"],
       unsupported: [],
+      unsupportedRooms: [],
     });
     expect(await prices(placeholder)).toMatchObject({ ok: false, gaps: ["placeholder"] });
     expect(await prices(retired)).toMatchObject({ ok: false, gaps: ["rooms_changed"] });
-    // An offer Channex can't take (a priced child) would never get its rate.
-    const children = randomUUID();
-    await hotel(children);
-    await publish(children, [await roomType(children, "Family Suite", 1)], randomUUID(), true);
-    expect(await prices(children)).toEqual({
-      ok: false,
-      gaps: [],
-      withoutPrice: [],
-      unsupported: ["Family Suite"],
+    // An offer Channex can't take would never get its rate: what to change, per room.
+    const refused = async (children: Children, active = true) => {
+      const id = randomUUID();
+      await hotel(id);
+      const suite = await roomType(id, "Family Suite", 1, { active });
+      await publish(id, [suite], randomUUID(), children);
+      const { unsupported, unsupportedRooms } = (await prices(id))!;
+      return { suite, unsupported, unsupportedRooms };
+    };
+    for (const [children, reasons] of [
+      [{ nightly: "10000000" }, ["priced_children"]],
+      // The pilot hotel's case: free children, but adults from 12.
+      [{ adultFromAge: 12 }, ["adult_age_under_18"]],
+      // Only its second offer is refused.
+      [{ breakfast: "5000000" }, ["priced_child_meals"]],
+      [
+        { adultFromAge: 12, nightly: "10000000", breakfast: "5000000" },
+        ["adult_age_under_18", "priced_children", "priced_child_meals"],
+      ],
+    ] as const) {
+      const { suite, ...found } = await refused(children);
+      expect(found).toEqual({
+        unsupported: ["Family Suite"],
+        unsupportedRooms: [{ roomTypeId: suite, name: "Family Suite", reasons }],
+      });
+    }
+    expect(await refused({ breakfast: "0" })).toMatchObject({ unsupportedRooms: [] });
+    // A removed room has no prices to change: "save your prices again" (`rooms_changed`) is the advice.
+    expect(await refused({ adultFromAge: 12 }, false)).toMatchObject({
+      unsupported: [],
+      unsupportedRooms: [],
     });
     // Moved sources, and a publication that can't be read just now, are never current.
     freshness.mockResolvedValue({ propertyId: ready, revision: 1, stale: ["room", "finance"] });
@@ -321,21 +341,26 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
   });
 });
 
-function publishedRoom(propertyId: string, roomTypeId: string, pricedChildren = false) {
-  return {
+/** A room that takes a child: the age adults start at, the child's price per night, and on a second offer
+ * the child's breakfast. */
+type Children = Readonly<{ adultFromAge?: number; nightly?: string; breakfast?: string }>;
+
+function publishedRoom(propertyId: string, roomTypeId: string, children?: Children) {
+  const adultFromAge = children?.adultFromAge ?? 18;
+  const room = {
     version: "pricing.v2",
     propertyId,
     roomTypeId,
     revision: 1,
     currency: "IDR",
-    capacity: { total: 3, adults: 2, children: pricedChildren ? 1 : 0 },
+    capacity: { total: 3, adults: 2, children: children ? 1 : 0 },
     children: {
-      adultFromAge: 18,
+      adultFromAge,
       bands: [
         {
           fromAge: 0,
-          throughAge: 17,
-          nightlyMinor: pricedChildren ? "10000000" : "0",
+          throughAge: adultFromAge - 1,
+          nightlyMinor: children?.nightly ?? "0",
           countsTowardCapacity: true,
         },
       ],
@@ -370,4 +395,14 @@ function publishedRoom(propertyId: string, roomTypeId: string, pricedChildren = 
       },
     ],
   };
+  if (!children?.breakfast) return room;
+  const meal = {
+    kind: "breakfast",
+    charge: {
+      kind: "person",
+      adultMinor: "10000000",
+      childBandAmountsMinor: [children.breakfast],
+    },
+  };
+  return { ...room, offers: [...room.offers, { ...room.offers[0]!, id: "bb", meal }] };
 }

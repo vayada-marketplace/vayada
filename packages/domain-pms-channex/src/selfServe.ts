@@ -34,6 +34,15 @@ export type SelfServePriceGap =
   | "payments_changed"
   | "unavailable";
 
+/** What the hotel changes in a room's prices so that Channex can sell it (VAY-2670). */
+export type SelfServePriceUnsupportedReason =
+  /** "Children under" is below 18: Channex would sell the older children as adults. */
+  | "adult_age_under_18"
+  /** Children have a price per night; Channex can't take it. */
+  | "priced_children"
+  /** Children stay free, but an offer charges for their meals; Channex can't take that either. */
+  | "priced_child_meals";
+
 export type SelfServeReadiness = Readonly<{
   refusal: SelfServeRefusal | null;
   checks: Readonly<{
@@ -49,8 +58,15 @@ export type SelfServeReadiness = Readonly<{
       gaps: readonly SelfServePriceGap[];
       /** Room types (names) with sellable rooms but no published price. */
       withoutPrice: readonly string[];
-      /** Room types (names) with a published offer Channex can't take (e.g. priced children). */
+      /** Active room types (names) with a published offer Channex can't take (e.g. priced children). */
       unsupported: readonly string[];
+      /** The same rooms with what to change in each; no reasons when it's something else. A room type the
+       * hotel removed isn't here: `rooms_changed` covers it. */
+      unsupportedRooms: readonly Readonly<{
+        roomTypeId: string;
+        name: string;
+        reasons: readonly SelfServePriceUnsupportedReason[];
+      }>[];
     }>;
     calendar: Readonly<{
       ok: boolean;
