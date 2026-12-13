@@ -304,6 +304,17 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
     );
     await save(id, user, live, "10");
     expect((await phaseOf(id)).changesPending).toBe(false);
+    // An unsold room, or a rate no offer fits, is never mapped in Channex: nothing pending.
+    await save(
+      id,
+      user,
+      [
+        { ...live[0]!, rates: [...live[0]!.rates, { externalRateId: "b", offerId: null }] },
+        { externalRoomId: "r3", roomTypeId: null, guestWarningConfirmed: false, rates: [] },
+      ],
+      "10",
+    );
+    expect((await phaseOf(id)).changesPending).toBe(false);
     await save(id, user, live, "15");
     expect((await phaseOf(id)).changesPending).toBe(true);
     expect((await readSelfServeChannel(db, id, "booking_com")).changesPending).toBe(true);
@@ -419,9 +430,14 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
     );
     await save(id, user, live, "0");
     expect((await phaseOf(id)).changesPending).toBe(false);
-    // Booking.com no longer has r3: its "Don't sell" goes, and the set differs from Channex's.
+    // Booking.com no longer has r3. It was never sold there, so nothing on the channel changes.
     await inTransaction((client) =>
       replaceSelfServeChannelRooms(client, id, "booking_com", rooms.slice(0, 2)),
+    );
+    expect((await phaseOf(id)).changesPending).toBe(false);
+    // r1 is gone too: the sold set now differs from what Channex has.
+    await inTransaction((client) =>
+      replaceSelfServeChannelRooms(client, id, "booking_com", rooms.slice(1, 2)),
     );
     expect((await phaseOf(id)).changesPending).toBe(true);
   });

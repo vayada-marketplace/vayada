@@ -150,7 +150,9 @@ export type SelfServeStoredMatch = Readonly<{
   rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
 }>;
 
-/** The matches and markup in one canonical form: compared with what Channex has (`applied`). */
+/** What a channel's matches and markup send to Channex, in one canonical form: compared with what
+ * Channex has (`applied`). Rooms that aren't sold and rates no offer fits are never mapped there, so
+ * they are left out, and changing only those changes nothing on the channel. */
 export type SelfServeMatchesDocument = Readonly<{
   markupPercent: string;
   rooms: readonly Readonly<{
@@ -172,10 +174,12 @@ export function selfServeMatchesDocument(
   return {
     markupPercent: markupText(markupPercent),
     rooms: matches
+      .filter((match) => match.roomTypeId !== null)
       .map((match) => ({
         externalRoomId: match.externalRoomId,
         roomTypeId: match.roomTypeId,
-        rates: (match.roomTypeId === null ? [] : [...match.rates])
+        rates: match.rates
+          .filter((rate) => rate.offerId !== null)
           .map((rate) => ({ externalRateId: rate.externalRateId, offerId: rate.offerId }))
           .sort(byId),
       }))
