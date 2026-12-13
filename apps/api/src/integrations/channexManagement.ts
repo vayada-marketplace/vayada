@@ -1,4 +1,5 @@
 import type { dispatchNextChannexClosedUpload } from "../domains/channexNextClosedUpload.js";
+import type { ChannexLiveFirstReads } from "../domains/channexFreeRoomsFirst.js";
 import type { activatePublishedChannexOffers } from "../domains/replacementPricingOfferOwners.js";
 import type { advancePublishedChannexOfferCreates } from "../domains/channexPublishedOfferCreate.js";
 import type { prepareNextChannexRoomAvailabilityDispatch } from "../domains/channexRoomAvailabilityCoordinator.js";
@@ -156,6 +157,14 @@ export const CHANNEX_PRODUCTION_UPLOAD_PACING = { maxSends: 15, spacingMs: 8_000
 /** VAY-2684: a saved calendar's nights are prepared within seconds; a waiting rate tries again then. */
 const CALENDAR_SAVE_RETRY_MS = 30_000;
 
+/** VAY-2685: Channex takes 10 price requests a minute per hotel. A new rate's closed nights stop at
+ * this many in the last minute, so that a live rate's price or stop-sell always finds room. */
+const CLOSED_NIGHT_PRICE_SENDS = 8;
+
+type LivePricesCurrent = Readonly<{
+  kind: "offer_ari_current";
+  skipped: readonly { targetId: string; reason: string }[];
+}>;
 type RoomsCurrent = Extract<
   Awaited<ReturnType<typeof prepareNextChannexRoomAvailabilityDispatch>>,
   { kind: "room_availability_current" }
@@ -189,7 +198,7 @@ export function createChannexManagementProvider(config: {
   ) => ReturnType<typeof prepareNextChannexRoomAvailabilityDispatch>;
   /** VAY-2684: for a hotel whose free rooms go before anything of a new rate, a small read of the
    * counts Channex should show (it answers the same until a room is taken or freed); else null. */
-  freeRoomsFirst?: (propertyId: string) => Promise<(() => Promise<string>) | null>;
+  freeRoomsFirst?: (propertyId: string) => Promise<ChannexLiveFirstReads | null>;
   activatePublishedOffers?: (
     lease: Parameters<typeof activatePublishedChannexOffers>[1],
     options: Parameters<typeof activatePublishedChannexOffers>[2],
@@ -259,6 +268,19 @@ export function createChannexManagementProvider(config: {
   const apiBaseUrl = requiredUrl(config.apiBaseUrl);
   const apiKey = required(config.apiKey, "Channex apiKey");
   const fetcher = config.fetch ?? fetch;
+  // VAY-2685: when each hotel's price requests of the last minute went out, whichever job sent them
+  // (one worker runs them all; after a restart the count starts again).
+  const priceSends = new Map<string, number[]>();
+  const recentPriceSends = (propertyId: string, now: number) =>
+    (priceSends.get(propertyId) ?? []).filter((at) => now - at < 60_000);
+  const countPriceSend = (propertyId: string, now: number) =>
+    void priceSends.set(propertyId, [...recentPriceSends(propertyId, now), now]);
+  const priceSendWaitMs = (propertyId: string, now: number) => {
+    const recent = recentPriceSends(propertyId, now);
+    return recent.length < CLOSED_NIGHT_PRICE_SENDS
+      ? 0
+      : recent.at(-CLOSED_NIGHT_PRICE_SENDS)! + 60_000 - now;
+  };
   const readClosedUpload: Parameters<typeof dispatchNextChannexClosedUpload>[2]["get"] = async (
     path,
     signal,
@@ -438,6 +460,8 @@ export function createChannexManagementProvider(config: {
         prepare: NonNullable<typeof config.prepareRoomAvailability>,
       ): Promise<RoomsCurrent | Awaited<ReturnType<ChannexManagementProvider["execute"]>>> => {
         const turnStarted = (roomTurn.startedAt ??= roomPacing.now());
+        // Each pass tells its own outcome.
+        roomTurn.notReady = roomTurn.refused = false;
         // VAY-2108: the last room-night this pass sent. Once one is sent, a send that is not
         // ready yet, an error or a stopped check ends the turn exactly as one send did before
         // (the next attempt reconciles it), so sending several nights adds no retries.
@@ -588,6 +612,97 @@ export function createChannexManagementProvider(config: {
           return sent ? roomsContinued(sent) : roomsUnavailable(error);
         }
       };
+      const uploadPacing = { ...DEFAULT_AVAILABILITY_PACING, ...config.uploadPacing };
+      const deliveries =
+        job.input.operationType === "sync_ari" &&
+        config.reconcileOfferDeliveries &&
+        config.prepareOfferDelivery
+          ? { reconcile: config.reconcileOfferDeliveries, prepare: config.prepareOfferDelivery }
+          : null;
+      /** Settles earlier price deliveries and sends the next change of the live rates: one per turn.
+       * `offer_ari_current` once Channex has them all, else how the turn ends. */
+      const deliverLivePrices = async (
+        lease: { jobId: string; attemptNumber: number; workerId: string },
+        deliveries: {
+          reconcile: NonNullable<typeof config.reconcileOfferDeliveries>;
+          prepare: NonNullable<typeof config.prepareOfferDelivery>;
+        },
+      ): Promise<LivePricesCurrent | Awaited<ReturnType<ChannexManagementProvider["execute"]>>> => {
+        const delivered = await deliveries.reconcile(lease, readClosedUpload);
+        if (delivered.kind !== "pending_deliveries_reconciled") {
+          const stopped = failure(
+            transientDeliveryReason(delivered.reason) ? "provider_unavailable" : "invalid_state",
+            new Error(
+              `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
+            ),
+          );
+          // VAY-2626: a failed Channex read waits about a minute, as availability does,
+          // and the job's message names it.
+          if ("readFailure" in delivered && delivered.readFailure) {
+            const retry = channexReadRetry(delivered.readFailure);
+            logChannexReadRetry(job, delivered.readFailure, retry.retryAfterMs);
+            return {
+              ...failure(
+                "provider_unavailable",
+                new Error(
+                  `Saved Channex offer deliveries still require reconciliation (${delivered.reason}; ${channexReadReason(delivered.readFailure)}).`,
+                ),
+              ),
+              ...retry,
+            };
+          }
+          // VAY-2622: a Channex task still running waits, as availability does.
+          return delivered.reason === "delivery_task_pending"
+            ? {
+                ...stopped,
+                ...channexTaskPendingRetry(
+                  new ChannexAriTaskPendingError(
+                    "receivedAt" in delivered && typeof delivered.receivedAt === "string"
+                      ? delivered.receivedAt
+                      : null,
+                  ),
+                ),
+              }
+            : stopped;
+        }
+        await input?.onProgress?.();
+        const delivery = await deliveries.prepare(lease);
+        if (delivery.kind === "offer_ari_current") return delivery;
+        if (delivery.kind !== "prepared")
+          return failure(
+            transientDeliveryReason(delivery.reason) ? "provider_unavailable" : "invalid_state",
+            new Error("Channex offer delivery is unavailable."),
+          );
+        const sent = await delivery.dispatch(async (request, signal) => {
+          if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
+            throw new Error("Invalid Channex delivery scope.");
+          signal.throwIfAborted();
+          countPriceSend(job.propertyId, uploadPacing.now());
+          return fetcher(new URL(request.path, apiBaseUrl), {
+            method: "POST",
+            headers: { "user-api-key": apiKey, "content-type": "application/json" },
+            body: JSON.stringify(request.body),
+            signal,
+            redirect: "error",
+          });
+        });
+        if (sent.kind === "receipt_pending") await sent.persist();
+        if (sent.kind === "delivery_failed" || (sent.kind === "receipt_pending" && sent.failed))
+          return failure(
+            "provider_unavailable",
+            new Error("Channex offer delivery was not accepted."),
+          );
+        if (sent.kind === "retained" || sent.kind === "receipt_pending")
+          return {
+            ok: false,
+            code: "offer_delivery_retained",
+            attemptId: sent.deliveryId,
+          };
+        return failure(
+          transientDeliveryReason(sent.reason) ? "provider_unavailable" : "invalid_state",
+          new Error("Channex offer delivery dispatch is unavailable."),
+        );
+      };
       /** VAY-2684: set when this hotel's free rooms go before anything of a new rate. */
       let roomsGoFirst = false;
       let roomsFirst: {
@@ -595,6 +710,15 @@ export function createChannexManagementProvider(config: {
         seen: string;
         current: RoomsCurrent;
         pass: () => ReturnType<typeof sendFreeRooms>;
+      } | null = null;
+      /** VAY-2685: the same for the live rates' prices and stop-sells. */
+      let liveFirst: {
+        read: ChannexLiveFirstReads;
+        prices: {
+          seen: string;
+          current: LivePricesCurrent;
+          send: () => ReturnType<typeof deliverLivePrices>;
+        } | null;
       } | null = null;
       /** Sends free rooms again if a room was taken or freed since the last pass; null once Channex
        * has them, else how the turn ends. */
@@ -607,6 +731,30 @@ export function createChannexManagementProvider(config: {
         roomsFirst.seen = seen;
         roomsFirst.current = passed;
         return null;
+      };
+      /** The same for a price or stop-sell the hotel changed on a live rate. */
+      const livePricesAgain = async () => {
+        if (!liveFirst?.prices) return null;
+        const seen = await liveFirst.read.prices();
+        if (seen === liveFirst.prices.seen) return null;
+        const passed = await liveFirst.prices.send();
+        if (!("kind" in passed)) return passed;
+        liveFirst.prices = { ...liveFirst.prices, seen, current: passed };
+        return null;
+      };
+      /** Before each closed night of a new rate: what is live goes first (VAY-2684, VAY-2685). */
+      const liveAgain = async () => {
+        const rooms = await freeRoomsAgain();
+        // While a calendar is being saved, free rooms wait for the next pass; the rest goes on.
+        return rooms && !roomTurn.notReady ? rooms : livePricesAgain();
+      };
+      /** VAY-2685: both share Channex's limit of price requests; only the closed nights wait. */
+      const leaveRoomForLivePrices = async () => {
+        if (!liveFirst) return;
+        const wait = priceSendWaitMs(job.propertyId, uploadPacing.now());
+        if (wait <= 0) return;
+        await uploadPacing.sleep(wait);
+        await input?.onProgress?.();
       };
       if (
         job.input.operationType === "sync_ari" &&
@@ -624,9 +772,10 @@ export function createChannexManagementProvider(config: {
         };
         const pass = () => sendFreeRooms(lease, reconcileRoomAvailability, prepareRoomAvailability);
         try {
-          const counts = await config.freeRoomsFirst(job.propertyId);
-          if (counts) {
+          const read = await config.freeRoomsFirst(job.propertyId);
+          if (read) {
             roomsGoFirst = true;
+            const counts = read.rooms;
             // Read before the pass, so a room taken during it counts as a change.
             const seen = await counts();
             const current = await pass();
@@ -634,9 +783,19 @@ export function createChannexManagementProvider(config: {
             // While a calendar is being saved the turn goes on in the old order, so that a save never
             // ends a long first upload; the pass before activation names a problem that stays.
             else if (!roomTurn.notReady) return current;
+            liveFirst = { read, prices: null };
+            if (deliveries) {
+              // Before any step of a new rate: it may take an hour, be refused or get stuck. What
+              // there is to report (skipped rates, nothing to send) is only reported at the end.
+              const send = () => deliverLivePrices(lease, deliveries);
+              const seenPrices = await read.prices();
+              const live = await send();
+              if (!("kind" in live)) return live;
+              liveFirst.prices = { seen: seenPrices, current: live, send };
+            }
           }
         } catch (error) {
-          return roomsUnavailable(error);
+          return roomTurn.lastSent ? roomsContinued(roomTurn.lastSent) : roomsUnavailable(error);
         }
       }
       if (
@@ -710,7 +869,6 @@ export function createChannexManagementProvider(config: {
         }
       }
       // VAY-2108: the initial-upload turn starts with the reconcile below (see the loop further on).
-      const uploadPacing = { ...DEFAULT_AVAILABILITY_PACING, ...config.uploadPacing };
       // VAY-2684: free rooms sent first count in the same turn budget.
       const uploadTurnStarted = roomTurn.startedAt ?? uploadPacing.now();
       // Whether a rate may be waiting for activation: its free rooms are then checked afresh.
@@ -776,6 +934,7 @@ export function createChannexManagementProvider(config: {
             if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
               throw new Error("Invalid Channex upload scope.");
             signal.throwIfAborted();
+            countPriceSend(job.propertyId, uploadPacing.now());
             return fetcher(new URL(request.path, apiBaseUrl), {
               method: "POST",
               headers: { "user-api-key": apiKey, "content-type": "application/json" },
@@ -792,8 +951,9 @@ export function createChannexManagementProvider(config: {
         });
         let result: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
         try {
-          const rooms = await freeRoomsAgain();
-          if (rooms && !roomTurn.notReady) return rooms;
+          await leaveRoomForLivePrices();
+          const live = await liveAgain();
+          if (live) return live;
           result = await config.dispatchClosedUpload(lease, ports);
         } catch {
           return failure("provider_unavailable", new Error("Initial Channex upload unavailable."));
@@ -846,10 +1006,12 @@ export function createChannexManagementProvider(config: {
             if (uploadPacing.stopping()) return retained(sentAttemptId);
             let next: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
             try {
-              // VAY-2684: a room taken meanwhile reaches Channex before the next closed night.
-              const rooms = await freeRoomsAgain();
-              if (rooms)
-                return "attemptId" in rooms || roomTurn.refused ? rooms : retained(sentAttemptId);
+              // VAY-2684, VAY-2685: a room taken, or a price or stop-sell changed meanwhile reaches
+              // Channex before the next closed night.
+              await leaveRoomForLivePrices();
+              const live = await liveAgain();
+              if (live)
+                return "attemptId" in live || roomTurn.refused ? live : retained(sentAttemptId);
               if (uploadPacing.stopping()) return retained(sentAttemptId);
               next = await config.dispatchClosedUpload(lease, ports);
             } catch {
@@ -921,109 +1083,28 @@ export function createChannexManagementProvider(config: {
               // whose configuration or binding changed (D5) does not block the others: the
               // delivery step skips and reports it per target. Only a full sync_ari job
               // delivers; a provisioning job's work ends at activation (0520 guard).
-              const deliveries =
-                job.input.operationType === "sync_ari" &&
-                config.reconcileOfferDeliveries &&
-                config.prepareOfferDelivery
-                  ? {
-                      reconcile: config.reconcileOfferDeliveries,
-                      prepare: config.prepareOfferDelivery,
-                    }
-                  : null;
               const changedTarget =
                 activated.kind === "unavailable" &&
                 (activated.reason === "active_offer_configuration_changed" ||
                   activated.reason === "active_offer_binding_changed");
               if (activated.kind === "all_targets_active" || (changedTarget && deliveries)) {
                 if (!deliveries) return { ok: true };
-                const delivered = await deliveries.reconcile(lease, readClosedUpload);
-                if (delivered.kind !== "pending_deliveries_reconciled") {
-                  const stopped = failure(
-                    transientDeliveryReason(delivered.reason)
-                      ? "provider_unavailable"
-                      : "invalid_state",
-                    new Error(
-                      `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
-                    ),
-                  );
-                  // VAY-2626: a failed Channex read waits about a minute, as availability does,
-                  // and the job's message names it.
-                  if ("readFailure" in delivered && delivered.readFailure) {
-                    const retry = channexReadRetry(delivered.readFailure);
-                    logChannexReadRetry(job, delivered.readFailure, retry.retryAfterMs);
-                    return {
-                      ...failure(
-                        "provider_unavailable",
-                        new Error(
-                          `Saved Channex offer deliveries still require reconciliation (${delivered.reason}; ${channexReadReason(delivered.readFailure)}).`,
-                        ),
-                      ),
-                      ...retry,
-                    };
-                  }
-                  // VAY-2622: a Channex task still running waits, as availability does.
-                  return delivered.reason === "delivery_task_pending"
-                    ? {
-                        ...stopped,
-                        ...channexTaskPendingRetry(
-                          new ChannexAriTaskPendingError(
-                            "receivedAt" in delivered && typeof delivered.receivedAt === "string"
-                              ? delivered.receivedAt
-                              : null,
-                          ),
-                        ),
-                      }
-                    : stopped;
-                }
-                await input.onProgress?.();
-                const delivery = await deliveries.prepare(lease);
-                if (delivery.kind === "offer_ari_current")
-                  return {
-                    ok: true,
-                    // Activation's own report stays visible: with a changed sibling, D5 does
-                    // not activate the hotel's pending targets either (follow-up in the contract).
-                    skippedOfferTargets: changedTarget
-                      ? [{ targetId: "activation", reason: activated.reason }, ...delivery.skipped]
-                      : delivery.skipped,
-                  };
-                if (delivery.kind !== "prepared")
-                  return failure(
-                    transientDeliveryReason(delivery.reason)
-                      ? "provider_unavailable"
-                      : "invalid_state",
-                    new Error("Channex offer delivery is unavailable."),
-                  );
-                const sent = await delivery.dispatch(async (request, signal) => {
-                  if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
-                    throw new Error("Invalid Channex delivery scope.");
-                  signal.throwIfAborted();
-                  return fetcher(new URL(request.path, apiBaseUrl), {
-                    method: "POST",
-                    headers: { "user-api-key": apiKey, "content-type": "application/json" },
-                    body: JSON.stringify(request.body),
-                    signal,
-                    redirect: "error",
-                  });
-                });
-                if (sent.kind === "receipt_pending") await sent.persist();
-                if (
-                  sent.kind === "delivery_failed" ||
-                  (sent.kind === "receipt_pending" && sent.failed)
-                )
-                  return failure(
-                    "provider_unavailable",
-                    new Error("Channex offer delivery was not accepted."),
-                  );
-                if (sent.kind === "retained" || sent.kind === "receipt_pending")
-                  return {
-                    ok: false,
-                    code: "offer_delivery_retained",
-                    attemptId: sent.deliveryId,
-                  };
-                return failure(
-                  transientDeliveryReason(sent.reason) ? "provider_unavailable" : "invalid_state",
-                  new Error("Channex offer delivery dispatch is unavailable."),
-                );
+                // VAY-2685: nothing left to send and no rate just activated: the first look stands.
+                const live =
+                  liveFirst?.prices &&
+                  !rateWaiting &&
+                  (await liveFirst.read.prices()) === liveFirst.prices.seen
+                    ? liveFirst.prices.current
+                    : await deliverLivePrices(lease, deliveries);
+                if (!("kind" in live)) return live;
+                return {
+                  ok: true,
+                  // Activation's own report stays visible: with a changed sibling, D5 does
+                  // not activate the hotel's pending targets either (follow-up in the contract).
+                  skippedOfferTargets: changedTarget
+                    ? [{ targetId: "activation", reason: activated.reason }, ...live.skipped]
+                    : live.skipped,
+                };
               }
               if (activated.kind !== "no_targets")
                 return failure(
