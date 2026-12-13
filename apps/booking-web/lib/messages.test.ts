@@ -7,6 +7,7 @@ import es from "@/messages/es.json";
 import fr from "@/messages/fr.json";
 import id from "@/messages/id.json";
 import nl from "@/messages/nl.json";
+import { ROOM_AMENITY_NAMES } from "@vayada/locale-constants";
 
 const languages = { en, de, es, fr, id, nl };
 const others = Object.entries({ de, es, fr, id, nl });
@@ -55,6 +56,11 @@ it.each(others)("has every text in %s", (locale, messages) => {
   ).toEqual(english.map(([key]) => key).sort());
   for (const [key] of english)
     expect([key, used(locale, messages, key)]).toEqual([key, used("en", en, key)]);
+});
+
+// VAY-2683: a new standard amenity needs its name here, and with the test above in every language.
+it("names every amenity a hotel can pick, in English as the API does", () => {
+  expect(en.amenities).toEqual(ROOM_AMENITY_NAMES);
 });
 
 // VAY-2676: and the newer parts are translated, not copied.
