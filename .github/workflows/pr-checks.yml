@@ -979,6 +979,7 @@ jobs:
           src/domains/channexSelfServeChannels.integration.test.ts
           src/domains/channexSelfServeMatching.integration.test.ts
           src/domains/channexSelfServeConnect.integration.test.ts
+          src/domains/channexSelfServeBookingsStep.integration.test.ts
           src/domains/channexSelfServeSetup.integration.test.ts
           src/integrations/channexManagement.test.ts
           src/integrations/channexStayRestrictions.integration.test.ts

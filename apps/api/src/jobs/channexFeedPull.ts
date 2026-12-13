@@ -194,7 +194,11 @@ export async function runChannexFeedPulls(connectionString: string, options: Opt
           }).catch(() => failedRevisionIds.push(String(revision["id"] ?? "unknown")));
         counters.revisions += revisions.length - failedRevisionIds.length;
         if (failedRevisionIds.length) throw new PullFailure("revision_failed", failedRevisionIds);
-        await finish(pool, job, options, "succeeded", { revisions: revisions.length });
+        // `truncated` false: the whole feed was read (VAY-2658's go-live check asks for it).
+        await finish(pool, job, options, "succeeded", {
+          revisions: revisions.length,
+          truncated: feed.truncated,
+        });
         counters.pulled += 1;
         pulled = true;
       } catch (error) {
