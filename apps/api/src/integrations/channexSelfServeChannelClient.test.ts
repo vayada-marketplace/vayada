@@ -176,7 +176,9 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       [() => answer("<html>", 200), "unknown", "unavailable"],
       [() => answer("", 429), "unavailable", "unavailable"],
       [() => answer({ errors: {} }, 422), "refused", "unavailable"],
-      [() => answer({ errors: {} }, 401), "refused", "unavailable"],
+      // Our key, not the hotel: never "refused".
+      [() => answer({ errors: {} }, 401), "unavailable", "unavailable"],
+      [() => answer({ errors: {} }, 403), "unavailable", "unavailable"],
     ] as const) {
       expect((await failure(create(client(result()).channex))).kind).toBe(write);
       expect((await failure(client(result()).channex.testBookingCom("1"))).kind).toBe(read);
