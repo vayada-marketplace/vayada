@@ -118,6 +118,10 @@ async function admittedPublicOrigin(request: NextRequest): Promise<PublicOrigin 
 }
 
 export default async function middleware(request: NextRequest) {
+  // VAY-2672: an address with a dot only gets here through the junk matchers below (the pages'
+  // matcher skips every dot), so it's a file scanners look for and Booking never serves.
+  if (request.nextUrl.pathname.includes(".")) return plainNotFoundPage();
+
   // VAY-2164 / VAY-2672: scanners' addresses (`/wp-admin`, `/admin`, `/xmlrpc`…, hundreds a minute)
   // get the plain 404 here, before any host lookup or layout. An unknown page after an explicit
   // language (`/en/nope`, `/de/xyz`) gets the hotel's own 404 (app/not-found.tsx); for English the
@@ -263,6 +267,17 @@ function firstLocaleSegment(pathname: string): string | null {
   return routing.locales.includes(segment as (typeof routing.locales)[number]) ? segment : null;
 }
 
+// Next reads these at build time, so they must be plain strings.
 export const config = {
-  matcher: "/((?!api|trpc|_next|_vercel|.*\\..*).*)",
+  matcher: [
+    // Pages: every address without a dot.
+    "/((?!api|trpc|_next|_vercel|.*\\..*).*)",
+    // VAY-2672: files scanners look for, hundreds a minute, answered with the plain 404 before any
+    // render. Both skip Next's own files, `/.well-known` and the real API addresses. Hidden files
+    // and folders (`/.env`, `/app/.git/config`):
+    "/((?!_next|_vercel|\\.well-known(?:/|$)|api/(?:booking-web|hotels|health)(?:/|$))(?:.*/)?\\..*)",
+    // and kinds of file Booking never serves: scripts, settings, data and backups, keys and logs.
+    // Real files (public/, robots.txt, sitemap.xml) must stay out; middleware.test.ts checks them.
+    "/((?!_next|_vercel|\\.well-known(?:/|$)|api/(?:booking-web|hotels|health)(?:/|$)).*\\.(?:php|php5|phtml|asp|aspx|axd|jsp|cgi|pl|py|rb|sh|env|yml|yaml|ini|conf|cfg|config|properties|toml|json|inc|settings|tfstate|tfvars|sql|sqlite|db|dump|bak|backup|old|orig|save|swp|tmp|zip|tar|gz|tgz|bz2|7z|rar|pem|key|crt|pfx|p12|log))",
+  ],
 };

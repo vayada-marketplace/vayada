@@ -47,8 +47,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 const params = (locale: string) => ({ params: Promise.resolve({ locale }) });
 
-// VAY-2672: scanners probe hotel domains for files such as /.env. Dotted paths skip the
-// middleware, so the first part of the path arrives here as the page "language".
+// VAY-2672: scanners probe hotel domains for files such as /.env. A dotted path the middleware
+// doesn't answer arrives here with its first part as the page "language".
 describe("public hotel layout: an address whose first part isn't a page language", () => {
   it.each([".env", ".git", "wp-login.php", "%2F.env", ".DS_Store", "xx"])(
     "%s answers 404 without calling the Booking Web API",
