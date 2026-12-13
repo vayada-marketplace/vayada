@@ -904,6 +904,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         bookings: { status: "pending", imported: 0, notPlaced: [] },
         priceExample: null,
         priceBelowMinimum: null,
+        lowestPriceUnchecked: null,
         roomsWithoutPrice: [],
         roomsWithChangedOffer: [],
       });

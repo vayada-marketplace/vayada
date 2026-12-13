@@ -679,18 +679,18 @@ export type SelfServeGoLiveCheck = Readonly<{
     price: string;
     channelPrice: string;
     /** False when the markup doesn't come out even: Channex adds it, and doesn't say how it rounds, so the last
-     * digit may differ. The screen says "about". */
+     * digit may differ. The screen says "about". It says nothing about `channelCurrency`. */
     channelPriceExact: boolean;
+    /** The currency the hotel trades in on the channel; null when Channex doesn't say. When it isn't
+     * `currency`, Channex converts `channelPrice` on its way out, and guests see the converted one. */
+    channelCurrency: string | null;
     markupPercent: string;
   }> | null;
   /** With `price_below_minimum`: the lowest price that would go out, markup included. */
-  priceBelowMinimum: Readonly<{
-    roomTypeName: string;
-    date: string;
-    adults: number;
-    price: string;
-    currency: string;
-  }> | null;
+  priceBelowMinimum: SelfServeLowestPrice | null;
+  /** The lowest price that would go out, when there was no exchange rate to compare it with Booking.com's
+   * minimum. It doesn't block going live: the screen asks the owner to check it. Null when it was compared. */
+  lowestPriceUnchecked: SelfServeLowestPrice | null;
   /** With `prices_not_published`: the vayada rooms with a matched offer that has no price to send. Empty when
    * the hotel has no published prices at all. */
   roomsWithoutPrice: readonly string[];
@@ -698,6 +698,15 @@ export type SelfServeGoLiveCheck = Readonly<{
   roomsWithChangedOffer: readonly string[];
   canGoLive: boolean;
   blockers: readonly SelfServeGoLiveBlocker[];
+}>;
+
+/** One night's price as it would go out, in the hotel's pricing currency, the markup included. */
+export type SelfServeLowestPrice = Readonly<{
+  roomTypeName: string;
+  date: string;
+  adults: number;
+  price: string;
+  currency: string;
 }>;
 
 /** 409 codes of POST …/channels/:ota/go-live-check. */

@@ -35,6 +35,7 @@ export type SelfServeCheckResult = Partial<
     | "rooms"
     | "priceExample"
     | "priceBelowMinimum"
+    | "lowestPriceUnchecked"
     | "roomsWithoutPrice"
     | "roomsWithChangedOffer"
   >
@@ -87,6 +88,7 @@ function view({ checkId, status, result, blockers, startedAt, finishedAt }: Chec
     rooms: result.rooms ?? { onChannel: 0, matched: 0, notSold: 0 },
     priceExample: result.priceExample ?? null,
     priceBelowMinimum: result.priceBelowMinimum ?? null,
+    lowestPriceUnchecked: result.lowestPriceUnchecked ?? null,
     roomsWithoutPrice: result.roomsWithoutPrice ?? [],
     roomsWithChangedOffer: result.roomsWithChangedOffer ?? [],
     canGoLive: status === "done" && blockers.length === 0,
