@@ -251,6 +251,8 @@ export type SelfServeBookingComCheckResponse = Readonly<{
   hotelId: string;
   /** null when the channel doesn't give one (Booking.com doesn't): show the hotel ID. */
   hotelName: string | null;
+  /** The first rooms' names on the channel (at most 5), so the owner sees it's the right hotel. */
+  roomNames: readonly string[];
   rooms: number;
   rates: number;
 }>;
@@ -260,10 +262,13 @@ export type SelfServeConnectRefusal =
   /** Not a Booking.com hotel ID (digits only). */
   | "hotel_id_invalid"
   /** Booking.com doesn't let Channex read this hotel. It gives no reason: the hotel hasn't chosen Channex as
-   * its connectivity provider yet, or the hotel ID is wrong. The screen names both. */
+   * its connectivity provider yet, the hotel ID is wrong, or the hotel is already connected to Channex
+   * elsewhere. The screen names them. */
   | "provider_not_selected"
   /** The hotel ID is already connected to another Channex hotel. */
   | "hotel_id_in_use"
+  /** The hotel has no rooms on the channel, so there's nothing to match. */
+  | "no_rooms"
   /** This channel is already connected here. */
   | "channel_exists"
   /** The set-up (screen 2) hasn't finished. */
@@ -288,8 +293,16 @@ export type SelfServeAirbnbSignInRefusal =
   | "sign_in_failed"
   | "sign_in_expired"
   | "no_listings"
+  /** This Airbnb account is already connected for another hotel: Channex allows one connection per account. */
+  | "account_in_use"
   | "channel_exists"
   | "setup_not_ready";
+
+/**
+ * Body of the Airbnb complete: the `token` from the return address. Only a finished sign-in has it, so a
+ * cancelled one answers `sign_in_failed` (also when an earlier sign-in left its channel behind).
+ */
+export type SelfServeAirbnbComplete = Readonly<{ token: string | null }>;
 
 /** 404 code of the Airbnb complete: no such attempt for this hotel. */
 export type SelfServeAirbnbSignInNotFound = "sign_in_not_found";

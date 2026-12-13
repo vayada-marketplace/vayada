@@ -124,13 +124,23 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         meta: { total: 4 },
       }),
       answer({
-        data: [{ ...listed({ channel: "AirBNB", is_active: true, settings: {} }), id: "air" }],
+        data: [
+          {
+            ...listed({
+              channel: "AirBNB",
+              is_active: true,
+              settings: {},
+              properties: [PROPERTY, "another-hotel"],
+            }),
+            id: "air",
+          },
+        ],
         meta: { total: 4 },
       }),
     );
     expect(await channex.channels(PROPERTY)).toEqual([
-      { id: CHANNEL, ota: "booking_com", otaPropertyId: "5868189", active: false },
-      { id: "air", ota: "airbnb", otaPropertyId: null, active: true },
+      { id: CHANNEL, ota: "booking_com", otaPropertyId: "5868189", active: false, shared: false },
+      { id: "air", ota: "airbnb", otaPropertyId: null, active: true, shared: true },
     ]);
     expect(request.mock.calls.map(([url]) => url.searchParams.get("pagination[page]"))).toEqual([
       "1",

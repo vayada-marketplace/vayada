@@ -374,7 +374,8 @@ export async function registerPmsChannexManagementRoutes(
     return answer(reply, await call.channels.airbnbSignIn?.(call.context, call.propertyId));
   });
 
-  app.post<{ Params: ChannelParams }>(
+  const completeBody = z.object({ token: z.string().max(200).nullable() }).strict();
+  app.post<{ Params: ChannelParams; Body: unknown }>(
     `${channelsPath}/airbnb/sign-in/:attemptId/complete`,
     async (request, reply) => {
       const call = await channelRequest(request, reply, true);
@@ -383,12 +384,15 @@ export async function registerPmsChannexManagementRoutes(
       // An attempt id is always a UUID: anything else is no attempt of this hotel.
       if (!z.uuid().safeParse(request.params.attemptId).success)
         return reply.code(404).send({ code: "sign_in_not_found" });
+      const body = completeBody.safeParse(request.body);
+      if (!body.success) return invalidBody(reply);
       return answer(
         reply,
         await call.channels.airbnbComplete(
           call.context,
           call.propertyId,
           request.params.attemptId!,
+          body.data.token,
         ),
       );
     },

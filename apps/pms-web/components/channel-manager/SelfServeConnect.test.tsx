@@ -76,7 +76,8 @@ function actions(overrides: Partial<ChannelActions> = {}): ChannelActions {
   return {
     checkBookingCom: vi.fn(async () => ({
       hotelId: "7742783",
-      hotelName: "Hotel Sunbird Ubud",
+      hotelName: null,
+      roomNames: ["Deluxe Double Room", "Garden Villa"],
       rooms: 3,
       rates: 5,
     })),
@@ -170,7 +171,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     });
     expect(channelActions.checkBookingCom).toHaveBeenCalledWith("7742783");
     expect(text(booking)).toContain(
-      "Found “Hotel Sunbird Ubud” on Booking.com. It sells 3 rooms with 5 rates.",
+      "Found “7742783” on Booking.com. It sells 3 rooms with 5 rates.",
     );
     expect(channelActions.connectBookingCom).not.toHaveBeenCalled();
 
@@ -183,7 +184,13 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       checkBookingCom: vi
         .fn()
         .mockRejectedValueOnce(refused("provider_not_selected"))
-        .mockResolvedValue({ hotelId: "1", hotelName: "Sunbird", rooms: 1, rates: 1 }),
+        .mockResolvedValue({
+          hotelId: "1",
+          hotelName: null,
+          roomNames: ["Single"],
+          rooms: 1,
+          rates: 1,
+        }),
     });
     const renderer = render([channel(), airbnb()], channelActions);
     const booking = card(renderer, "Booking.com");
@@ -631,12 +638,14 @@ describe("channelErrorKey", () => {
     for (const code of [
       "hotel_id_invalid",
       "provider_not_selected",
+      "no_rooms",
       "hotel_id_in_use",
       "channel_exists",
       "setup_not_ready",
       "sign_in_failed",
       "sign_in_expired",
       "no_listings",
+      "account_in_use",
       "nothing_to_retry",
       "channel_busy",
     ])

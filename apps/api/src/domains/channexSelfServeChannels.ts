@@ -69,6 +69,7 @@ export type ChannexSelfServeChannelsPort = Readonly<{
     context: RequestContext,
     propertyId: string,
     attemptId: string,
+    token: string | null,
   ): Promise<SelfServeAnswer<SelfServeChannelResponse>>;
   matching?: Readonly<{
     read(propertyId: string, ota: ChannelManagerOta): Promise<SelfServeAnswer<SelfServeMatching>>;
