@@ -23,6 +23,7 @@ import {
 } from "./channexRoomAvailabilityCoordinator.js";
 import { reconcilePendingChannexRoomAvailability } from "./channexPendingRoomAvailabilityReconciliation.js";
 import { reconcilePendingChannexRoomAvailabilityBatch } from "./channexRoomAvailabilityBatch.js";
+import { channexFreeRoomsFirst, type ChannexFreeRoomsFirstMode } from "./channexFreeRoomsFirst.js";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { createPgPmsChannexManagementWorkerStore } from "../jobs/pmsChannexManagementWorkerStore.js";
 import { createPgChannexAriSchedule } from "../jobs/pmsChannexAriSchedule.js";
@@ -4462,36 +4463,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           VALUES($1,$2,$3,$4)`,
           [f.propertyId, connectionId, roomTypeId, externalRoomTypeIds[index]],
         );
-      // The public booking page the hold is taken from.
-      await admin.query(
-        `INSERT INTO hotel_catalog.property_slugs(property_id,slug,purpose,status)
-        VALUES($1::uuid,$1::text,'canonical','active')`,
-        [f.propertyId],
-      );
-      await admin.query(
-        `INSERT INTO hotel_catalog.property_public_profile_read_model
-          (property_id,public_id,display_name,canonical_slug,default_locale,supported_locales,profile_status)
-        VALUES($1::uuid,$2,'VAY-2352 hold',$1::text,'en',ARRAY['en'],'complete')`,
-        [f.propertyId, `vay-1063-${f.propertyId}`],
-      );
-      await admin.query(
-        `INSERT INTO distribution.public_hotel_bookability_profiles
-          (property_id,public_id,canonical_slug,canonical_url,booking_base_url,timezone,default_currency,
-           supported_currencies,profile_status,freshness_status,public_setup_completeness)
-        VALUES($1::uuid,$2,$1::text,'https://example.test','https://example.test','Europe/Berlin','EUR',
-          ARRAY['EUR'],'public','fresh','{"status":"ready"}')`,
-        [f.propertyId, `vay-1063-${f.propertyId}`],
-      );
-      await admin.query(
-        `INSERT INTO distribution.public_room_offer_snapshots
-          (property_id,room_type_id,stay_date,public_offer_key,available_rooms,base_price_amount,currency,
-           payment_options,freshness_status,occupancy,rate_summary)
-        SELECT property_id,room_type_id,stay_date,room_type_id::text,available_count,100,'EUR',
-          ARRAY['pay_at_property'],'fresh','{"maxAdults":2,"maxChildren":0,"maxOccupancy":2}',
-          '{"minStayNights":1}'
-        FROM pms.inventory_days WHERE property_id=$1`,
-        [f.propertyId],
-      );
+      await publishBookingPage(admin, f.propertyId);
       return {
         ...f,
         days,
@@ -4754,6 +4726,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       availabilityPool: pg.Pool = channelPool,
       /** VAY-2565: the hotel is listed for batched availability. VAY-2679: self-serve hotels batch. */
       batchSends: Parameters<typeof prepareNextChannexRoomAvailabilityDispatch>[5] = {},
+      /** VAY-2684: PMS_CHANNEX_FREE_ROOMS_FIRST. */
+      freeRoomsMode: ChannexFreeRoomsFirstMode = "off",
     ) {
       // The clock the availability steps check Channex's cut-off against (VAY-2108).
       let clock: Date | null = null;
@@ -4802,6 +4776,11 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           count: 0,
         }),
         dispatchClosedUpload: async () => ({ kind: "no_closed_upload" as const }),
+        freeRoomsFirst: (propertyId) =>
+          channexFreeRoomsFirst(availabilityPool, propertyId, {
+            mode: freeRoomsMode,
+            listedPropertyIds: batchSends?.batchPropertyIds ?? [],
+          }),
         activatePublishedOffers: async (_lease, options) => {
           activations.push(options);
           return { kind: "no_targets" as const };
@@ -5982,34 +5961,60 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       ] as const)(
         "a hotel that %s sends its free rooms as expected",
         async (_hotel, { claim, listed, selfServe }, sends) => {
-          const hotel = await ownedHotel(undefined, { batch: true });
-          const { f, channex, schedule } = hotel;
-          await setClaimSource(f.propertyId, claim);
-          const worker = managementWorker(f, channex, syncScope(f), undefined, channelPool, {
-            batchPropertyIds: listed ? [f.propertyId] : [],
-            batchSelfServe: selfServe,
-          });
-          const body = (from: string, through: string) =>
-            `{"values":[{"property_id":"${f.externalPropertyId}","room_type_id":"${f.externalRoomTypeId}","date_from":"${from}","date_to":"${through}","availability":2}]}`;
-          try {
-            expect(await schedule.enqueue()).toBe(1);
-            await worker.drain();
-            expect(
-              channex.send.mock.calls
-                .filter(([, init]) => init?.method === "POST")
-                .map(([, init]) => init?.body),
-            ).toEqual(
-              sends === "batch"
-                ? [body(f.days[0], f.days[3])]
-                : f.days.map((night) => body(night, night)),
-            );
-            expect(channex.nights()).toEqual(Object.fromEntries(f.days.map((day) => [day, 2])));
-            expect(await unresolvedSends(f.propertyId)).toBe(0);
-          } finally {
-            await hotel.close();
-          }
+          // VAY-2684: the request text is the same whether free rooms go first or not.
+          for (const freeRoomsMode of ["off", "all"] as const)
+            await sendsExactly({ claim, listed, selfServe, freeRoomsMode }, sends);
         },
       );
+      async function sendsExactly(
+        {
+          claim,
+          listed,
+          selfServe,
+          freeRoomsMode,
+        }: {
+          claim: string;
+          listed: boolean;
+          selfServe: boolean;
+          freeRoomsMode: ChannexFreeRoomsFirstMode;
+        },
+        sends: "batch" | "night by night",
+      ) {
+        const hotel = await ownedHotel(undefined, { batch: true });
+        const { f, channex, schedule } = hotel;
+        await setClaimSource(f.propertyId, claim);
+        const worker = managementWorker(
+          f,
+          channex,
+          syncScope(f),
+          undefined,
+          channelPool,
+          {
+            batchPropertyIds: listed ? [f.propertyId] : [],
+            batchSelfServe: selfServe,
+          },
+          freeRoomsMode,
+        );
+        const body = (from: string, through: string) =>
+          `{"values":[{"property_id":"${f.externalPropertyId}","room_type_id":"${f.externalRoomTypeId}","date_from":"${from}","date_to":"${through}","availability":2}]}`;
+        try {
+          expect(await schedule.enqueue()).toBe(1);
+          await worker.drain();
+          expect(
+            channex.send.mock.calls
+              .filter(([, init]) => init?.method === "POST")
+              .map(([, init]) => init?.body),
+          ).toEqual(
+            sends === "batch"
+              ? [body(f.days[0], f.days[3])]
+              : f.days.map((night) => body(night, night)),
+          );
+          expect(channex.nights()).toEqual(Object.fromEntries(f.days.map((day) => [day, 2])));
+          expect(await unresolvedSends(f.propertyId)).toBe(0);
+        } finally {
+          await hotel.close();
+        }
+      }
 
       it.each(["test", "restricted Channex"] as const)(
         "sends a listed hotel's nights in one POST and checks each night, on the %s login",
@@ -7399,13 +7404,16 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
 
   it.each([
     // The pilot's room: a child takes an adult's place, so Channex has no bed for a child only.
-    ["2 guests, one of them maybe a child", { total: 2, adults: 2, children: 1 }, 0, true],
-    ["a bed only a child can take", { total: 3, adults: 2, children: 1 }, 1, true],
+    ["2 guests, one of them maybe a child", { total: 2, adults: 2, children: 1 }, 0, true, null],
+    ["a bed only a child can take", { total: 3, adults: 2, children: 1 }, 1, true, null],
     // VAY-2679: PMS_CHANNEX_SELF_SERVE_BATCH=false, one night per POST.
-    ["adults only, not in batches", { total: 2, adults: 2, children: 0 }, 0, false],
-  ])(
+    ["adults only, not in batches", { total: 2, adults: 2, children: 0 }, 0, false, null],
+    // VAY-2684: a guest books while the new rate's closed nights are going out, or right before it opens.
+    ["a booking during the upload", { total: 2, adults: 2, children: 0 }, 0, true, "upload"],
+    ["a booking before the rate opens", { total: 2, adults: 2, children: 0 }, 0, true, "opening"],
+  ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
-    async (_room, capacity, childPlaces, batchSelfServe) => {
+    async (_room, capacity, childPlaces, batchSelfServe, booking) => {
       const admin = await pool.connect();
       let f: Fixture;
       try {
@@ -7426,6 +7434,24 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         materializationCommand(f, "vay-2656-walk", 1, days[0]!, days.at(-1)!),
       );
       const channex = standInChannex();
+      const sends = () =>
+        channex.posts
+          .filter(({ path }) => /availability|restrictions/.test(path))
+          .map(({ path, body }) => {
+            const [value] = body.values as unknown as Record<string, unknown>[];
+            return path.endsWith("availability")
+              ? `rooms ${value!.date_from}..${value!.date_to}: ${value!.availability}`
+              : `prices ${value!.date ?? `${value!.date_from}..${value!.date_to}`}`;
+          });
+      // The guest takes a room for the third night at the named moment, once.
+      let booked = booking === null;
+      await publishBookingPage(pool, propertyId);
+      const bookAfter = async (moment: "upload" | "opening", closedNights: number) => {
+        if (booked || booking !== moment) return;
+        if (sends().filter((sent) => sent.startsWith("prices")).length !== closedNights) return;
+        booked = true;
+        await holdRoom(pool, f, days[2]!, days[3]!);
+      };
       const read = async (path: string) => {
         const response = await channex.send(new URL(path, "https://staging.channex.io"));
         if (!response.ok) throw new Error(`channex_read_${response.status}`);
@@ -7514,15 +7540,24 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           apiBaseUrl: "https://staging.channex.io",
           apiKey: "synthetic",
           canSyncAri: true,
-          fetch: channex.send as typeof fetch,
+          fetch: (async (url, init) => {
+            const answer = await channex.send(url, init);
+            await bookAfter("upload", 2);
+            return answer;
+          }) as typeof fetch,
           // As many nights per turn as production sends, without its waits.
           uploadPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
           availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
           plans,
           dispatchClosedUpload: (lease, ports) =>
             dispatchNextChannexClosedUpload(worker, lease, ports),
-          advancePublishedOffers: (lease, ports) =>
-            advancePublishedChannexOfferCreates(worker, lease, ports),
+          // Free rooms went out before this step; every closed night is done when the rate opens.
+          advancePublishedOffers: async (lease, ports) => {
+            await bookAfter("opening", days.length);
+            return advancePublishedChannexOfferCreates(worker, lease, ports);
+          },
+          freeRoomsFirst: (id) =>
+            channexFreeRoomsFirst(worker, id, { mode: "self_serve", listedPropertyIds: [] }),
           reconcileClosedUploads: (lease, get) =>
             reconcilePendingChannexUploads(worker, lease, get),
           reconcileRoomAvailability: async (lease, get) => {
@@ -7604,14 +7639,39 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             rate: "500000.00",
             stop_sell: false,
           });
-          expect([...channex.availability.values()][0]?.get(day)).toBe(2);
+          expect([...channex.availability.values()][0]?.get(day)).toBe(
+            booking && day === days[2] ? 1 : 2,
+          );
         }
+        expect(booked).toBe(true);
         // VAY-2679: the free rooms went out together (equal nights are one date range), or one by one.
         expect(
           channex.posts
             .filter(({ path }) => path === "/api/v1/availability")
             .map(({ body }) => (body.values as unknown as Record<string, unknown>[]).length),
-        ).toEqual(batchSelfServe ? [1] : days.map(() => 1));
+        ).toEqual(batchSelfServe ? (booking ? [1, 1] : [1]) : days.map(() => 1));
+        // VAY-2684: free rooms go first, also in the middle of the new rate's closed nights.
+        const [d0, d1, d2, d3] = days as [string, string, string, string];
+        if (booking && days.length === 4)
+          expect(sends().slice(0, 6)).toEqual(
+            booking === "upload"
+              ? [
+                  `rooms ${d0}..${d3}: 2`,
+                  `prices ${d0}`,
+                  `prices ${d1}`,
+                  `rooms ${d2}..${d2}: 1`,
+                  `prices ${d2}`,
+                  `prices ${d3}`,
+                ]
+              : [
+                  `rooms ${d0}..${d3}: 2`,
+                  `prices ${d0}`,
+                  `prices ${d1}`,
+                  `prices ${d2}`,
+                  `prices ${d3}`,
+                  `rooms ${d2}..${d2}: 1`,
+                ],
+          );
         expect(
           (
             await pool.query(
@@ -7645,6 +7705,71 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     120_000,
   );
 });
+
+/** The public booking page a hold is taken from. */
+async function publishBookingPage(admin: Pick<pg.PoolClient, "query">, propertyId: string) {
+  await admin.query(
+    `INSERT INTO hotel_catalog.property_slugs(property_id,slug,purpose,status)
+    VALUES($1::uuid,$1::text,'canonical','active')`,
+    [propertyId],
+  );
+  await admin.query(
+    `INSERT INTO hotel_catalog.property_public_profile_read_model
+      (property_id,public_id,display_name,canonical_slug,default_locale,supported_locales,profile_status)
+    VALUES($1::uuid,$2,'VAY-2352 hold',$1::text,'en',ARRAY['en'],'complete')`,
+    [propertyId, `vay-1063-${propertyId}`],
+  );
+  await admin.query(
+    `INSERT INTO distribution.public_hotel_bookability_profiles
+      (property_id,public_id,canonical_slug,canonical_url,booking_base_url,timezone,default_currency,
+       supported_currencies,profile_status,freshness_status,public_setup_completeness)
+    VALUES($1::uuid,$2,$1::text,'https://example.test','https://example.test','Europe/Berlin','EUR',
+      ARRAY['EUR'],'public','fresh','{"status":"ready"}')`,
+    [propertyId, `vay-1063-${propertyId}`],
+  );
+  await admin.query(
+    `INSERT INTO distribution.public_room_offer_snapshots
+      (property_id,room_type_id,stay_date,public_offer_key,available_rooms,base_price_amount,currency,
+       payment_options,freshness_status,occupancy,rate_summary)
+    SELECT property_id,room_type_id,stay_date,room_type_id::text,available_count,100,'EUR',
+      ARRAY['pay_at_property'],'fresh','{"maxAdults":2,"maxChildren":0,"maxOccupancy":2}',
+      '{"minStayNights":1}'
+    FROM pms.inventory_days WHERE property_id=$1`,
+    [propertyId],
+  );
+}
+
+/** A guest holds one room on the booking page, as the API does it. */
+async function holdRoom(
+  pool: pg.Pool,
+  hotel: Readonly<{ propertyId: string; roomTypeId: string }>,
+  checkIn: string,
+  checkOut: string,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const reservation = await createTargetPmsInventoryReservationPort().reserve({
+      transaction: client,
+      propertyId: hotel.propertyId,
+      quoteSessionId: randomUUID(),
+      roomTypeId: hotel.roomTypeId,
+      publicOfferKey: hotel.roomTypeId,
+      checkIn,
+      checkOut,
+      roomCount: 1,
+      currency: "EUR",
+      occurredAt: new Date(),
+    });
+    if (!reservation) throw new Error("The booking page hold was refused");
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 async function createFixture(
   admin: Pick<pg.PoolClient, "query">,

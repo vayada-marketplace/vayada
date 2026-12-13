@@ -3,6 +3,7 @@ import { createReplacementPricingPublicationReader } from "./domains/replacement
 import { createBookingGuestChoicePublicationReader } from "./domains/bookingGuestChoicePublication.js";
 import { createBookingGuestChoiceStore } from "./domains/bookingGuestChoiceStore.js";
 import { createBookingGuestTermsStore } from "./domains/bookingGuestTermsStore.js";
+import { channexFreeRoomsFirst } from "./domains/channexFreeRoomsFirst.js";
 import { dispatchNextChannexClosedUpload } from "./domains/channexNextClosedUpload.js";
 import { advancePublishedChannexOfferCreates } from "./domains/channexPublishedOfferCreate.js";
 import { channexExcludedIds } from "./domains/channexOwnershipGate.js";
@@ -1801,6 +1802,15 @@ const channexManagementProvider =
                   },
                 )
             : undefined,
+        // VAY-2684: a new rate's first upload never holds back the hotel's free rooms. The listed,
+        // taken-over hotels join with PMS_CHANNEX_FREE_ROOMS_FIRST=all.
+        freeRoomsFirst: channexUploadReconciliationPool
+          ? (propertyId) =>
+              channexFreeRoomsFirst(channexUploadReconciliationPool, propertyId, {
+                mode: config.channexManagement.freeRoomsFirst ?? "off",
+                listedPropertyIds: config.channexManagement.ownedPropertyIds ?? [],
+              })
+          : undefined,
         activatePublishedOffers:
           channexUploadReconciliationPool &&
           (config.channexManagement.stagingInventoryEnabled || channexClaimedAri)

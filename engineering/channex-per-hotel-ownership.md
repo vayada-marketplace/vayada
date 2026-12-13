@@ -262,5 +262,11 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    hotels keep syncing in batches. While it is on, the worker refuses to start without the batch
    grants, so before revoking them set it to `false` and empty the hotel list. Taken-over hotels
    follow only `PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS`.
+8. Free rooms before a new rate (VAY-2684): a full sync sends the hotel's free rooms before it creates
+   a rate or sends a new rate's closed nights, and again before the next closed night when a room was
+   taken or freed meanwhile. So neither a long first upload nor a stuck night holds them back. A rate
+   still opens only after a fresh free-room pass and with every closed night proven.
+   `PMS_CHANNEX_FREE_ROOMS_FIRST`: `self_serve` (default) for hotels that connected themselves, `all`
+   for the hotels on `PMS_CHANNEX_OWNED_PROPERTY_IDS` too, `off` for none (the old order).
 
 Kill switches: modes back to `observe_only` stop every hotel; `revoke` stops one.

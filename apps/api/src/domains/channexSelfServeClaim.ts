@@ -7,13 +7,14 @@ import type { Pool, PoolClient } from "pg";
  */
 export async function isChannexSelfServeHotel(
   db: Pick<Pool | PoolClient, "query">,
-  hotel: Readonly<{ propertyId: string; externalPropertyId: string }>,
+  hotel: Readonly<{ propertyId: string; externalPropertyId?: string }>,
 ): Promise<boolean> {
   const { rowCount } = await db.query(
     `SELECT 1 FROM pms.channel_binding_claims
-     WHERE property_id=$1::uuid AND provider='channex' AND external_property_id=$2
+     WHERE property_id=$1::uuid AND provider='channex'
+       AND ($2::text IS NULL OR external_property_id=$2)
        AND claim_state='active' AND claim_source='self_serve'`,
-    [hotel.propertyId, hotel.externalPropertyId],
+    [hotel.propertyId, hotel.externalPropertyId ?? null],
   );
   return rowCount === 1;
 }

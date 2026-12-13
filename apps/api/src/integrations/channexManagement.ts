@@ -153,6 +153,11 @@ export const CHANNEX_PRODUCTION_AVAILABILITY_PACING = { maxSends: 15 } as const;
 // about 6-9 s, and a 429 uses up one of a night's three unanswered replies.
 export const CHANNEX_PRODUCTION_UPLOAD_PACING = { maxSends: 15, spacingMs: 8_000 } as const;
 
+type RoomsCurrent = Extract<
+  Awaited<ReturnType<typeof prepareNextChannexRoomAvailabilityDispatch>>,
+  { kind: "room_availability_current" }
+>;
+
 export function createChannexManagementProvider(config: {
   apiBaseUrl: string;
   apiKey: string;
@@ -179,6 +184,9 @@ export function createChannexManagementProvider(config: {
     lease: Parameters<typeof prepareNextChannexRoomAvailabilityDispatch>[2],
     get: Parameters<typeof prepareNextChannexRoomAvailabilityDispatch>[3],
   ) => ReturnType<typeof prepareNextChannexRoomAvailabilityDispatch>;
+  /** VAY-2684: for a hotel whose free rooms go before anything of a new rate, a small read of the
+   * counts Channex should show (it answers the same until a room is taken or freed); else null. */
+  freeRoomsFirst?: (propertyId: string) => Promise<(() => Promise<string>) | null>;
   activatePublishedOffers?: (
     lease: Parameters<typeof activatePublishedChannexOffers>[1],
     options: Parameters<typeof activatePublishedChannexOffers>[2],
@@ -374,6 +382,248 @@ export function createChannexManagementProvider(config: {
           "invalid_state",
           new Error("Complete pricing and availability reconciliation bundle required."),
         );
+      // Free rooms. One pass sends the hotel's nights (or batches) until Channex has every current
+      // count; it answers `room_availability_current`, or how the turn ends. VAY-2684: a turn may run
+      // several passes; Channex's limits count over the whole turn.
+      const roomPacing = { ...DEFAULT_AVAILABILITY_PACING, ...config.availabilityPacing };
+      type RoomSend = { attemptId: string; batch: boolean };
+      const roomTurn = {
+        startedAt: null as number | null,
+        sends: 0,
+        sentAt: 0,
+        lastSent: null as RoomSend | null,
+      };
+      // VAY-2565: a batch has its own progress code: the worker store reads the batch tables only for
+      // it, so a worker without their grant never does.
+      const roomsContinued = (sent: RoomSend) =>
+        sent.batch
+          ? {
+              ok: false as const,
+              code: "availability_batch_retained" as const,
+              attemptId: sent.attemptId,
+            }
+          : {
+              ok: false as const,
+              code: "availability_upload_retained" as const,
+              attemptId: sent.attemptId,
+            };
+      const roomsUnavailable = (error: unknown) => {
+        // VAY-2622: name the real error (it was dropped here), and give a Channex task that
+        // is still running a minute instead of the 1-8 s backoff that dead-lettered Tiga's
+        // syncs while Channex took up to two minutes per task. VAY-2626: a failed read too.
+        const readRetry = channexReadRetry(error);
+        if (error instanceof ChannexReadUnavailableError)
+          logChannexReadRetry(job, error, readRetry.retryAfterMs);
+        return {
+          ...failure(
+            "provider_unavailable",
+            new Error(
+              `Channex availability reconciliation or upload unavailable (${availabilityErrorReason(error)}).`,
+            ),
+          ),
+          ...channexTaskPendingRetry(error),
+          ...readRetry,
+        };
+      };
+      const sendFreeRooms = async (
+        lease: { jobId: string; attemptNumber: number; workerId: string },
+        reconcile: NonNullable<typeof config.reconcileRoomAvailability>,
+        prepare: NonNullable<typeof config.prepareRoomAvailability>,
+      ): Promise<RoomsCurrent | Awaited<ReturnType<ChannexManagementProvider["execute"]>>> => {
+        const turnStarted = (roomTurn.startedAt ??= roomPacing.now());
+        // VAY-2108: the last room-night this pass sent. Once one is sent, a send that is not
+        // ready yet, an error or a stopped check ends the turn exactly as one send did before
+        // (the next attempt reconciles it), so sending several nights adds no retries.
+        let sent: RoomSend | undefined;
+        try {
+          for (;;) {
+            if (sent) await roomPacing.sleep(roomPacing.settleMs);
+            const reconciled = await reconcile(lease, readClosedUpload);
+            if (reconciled.kind !== "pending_availability_reconciled") {
+              const reason = "reason" in reconciled ? reconciled.reason : null;
+              // VAY-2565: a refused batch, or a night Channex keeps showing otherwise, was settled
+              // and ends the job even after a send this turn: continuing would send it again.
+              const batchStop =
+                reason === "availability_batch_refused" ||
+                reason === "availability_batch_mismatch_repeated";
+              if (sent && !batchStop) return roomsContinued(sent);
+              // VAY-2565: the hotel's batch Channex answered 429 waits until its Retry-After. The
+              // wait is the sending job's, so this job gets its try back (as VAY-2622 does).
+              if (
+                reason === "availability_rate_limited" &&
+                "retryAfterMs" in reconciled &&
+                typeof reconciled.retryAfterMs === "number"
+              )
+                return {
+                  ...failure(
+                    "provider_unavailable",
+                    new Error(
+                      "Channex availability waits for Channex's rate limit (availability_rate_limited).",
+                    ),
+                  ),
+                  retryAfterMs: Math.min(
+                    CHANNEX_READ_RETRY_MAX_MS,
+                    Math.max(1_000, reconciled.retryAfterMs),
+                  ),
+                  inProgress: true,
+                };
+              return failure(
+                // VAY-2352: a lost response is resent once it has settled, on a later try.
+                reason === "availability_reconciliation_batch_pending" ||
+                  reason === "availability_send_settling" ||
+                  reason === "availability_batch_mismatch_repeated"
+                  ? "provider_unavailable"
+                  : // VAY-2432: Channex refused the batch (a definite 4xx), as for any refused request.
+                    reason === "availability_batch_refused"
+                    ? "provider_rejected"
+                    : "invalid_state",
+                new Error(
+                  batchStop
+                    ? `Saved Channex availability still requires reconciliation (${reason}).`
+                    : "Saved Channex availability still requires reconciliation.",
+                ),
+              );
+            }
+            await input?.onProgress?.();
+            // The turn's last send is reconciled here, so ending now leaves nothing pending.
+            if (
+              sent &&
+              (roomTurn.sends >= roomPacing.maxSends ||
+                roomPacing.now() - turnStarted >= roomPacing.turnBudgetMs ||
+                roomPacing.stopping())
+            )
+              return roomsContinued(sent);
+            // Space sends for Channex before the next night is claimed.
+            if (roomTurn.lastSent) {
+              const wait = roomTurn.sentAt + roomPacing.spacingMs - roomPacing.now();
+              if (sent || wait > 0) await roomPacing.sleep(Math.max(0, wait));
+            }
+            const prepared = await prepare(lease, readClosedUpload);
+            if (prepared.kind === "room_availability_current") return prepared;
+            if (prepared.kind === "prepared") {
+              // VAY-2565: how long Channex asks a hotel to wait after answering 429.
+              const rateLimit: { waitMs: number | null } = { waitMs: null };
+              const result = await prepared.dispatch(async (request, signal) => {
+                if (request.method !== "POST" || request.path !== "/api/v1/availability")
+                  throw new Error("Invalid Channex availability scope.");
+                signal.throwIfAborted();
+                const response = await fetcher(new URL(request.path, apiBaseUrl), {
+                  method: "POST",
+                  headers: { "user-api-key": apiKey, "content-type": "application/json" },
+                  body: JSON.stringify(request.body),
+                  signal,
+                  redirect: "error",
+                });
+                if (response.status === 429)
+                  rateLimit.waitMs = channexRateLimitWaitMs(response.headers.get("retry-after"));
+                return response;
+              });
+              if (result.kind === "receipt_pending") await result.persist();
+              if (result.kind === "retained" || result.kind === "receipt_pending") {
+                sent = {
+                  attemptId: result.attemptId,
+                  batch: "batch" in prepared && prepared.batch === true,
+                };
+                roomTurn.sends++;
+                roomTurn.lastSent = sent;
+                roomTurn.sentAt = roomPacing.now();
+                // VAY-2565: Channex's rate limit answered the batch: the turn ends and the job
+                // waits as long as Retry-After asks (the batch's nights go out again after it).
+                if (sent.batch && rateLimit.waitMs !== null) {
+                  console.warn(
+                    "Channex rate limit answered an availability batch; the sync waits.",
+                    {
+                      jobId: job.jobId,
+                      attemptNumber: job.attemptNumber,
+                      propertyId: job.propertyId,
+                      retryAfterMs: rateLimit.waitMs,
+                    },
+                  );
+                  return {
+                    ok: false as const,
+                    code: "availability_batch_retained" as const,
+                    attemptId: sent.attemptId,
+                    retryAfterMs: rateLimit.waitMs,
+                  };
+                }
+                // Unpaced (the default): one send per turn, reconciled by the next attempt.
+                if (roomPacing.maxSends <= 1) return roomsContinued(sent);
+                await input?.onProgress?.();
+                continue;
+              }
+              if (sent) return roomsContinued(sent);
+              // VAY-2108: the final check before the POST failed (a lock wait, or the night or
+              // its owner changed). Nothing was sent and the night is marked not_sent, so the
+              // job retries and selects the night again from current evidence. Before, one such
+              // check dead-lettered the job mid-pass.
+              if (result.reason === "availability_dispatch_stale")
+                return failure(
+                  "provider_unavailable",
+                  new Error("Channex availability was not sent; the next attempt retries it."),
+                );
+              return failure(
+                "invalid_state",
+                new Error("Channex availability dispatch is unavailable."),
+              );
+            } else {
+              if (sent) return roomsContinued(sent);
+              return failure(
+                "invalid_state",
+                new Error("Current Channex availability is unavailable."),
+              );
+            }
+          }
+        } catch (error) {
+          return sent ? roomsContinued(sent) : roomsUnavailable(error);
+        }
+      };
+      /** VAY-2684: set when this hotel's free rooms go before anything of a new rate. */
+      let roomsFirst: {
+        counts: () => Promise<string>;
+        seen: string;
+        current: RoomsCurrent;
+        pass: () => ReturnType<typeof sendFreeRooms>;
+      } | null = null;
+      /** Sends free rooms again if a room was taken or freed since the last pass; null once Channex
+       * has them, else how the turn ends. */
+      const freeRoomsAgain = async () => {
+        if (!roomsFirst) return null;
+        const seen = await roomsFirst.counts();
+        if (seen === roomsFirst.seen) return null;
+        const passed = await roomsFirst.pass();
+        if (!("kind" in passed)) return passed;
+        roomsFirst.seen = seen;
+        roomsFirst.current = passed;
+        return null;
+      };
+      if (
+        job.input.operationType === "sync_ari" &&
+        !job.input.restrictionsOnly &&
+        input?.workerId &&
+        config.freeRoomsFirst &&
+        config.reconcileRoomAvailability &&
+        config.prepareRoomAvailability
+      ) {
+        const { reconcileRoomAvailability, prepareRoomAvailability } = config;
+        const lease = {
+          jobId: job.jobId,
+          attemptNumber: job.attemptNumber,
+          workerId: input.workerId,
+        };
+        const pass = () => sendFreeRooms(lease, reconcileRoomAvailability, prepareRoomAvailability);
+        try {
+          const counts = await config.freeRoomsFirst(job.propertyId);
+          if (counts) {
+            // Read before the pass, so a room taken during it counts as a change.
+            const seen = await counts();
+            const current = await pass();
+            if (!("kind" in current)) return current;
+            roomsFirst = { counts, seen, current, pass };
+          }
+        } catch (error) {
+          return roomsUnavailable(error);
+        }
+      }
       if (
         job.input.operationType === "sync_ari" &&
         !job.input.restrictionsOnly &&
@@ -446,7 +696,10 @@ export function createChannexManagementProvider(config: {
       }
       // VAY-2108: the initial-upload turn starts with the reconcile below (see the loop further on).
       const uploadPacing = { ...DEFAULT_AVAILABILITY_PACING, ...config.uploadPacing };
-      const uploadTurnStarted = uploadPacing.now();
+      // VAY-2684: free rooms sent first count in the same turn budget.
+      const uploadTurnStarted = roomTurn.startedAt ?? uploadPacing.now();
+      // Whether a rate may be waiting for activation: its free rooms are then checked afresh.
+      let rateWaiting = true;
       if (pricingDelivery && config.reconcileClosedUploads) {
         if (!input?.workerId)
           return failure("invalid_state", new Error("Current worker lease required."));
@@ -524,6 +777,8 @@ export function createChannexManagementProvider(config: {
         });
         let result: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
         try {
+          const rooms = await freeRoomsAgain();
+          if (rooms) return rooms;
           result = await config.dispatchClosedUpload(lease, ports);
         } catch {
           return failure("provider_unavailable", new Error("Initial Channex upload unavailable."));
@@ -576,6 +831,9 @@ export function createChannexManagementProvider(config: {
             if (uploadPacing.stopping()) return retained(sentAttemptId);
             let next: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
             try {
+              // VAY-2684: a room taken meanwhile reaches Channex before the next closed night.
+              const rooms = await freeRoomsAgain();
+              if (rooms) return "attemptId" in rooms ? rooms : retained(sentAttemptId);
               next = await config.dispatchClosedUpload(lease, ports);
             } catch {
               return retained(sentAttemptId);
@@ -594,6 +852,7 @@ export function createChannexManagementProvider(config: {
               `Initial Channex preparation does not complete full sync (${result.reason}).`,
             ),
           );
+        rateWaiting = result.waiting !== 0;
       }
       if (pricingDelivery && !job.input.restrictionsOnly) {
         if (Boolean(config.reconcileRoomAvailability) !== Boolean(config.prepareRoomAvailability))
@@ -612,305 +871,148 @@ export function createChannexManagementProvider(config: {
             attemptNumber: job.attemptNumber,
             workerId: input.workerId,
           };
-          const pacing = { ...DEFAULT_AVAILABILITY_PACING, ...config.availabilityPacing };
-          const turnStarted = pacing.now();
-          // VAY-2108: the last room-night this turn sent. Once one is sent, a send that is not
-          // ready yet, an error or a stopped check ends the turn exactly as one send did before
-          // (the next attempt reconciles it), so sending several nights adds no retries. Activation
-          // and delivery keep their own outcomes.
-          let sentAttemptId: string | undefined;
-          let sentAt = 0;
-          // VAY-2565: whether the last send was a batch (its own progress code: the worker store
-          // reads the batch tables only for it, so a worker without their grant never does).
-          let sentBatch = false;
-          const continued = (attemptId: string) =>
-            sentBatch
-              ? { ok: false as const, code: "availability_batch_retained" as const, attemptId }
-              : { ok: false as const, code: "availability_upload_retained" as const, attemptId };
           try {
-            for (let sends = 0; ; ) {
-              if (sentAttemptId !== undefined) await pacing.sleep(pacing.settleMs);
-              const reconciled = await config.reconcileRoomAvailability(lease, readClosedUpload);
-              if (reconciled.kind !== "pending_availability_reconciled") {
-                const reason = "reason" in reconciled ? reconciled.reason : null;
-                // VAY-2565: a refused batch, or a night Channex keeps showing otherwise, was settled
-                // and ends the job even after a send this turn: continuing would send it again.
-                const batchStop =
-                  reason === "availability_batch_refused" ||
-                  reason === "availability_batch_mismatch_repeated";
-                if (sentAttemptId !== undefined && !batchStop) return continued(sentAttemptId);
-                // VAY-2565: the hotel's batch Channex answered 429 waits until its Retry-After. The
-                // wait is the sending job's, so this job gets its try back (as VAY-2622 does).
-                if (
-                  reason === "availability_rate_limited" &&
-                  "retryAfterMs" in reconciled &&
-                  typeof reconciled.retryAfterMs === "number"
-                )
-                  return {
-                    ...failure(
-                      "provider_unavailable",
-                      new Error(
-                        "Channex availability waits for Channex's rate limit (availability_rate_limited).",
-                      ),
-                    ),
-                    retryAfterMs: Math.min(
-                      CHANNEX_READ_RETRY_MAX_MS,
-                      Math.max(1_000, reconciled.retryAfterMs),
-                    ),
-                    inProgress: true,
-                  };
-                return failure(
-                  // VAY-2352: a lost response is resent once it has settled, on a later try.
-                  reason === "availability_reconciliation_batch_pending" ||
-                    reason === "availability_send_settling" ||
-                    reason === "availability_batch_mismatch_repeated"
-                    ? "provider_unavailable"
-                    : // VAY-2432: Channex refused the batch (a definite 4xx), as for any refused request.
-                      reason === "availability_batch_refused"
-                      ? "provider_rejected"
-                      : "invalid_state",
-                  new Error(
-                    batchStop
-                      ? `Saved Channex availability still requires reconciliation (${reason}).`
-                      : "Saved Channex availability still requires reconciliation.",
-                  ),
-                );
-              }
-              await input.onProgress?.();
-              if (sentAttemptId !== undefined) {
-                // The turn's last send is reconciled here, so ending now leaves nothing pending.
-                if (
-                  sends >= pacing.maxSends ||
-                  pacing.now() - turnStarted >= pacing.turnBudgetMs ||
-                  pacing.stopping()
-                )
-                  return continued(sentAttemptId);
-                // Space sends for Channex before the next night is claimed.
-                await pacing.sleep(Math.max(0, sentAt + pacing.spacingMs - pacing.now()));
-              }
-              const prepared = await config.prepareRoomAvailability(lease, readClosedUpload);
-              if (prepared.kind === "room_availability_current") {
-                if (config.activatePublishedOffers) {
-                  // VAY-2108: activation rechecks the same nights, from after a Channex cut-off.
-                  const activated = await config.activatePublishedOffers(lease, {
-                    availabilityFrom: prepared.from,
-                  });
-                  // VAY-2108 D3: after activation, keep every active rate plan current. A target
-                  // whose configuration or binding changed (D5) does not block the others: the
-                  // delivery step skips and reports it per target. Only a full sync_ari job
-                  // delivers; a provisioning job's work ends at activation (0520 guard).
-                  const deliveries =
-                    job.input.operationType === "sync_ari" &&
-                    config.reconcileOfferDeliveries &&
-                    config.prepareOfferDelivery
-                      ? {
-                          reconcile: config.reconcileOfferDeliveries,
-                          prepare: config.prepareOfferDelivery,
-                        }
-                      : null;
-                  const changedTarget =
-                    activated.kind === "unavailable" &&
-                    (activated.reason === "active_offer_configuration_changed" ||
-                      activated.reason === "active_offer_binding_changed");
-                  if (activated.kind === "all_targets_active" || (changedTarget && deliveries)) {
-                    if (!deliveries) return { ok: true };
-                    const delivered = await deliveries.reconcile(lease, readClosedUpload);
-                    if (delivered.kind !== "pending_deliveries_reconciled") {
-                      const stopped = failure(
-                        transientDeliveryReason(delivered.reason)
-                          ? "provider_unavailable"
-                          : "invalid_state",
-                        new Error(
-                          `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
-                        ),
-                      );
-                      // VAY-2626: a failed Channex read waits about a minute, as availability does,
-                      // and the job's message names it.
-                      if ("readFailure" in delivered && delivered.readFailure) {
-                        const retry = channexReadRetry(delivered.readFailure);
-                        logChannexReadRetry(job, delivered.readFailure, retry.retryAfterMs);
-                        return {
-                          ...failure(
-                            "provider_unavailable",
-                            new Error(
-                              `Saved Channex offer deliveries still require reconciliation (${delivered.reason}; ${channexReadReason(delivered.readFailure)}).`,
-                            ),
-                          ),
-                          ...retry,
-                        };
-                      }
-                      // VAY-2622: a Channex task still running waits, as availability does.
-                      return delivered.reason === "delivery_task_pending"
-                        ? {
-                            ...stopped,
-                            ...channexTaskPendingRetry(
-                              new ChannexAriTaskPendingError(
-                                "receivedAt" in delivered &&
-                                  typeof delivered.receivedAt === "string"
-                                  ? delivered.receivedAt
-                                  : null,
-                              ),
-                            ),
-                          }
-                        : stopped;
+            // VAY-2684: a turn that sent free rooms first doesn't scan again unless they changed. A
+            // rate that waits for activation does need the fresh pass: activation refuses a count
+            // Channex doesn't have, and the job would end on a booking that came in meanwhile.
+            const prepared =
+              roomsFirst && !rateWaiting
+                ? ((await freeRoomsAgain()) ?? roomsFirst.current)
+                : await sendFreeRooms(
+                    lease,
+                    config.reconcileRoomAvailability,
+                    config.prepareRoomAvailability,
+                  );
+            if (!("kind" in prepared)) return prepared;
+            // Activation and delivery keep their own outcomes.
+            if (config.activatePublishedOffers) {
+              // VAY-2108: activation rechecks the same nights, from after a Channex cut-off.
+              const activated = await config.activatePublishedOffers(lease, {
+                availabilityFrom: prepared.from,
+              });
+              // VAY-2108 D3: after activation, keep every active rate plan current. A target
+              // whose configuration or binding changed (D5) does not block the others: the
+              // delivery step skips and reports it per target. Only a full sync_ari job
+              // delivers; a provisioning job's work ends at activation (0520 guard).
+              const deliveries =
+                job.input.operationType === "sync_ari" &&
+                config.reconcileOfferDeliveries &&
+                config.prepareOfferDelivery
+                  ? {
+                      reconcile: config.reconcileOfferDeliveries,
+                      prepare: config.prepareOfferDelivery,
                     }
-                    await input.onProgress?.();
-                    const delivery = await deliveries.prepare(lease);
-                    if (delivery.kind === "offer_ari_current")
-                      return {
-                        ok: true,
-                        // Activation's own report stays visible: with a changed sibling, D5 does
-                        // not activate the hotel's pending targets either (follow-up in the contract).
-                        skippedOfferTargets: changedTarget
-                          ? [
-                              { targetId: "activation", reason: activated.reason },
-                              ...delivery.skipped,
-                            ]
-                          : delivery.skipped,
-                      };
-                    if (delivery.kind !== "prepared")
-                      return failure(
-                        transientDeliveryReason(delivery.reason)
-                          ? "provider_unavailable"
-                          : "invalid_state",
-                        new Error("Channex offer delivery is unavailable."),
-                      );
-                    const sent = await delivery.dispatch(async (request, signal) => {
-                      if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
-                        throw new Error("Invalid Channex delivery scope.");
-                      signal.throwIfAborted();
-                      return fetcher(new URL(request.path, apiBaseUrl), {
-                        method: "POST",
-                        headers: { "user-api-key": apiKey, "content-type": "application/json" },
-                        body: JSON.stringify(request.body),
-                        signal,
-                        redirect: "error",
-                      });
-                    });
-                    if (sent.kind === "receipt_pending") await sent.persist();
-                    if (
-                      sent.kind === "delivery_failed" ||
-                      (sent.kind === "receipt_pending" && sent.failed)
-                    )
-                      return failure(
+                  : null;
+              const changedTarget =
+                activated.kind === "unavailable" &&
+                (activated.reason === "active_offer_configuration_changed" ||
+                  activated.reason === "active_offer_binding_changed");
+              if (activated.kind === "all_targets_active" || (changedTarget && deliveries)) {
+                if (!deliveries) return { ok: true };
+                const delivered = await deliveries.reconcile(lease, readClosedUpload);
+                if (delivered.kind !== "pending_deliveries_reconciled") {
+                  const stopped = failure(
+                    transientDeliveryReason(delivered.reason)
+                      ? "provider_unavailable"
+                      : "invalid_state",
+                    new Error(
+                      `Saved Channex offer deliveries still require reconciliation (${delivered.reason}).`,
+                    ),
+                  );
+                  // VAY-2626: a failed Channex read waits about a minute, as availability does,
+                  // and the job's message names it.
+                  if ("readFailure" in delivered && delivered.readFailure) {
+                    const retry = channexReadRetry(delivered.readFailure);
+                    logChannexReadRetry(job, delivered.readFailure, retry.retryAfterMs);
+                    return {
+                      ...failure(
                         "provider_unavailable",
-                        new Error("Channex offer delivery was not accepted."),
-                      );
-                    if (sent.kind === "retained" || sent.kind === "receipt_pending")
-                      return {
-                        ok: false,
-                        code: "offer_delivery_retained",
-                        attemptId: sent.deliveryId,
-                      };
-                    return failure(
-                      transientDeliveryReason(sent.reason)
-                        ? "provider_unavailable"
-                        : "invalid_state",
-                      new Error("Channex offer delivery dispatch is unavailable."),
-                    );
+                        new Error(
+                          `Saved Channex offer deliveries still require reconciliation (${delivered.reason}; ${channexReadReason(delivered.readFailure)}).`,
+                        ),
+                      ),
+                      ...retry,
+                    };
                   }
-                  if (activated.kind !== "no_targets")
-                    return failure(
-                      activated.reason === "target_activation_pending"
-                        ? "provider_unavailable"
-                        : "invalid_state",
-                      new Error("Verified Channex offer activation is unavailable."),
-                    );
-                  // VAY-2108 D6: a hotel without published offer targets yet has sent its room
-                  // availability and has no rates to deliver; the legacy plan has nothing for it.
-                  // This holds with or without the delivery switch, so an owned hotel's scheduled
-                  // sync never dead-letters before its first offer.
-                  return { ok: true };
+                  // VAY-2622: a Channex task still running waits, as availability does.
+                  return delivered.reason === "delivery_task_pending"
+                    ? {
+                        ...stopped,
+                        ...channexTaskPendingRetry(
+                          new ChannexAriTaskPendingError(
+                            "receivedAt" in delivered && typeof delivered.receivedAt === "string"
+                              ? delivered.receivedAt
+                              : null,
+                          ),
+                        ),
+                      }
+                    : stopped;
                 }
-                break;
-              } else if (prepared.kind === "prepared") {
-                // VAY-2565: how long Channex asks a hotel to wait after answering 429.
-                const rateLimit: { waitMs: number | null } = { waitMs: null };
-                const result = await prepared.dispatch(async (request, signal) => {
-                  if (request.method !== "POST" || request.path !== "/api/v1/availability")
-                    throw new Error("Invalid Channex availability scope.");
+                await input.onProgress?.();
+                const delivery = await deliveries.prepare(lease);
+                if (delivery.kind === "offer_ari_current")
+                  return {
+                    ok: true,
+                    // Activation's own report stays visible: with a changed sibling, D5 does
+                    // not activate the hotel's pending targets either (follow-up in the contract).
+                    skippedOfferTargets: changedTarget
+                      ? [{ targetId: "activation", reason: activated.reason }, ...delivery.skipped]
+                      : delivery.skipped,
+                  };
+                if (delivery.kind !== "prepared")
+                  return failure(
+                    transientDeliveryReason(delivery.reason)
+                      ? "provider_unavailable"
+                      : "invalid_state",
+                    new Error("Channex offer delivery is unavailable."),
+                  );
+                const sent = await delivery.dispatch(async (request, signal) => {
+                  if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
+                    throw new Error("Invalid Channex delivery scope.");
                   signal.throwIfAborted();
-                  const response = await fetcher(new URL(request.path, apiBaseUrl), {
+                  return fetcher(new URL(request.path, apiBaseUrl), {
                     method: "POST",
                     headers: { "user-api-key": apiKey, "content-type": "application/json" },
                     body: JSON.stringify(request.body),
                     signal,
                     redirect: "error",
                   });
-                  if (response.status === 429)
-                    rateLimit.waitMs = channexRateLimitWaitMs(response.headers.get("retry-after"));
-                  return response;
                 });
-                if (result.kind === "receipt_pending") await result.persist();
-                if (result.kind === "retained" || result.kind === "receipt_pending") {
-                  sends++;
-                  sentAttemptId = result.attemptId;
-                  sentBatch = "batch" in prepared && prepared.batch === true;
-                  sentAt = pacing.now();
-                  // VAY-2565: Channex's rate limit answered the batch: the turn ends and the job
-                  // waits as long as Retry-After asks (the batch's nights go out again after it).
-                  if (sentBatch && rateLimit.waitMs !== null) {
-                    console.warn(
-                      "Channex rate limit answered an availability batch; the sync waits.",
-                      {
-                        jobId: job.jobId,
-                        attemptNumber: job.attemptNumber,
-                        propertyId: job.propertyId,
-                        retryAfterMs: rateLimit.waitMs,
-                      },
-                    );
-                    return {
-                      ok: false as const,
-                      code: "availability_batch_retained" as const,
-                      attemptId: sentAttemptId,
-                      retryAfterMs: rateLimit.waitMs,
-                    };
-                  }
-                  // Unpaced (the default): one send per turn, reconciled by the next attempt.
-                  if (pacing.maxSends <= 1) return continued(sentAttemptId);
-                  await input.onProgress?.();
-                  continue;
-                }
-                if (sentAttemptId !== undefined) return continued(sentAttemptId);
-                // VAY-2108: the final check before the POST failed (a lock wait, or the night or
-                // its owner changed). Nothing was sent and the night is marked not_sent, so the
-                // job retries and selects the night again from current evidence. Before, one such
-                // check dead-lettered the job mid-pass.
-                if (result.reason === "availability_dispatch_stale")
+                if (sent.kind === "receipt_pending") await sent.persist();
+                if (
+                  sent.kind === "delivery_failed" ||
+                  (sent.kind === "receipt_pending" && sent.failed)
+                )
                   return failure(
                     "provider_unavailable",
-                    new Error("Channex availability was not sent; the next attempt retries it."),
+                    new Error("Channex offer delivery was not accepted."),
                   );
+                if (sent.kind === "retained" || sent.kind === "receipt_pending")
+                  return {
+                    ok: false,
+                    code: "offer_delivery_retained",
+                    attemptId: sent.deliveryId,
+                  };
                 return failure(
-                  "invalid_state",
-                  new Error("Channex availability dispatch is unavailable."),
-                );
-              } else {
-                if (sentAttemptId !== undefined) return continued(sentAttemptId);
-                return failure(
-                  "invalid_state",
-                  new Error("Current Channex availability is unavailable."),
+                  transientDeliveryReason(sent.reason) ? "provider_unavailable" : "invalid_state",
+                  new Error("Channex offer delivery dispatch is unavailable."),
                 );
               }
+              if (activated.kind !== "no_targets")
+                return failure(
+                  activated.reason === "target_activation_pending"
+                    ? "provider_unavailable"
+                    : "invalid_state",
+                  new Error("Verified Channex offer activation is unavailable."),
+                );
+              // VAY-2108 D6: a hotel without published offer targets yet has sent its room
+              // availability and has no rates to deliver; the legacy plan has nothing for it.
+              // This holds with or without the delivery switch, so an owned hotel's scheduled
+              // sync never dead-letters before its first offer.
+              return { ok: true };
             }
           } catch (error) {
-            if (sentAttemptId !== undefined) return continued(sentAttemptId);
-            // VAY-2622: name the real error (it was dropped here), and give a Channex task that
-            // is still running a minute instead of the 1-8 s backoff that dead-lettered Tiga's
-            // syncs while Channex took up to two minutes per task. VAY-2626: a failed read too.
-            const readRetry = channexReadRetry(error);
-            if (error instanceof ChannexReadUnavailableError)
-              logChannexReadRetry(job, error, readRetry.retryAfterMs);
-            return {
-              ...failure(
-                "provider_unavailable",
-                new Error(
-                  `Channex availability reconciliation or upload unavailable (${availabilityErrorReason(error)}).`,
-                ),
-              ),
-              ...channexTaskPendingRetry(error),
-              ...readRetry,
-            };
+            return roomTurn.lastSent ? roomsContinued(roomTurn.lastSent) : roomsUnavailable(error);
           }
         } else if (config.dispatchClosedUpload) {
           return failure(

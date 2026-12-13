@@ -2,6 +2,10 @@ import { defaultMonthlyBudgetFromEnv, usdToMicroUsd } from "./ai/usage/budgetGat
 import { loadAirbnbImportConfig } from "./airbnbImportRuntime.js";
 import { loadConciergeConfig } from "./concierge/runtime.js";
 import { parseWebhookSigningKey } from "./domains/partnerWebhooks.js";
+import {
+  CHANNEX_FREE_ROOMS_FIRST_MODES,
+  type ChannexFreeRoomsFirstMode,
+} from "./domains/channexFreeRoomsFirst.js";
 import { CHANNEX_RESERVED_TEST_IDS } from "./domains/channexOwnershipGate.js";
 import { loadServerConfig } from "@vayada/backend-config";
 import { createHmac } from "node:crypto";
@@ -107,6 +111,9 @@ export type ChannexManagementConfig = {
    * with ownership from claims under the claimed ARI scope; PMS_CHANNEX_SELF_SERVE_BATCH=false goes
    * back to one night per POST. Taken-over hotels are not affected. */
   selfServeBatch?: boolean;
+  /** VAY-2684: which hotels' free rooms go to Channex before anything of a new rate
+   * (PMS_CHANNEX_FREE_ROOMS_FIRST; domains/channexFreeRoomsFirst.ts). */
+  freeRoomsFirst?: ChannexFreeRoomsFirstMode;
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1240,6 +1247,10 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     readBooleanEnv(env, "PMS_CHANNEX_SELF_SERVE_BATCH", true) &&
     claimedAri &&
     ownership === "claims";
+  const freeRoomsFirst = (readOptionalEnv(env, "PMS_CHANNEX_FREE_ROOMS_FIRST") ??
+    "self_serve") as ChannexFreeRoomsFirstMode;
+  if (!CHANNEX_FREE_ROOMS_FIRST_MODES.includes(freeRoomsFirst))
+    throw new Error("PMS_CHANNEX_FREE_ROOMS_FIRST must be self_serve, all or off");
   if (selfServePropertyIds.length && !selfServe)
     throw new Error("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
   if (
@@ -1415,6 +1426,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
           selfServe,
           selfServePropertyIds,
           selfServeBatch,
+          freeRoomsFirst,
           messagePropertyIds,
           messageReplyPropertyIds,
         }
