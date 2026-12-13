@@ -1,0 +1,195 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ChannexChannelError,
+  createChannexSelfServeChannelClient,
+} from "./channexSelfServeChannelClient.js";
+
+const KEY = "secret-key";
+const PROPERTY = "acb388d9-546b-42fc-9ae2-baf00e7f0d8c";
+const GROUP = "60674dd6-1aeb-4c41-9e0c-8ffb378a4570";
+const CHANNEL = "ca4ac55f-3be1-4039-9542-21e8285ffbf9";
+
+const answer = (body: unknown, status = 200) =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+
+function client(...answers: (Response | Error)[]) {
+  const request = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>(async () => {
+    const next = answers.shift();
+    if (!next) throw new Error("unexpected request");
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  return {
+    request,
+    channex: createChannexSelfServeChannelClient({
+      apiBaseUrl: "https://channex.test",
+      apiKey: KEY,
+      fetch: request as unknown as typeof fetch,
+    }),
+  };
+}
+
+const failure = async (work: Promise<unknown>) => {
+  const error = await work.then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(ChannexChannelError);
+  return error as ChannexChannelError;
+};
+
+const create = (channex: ReturnType<typeof client>["channex"]) =>
+  channex.createBookingCom({
+    externalPropertyId: PROPERTY,
+    groupId: GROUP,
+    hotelId: "5868189",
+    title: "Hotel Sunbird",
+  });
+
+const listed = (overrides: Record<string, unknown> = {}) => ({
+  id: CHANNEL,
+  attributes: {
+    channel: "BookingCom",
+    is_active: false,
+    properties: [PROPERTY],
+    settings: { hotel_id: "5868189" },
+    ...overrides,
+  },
+});
+
+// Answers as docs.channex.io shows them (Channel API, Booking.com example).
+describe("Channex channel calls for self-serve (VAY-2657)", () => {
+  it("reads Booking.com's rooms and rates, with the most guests any rate takes", async () => {
+    const { channex, request } = client(
+      answer({
+        data: {
+          pricing_type: "OBP",
+          rooms: [
+            {
+              id: 586818903,
+              title: " Double Room ",
+              max_children: 0,
+              rates: [
+                { id: 16385046, title: "standard rate", max_persons: 2, occupancies: [1, 2] },
+                { id: 16385047, title: "special rate", max_persons: null, occupancies: [1, 2, 3] },
+              ],
+            },
+            { id: "586818904", title: null, rates: [{ id: 1, title: "", max_persons: null }] },
+          ],
+        },
+      }),
+    );
+    const rate = { mealPlan: null, refundable: null };
+    expect(await channex.bookingComRooms("5868189")).toEqual([
+      {
+        externalRoomId: "586818903",
+        name: "Double Room",
+        maxGuests: 3,
+        rates: [
+          { externalRateId: "16385046", name: "standard rate", ...rate },
+          { externalRateId: "16385047", name: "special rate", ...rate },
+        ],
+      },
+      {
+        externalRoomId: "586818904",
+        name: "586818904",
+        maxGuests: null,
+        rates: [{ externalRateId: "1", name: "1", ...rate }],
+      },
+    ]);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual(["POST", "/api/v1/channels/mapping_details"]);
+    expect(JSON.parse(String(init!.body))).toEqual({
+      channel: "BookingCom",
+      settings: { hotel_id: "5868189" },
+    });
+  });
+
+  it("says whether Booking.com lets Channex read the hotel", async () => {
+    for (const success of [true, false])
+      expect(
+        await client(answer({ data: { success, errors: null } })).channex.testBookingCom("5868189"),
+      ).toBe(success);
+    // No clear yes or no is a failed read, not a "no".
+    expect((await failure(client(answer({})).channex.testBookingCom("5868189"))).kind).toBe(
+      "unavailable",
+    );
+  });
+
+  it("finds only this hotel's Booking.com and Airbnb channels, over every page", async () => {
+    const { channex, request } = client(
+      answer({
+        data: [listed(), listed({ channel: "Expedia" }), listed({ properties: ["another-hotel"] })],
+        meta: { total: 4 },
+      }),
+      answer({
+        data: [{ ...listed({ channel: "AirBNB", is_active: true, settings: {} }), id: "air" }],
+        meta: { total: 4 },
+      }),
+    );
+    expect(await channex.channels(PROPERTY)).toEqual([
+      { id: CHANNEL, ota: "booking_com", otaPropertyId: "5868189", active: false },
+      { id: "air", ota: "airbnb", otaPropertyId: null, active: true },
+    ]);
+    expect(request.mock.calls.map(([url]) => url.searchParams.get("pagination[page]"))).toEqual([
+      "1",
+      "2",
+    ]);
+    // A channel that doesn't say which hotels it's for, or a short page, fails the read: "none" is none.
+    for (const body of [
+      { data: [listed({ properties: undefined })] },
+      { data: [], meta: { total: 1 } },
+      {},
+    ])
+      expect((await failure(client(answer(body)).channex.channels(PROPERTY))).kind).toBe(
+        "unavailable",
+      );
+  });
+
+  it("creates the channel with no rooms mapped, in the property's group", async () => {
+    const group = client(
+      answer({ data: { relationships: { groups: { data: [{ id: GROUP, type: "group" }] } } } }),
+    );
+    expect(await group.channex.propertyGroup(PROPERTY)).toBe(GROUP);
+    const { channex, request } = client(answer({ data: { id: CHANNEL } }, 201));
+    expect(await create(channex)).toBe(CHANNEL);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual(["POST", "/api/v1/channels"]);
+    expect(JSON.parse(String(init!.body))).toEqual({
+      channel: {
+        channel: "BookingCom",
+        title: "Hotel Sunbird",
+        group_id: GROUP,
+        properties: [PROPERTY],
+        settings: { hotel_id: "5868189" },
+      },
+    });
+  });
+
+  it("calls a create unknown when Channex may have taken it, and a read never", async () => {
+    const lost = () => new DOMException("timed out", "TimeoutError");
+    for (const [result, write, read] of [
+      [lost, "unknown", "unavailable"],
+      [() => answer("", 502), "unknown", "unavailable"],
+      [() => answer("", 408), "unknown", "unavailable"],
+      [() => answer("<html>", 200), "unknown", "unavailable"],
+      [() => answer("", 429), "unavailable", "unavailable"],
+      [() => answer({ errors: {} }, 422), "refused", "unavailable"],
+      [() => answer({ errors: {} }, 401), "refused", "unavailable"],
+    ] as const) {
+      expect((await failure(create(client(result()).channex))).kind).toBe(write);
+      expect((await failure(client(result()).channex.testBookingCom("1"))).kind).toBe(read);
+    }
+    // Taken, but without an id: read Channex again rather than create another.
+    expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
+  });
+
+  it("never puts the key, a body or the hotel ID in an error", async () => {
+    const error = await failure(
+      create(client(answer({ errors: { detail: `hotel 5868189 ${KEY}` } }, 422)).channex),
+    );
+    expect(error.message).toBe("channex_channel_create_refused_422");
+    expect(`${error.stack} ${JSON.stringify(error)}`).not.toMatch(/secret-key|5868189/);
+  });
+});
