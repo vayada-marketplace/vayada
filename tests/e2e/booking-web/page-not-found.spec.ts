@@ -5,7 +5,6 @@ import { mockBookingApis } from "../support/bookingMocks";
 // this page", still a 404: after an explicit language, or under one of the hotel's English pages.
 const pages: {
   path: string;
-  status?: number;
   title: string;
   rooms: string;
   find: string;
@@ -32,11 +31,16 @@ const pages: {
     find: "Meine Buchung finden",
     home: "/de",
   },
-  // A page that exists but has nothing to show calls notFound() itself. It answered 200 before
-  // and still does: the hotel loads in the browser, so the page underneath only throws there.
+  {
+    path: "/de/confirmation?token=only",
+    title: "Diese Seite gibt es nicht",
+    rooms: "Zimmer und Preise ansehen",
+    find: "Meine Buchung finden",
+    home: "/de",
+  },
+  // VAY-2677: a confirmation link without its booking answered 200 with the same page.
   {
     path: "/en/confirmation",
-    status: 200,
     title: "We can't find this page",
     rooms: "See rooms and prices",
     find: "Find my booking",
@@ -50,7 +54,7 @@ for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await mockBookingApis(page);
       const response = await page.goto(item.path);
-      expect(response?.status()).toBe(item.status ?? 404);
+      expect(response?.status()).toBe(404);
       await expect(page.getByRole("heading", { level: 1, name: item.title })).toBeVisible();
       // The hotel's own bar and footer.
       await expect(page.locator("nav")).toContainText("Hotel Alpenrose");
@@ -65,7 +69,7 @@ for (const width of [1440, 390]) {
         true,
       );
       await page.screenshot({
-        path: testInfo.outputPath(`not-found${item.path.replaceAll("/", "-")}-${width}.png`),
+        path: testInfo.outputPath(`not-found${item.path.replace(/\W+/g, "-")}-${width}.png`),
       });
       await find.click();
       await expect(page).toHaveURL(new RegExp(`${item.home === "/" ? "" : "/de"}/my-booking$`));

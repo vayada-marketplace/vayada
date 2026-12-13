@@ -1,12 +1,13 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import StripeProvider from "@/components/StripeProvider";
 import BookingNotice from "./BookingNotice";
 import { ApiError } from "@/services/api/client";
 import { deviceTimeOf } from "@/lib/serverClock";
+import { resolveLocale } from "@/lib/utils";
 import { trackEvent } from "@/services/api/tracking";
 import {
   completePricingCardPayment,
@@ -63,6 +64,8 @@ function CardForm({
     body?: string;
   } | null>(null);
   const t = useTranslations("bookingErrors");
+  const tc = useTranslations("checkout");
+  const locale = useLocale();
   const unconfirmed = () =>
     request
       ? {
@@ -139,21 +142,17 @@ function CardForm({
   }
 
   return (
-    <section aria-label="Card payment" className="space-y-4 rounded-xl border p-5">
-      <h3 className="text-lg font-semibold">{request ? "Authorise your card" : "Pay by card"}</h3>
-      {request && (
-        <p className="text-sm">
-          Your card is authorised now and charged only if we accept your request. We answer within
-          24 hours.
-        </p>
-      )}
+    <section aria-label={tc("cardPayment")} className="space-y-4 rounded-xl border p-5">
+      <h3 className="text-lg font-semibold">{tc(request ? "authoriseCard" : "payByCard")}</h3>
+      {request && <p className="text-sm">{tc("authoriseExplain")}</p>}
       <p className="text-sm text-gray-600">
-        Your rooms are held until{" "}
-        {new Date(deviceTimeOf(required.payment.expiresAt)).toLocaleTimeString("en-GB", {
-          hour: "2-digit",
-          minute: "2-digit",
+        {tc("heldUntil", {
+          time: new Date(deviceTimeOf(required.payment.expiresAt)).toLocaleTimeString(
+            resolveLocale(locale),
+            { hour: "2-digit", minute: "2-digit" },
+          ),
+          reference: required.bookingReference,
         })}
-        . Booking reference {required.bookingReference}.
       </p>
       <PaymentElement />
       {error && (
@@ -162,13 +161,9 @@ function CardForm({
         </BookingNotice>
       )}
       <button className={button} type="button" onClick={pay} disabled={!stripe || busy}>
-        {busy
-          ? request
-            ? "Authorising…"
-            : "Paying…"
-          : request
-            ? "Authorise card and send request"
-            : "Pay and confirm booking"}
+        {tc(
+          busy ? (request ? "authorising" : "paying") : request ? "authoriseButton" : "payButton",
+        )}
       </button>
     </section>
   );

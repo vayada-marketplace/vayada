@@ -286,4 +286,21 @@ describe("Booking Web addresses that aren't pages", () => {
       expect(response.status).not.toBe(404);
     }
   });
+
+  // VAY-2677: sent to an address no page has, so Next answers it with the hotel's 404.
+  it("answers a confirmation link without its booking as a missing page", async () => {
+    vi.mocked(bookingWebPublicApi.resolveHost).mockResolvedValue(null as never);
+    for (const [path, locale] of [
+      ["/confirmation", "en"],
+      ["/de/confirmation?token=x", "de"],
+    ]) {
+      const response = await visit(path!);
+      expect(new URL(response.headers.get("x-middleware-rewrite")!).pathname).toBe(
+        `/${locale}/confirmation/without-booking`,
+      );
+      expect(response.headers.get("x-middleware-request-x-next-intl-locale")).toBe(locale);
+    }
+    const booked = await visit("/confirmation?booking=VAY-1&token=x");
+    expect(booked.headers.get("x-middleware-rewrite")).toBeNull();
+  });
 });

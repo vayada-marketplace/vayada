@@ -5,6 +5,7 @@ import { useAgencyPage, useHotel } from "@/contexts/HotelContext";
 import { useCurrency } from "@/contexts/CurrencyContext";
 import { useTranslations, useLocale } from "next-intl";
 import { Link, useRouter, usePathname } from "@/i18n/navigation";
+import { languageSwitchQuery } from "@/lib/languageSwitch";
 import PropertyGallery from "@/components/booking/PropertyGallery";
 import type { Hotel } from "@/lib/types";
 import type { AgencyPage } from "@/services/api/agencyPage";
@@ -286,9 +287,13 @@ function agencySource(agency: AgencyPage): NavigationSource {
 export default function BookingNavigation({
   solid = false,
   showGallery = false,
+  languageLocked = false,
 }: {
   solid?: boolean;
   showGallery?: boolean;
+  /** Checkout, while a booking attempt is open (VAY-2677): another language starts the page
+   * afresh, and the guest could then book twice. */
+  languageLocked?: boolean;
 }) {
   const { hotel } = useHotel();
   const { agency } = useAgencyPage();
@@ -338,7 +343,10 @@ export default function BookingNavigation({
     : "text-white border-white/60 hover:bg-white/10 focus-visible:ring-white/80";
 
   const handleLanguageChange = (newLocale: string) => {
-    router.replace(pathname, { locale: newLocale as "en" | "de" | "fr" | "es" | "id" | "nl" });
+    // As the address is now: pages change its query without the router.
+    router.replace(`${pathname}${languageSwitchQuery(window.location.search)}`, {
+      locale: newLocale as "en" | "de" | "fr" | "es" | "id" | "nl",
+    });
   };
 
   return (
@@ -411,11 +419,12 @@ export default function BookingNavigation({
               {header.showLanguageSelector && availableLanguages.length > 1 && (
                 <div className="relative">
                   <button
+                    disabled={languageLocked}
                     onClick={() => {
                       closeAll();
                       setLangOpen(!langOpen);
                     }}
-                    className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold border-2 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent ${outlineTone}`}
+                    className={`flex items-center gap-1.5 px-4 py-2 text-sm font-semibold border-2 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:opacity-40 ${outlineTone}`}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path
@@ -436,7 +445,7 @@ export default function BookingNavigation({
                     </svg>
                   </button>
                   <Dropdown
-                    open={langOpen}
+                    open={langOpen && !languageLocked}
                     onClose={() => setLangOpen(false)}
                     items={availableLanguages.map((l) => ({ value: l.code, label: l.label }))}
                     selected={locale}
@@ -517,11 +526,12 @@ export default function BookingNavigation({
               {header.showLanguageSelector && availableLanguages.length > 1 && (
                 <div className="relative">
                   <button
+                    disabled={languageLocked}
                     onClick={() => {
                       closeAll();
                       setLangOpen(!langOpen);
                     }}
-                    className={`flex items-center gap-1 px-2 py-1.5 text-xs font-medium ${solid ? "text-gray-700" : "text-white/90"}`}
+                    className={`flex items-center gap-1 px-2 py-1.5 text-xs font-medium disabled:opacity-40 ${solid ? "text-gray-700" : "text-white/90"}`}
                   >
                     <svg
                       className="w-3.5 h-3.5"
@@ -539,7 +549,7 @@ export default function BookingNavigation({
                     {selectedLangLabel}
                   </button>
                   <Dropdown
-                    open={langOpen}
+                    open={langOpen && !languageLocked}
                     onClose={() => setLangOpen(false)}
                     items={availableLanguages.map((l) => ({ value: l.code, label: l.label }))}
                     selected={locale}

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import {
   isManualPricingPaymentMethod,
   type PublicBookingQuote,
@@ -22,6 +22,7 @@ import {
   type PricingManualPaymentPending,
 } from "@/services/api/pricingAcceptance";
 import { displayQuoteMoney } from "@/services/api/replacementOffers";
+import { resolveLocale } from "@/lib/utils";
 import BookingNotice from "./BookingNotice";
 import ReplacementCardPayment from "./ReplacementCardPayment";
 
@@ -60,7 +61,7 @@ export default function ReplacementBookingConfirmation({
   onNewPrice,
   label,
   busyLabel,
-  hints = { details: "Fill in your details to book.", agree: "Agree to the terms to book." },
+  hints,
   actionSlot,
   buttonClassName = button,
 }: {
@@ -111,6 +112,9 @@ export default function ReplacementBookingConfirmation({
   const [failure, setFailure] = useState<BookingFailure | null>(null);
   const tErrors = useTranslations("bookingErrors");
   const tReview = useTranslations("reviewPay");
+  const t = useTranslations("checkout");
+  const tBefore = useTranslations("beforeYouBook");
+  const locale = useLocale();
   const [soldOut, setSoldOut] = useState<string[] | null>(null);
   const [refreshRequired, setRefreshRequired] = useState(false);
   const [result, setResult] = useState<PricingAcceptanceResult | PricingCardPaymentResult | null>(
@@ -265,25 +269,24 @@ export default function ReplacementBookingConfirmation({
     });
     return (
       <section role="status" className="space-y-2 rounded-xl border border-green-300 p-5">
-        <h2 className="text-xl font-semibold">Your room is reserved</h2>
-        <p>Your booking reference is {manualPayment.bookingReference}.</p>
+        <h2 className="text-xl font-semibold">{t("reservedTitle")}</h2>
+        <p>{t("bookingReference", { reference: manualPayment.bookingReference })}</p>
         <p>
-          Please pay {displayQuoteMoney(amountMinor, currency)} by{" "}
-          {method === "paypal" ? "PayPal" : "bank transfer"} by{" "}
-          {new Date(deadlineAt).toLocaleString("en-GB", {
-            weekday: "short",
-            day: "numeric",
-            month: "short",
-            hour: "2-digit",
-            minute: "2-digit",
-            timeZoneName: "short",
+          {t(method === "paypal" ? "payByPaypal" : "payByTransfer", {
+            amount: displayQuoteMoney(amountMinor, currency),
+            deadline: new Date(deadlineAt).toLocaleString(resolveLocale(locale), {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              timeZoneName: "short",
+            }),
           })}
-          . We’ll confirm your booking when your payment arrives. If it doesn’t arrive by then, the
-          booking expires and the room is released.
         </p>
-        <p>We sent the payment details to the email address you provided.</p>
+        <p>{t("paymentDetailsSent")}</p>
         <a className={`${button} inline-block`} href={stayPath(`/confirmation?${details}`)}>
-          See payment details
+          {t("seePaymentDetails")}
         </a>
       </section>
     );
@@ -292,23 +295,19 @@ export default function ReplacementBookingConfirmation({
   if (result && (result.kind === "requested" || (result.kind === "replayed" && request)))
     return (
       <section role="status" className="space-y-2 rounded-xl border border-green-300 p-5">
-        <h2 className="text-xl font-semibold">Booking request sent</h2>
-        <p>Your request reference is {result.bookingReference}.</p>
-        <p>
-          {quote.paymentMethod === "card"
-            ? "We’ll accept or decline your request within 24 hours. Your card is authorised but not charged; it is charged only if we accept."
-            : "We’ll accept or decline your request within 24 hours. Nothing has been charged, and your stay is not confirmed until we accept."}
-        </p>
-        <p>We sent the request details to the email address you provided.</p>
+        <h2 className="text-xl font-semibold">{t("requestSentTitle")}</h2>
+        <p>{t("requestReference", { reference: result.bookingReference })}</p>
+        <p>{t(quote.paymentMethod === "card" ? "requestCard" : "requestNoCharge")}</p>
+        <p>{t("requestDetailsSent")}</p>
       </section>
     );
 
   if (result)
     return (
       <section role="status" className="space-y-2 rounded-xl border border-green-300 p-5">
-        <h2 className="text-xl font-semibold">Booking confirmed</h2>
-        <p>Your booking reference is {result.bookingReference}.</p>
-        <p>We sent the confirmation details to the email address you provided.</p>
+        <h2 className="text-xl font-semibold">{t("confirmedTitle")}</h2>
+        <p>{t("bookingReference", { reference: result.bookingReference })}</p>
+        <p>{t("confirmationSent")}</p>
       </section>
     );
 
@@ -328,9 +327,13 @@ export default function ReplacementBookingConfirmation({
   const form = (
     <form className="space-y-4" onSubmit={submit}>
       {!supported ? (
-        <p role="status">Online confirmation is not available for this payment option.</p>
+        <p role="status">{t("notOnline")}</p>
       ) : !ready && !refreshRequired && !consentMissing ? (
-        <p role="status">{guest ? hints.agree : hints.details}</p>
+        <p role="status">
+          {guest
+            ? (hints?.agree ?? tBefore("hintAgree"))
+            : (hints?.details ?? tBefore("hintDetails"))}
+        </p>
       ) : null}
       {soldOut && soldOutNotice ? (
         soldOutNotice(soldOut)
@@ -357,18 +360,12 @@ export default function ReplacementBookingConfirmation({
         {loading
           ? busyLabel
             ? busyLabel
-            : request
-              ? "Sending request…"
-              : "Confirming booking…"
+            : tReview(request ? "busyRequest" : "busyConfirm")
           : label
             ? label
             : quote.paymentMethod === "card"
-              ? request
-                ? "Continue to card authorisation"
-                : "Continue to card payment"
-              : request
-                ? "Send booking request"
-                : "Confirm booking"}
+              ? t(request ? "continueToAuthorisation" : "continueToPayment")
+              : tReview(request ? "buttonRequest" : "buttonConfirm")}
       </button>
     </form>
   );

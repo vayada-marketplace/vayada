@@ -42,6 +42,7 @@ export default function BookShell({
   exit,
   rooms,
   amountsCurrency,
+  languageLocked,
 }: {
   steps: readonly BookStep[];
   current: BookStep;
@@ -55,6 +56,8 @@ export default function BookShell({
   rooms?: { onClick: () => void; disabled?: boolean };
   /** The currency of the price shown (VAY-2588): the footers credit the rates while it's converted. */
   amountsCurrency?: string;
+  /** While a booking attempt is open, like Back and the rooms (VAY-2677). */
+  languageLocked?: boolean;
 }) {
   const t = useTranslations("steps");
   const { hotel } = useHotel();
@@ -77,7 +80,7 @@ export default function BookShell({
       className={`min-h-screen bg-gray-50 pb-[var(--fixed-bottom-bar,0px)]${details ? " max-lg:bg-white" : ""}`}
     >
       <div className="max-lg:hidden">
-        <BookingNavigation solid />
+        <BookingNavigation solid languageLocked={languageLocked} />
       </div>
       {/* On "Your details" it stays at the top; globals.css keeps a focused field clear of it. */}
       <header
