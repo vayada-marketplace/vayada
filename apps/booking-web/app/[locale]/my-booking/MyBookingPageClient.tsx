@@ -267,7 +267,15 @@ export default function MyBookingPageClient() {
           <h2 className="text-xl font-bold text-gray-900 mb-2">{t("lookUp")}</h2>
           <p className="text-sm text-gray-600 mb-6">{t("lookUpDesc")}</p>
 
-          <div className="space-y-4">
+          {/* VAY-2164: a form, so Enter looks the booking up too, as in Find My Booking. */}
+          <form
+            className="space-y-4"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSearch();
+            }}
+          >
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1.5">
                 {t("reference")} *
@@ -293,13 +301,13 @@ export default function MyBookingPageClient() {
               />
             </div>
             <button
-              onClick={() => handleSearch()}
+              type="submit"
               disabled={searching || !reference || !email}
               className="w-full py-3 bg-primary-600 text-white font-semibold rounded-full hover:bg-primary-700 transition-colors disabled:opacity-50"
             >
               {searching ? "..." : t("findBooking")}
             </button>
-          </div>
+          </form>
 
           {/* VAY-2164: while the cancel dialog is open, its own error line says it (not twice). */}
           {error && !showConfirmDialog && (
