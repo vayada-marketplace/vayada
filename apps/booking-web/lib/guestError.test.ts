@@ -1,3 +1,6 @@
+import { NextIntlClientProvider } from "next-intl";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import de from "@/messages/de.json";
@@ -6,7 +9,7 @@ import es from "@/messages/es.json";
 import fr from "@/messages/fr.json";
 import id from "@/messages/id.json";
 import { ApiError, bookingWebPublic } from "@/services/api/client";
-import { guestError, isLastingRefusal } from "./guestError";
+import { guestError, isLastingRefusal, useGuestErrorText } from "./guestError";
 
 /** What booking-web's client throws for one API answer. */
 async function failure(status: number, body: unknown): Promise<ApiError> {
@@ -125,4 +128,31 @@ it("every locale has every guest error text and the contact button", () => {
     for (const text of Object.values(messages.guestErrors)) expect(text.trim()).not.toBe("");
     expect(messages.myBooking.contactHotel.trim()).not.toBe("");
   }
+});
+
+describe("useGuestErrorText", () => {
+  const shown = (locale: "en" | "de", error: unknown, fallback?: string) => {
+    const Text = () => useGuestErrorText()(error, fallback);
+    return renderToStaticMarkup(
+      createElement(
+        NextIntlClientProvider,
+        { locale, messages: { en, de }[locale], timeZone: "UTC" } as never,
+        createElement(Text),
+      ),
+    );
+  };
+
+  it("shows the API's own English words on the English page only", async () => {
+    const busy = await failure(409, refusal("Checkout command is already in progress."));
+    expect(shown("en", busy)).toBe("Checkout command is already in progress.");
+    expect(shown("de", busy)).toBe(de.guestErrors.bookingNotChangeable);
+    const invalid = await failure(400, { statusCode: 400, message: "Guest email is required." });
+    expect(shown("de", invalid)).toBe(de.guestErrors.somethingWentWrong);
+    expect(shown("de", invalid, "Nicht jetzt.")).toBe("Nicht jetzt.");
+  });
+
+  it("translates a known code on every page", async () => {
+    const error = await failure(409, refusal("English reason.", "BOOKING_NOT_CHANGEABLE"));
+    expect(shown("de", error)).toBe(de.guestErrors.bookingNotChangeable);
+  });
 });

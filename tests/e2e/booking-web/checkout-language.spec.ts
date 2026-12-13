@@ -1,40 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { mockBookingApis, SEEDED_BOOKING_SLUG } from "../support/bookingMocks";
 import { mockAnyPrice } from "../support/bookFlow";
+import { englishWords } from "../support/englishScan";
 import { mockStripe } from "../support/stripeFake";
 
 // VAY-2676: parts of the checkout stayed English on every page language. This goes through the
 // German one and looks for everyday English words in all a guest sees or a screen reader says.
-const english =
-  /\b(the|your|you|we|our|and|with|for|of|by|is|are|to|until|pay|paying|confirm|booking|continue|loading|room|rooms|guests?|nights?|person|stay|add|remove|fewer|more|all|optional|choose|card|held)\b/gi;
-// German words, names and codes that look the same.
-const same = new Set(["person", "optional"]);
-
-async function englishWords(page: Page): Promise<string[]> {
-  const texts = await page.evaluate(() => {
-    const seen: string[] = [];
-    const visible = (element: Element) => {
-      const box = element.getBoundingClientRect();
-      return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== "hidden";
-    };
-    // The footer holds the hotel's own description, in the language the hotel wrote it.
-    for (const element of Array.from(document.body.querySelectorAll("*"))) {
-      if (element.closest("footer, script, style, nextjs-portal") || !visible(element)) continue;
-      for (const name of ["aria-label", "placeholder", "title", "alt"]) {
-        const value = element.getAttribute(name);
-        if (value) seen.push(value);
-      }
-      for (const node of Array.from(element.childNodes))
-        if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
-          seen.push(node.textContent.trim());
-    }
-    return seen;
-  });
-  return texts.filter((text) =>
-    (text.match(english) ?? []).some((word) => !same.has(word.toLowerCase())),
-  );
-}
-
 for (const width of [1440, 390]) {
   test(`has no English left on the German checkout at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });

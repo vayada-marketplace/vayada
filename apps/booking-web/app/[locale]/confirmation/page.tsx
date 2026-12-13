@@ -1,15 +1,15 @@
-import type { Metadata } from "next";
+import { titledMetadata } from "@/lib/server/pageTitle";
 import { notFound } from "next/navigation";
 
 import BookingConfirmationPageClient from "../booking/[reference]/BookingConfirmationPageClient";
 
-export const metadata: Metadata = {
+export const generateMetadata = titledMetadata("myBooking.title", {
   referrer: "no-referrer",
   robots: {
     index: false,
     follow: false,
   },
-};
+});
 
 export default async function PaymentConfirmationPage({
   searchParams,

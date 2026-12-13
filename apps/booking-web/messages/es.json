@@ -241,6 +241,18 @@
     "previousMonth": "Mes anterior",
     "nextMonth": "Mes siguiente"
   },
+  "promo": {
+    "required": "Introduce un código promocional.",
+    "notOffered": "Este hotel no acepta códigos promocionales.",
+    "invalid": "Código promocional no válido.",
+    "notActive": "Este código promocional no está activo.",
+    "expired": "Este código promocional ha caducado.",
+    "notForDates": "Este código promocional no es válido para tus fechas.",
+    "usedUp": "Este código promocional ya ha alcanzado su número máximo de usos.",
+    "notForRoom": "Este código promocional no está disponible para la habitación elegida.",
+    "minimum": "Tu reserva debe ser de al menos {amount} para usar este código.",
+    "failed": "No hemos podido comprobar el código promocional. Vuelve a intentarlo."
+  },
   "rooms": {
     "title": "Nuestras Habitaciones",
     "subtitle": "Encuentra tu refugio alpino perfecto"
@@ -767,8 +779,7 @@
     "notOnline": "La confirmación online no está disponible con esta forma de pago.",
     "continueToAuthorisation": "Continuar a la autorización de la tarjeta",
     "continueToPayment": "Continuar al pago con tarjeta",
-    "pageTitle": "Reserva tu estancia",
-    "pageDescription": "Tus extras, tus datos y el pago de las habitaciones que has elegido."
+    "pageTitle": "Reserva tu estancia"
   },
   "notFound": {
     "title": "No encontramos esta página",
