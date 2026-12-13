@@ -410,7 +410,13 @@ export async function registerPmsChannexManagementRoutes(
             .object({
               externalRoomId: z.string().min(1).max(100),
               roomTypeId: z.uuid().nullable(),
-              confirmGuestWarning: z.boolean().optional(),
+              confirmGuests: z
+                .object({
+                  channel: z.number().int().min(1).max(999),
+                  room: z.number().int().min(1).max(999),
+                })
+                .strict()
+                .optional(),
               // The meals the owner confirmed, each for the offer the screen showed (VAY-2657).
               confirmMeals: z
                 .array(

@@ -60,10 +60,19 @@ const room = (overrides: Record<string, unknown> = {}) => ({
   decided: false,
   roomTypeId: null,
   rates: [] as { externalRateId: string; offerId: string | null }[],
+  outdated: false,
   suggested: false,
   guestWarning: false,
   guestWarningConfirmed: false,
+  mealWarning: false,
+  mealWarningConfirmed: false,
   ...overrides,
+});
+/** A channel rate as the API read its name; by default it says nothing about meals or cancellation. */
+const rate = (externalRateId: string, name: string, says: Record<string, string> = {}) => ({
+  externalRateId,
+  name,
+  says: { meal: null, mealSure: true, cancellation: null, ...says },
 });
 const channelRooms = [
   {
@@ -71,21 +80,21 @@ const channelRooms = [
     name: "Deluxe Double Room",
     maxGuests: 2,
     rates: [
-      { externalRateId: "a", name: "Standard Rate" },
-      { externalRateId: "b", name: "Non-refundable Rate" },
+      rate("a", "Standard Rate"),
+      rate("b", "Non-refundable Rate", { cancellation: "non_refundable" }),
     ],
   },
   {
     externalRoomId: "r2",
     name: "Family Suite with Garden View and Two Bathrooms",
     maxGuests: 4,
-    rates: [{ externalRateId: "c", name: "Breakfast included" }],
+    rates: [rate("c", "Breakfast included", { meal: "breakfast" })],
   },
   {
     externalRoomId: "r3",
     name: "Budget Single",
     maxGuests: 1,
-    rates: [{ externalRateId: "d", name: "Standard Rate" }],
+    rates: [rate("d", "Standard Rate")],
   },
 ];
 const key = (meal: string, cancellation: string) => ({
@@ -211,7 +220,7 @@ test("matches Booking.com's rooms and saves the whole set once, on a phone", asy
   ).toBeFocused();
   await expect(screen.getByText("4 of 5")).toBeVisible();
   await expect(screen.getByLabel("Sells your room: Deluxe Double Room")).toHaveValue("deluxe");
-  await expect(screen.getByText("Standard Rate: sells at Flexible")).toBeVisible();
+  await expect(screen.getByText("Standard Rate: sells at “Flexible rate”")).toBeVisible();
   await expect(screen.getByText("Suggested by name")).toHaveCount(2);
   await expect(
     screen.getByText("Booking.com sells this room for 4 guests, but Garden Villa takes 3."),
@@ -243,7 +252,7 @@ test("matches Booking.com's rooms and saves the whole set once, on a phone", asy
       roomsReadAt: "2026-12-12T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: "deluxe" },
-        { externalRoomId: "r2", roomTypeId: "villa", confirmGuestWarning: true },
+        { externalRoomId: "r2", roomTypeId: "villa", confirmGuests: { channel: 4, room: 3 } },
         { externalRoomId: "r3", roomTypeId: null },
       ],
     },
@@ -325,4 +334,77 @@ test("reads the rooms again when they changed on the channel, in German", async 
   await expect(screen.getByLabel(/: Budget Single$/)).toHaveValue("__dont_sell__");
   await expect(screen.getByLabel("Booking.com-Preis")).toHaveValue("12,5");
   await expectNoSidewaysScroll(page);
+});
+
+test("asks what rates without meals in their name include, on a phone in German", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  await page.addInitScript(() => localStorage.setItem("admin_language", "de"));
+  await openMatching(page);
+  // The Deluxe Room has a breakfast offer too, and Booking.com's rate names don't mention meals.
+  const [deluxe, villa] = vayadaRooms;
+  const breakfast = {
+    offerId: "o4",
+    name: "Breakfast included",
+    nameKey: key("breakfast", "free"),
+    mealPlan: "breakfast",
+    maxGuests: 2,
+  };
+  const withBreakfast = {
+    vayadaRooms: [{ ...deluxe, offers: [...deluxe.offers, breakfast] }, villa],
+  };
+  const asked = (answer: typeof suggested, confirmed: boolean) => ({
+    ...answer,
+    ...withBreakfast,
+    matches: answer.matches.map((match) =>
+      match.externalRoomId === "r1"
+        ? { ...match, mealWarning: true, mealWarningConfirmed: confirmed }
+        : match,
+    ),
+  });
+  const puts: { rooms: unknown[] }[] = [];
+  await page.route(`${selfServe}/channels/booking_com/matching`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: asked(suggested, false) });
+    puts.push(route.request().postDataJSON());
+    return route.fulfill({ json: asked(saved, true) });
+  });
+
+  await page.goto("/channel-manager");
+  await page
+    .getByRole("region", { name: "Booking.com", exact: true })
+    .getByRole("button", { name: "Zimmer zuordnen" })
+    .click();
+  const question = page.getByRole("group", { name: "Was enthalten diese Raten?" });
+  await expect(
+    question.getByText(
+      "Deluxe Double Room, Standard Rate: verkauft zu „Flexibler Tarif“, ohne Frühstück",
+    ),
+  ).toBeVisible();
+  await expect(question.getByRole("listitem")).toHaveCount(2);
+  await expectNoSidewaysScroll(page);
+
+  await page.locator("select").last().selectOption({ label: "Dieses Zimmer nicht verkaufen" });
+  await page.getByRole("checkbox").first().check();
+  const saveButton = page.getByRole("button", { name: "Zuordnungen speichern" });
+  await expect(saveButton).toBeDisabled();
+  await expect(
+    page.getByText("Bestätigen Sie vor dem Speichern, was diese Raten enthalten."),
+  ).toBeVisible();
+  await question
+    .getByLabel("Diese Raten enthalten weder Frühstück noch andere Mahlzeiten.")
+    .check();
+  await saveButton.click();
+  await expect(saveButton).toBeDisabled();
+  expect(puts).toHaveLength(1);
+  expect(puts[0].rooms[0]).toEqual({
+    externalRoomId: "r1",
+    roomTypeId: "deluxe",
+    confirmMeals: [
+      { externalRateId: "a", offerId: "o1", meal: "room_only" },
+      { externalRateId: "b", offerId: "o2", meal: "room_only" },
+    ],
+  });
+  await assertHealthy();
 });

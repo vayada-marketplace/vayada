@@ -977,6 +977,7 @@ jobs:
           src/domains/pmsChannexManagementCommandStore.integration.test.ts
           src/domains/channexSelfServeReadiness.integration.test.ts
           src/domains/channexSelfServeChannels.integration.test.ts
+          src/domains/channexSelfServeMatching.integration.test.ts
           src/domains/channexSelfServeSetup.integration.test.ts
           src/integrations/channexManagement.test.ts
           src/integrations/channexStayRestrictions.integration.test.ts
