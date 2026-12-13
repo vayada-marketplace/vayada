@@ -36,6 +36,17 @@ export function pageAddressKind(pathname: string): "page" | "unknown-in-language
   return PAGE_ROOTS.has(first) ? "page" : "junk";
 }
 
+/** `/confirmation`, a stay's `/stays/<stay>/confirmation` too, without `?booking=` (VAY-2677). */
+export function isConfirmationWithoutBooking(url: {
+  pathname: string;
+  searchParams: URLSearchParams;
+}): boolean {
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (isLanguage(parts[0] ?? "")) parts.shift();
+  const page = parts[0] === "stays" ? parts.slice(2) : parts;
+  return page.length === 1 && page[0] === "confirmation" && !url.searchParams.get("booking");
+}
+
 /** Next's own 404 words, the same bytes for every request: no lookup, no render. */
 export function plainNotFoundPage(): Response {
   return new Response(

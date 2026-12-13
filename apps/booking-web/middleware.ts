@@ -3,7 +3,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { routing } from "./i18n/routing";
 import { getRequestHost } from "./lib/requestHost";
 import { stayNotFoundPage } from "./lib/stayNotFound";
-import { pageAddressKind, plainNotFoundPage } from "./lib/pageAddress";
+import {
+  isConfirmationWithoutBooking,
+  pageAddressKind,
+  plainNotFoundPage,
+} from "./lib/pageAddress";
 import { agencyStayPathSlug } from "./lib/stayPath";
 import {
   getCanonicalHostRedirectUrl,
@@ -171,6 +175,23 @@ export default async function middleware(request: NextRequest) {
       return stayNotFoundPage(
         firstLocaleSegment(request.nextUrl.pathname) || routing.defaultLocale,
       );
+  }
+
+  // VAY-2677: a confirmation link without its booking has nothing to show. The page itself can only
+  // say so once the hotel loaded in the browser, after the answer went out as 200; sent to an
+  // address no page has, it's the hotel's 404 (app/not-found.tsx) under the same address.
+  // (Next hides from here whether the app itself is navigating: the app then loads the page anew.)
+  if (
+    isPageLoad(request) &&
+    !response.headers.has("location") &&
+    isConfirmationWithoutBooking(request.nextUrl)
+  ) {
+    const locale = firstLocaleSegment(request.nextUrl.pathname) || routing.defaultLocale;
+    const headers = new Headers(request.headers);
+    headers.set("x-next-intl-locale", locale);
+    return NextResponse.rewrite(new URL(`/${locale}/confirmation/without-booking`, request.url), {
+      request: { headers },
+    });
   }
 
   // No cookies before the guest's privacy choice (VAY-2223); the hotel comes from the host.

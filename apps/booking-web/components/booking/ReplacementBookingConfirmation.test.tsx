@@ -295,6 +295,29 @@ it("names the way to pay in the guest's language when card payment is off", asyn
   expect(alert.querySelector("button")).toBeNull();
 });
 
+// VAY-2676: the outcome and the button's own words too, with the deadline as the language writes it.
+it("says what was reserved and by when to pay in the guest's language", async () => {
+  locale = "de";
+  vi.mocked(acceptPricingQuote).mockResolvedValueOnce({
+    kind: "payment_pending",
+    bookingReference: "VAY-2676",
+    confirmationToken: "t".repeat(43),
+    payment: {
+      method: "bank_transfer",
+      amountMinor: "20000",
+      currency: "EUR",
+      deadlineAt: "2026-12-15T11:00:00.000Z",
+    },
+  } as never);
+  render();
+  expect(document.querySelector('button[type="submit"]')!.textContent).toBe("Buchung bestätigen");
+  await submit();
+  const text = document.querySelector('[role="status"]')!.textContent!;
+  expect(text).toContain("Ihr Zimmer ist reserviert");
+  expect(text).toContain("Ihre Buchungsreferenz lautet VAY-2676.");
+  expect(text).toMatch(/Bitte bezahlen Sie EUR 200\.00 bis Di\., 15\. Dez\..* per Banküberweisung/);
+});
+
 it("says nothing was booked when online booking is unavailable", async () => {
   render();
   vi.mocked(acceptPricingQuote).mockRejectedValueOnce(new ApiError("hidden", 404, null));

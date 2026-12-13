@@ -146,6 +146,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
   const tAddons = useTranslations("addons");
   const tGuestErrors = useTranslations("guestErrors");
   const tBookingErrors = useTranslations("bookingErrors");
+  const tCheckout = useTranslations("checkout");
   const tPayment = useTranslations("payment");
   const tDetails = useTranslations("guestDetails");
   const tReview = useTranslations("reviewPay");
@@ -1361,7 +1362,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
     ) : null;
   const titles: Record<BookStep, string> = {
     rooms: tGroup("title"),
-    extras: "Enhance Your Stay",
+    extras: tAddons("title"),
     details: tDetails("title"),
     payment: tReview("title"),
   };
@@ -1370,6 +1371,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
     <BookShell
       steps={steps}
       current={step}
+      languageLocked={attemptOpen}
       // The rates' credit follows the price's currency (an agency's stay can differ from its page's).
       amountsCurrency={(quote ?? summaryQuote)?.currency}
       back={
@@ -1391,15 +1393,11 @@ function RoomQuoteForm({ slug }: { slug: string }) {
       rooms={settled ? { onClick: backToRooms, disabled: attemptOpen } : undefined}
       exit={{ label: tDetails("backToRooms"), onClick: backToRooms }}
       title={titles[step]}
-      subtitle={
-        step === "extras"
-          ? "Add extras to your stay. We include them in your price straight away."
-          : undefined
-      }
+      subtitle={step === "extras" ? tCheckout("extrasSubtitle") : undefined}
     >
       <div className="space-y-6">
         {step !== "rooms" && !settled ? (
-          <p role="status">Loading your booking…</p>
+          <p role="status">{tCheckout("loadingBooking")}</p>
         ) : step !== "rooms" ? null : catalogError ? (
           // VAY-2164: in the steps' red box and the guest's language.
           <BookingNotice
@@ -1413,9 +1411,9 @@ function RoomQuoteForm({ slug }: { slug: string }) {
             {tBookingErrors("roomsFailedBody")}
           </BookingNotice>
         ) : rooms === null ? (
-          <p role="status">Loading room options…</p>
+          <p role="status">{tCheckout("loadingRooms")}</p>
         ) : rooms.length === 0 ? (
-          <p role="status">Room options are currently unavailable.</p>
+          <p role="status">{tCheckout("noRooms")}</p>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <div className="lg:col-span-2 space-y-6">
@@ -1534,6 +1532,30 @@ function RoomQuoteForm({ slug }: { slug: string }) {
                     chooseADay: tAddons("chooseDayToContinue"),
                     notOnYourDates: tAddons("notOnYourDates"),
                     dayOn: (name, day) => tAddons("dayOn", { name, day }),
+                    optionalExtras: tCheckout("optionalExtras"),
+                    allExtras: tCheckout("allExtras"),
+                    categories: {
+                      dining: tAddons("dining"),
+                      experience: tAddons("experience"),
+                      transport: tAddons("transport"),
+                      wellness: tAddons("wellness"),
+                      other: tCheckout("categoryOther"),
+                    },
+                    guests: (count) => tCheckout("extraGuests", { count }),
+                    fewer: (name) => tCheckout("extraFewer", { name }),
+                    more: (name) => tCheckout("extraMore", { name }),
+                    removeNamed: (name) => tCheckout("extraRemove", { name }),
+                    addNamed: (name) => tCheckout("extraAdd", { name }),
+                    unit: (perPerson, perNight) =>
+                      tCheckout(
+                        perPerson
+                          ? perNight
+                            ? "unitPersonNight"
+                            : "unitPerson"
+                          : perNight
+                            ? "unitNight"
+                            : "unitStay",
+                      ),
                   }}
                 />
               )

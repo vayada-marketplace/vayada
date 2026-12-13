@@ -54,6 +54,19 @@ export type ExtrasLabels = typeof guestAddonText &
     notOnYourDates: string;
     /** "Sunset Dinner on Wed 4 Nov", a day chip's name. */
     dayOn: (name: string, day: string) => string;
+    /** The list's name, the first filter chip and the categories' names (VAY-2676). */
+    optionalExtras: string;
+    allExtras: string;
+    categories: Record<ExtraDisplay["category"], string>;
+    /** "2 guests", for an extra priced per person. */
+    guests: (count: number) => string;
+    /** The counter's and buttons' names, each with its extra's. */
+    fewer: (name: string) => string;
+    more: (name: string) => string;
+    removeNamed: (name: string) => string;
+    addNamed: (name: string) => string;
+    /** "/ person / night" after a price. */
+    unit: (perPerson: boolean, perNight: boolean) => string;
   };
 const englishLabels: ExtrasLabels = {
   ...guestAddonText,
@@ -64,6 +77,15 @@ const englishLabels: ExtrasLabels = {
   tooSoon: (notice) => `${notice}, so it can’t be added to this stay.`,
   notOnYourDates: "Not offered on the days of your stay.",
   dayOn: (name, day) => `${name} on ${day}`,
+  optionalExtras: "Optional extras",
+  allExtras: "All extras",
+  categories: guestAddonCategories,
+  guests: (count) => `${count} ${count === 1 ? "guest" : "guests"}`,
+  fewer: (name) => `Fewer for ${name}`,
+  more: (name) => `More for ${name}`,
+  removeNamed: (name) => `Remove ${name}`,
+  addNamed: (name) => `Add ${name}`,
+  unit: guestAddonUnit,
 };
 const round =
   "w-7 h-7 rounded-full border border-gray-300 flex items-center justify-center text-gray-600 hover:border-gray-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors";
@@ -75,8 +97,6 @@ const icon = (d: string, size = "w-3 h-3") => (
 const minus = "M20 12H4";
 const plus = "M12 4v16m8-8H4";
 const cross = "M6 18L18 6M6 6l12 12";
-
-const unit = (addon: PricingAddon) => guestAddonUnit(addonPerPerson(addon), addonPerNight(addon));
 
 /** The old add-ons page on pricing v2 (VAY-2195): the hotel's extras as cards with photo, words
  * and price; a counter for guests or items and, once added, when it happens (VAY-2391): one line
@@ -121,6 +141,7 @@ export default function ExtrasStep({
   const [open, setOpen] = useState<string | null>(null);
   const opened = extras.find((addon) => addon.id === open);
   const guests = extraGuests(selection).length;
+  const unit = (addon: PricingAddon) => labels.unit(addonPerPerson(addon), addonPerNight(addon));
   const set = (next: ExtraItem[]) => onChange(next.length ? { scope, items: next } : null);
   const replace = (item: ExtraItem) =>
     set(items.map((current) => (current.id === item.id ? item : current)));
@@ -140,7 +161,7 @@ export default function ExtrasStep({
   const detail = (addon: PricingAddon, item: ExtraItem) =>
     [
       addonPerPerson(addon)
-        ? `${item.people.length} ${item.people.length === 1 ? "guest" : "guests"}`
+        ? labels.guests(item.people.length)
         : Number(item.quantity) > 1
           ? `×${item.quantity}`
           : null,
@@ -154,7 +175,7 @@ export default function ExtrasStep({
       .join(" · ");
 
   return (
-    <section aria-label="Optional extras">
+    <section aria-label={labels.optionalExtras}>
       {showCategories && categories.length > 1 && (
         <div className="flex items-center gap-2 mb-8 flex-wrap">
           {["all", ...categories].map((key) => (
@@ -169,7 +190,9 @@ export default function ExtrasStep({
                   : "bg-white text-gray-700 border-gray-300 hover:border-gray-400"
               }`}
             >
-              {key === "all" ? "All extras" : guestAddonCategories[key as ExtraDisplay["category"]]}
+              {key === "all"
+                ? labels.allExtras
+                : labels.categories[key as ExtraDisplay["category"]]}
             </button>
           ))}
         </div>
@@ -219,7 +242,7 @@ export default function ExtrasStep({
                       <button
                         type="button"
                         className={round}
-                        aria-label={`Fewer for ${addon.name}`}
+                        aria-label={labels.fewer(addon.name)}
                         disabled={count <= 1}
                         onClick={() => replace(withCount(item, addon, selection, count - 1))}
                       >
@@ -231,7 +254,7 @@ export default function ExtrasStep({
                       <button
                         type="button"
                         className={round}
-                        aria-label={`More for ${addon.name}`}
+                        aria-label={labels.more(addon.name)}
                         disabled={count >= limit}
                         onClick={() => replace(withCount(item, addon, selection, count + 1))}
                       >
@@ -240,7 +263,7 @@ export default function ExtrasStep({
                       <button
                         type="button"
                         className="ml-1 w-7 h-7 rounded-full border border-gray-200 flex items-center justify-center text-gray-400 hover:text-red-500 hover:border-red-200 transition-colors"
-                        aria-label={`Remove ${addon.name}`}
+                        aria-label={labels.removeNamed(addon.name)}
                         onClick={() => set(items.filter((current) => current.id !== addon.id))}
                       >
                         {icon(cross, "w-3.5 h-3.5")}
@@ -250,7 +273,7 @@ export default function ExtrasStep({
                     <button
                       type="button"
                       disabled={!fits || tooSoon || noDay || items.length >= 99}
-                      aria-label={`Add ${addon.name}`}
+                      aria-label={labels.addNamed(addon.name)}
                       aria-describedby={tooSoon || noDay ? `extra-notice-${addon.id}` : undefined}
                       onClick={() => set([...items, newExtraItem(addon, selection)])}
                       className={guestAddonAddClass}
@@ -306,7 +329,7 @@ export default function ExtrasStep({
               <GuestAddonDetail
                 titleId={titleId}
                 name={opened.name}
-                category={guestAddonCategories[facts?.category ?? "other"]}
+                category={labels.categories[facts?.category ?? "other"]}
                 photos={facts?.photos ?? []}
                 facts={{
                   duration: facts?.duration,
