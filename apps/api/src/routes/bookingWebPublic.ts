@@ -2878,7 +2878,7 @@ export function createTargetBookingWebCheckoutAdapter(
               bookingTotal: moneyNumber(request.bookingTotal),
               occurredAt: context?.occurredAt ?? new Date(),
             })
-          : { valid: false, code, message: "Promo code is required" };
+          : { valid: false, code, reason: "required", message: "Promo code is required" };
         return {
           propertyId: property.propertyId,
           resourceType: "promo_code",
@@ -5179,15 +5179,22 @@ export async function validateTargetPromo(
     return {
       valid: false,
       code: code.toUpperCase(),
+      reason: "not_offered",
       message: "Promo codes aren't available at this hotel.",
     };
   const promo = await loadTargetPromoDefinition(pool, property.propertyId, code);
-  if (!promo) return { valid: false, code: code.toUpperCase(), message: "Invalid promo code." };
-  const message = targetPromoValidationMessage(promo, {
+  if (!promo)
+    return {
+      valid: false,
+      code: code.toUpperCase(),
+      reason: "invalid",
+      message: "Invalid promo code.",
+    };
+  const refusal = targetPromoRefusal(promo, {
     ...input,
     propertyDate: targetPropertyDateOnly(property.timezone, input.occurredAt),
   });
-  if (message) return { valid: false, code: promo.code, message };
+  if (refusal) return { valid: false, code: promo.code, ...refusal };
 
   return {
     valid: true,
@@ -5236,7 +5243,19 @@ async function loadTargetPromoDefinition(
   return promo ?? null;
 }
 
-function targetPromoValidationMessage(
+/** Why a code is refused. Booking Web picks its text by `reason` (VAY-2682); the English `message`
+ * stays for pages loaded before that. */
+type TargetPromoRefusal = { message: string } & (
+  | { reason: "not_active" | "expired" | "not_for_dates" | "used_up" | "not_for_room" }
+  | { reason: "below_minimum"; minimumAmount: number; currency: string }
+);
+
+const NOT_FOR_DATES: TargetPromoRefusal = {
+  reason: "not_for_dates",
+  message: "This promo code is not valid for your selected dates.",
+};
+
+function targetPromoRefusal(
   promo: TargetPromoDefinitionRow,
   input: {
     propertyDate: string;
@@ -5244,16 +5263,20 @@ function targetPromoValidationMessage(
     roomTypeId: string | null;
     bookingTotal: number | null;
   },
-): string | null {
-  if (!promo.isActive) return "This promo code is not active.";
+): TargetPromoRefusal | null {
+  if (!promo.isActive) return { reason: "not_active", message: "This promo code is not active." };
   const validFrom = promoDateString(promo.validFrom);
   const validUntil = promoDateString(promo.validUntil);
-  if (validUntil && input.propertyDate > validUntil) return "This promo code has expired.";
+  if (validUntil && input.propertyDate > validUntil)
+    return { reason: "expired", message: "This promo code has expired." };
   if (validFrom && input.propertyDate < validFrom) {
-    return "This promo code is not valid for your selected dates.";
+    return NOT_FOR_DATES;
   }
   if (promo.currentUses >= promo.maxUses) {
-    return "This promo code has reached its maximum number of uses.";
+    return {
+      reason: "used_up",
+      message: "This promo code has reached its maximum number of uses.",
+    };
   }
   const stayDateFrom = promoDateString(promo.stayDateFrom);
   const stayDateUntil = promoDateString(promo.stayDateUntil);
@@ -5262,18 +5285,26 @@ function targetPromoValidationMessage(
     ((stayDateFrom && input.checkIn < stayDateFrom) ||
       (stayDateUntil && input.checkIn > stayDateUntil))
   ) {
-    return "This promo code is not valid for your selected dates.";
+    return NOT_FOR_DATES;
   }
   if (
     input.roomTypeId &&
     promo.applicableRoomIds &&
     !promo.applicableRoomIds.includes(input.roomTypeId)
   ) {
-    return "This promo code is not available for the selected room.";
+    return {
+      reason: "not_for_room",
+      message: "This promo code is not available for the selected room.",
+    };
   }
   const minimum = promo.minBookingValue === null ? null : Number(promo.minBookingValue);
   if (input.bookingTotal !== null && minimum !== null && input.bookingTotal < minimum) {
-    return `Your booking must be at least ${promo.propertyCurrency} ${formatPromoAmount(minimum)} to use this code.`;
+    return {
+      reason: "below_minimum",
+      message: `Your booking must be at least ${promo.propertyCurrency} ${formatPromoAmount(minimum)} to use this code.`,
+      minimumAmount: minimum,
+      currency: promo.propertyCurrency,
+    };
   }
   return null;
 }
@@ -5308,13 +5339,13 @@ export async function redeemTargetPromo(
     throw createHttpError(409, "Checkout quote promo evidence is unavailable. Please refresh.");
   }
   const promoDiscount = moneyNumber(quote.totals["promoDiscount"]) ?? 0;
-  const validationMessage = targetPromoValidationMessage(promo, {
+  const refusal = targetPromoRefusal(promo, {
     propertyDate: targetPropertyDateOnly(property.timezone, occurredAt),
     checkIn: quote.checkIn,
     roomTypeId: stringValue(quote.selectedOfferSnapshot["roomTypeId"]),
     bookingTotal: Number(quote.totalAmount) + promoDiscount,
   });
-  if (validationMessage) throw createHttpError(409, validationMessage);
+  if (refusal) throw createHttpError(409, refusal.message);
   const selection = parseBookingRoomSelection(quote.selectedOfferSnapshot["roomSelection"]);
   if (
     (selection || quote.selectedOfferSnapshot["editBookingId"]) &&
@@ -5324,13 +5355,13 @@ export async function redeemTargetPromo(
     throw createHttpError(409, "Promo discount changed. Please refresh the checkout quote.");
   }
   for (const line of selection?.lines ?? []) {
-    const message = targetPromoValidationMessage(promo, {
+    const lineRefusal = targetPromoRefusal(promo, {
       propertyDate: targetPropertyDateOnly(property.timezone, occurredAt),
       checkIn: quote.checkIn,
       roomTypeId: line.roomTypeId,
       bookingTotal: Number(quote.totalAmount) + promoDiscount,
     });
-    if (message) throw createHttpError(409, message);
+    if (lineRefusal) throw createHttpError(409, lineRefusal.message);
   }
   if (promo.propertyCurrency !== quote.currency) {
     throw createHttpError(409, "Property currency changed. Please refresh the checkout quote.");
