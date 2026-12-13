@@ -9,6 +9,15 @@ import {
   type SelfServeStoredChannelRoom,
 } from "./channexSelfServeChannels.js";
 import {
+  confirmSelfServeCheck,
+  finishSelfServeCheck,
+  readSelfServeCheck,
+  rebaseSelfServeCheck,
+  resumeSelfServeCheck,
+  saveSelfServeCheckStep,
+  startSelfServeCheck,
+} from "./channexSelfServeGoLiveCheck.js";
+import {
   createChannexSelfServeMatching,
   selfServeMatchingComplete,
 } from "./channexSelfServeMatching.js";
@@ -798,6 +807,231 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         { externalRateId: "a", offerId: offers.flex },
         { externalRateId: "b", offerId: offers.bb2 },
       ],
+    });
+  });
+
+  // VAY-2658: the check works on exactly these saved matches, so its store is tested where they are made.
+  describe("the go-live check as stored", () => {
+    const made = async () => {
+      const at = await hotel();
+      await connect(at.id, at.user);
+      const save = async (markupPercent = "0") =>
+        matching.save(owner(at.user), at.id, "booking_com", {
+          markupPercent,
+          roomsReadAt: (await read(at.id)).roomsReadAt,
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: at.rooms.deluxe,
+              confirmMeals: standard(at.offers),
+            },
+            {
+              externalRoomId: "r2",
+              roomTypeId: at.rooms.villa,
+              confirmGuests: { channel: 6, room: 4 },
+            },
+            { externalRoomId: "r3", roomTypeId: null },
+          ],
+        });
+      const inTransaction = async <T>(work: (client: pg.PoolClient) => Promise<T>) => {
+        const client = await db.connect();
+        try {
+          await client.query("BEGIN");
+          const result = await work(client);
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+      };
+      const key = { propertyId: at.id, ota: "booking_com" as const };
+      return {
+        ...at,
+        save,
+        start: () =>
+          inTransaction((client) => startSelfServeCheck(client, { ...key, startedBy: at.user })),
+        finish: (
+          blockers: Parameters<typeof finishSelfServeCheck>[1]["blockers"],
+          problem?: "bookings_import_failed",
+        ) => inTransaction((client) => finishSelfServeCheck(client, { ...key, blockers, problem })),
+        resume: () => inTransaction((client) => resumeSelfServeCheck(client, at.id, "booking_com")),
+        rebase: () =>
+          inTransaction(async (client) =>
+            rebaseSelfServeCheck(
+              client,
+              (await lockSelfServeChannel(client, at.id, "booking_com"))!,
+            ),
+          ),
+        confirm: (checkId: string) =>
+          inTransaction(async (client) =>
+            confirmSelfServeCheck(
+              client,
+              (await lockSelfServeChannel(client, at.id, "booking_com"))!,
+              checkId,
+            ),
+          ),
+        check: () => readSelfServeCheck(db, at.id, "booking_com"),
+        channel: async () => {
+          const { rows } = await db.query<{ phase: string; problem: string | null }>(
+            "SELECT phase, problem FROM pms.channex_self_serve_channels WHERE property_id = $1",
+            [at.id],
+          );
+          return rows[0]!;
+        },
+        set: (values: string) =>
+          db.query(`UPDATE pms.channex_self_serve_channels SET ${values} WHERE property_id = $1`, [
+            at.id,
+          ]),
+      };
+    };
+
+    it("starts only on a whole set of matches, once at a time, and gets ready without blockers", async () => {
+      const at = await made();
+      expect(await at.check()).toBeNull();
+      expect(await at.start()).toEqual({ ok: false, code: "matches_incomplete" });
+      await at.save();
+      const started = await at.start();
+      if (!started.ok) throw new Error(started.code);
+      const { checkId } = started.check;
+      expect(started.check).toMatchObject({
+        status: "running",
+        finishedAt: null,
+        canGoLive: false,
+        blockers: [],
+        bookings: { status: "pending", imported: 0, notPlaced: [] },
+        priceExample: null,
+      });
+      expect(await at.channel()).toEqual({ phase: "checking", problem: null });
+      expect(await at.start()).toEqual({ ok: false, code: "channel_busy" });
+      expect((await at.save()).body).toEqual({ code: "channel_busy" });
+      // Each step adds its own part.
+      const rooms = { onChannel: 3, matched: 2, notSold: 1 };
+      const bookings = { status: "ok" as const, imported: 4, notPlaced: [] };
+      expect(await saveSelfServeCheckStep(db, checkId, { rooms })).toBe(true);
+      expect(await saveSelfServeCheckStep(db, checkId, { bookings })).toBe(true);
+      expect(await at.finish([])).toBe(true);
+      expect(await at.check()).toMatchObject({
+        checkId,
+        status: "done",
+        canGoLive: true,
+        rooms,
+        bookings,
+      });
+      expect((await at.channel()).phase).toBe("ready_to_go_live");
+      expect(await at.confirm(checkId)).toBe("ok");
+      expect(await at.confirm(randomUUID())).toBe("check_required");
+      // Nothing writes into a check that's done, and it ends once.
+      expect(await saveSelfServeCheckStep(db, checkId, { rooms })).toBe(false);
+      expect(await at.finish([])).toBe(false);
+    });
+
+    it("goes back to where the channel stood when something blocks it", async () => {
+      const at = await made();
+      await at.save();
+      for (const [before, values] of [
+        ["matching", "selling = false, live_since = NULL"],
+        ["paused", "selling = false, live_since = now()"],
+        ["live", "selling = true, live_since = now()"],
+      ] as const) {
+        await at.set(`phase = '${before}', ${values}`);
+        const started = await at.start();
+        if (!started.ok) throw new Error(started.code);
+        await at.finish(["booking_not_placed"]);
+        expect(await at.channel()).toEqual({ phase: before, problem: null });
+        expect(await at.check()).toMatchObject({
+          canGoLive: false,
+          blockers: ["booking_not_placed"],
+        });
+        expect(await at.confirm(started.check.checkId)).toBe("check_required");
+      }
+    });
+
+    it("keeps a failed step for Retry, which runs the same check again", async () => {
+      const at = await made();
+      await at.save();
+      const started = await at.start();
+      if (!started.ok) throw new Error(started.code);
+      expect(await at.resume()).toEqual({ ok: false, code: "nothing_to_retry" });
+      await at.finish([], "bookings_import_failed");
+      expect(await at.channel()).toEqual({
+        phase: "checking",
+        problem: "bookings_import_failed",
+      });
+      expect(await at.check()).toMatchObject({ status: "done", blockers: ["check_failed"] });
+      expect(await at.resume()).toMatchObject({
+        ok: true,
+        check: { checkId: started.check.checkId, status: "running", blockers: [] },
+      });
+      expect(await at.channel()).toEqual({ phase: "checking", problem: null });
+      // The hotel's offers changed while it stood there: matching comes first again.
+      await at.finish([], "bookings_import_failed");
+      await publish(
+        at,
+        [
+          {
+            room: at.rooms.deluxe!,
+            guests: 2,
+            offers: [{ id: "new", meal: "breakfast", terms: "free" }],
+          },
+          {
+            room: at.rooms.villa!,
+            guests: 4,
+            offers: [{ id: "villa", meal: "room_only", terms: "free" }],
+          },
+        ],
+        2,
+      );
+      expect(await at.resume()).toEqual({ ok: false, code: "matches_incomplete" });
+      expect(await at.channel()).toEqual({ phase: "matching", problem: null });
+    });
+
+    it("no longer holds once prices, markup or the channel's rooms changed", async () => {
+      const at = await made();
+      await at.save();
+      const ready = async () => {
+        const started = await at.start();
+        if (!started.ok) throw new Error(started.code);
+        await at.finish([]);
+        return started.check.checkId;
+      };
+      const same = [
+        {
+          room: at.rooms.deluxe!,
+          guests: 2,
+          offers: [
+            { id: "flex", meal: "room_only", terms: "free" },
+            { id: "bb", meal: "breakfast", terms: "non_refundable" },
+          ],
+        },
+        {
+          room: at.rooms.villa!,
+          guests: 4,
+          offers: [{ id: "villa", meal: "room_only", terms: "free" }],
+        },
+      ] as const;
+      // Prices published again: the owner's check saw other ones.
+      const first = await ready();
+      await publish(at, same, 2);
+      expect(await at.confirm(first)).toBe("check_outdated");
+      expect((await at.channel()).phase).toBe("matching");
+      // A save takes the phase back by itself.
+      const second = await ready();
+      expect((await at.save("15")).status).toBe(200);
+      expect((await at.channel()).phase).toBe("matching");
+      expect(await at.confirm(second)).toBe("check_outdated");
+      // The check's own read of the rooms is part of it, so it doesn't outdate itself.
+      const started = await at.start();
+      if (!started.ok) throw new Error(started.code);
+      await replaceSelfServeChannelRooms(db, at.id, "booking_com", channelRooms);
+      await at.rebase();
+      await at.finish([]);
+      expect(await at.confirm(started.check.checkId)).toBe("ok");
+      // Read again later, by the owner: it does.
+      await replaceSelfServeChannelRooms(db, at.id, "booking_com", channelRooms);
+      expect(await at.confirm(started.check.checkId)).toBe("check_outdated");
     });
   });
 

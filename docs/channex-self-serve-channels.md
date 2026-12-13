@@ -84,8 +84,9 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   1. Before the first go live, it writes the matches to Channex while the channel is still off.
   2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
   3. It reads back 12 months of free rooms.
-  4. It works out one night's price example from the same published price and markup that will go out.
-  5. Booking.com refuses prices below 5 EUR. Part 4 adds a blocker for a price that would go out below that.
+  4. It works out one night's price example, for 2 adults or the room's most, from the same published price and markup that will go out. Channex adds the markup and doesn't document how it rounds, so the example says whether its number is exact (`channelPriceExact`).
+  5. Booking.com refuses prices below 5 EUR. A price that would go out below that blocks going live (`price_below_minimum`).
+  6. A matched offer whose meals, guests or currency changed since its rate was made blocks going live (`offer_changed`), because Channex would keep selling it at the old price.
   - While the channel sells, the bookings step is `skipped`: its bookings already arrive. A paused channel runs it like the first go live, because bookings made on the channel while it was off may not have reached the PMS.
   - "Check again" also retries the bookings the last check couldn't place. The owner doesn't need Retry import first.
   - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry continues the same check.

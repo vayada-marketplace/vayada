@@ -90,6 +90,8 @@ const passed = {
     currency: "IDR",
     price: "1600000",
     channelPrice: "1840000",
+    channelPriceExact: true,
+    adults: 2,
     markupPercent: "15",
   },
   canGoLive: true,

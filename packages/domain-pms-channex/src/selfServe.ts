@@ -617,6 +617,11 @@ export type SelfServeGoLiveBlocker =
   /** Channex doesn't hold the PMS's free rooms for every night of the next 12 months. */
   | "availability_mismatch"
   | "prices_not_published"
+  /** A matched offer changed since its rate was made (its meals, guests or currency), so Channex would keep
+   * selling it at the old price. */
+  | "offer_changed"
+  /** A price that would go out is below what Booking.com accepts (about 5 EUR). */
+  | "price_below_minimum"
   | "check_failed"
   /** The owner paused the channel before the check finished. */
   | "check_stopped";
@@ -668,9 +673,14 @@ export type SelfServeGoLiveCheck = Readonly<{
   priceExample: Readonly<{
     roomTypeName: string;
     date: string;
+    /** The guests the price is for: 2 adults, or the room's most when that's fewer. */
+    adults: number;
     currency: string;
     price: string;
     channelPrice: string;
+    /** False when the markup doesn't come out even: Channex adds it, and doesn't say how it rounds, so the last
+     * digit may differ. The screen says "about". */
+    channelPriceExact: boolean;
     markupPercent: string;
   }> | null;
   canGoLive: boolean;
