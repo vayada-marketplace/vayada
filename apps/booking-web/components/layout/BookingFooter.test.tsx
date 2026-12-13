@@ -5,13 +5,18 @@ import { describe, expect, it, vi } from "vitest";
 import enMessages from "../../messages/en.json";
 import BookingFooter from "./BookingFooter";
 
-const hotel = vi.hoisted(() => ({ description: "", whatsapp: undefined as string | undefined }));
+const hotel = vi.hoisted(() => ({
+  description: "",
+  whatsapp: undefined as string | undefined,
+  country: undefined as string | undefined,
+}));
 
 vi.mock("@/contexts/HotelContext", () => ({
   useHotel: () => ({
     hotel: {
       name: "Hotel Alpenrose",
       description: hotel.description,
+      country: hotel.country,
       contact: {
         address: "Alpenstrasse 12, Munich",
         phone: "+49 89 5550 1234",
@@ -24,10 +29,10 @@ vi.mock("@/contexts/HotelContext", () => ({
 }));
 vi.mock("@/components/booking/FindBookingModal", () => ({ default: () => null }));
 
-function renderFooter(description: string) {
+function renderFooter(description: string, locale = "en") {
   hotel.description = description;
   return renderToStaticMarkup(
-    <NextIntlClientProvider locale="en" messages={enMessages}>
+    <NextIntlClientProvider locale={locale} messages={enMessages}>
       <BookingFooter />
     </NextIntlClientProvider>,
   );
@@ -44,6 +49,17 @@ describe("BookingFooter", () => {
       const html = renderFooter(description);
       expect(html).toContain("Hotel Alpenrose");
       expect(html).not.toContain("text-white/80 text-sm leading-relaxed");
+    }
+  });
+
+  it("names the hotel's country in the page's language, and needs none", () => {
+    expect(renderFooter("")).toContain(">Alpenstrasse 12, Munich<");
+    try {
+      hotel.country = "CH";
+      expect(renderFooter("")).toContain(">Alpenstrasse 12, Munich, Switzerland<");
+      expect(renderFooter("", "nl")).toContain(">Alpenstrasse 12, Munich, Zwitserland<");
+    } finally {
+      hotel.country = undefined;
     }
   });
 

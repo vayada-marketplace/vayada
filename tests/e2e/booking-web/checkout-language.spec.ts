@@ -24,6 +24,25 @@ const words = {
     remove: "Alpenbad entfernen",
     held: /Ihre Zimmer sind bis \d{2}:\d{2} für Sie reserviert\. Buchungsreferenz: VAY-2676/,
   },
+  id: {
+    extras: "Ekstra opsional",
+    title: "Tingkatkan Masa Menginap Anda",
+    tab: "Pesan masa menginap Anda",
+    details: "Lihat detail",
+    toDetails: "Lanjut ke data Anda",
+    firstName: "Nama depan",
+    lastName: "Nama belakang",
+    email: "Email",
+    phone: "Telepon",
+    toReview: "Lanjut ke tinjauan",
+    byCard: "Bayar dengan kartu",
+    toCard: "Lanjut ke data kartu",
+    card: "Pembayaran kartu",
+    pay: "Bayar dan konfirmasi pemesanan",
+    add: "Tambahkan Alpenbad",
+    remove: "Hapus Alpenbad",
+    held: /Kamar Anda ditahan sampai pukul \d{2}[.:]\d{2}\. Referensi pemesanan: VAY-2676/,
+  },
   nl: {
     extras: "Optionele extra’s",
     title: "Maak uw verblijf compleet",
@@ -51,6 +70,7 @@ const words = {
 for (const [locale, width] of [
   ["de", 1440],
   ["de", 390],
+  ["id", 1440],
   ["nl", 1440],
   ["nl", 390],
 ] as const) {
