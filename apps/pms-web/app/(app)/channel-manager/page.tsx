@@ -47,6 +47,8 @@ import {
   pauseSelfServeChannel,
   retrySelfServeChannel,
   retrySelfServeSetup,
+  refreshSelfServeMatching,
+  removeSelfServeChannel,
   saveSelfServeMatching,
   startAirbnbSignIn,
   startSelfServeGoLiveCheck,
@@ -493,6 +495,13 @@ export default function ChannelManagerPage() {
           void rereadChannels(propertyId);
           return matching;
         }),
+      // Reading the rooms again takes a passed check back, like a save.
+      refreshMatching: (ota) =>
+        orReread(async () => {
+          const matching = await refreshSelfServeMatching(propertyId, ota);
+          void rereadChannels(propertyId);
+          return matching;
+        }),
       // Screen 5. A failed read may mean self-serve went away, like the matching read.
       getCheck: async (ota, signal) => {
         try {
@@ -514,6 +523,8 @@ export default function ChannelManagerPage() {
       refreshChannels: () => rereadChannels(propertyId),
       // Screen 6.
       pause: (ota) => orReread(async () => put(await pauseSelfServeChannel(propertyId, ota))),
+      remove: (confirmed) =>
+        orReread(async () => put(await removeSelfServeChannel(propertyId, confirmed))),
     };
   }
 

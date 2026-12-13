@@ -30,13 +30,15 @@ import {
   secondaryButton,
 } from "./selfServeParts";
 
-/** Reads and saves one channel's matches; the page reads the channels again after a save. */
+/** Reads and saves one channel's matches, and has the channel's rooms read again; the page reads the
+ * channels after a save or a refresh. */
 export type MatchActions = {
   getMatching: (ota: ChannelManagerOta, signal?: AbortSignal) => Promise<SelfServeMatching>;
   saveMatching: (
     ota: ChannelManagerOta,
     update: SelfServeMatchingUpdate,
   ) => Promise<SelfServeMatching>;
+  refreshMatching: (ota: ChannelManagerOta) => Promise<SelfServeMatching>;
 };
 
 // The matching update's own refusals (typed against the contract); channel_busy and the common codes are
@@ -121,7 +123,8 @@ type Edits = {
  * The screen's edits for an answer from the API. With `kept` (a re-read while the owner edits), a room the
  * owner changed keeps its choice if the channel still has the room (a chosen room that is no longer offered
  * goes back to "Choose a room"), and a typed markup stays; rooms the owner didn't touch take the API's
- * answer. Guest notes are confirmed again, the API's own confirmation of the saved room aside.
+ * answer. The owner's answer to a guest note stays while the room and both guest counts are the ones it was
+ * given on; otherwise the API's own confirmation of the saved room counts.
  */
 export function editsFor(
   next: SelfServeMatching,
@@ -144,12 +147,25 @@ export function editsFor(
         ? kept.edits.choices[id]
         : undefined
       : savedChoice(match);
-    confirms[id] = choices[id] === savedChoice(match) && Boolean(match?.guestWarningConfirmed);
+    const sameCounts =
+      kept !== undefined &&
+      kept.edits.choices[id] === choices[id] &&
+      guestsOf(kept.from, id, choices[id]) === guestsOf(next, id, choices[id]);
+    confirms[id] = sameCounts
+      ? kept.edits.confirms[id] === true
+      : choices[id] === savedChoice(match) && Boolean(match?.guestWarningConfirmed);
   }
   const typed =
     kept !== undefined && markupValue(kept.edits.markup) !== markupValue(kept.from.markupPercent);
   return { choices, confirms, markup: typed ? kept.edits.markup : next.markupPercent };
 }
+
+/** Both guest counts of a match, as one value to compare. */
+const guestsOf = (matching: SelfServeMatching, externalRoomId: string, choice: Choice) =>
+  [
+    matching.channelRooms.find((room) => room.externalRoomId === externalRoomId)?.maxGuests,
+    matching.vayadaRooms.find((room) => room.roomTypeId === choice)?.maxGuests,
+  ].join("/");
 
 /** A markup as the API takes it ("0", "15", "12.5"): 0 to 100, at most two decimals; a comma is a point. */
 export function markupValue(input: string): string | null {
@@ -205,6 +221,10 @@ export function MatchRooms({
   // A re-read on its way: the fields wait for it, like for a save.
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // "Read the rooms again": on its way, done, or refused (nothing changed then).
+  const [refresh, setRefresh] = useState<{ state: "idle" | "busy" | "done"; error?: string }>({
+    state: "idle",
+  });
   const [saveError, setSaveError] = useState<string | null>(null);
   // The rooms the last refused save named; a room drops out once the owner changes it.
   const [flagged, setFlagged] = useState<readonly string[]>([]);
@@ -344,6 +364,7 @@ export function MatchRooms({
   const save = async () => {
     if (!matching || markupPercent === null) return;
     setSaving(true);
+    setRefresh({ state: "idle" });
     setSaveError(null);
     setFlagged([]);
     setSaved(false);
@@ -372,8 +393,44 @@ export function MatchRooms({
           ? (error.data as { code?: unknown } | undefined)?.code
           : undefined;
       if (typeof code === "string" && ROOM_REFUSALS.has(code)) await load(undefined, true);
+      // The API didn't take these answers: ask again, whatever the rooms look like now.
+      if (code === "guest_warning_unconfirmed") {
+        const ids = refusedRooms(error);
+        setEdits((current) => ({
+          ...current,
+          confirms: { ...current.confirms, ...Object.fromEntries(ids.map((id) => [id, false])) },
+        }));
+      }
+      if (code === "meals_unconfirmed") setMealsAnswer({ list: silentList, confirmed: false });
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Its own fieldset is off while it reads, which drops the focus: the button takes it back.
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const refreshed = useRef(false);
+  useEffect(() => {
+    if (reading || !refreshed.current) return;
+    refreshed.current = false;
+    if (document.activeElement === document.body) refreshButton.current?.focus();
+  }, [reading]);
+  const refreshRooms = async () => {
+    refreshed.current = true;
+    setRefresh({ state: "busy" });
+    setReading(true);
+    try {
+      const next = await actionsRef.current.refreshMatching(ota);
+      show(next, true);
+      setFlagged([]);
+      setSaveError(null);
+      setSaved(false);
+      setLoadFailed(false);
+      setRefresh({ state: "done" });
+    } catch (error) {
+      setRefresh({ state: "idle", error: matchingErrorKey(error) });
+    } finally {
+      setReading(false);
     }
   };
 
@@ -447,6 +504,9 @@ export function MatchRooms({
           {title}
         </h2>
         <p className="text-sm leading-[22px] text-gray-600">{t(`${K}.match.body.${ota}`)}</p>
+        {owner && ota === "airbnb" && (
+          <p className="text-sm leading-[22px] text-gray-600">{t(`${K}.match.otherHotels`)}</p>
+        )}
         {!owner && (
           <p className="text-sm leading-[22px] text-gray-600">{t(`${K}.match.ownerOnly`)}</p>
         )}
@@ -544,6 +604,36 @@ export function MatchRooms({
               </ul>
             </div>
 
+            {owner && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                  <button
+                    ref={refreshButton}
+                    type="button"
+                    onClick={() => void refreshRooms()}
+                    disabled={saving || reading}
+                    className={`${secondaryButton} w-full sm:w-fit sm:shrink-0`}
+                  >
+                    {refresh.state === "busy" && (
+                      <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
+                    )}
+                    {t(`${K}.match.${refresh.state === "busy" ? "refreshing" : "refresh"}`)}
+                  </button>
+                  <p className="text-[13px] leading-5 text-gray-600">
+                    {t(`${K}.match.refreshHint`, { channel: channelName })}
+                  </p>
+                </div>
+                <p role="status" className="text-[13px] leading-5 text-green-800">
+                  {refresh.state === "done" && t(`${K}.match.refreshed`, { channel: channelName })}
+                </p>
+                {refresh.error && (
+                  <p role="alert" className="text-[13px] leading-5 text-red-700">
+                    {t(refresh.error, { channel: channelName })}
+                  </p>
+                )}
+              </div>
+            )}
+
             {silent.length > 0 && (
               <div
                 role="group"
@@ -554,7 +644,7 @@ export function MatchRooms({
                   {t(`${K}.match.meals.title`)}
                 </p>
                 <p className="text-[13px] leading-5 text-amber-900">
-                  {t(`${K}.match.meals.body`, { channel: channelName })}
+                  {t(`${K}.match.meals.body.${ota}`)}
                 </p>
                 <ul className="flex list-disc flex-col gap-0.5 pl-5">
                   {silent.map(({ row, rate, offer }) => (
@@ -600,7 +690,7 @@ export function MatchRooms({
                 )}
                 {owner && (
                   <p id={mealsHintId} className="text-[13px] leading-5 text-amber-900">
-                    {t(`${K}.match.meals.hint`)}
+                    {t(`${K}.match.meals.hint.${ota}`)}
                   </p>
                 )}
               </div>

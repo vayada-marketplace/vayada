@@ -411,3 +411,55 @@ test("asks what rates without meals in their name include, on a phone in German"
   });
   await assertHealthy();
 });
+
+test("reads the rooms again after a change on Booking.com and keeps the owner's choices, on a phone", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize(PHONE);
+  await openMatching(page);
+  const puts: { roomsReadAt: string }[] = [];
+  await page.route(`${selfServe}/channels/booking_com/matching`, (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: suggested });
+    puts.push(route.request().postDataJSON());
+    return route.fulfill({ json: saved });
+  });
+  // The hotel renamed the rate on Booking.com; the read moves `roomsReadAt`.
+  const [first, ...others] = channelRooms;
+  const renamed = rate("a", "Standard Rate without breakfast", { meal: "room_only" });
+  await page.route(`${selfServe}/channels/booking_com/matching/refresh`, (route) =>
+    route.fulfill({
+      json: {
+        ...suggested,
+        channelRooms: [{ ...first, rates: [renamed, ...first.rates.slice(1)] }, ...others],
+        roomsReadAt: "2026-12-12T11:00:00.000Z",
+      },
+    }),
+  );
+
+  await page.goto("/channel-manager");
+  await page
+    .getByRole("region", { name: "Booking.com", exact: true })
+    .getByRole("button", { name: "Match rooms" })
+    .click();
+  const screen = page.getByRole("region", { name: "Booking.com: match your rooms" });
+  const budget = screen.getByLabel("Sells your room: Budget Single");
+  await budget.selectOption({ label: "Don't sell this room" });
+  await screen.getByRole("button", { name: "Read the rooms again" }).click();
+  await expect(screen.getByText("These are the rooms and rates on Booking.com now.")).toBeVisible();
+  await expect(
+    screen.getByText("Standard Rate without breakfast: sells at “Flexible rate”"),
+  ).toBeVisible();
+  await expect(budget.locator("option:checked")).toHaveText("Don't sell this room");
+  await expectNoSidewaysScroll(page);
+
+  await screen
+    .getByLabel("I understand: a booking may bring more guests than this room takes.")
+    .check();
+  await screen.getByRole("button", { name: "Save matches" }).click();
+  await expect(
+    screen.getByText("Your matches are saved. Next, check everything and go live."),
+  ).toBeVisible();
+  expect(puts.map((put) => put.roomsReadAt)).toEqual(["2026-12-12T11:00:00.000Z"]);
+  await assertHealthy();
+});

@@ -20,6 +20,7 @@ import {
   channelErrorKey,
   primaryButton,
   secondaryButton,
+  useRefusal,
   type RowState,
 } from "./selfServeParts";
 
@@ -103,7 +104,7 @@ export function GoLive({
   const [check, setCheck] = useState<SelfServeGoLiveCheck | null | undefined>(undefined);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<"check" | "go" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useRefusal(`${phase}:${problem}:${check?.checkId}`);
   // The check the owner ticked the box for: another check asks again.
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   // A check go live refused as outdated (a price or room changed elsewhere): only a new check helps.
@@ -176,7 +177,6 @@ export function GoLive({
     lastPhase.current = phase;
     if (was === "going_live" && phase === "live" && !problem) onBack();
   }, [phase, problem, onBack]);
-  useEffect(() => setError(null), [phase, problem, check?.checkId]);
 
   const press = async (what: "check" | "go", act: () => Promise<void>) => {
     setBusy(what);
@@ -391,7 +391,8 @@ export function GoLive({
           </>
         )
       )}
-      {error && (
+      {/* "That didn't work" while it goes live is a lost answer: the press did work. */}
+      {error && !(going && error === `${K}.error.other`) && (
         <p role="alert" className="text-[13px] leading-5 text-red-700">
           {t(error)}
         </p>

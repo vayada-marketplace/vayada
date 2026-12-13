@@ -1,10 +1,15 @@
 "use client";
 
 import { ArrowPathIcon, ArrowTopRightOnSquareIcon } from "@heroicons/react/24/outline";
-import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import type {
+  ChannelManagerOta,
+  SelfServeRemove,
+  SelfServeRemoveRefusal,
+} from "@vayada/domain-pms-channex";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
+import { ApiErrorResponse } from "@/services/api/client";
 import type {
   SelfServeBookingComCheckResponse,
   SelfServeChannel,
@@ -14,12 +19,14 @@ import { GoLive, type GoLiveActions } from "./SelfServeGoLive";
 import { MatchRooms, type MatchActions } from "./SelfServeMatch";
 import {
   ChannelProblem,
+  ContactLink,
   K,
   Panel,
   Stepper,
   channelErrorKey,
   primaryButton,
   secondaryButton,
+  useRefusal,
 } from "./selfServeParts";
 
 export { channelErrorKey };
@@ -34,8 +41,10 @@ export type ChannelActions = MatchActions &
     signInAirbnb: () => Promise<{ url: string; expiresAt: string }>;
     /** Runs the channel's stopped step again. */
     retry: (ota: ChannelManagerOta) => Promise<void>;
-    /** Switches a selling channel off; nothing is deleted. */
+    /** Closes a selling channel for new bookings; nothing is deleted. */
     pause: (ota: ChannelManagerOta) => Promise<void>;
+    /** Removes a connection that never went live, exactly the one the owner confirmed. */
+    remove: (confirmed: SelfServeRemove) => Promise<void>;
   };
 
 type Stage = "not_connected" | "connecting" | "connected";
@@ -194,6 +203,13 @@ function ChannelCard({
   const { t } = useTranslation();
   const chip = chipOf(channel);
   const name = t(`channelManager.channels.${ota === "booking_com" ? "bookingCom" : "airbnb"}`);
+  // Said only after the API answered that it's removed; the card is back at its start then.
+  const [removed, setRemoved] = useState(false);
+  const removedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (chip !== "not_connected") setRemoved(false);
+    else if (removed) removedRef.current?.focus();
+  }, [chip, removed]);
   return (
     <section
       aria-label={name}
@@ -217,10 +233,208 @@ function ChannelCard({
         </span>
       </div>
       {children}
+      {!owner && chip === "not_connected" && channel?.connectFailed && !channel.connectRefusal && (
+        <p className="text-[13px] leading-5 text-gray-600">{t(`${K}.connect.lastTry.staff`)}</p>
+      )}
       {channel?.problem && (
         <ChannelProblem channel={channel} owner={owner} onRetry={() => actions.retry(ota)} />
       )}
+      {removed && chip === "not_connected" && (
+        <p
+          ref={removedRef}
+          tabIndex={-1}
+          role="status"
+          className="rounded-lg bg-gray-50 p-3 text-[13px] leading-5 text-gray-700 focus:outline-none"
+        >
+          {t(`${K}.remove.done`)}
+          {ota === "booking_com" && ` ${t(`${K}.remove.doneAgain`)}`}
+        </p>
+      )}
+      {owner && channel && (
+        <RemoveConnection
+          name={name}
+          channel={channel}
+          onRemove={async (confirmed) => {
+            await actions.remove(confirmed);
+            setRemoved(true);
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+// The remove's own refusals (typed against the contract); the others are worded as for every channel press.
+const REMOVE_REFUSALS: Record<
+  Exclude<SelfServeRemoveRefusal, "channel_busy">,
+  { contact: boolean }
+> = {
+  not_connected: { contact: false },
+  confirmation_required: { contact: false },
+  was_live: { contact: false },
+  contact_support: { contact: true },
+};
+
+/**
+ * Takes back a connection to the wrong hotel or account. Only before it ever went live (a channel that sold is
+ * paused instead), and only after the owner confirmed which one: the question keeps what it was opened with,
+ * for its words and for the request, so it never removes a connection made since in another tab.
+ */
+function RemoveConnection({
+  name,
+  channel,
+  onRemove,
+}: {
+  name: string;
+  channel: SelfServeChannel;
+  onRemove: (confirmed: SelfServeRemove) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [asked, setAsked] = useState<SelfServeRemove | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useRefusal<{ key: string; contact: boolean }>(
+    `${channel.connectedAt}:${channel.phase}`,
+  );
+  const questionId = useId();
+  const question = useRef<HTMLParagraphElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (asked) question.current?.focus();
+    else if (opened.current) removeButton.current?.focus();
+    opened.current = asked !== null;
+  }, [asked]);
+
+  const { ota, otaPropertyId, connectedAt, phase } = channel;
+  const removable =
+    // An API that doesn't send it yet can't remove either.
+    Boolean(connectedAt) &&
+    channel.liveSince === null &&
+    !channel.selling &&
+    (phase === "connecting" || phase === "matching" || phase === "ready_to_go_live");
+  // Removed, or past removing (a check runs): an open question is over, it must not greet the next connection.
+  useEffect(() => {
+    if (!removable) setAsked(null);
+  }, [removable]);
+  const refusal = error && (
+    <div role="alert" className="flex flex-col gap-1.5">
+      <p className="text-[13px] leading-5 text-red-700">{t(error.key)}</p>
+      {error.contact && <ContactLink />}
+    </div>
+  );
+  // "That didn't work" beside a channel that moved is a lost answer: the card shows what happened.
+  if (!removable) return error?.key === `${K}.error.other` ? null : refusal;
+
+  const remove = async (confirmed: SelfServeRemove) => {
+    setRemoving(true);
+    setError(null);
+    try {
+      await onRemove(confirmed);
+    } catch (failure) {
+      const code =
+        failure instanceof ApiErrorResponse
+          ? (failure.data as { code?: unknown } | undefined)?.code
+          : undefined;
+      const own =
+        typeof code === "string" && Object.prototype.hasOwnProperty.call(REMOVE_REFUSALS, code)
+          ? REMOVE_REFUSALS[code as keyof typeof REMOVE_REFUSALS]
+          : null;
+      setError(
+        own
+          ? { key: `${K}.remove.refusal.${code}`, contact: own.contact }
+          : // Not removed, or not known: never worded as done. The page reads the channels again.
+            code === "channex_unavailable"
+            ? { key: `${K}.remove.refusal.channex_unavailable`, contact: false }
+            : { key: channelErrorKey(failure), contact: false },
+      );
+      // What's connected now isn't what was asked: the next question starts from it.
+      if (code === "confirmation_required") setAsked(null);
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-gray-100 pt-3">
+      {asked ? (
+        <div
+          role="group"
+          aria-labelledby={questionId}
+          className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
+        >
+          <p
+            id={questionId}
+            ref={question}
+            tabIndex={-1}
+            className="text-[13px] leading-5 text-gray-800 focus:outline-none"
+          >
+            {asked.otaPropertyId
+              ? t(`${K}.remove.confirmHotel`, { channel: name, id: asked.otaPropertyId })
+              : t(`${K}.remove.confirmAccount`, { channel: name })}{" "}
+            {t(`${K}.remove.consequence`)}
+            {/* Airbnb can be switched off for new connections: no promise there. */}
+            {asked.ota === "booking_com" && ` ${t(`${K}.remove.again`)}`}
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => void remove(asked)}
+              disabled={removing}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-red-300"
+            >
+              {removing && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
+              {t(`${K}.remove.${removing ? "removing" : "yes"}`)}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAsked(null);
+                setError(null);
+              }}
+              disabled={removing}
+              className={secondaryButton}
+            >
+              {t(`${K}.remove.keep`)}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          ref={removeButton}
+          type="button"
+          onClick={() => {
+            setError(null);
+            if (connectedAt) setAsked({ ota, otaPropertyId, connectedAt });
+          }}
+          className="inline-flex w-fit items-center text-[13px] font-medium text-gray-500 underline decoration-gray-300 underline-offset-2 hover:text-gray-800"
+        >
+          {t(`${K}.remove.open`)}
+        </button>
+      )}
+      {refusal}
+    </div>
+  );
+}
+
+// Why the last connect ended without a channel (typed against the contract), and whether only vayada can help.
+const CONNECT_FAILURES: Record<
+  NonNullable<SelfServeChannel["connectFailed"]>,
+  { contact: boolean }
+> = {
+  hotel_id_in_use: { contact: true },
+  channel_not_ours: { contact: true },
+  channex_refused: { contact: true },
+  sign_in_expired: { contact: false },
+};
+
+/** "The last try": the reason stays until the next connect, so it may be days old. */
+function LastTry({ failure }: { failure: NonNullable<SelfServeChannel["connectFailed"]> }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg bg-amber-50 p-3">
+      <p className="text-[13px] leading-5 text-amber-900">{t(`${K}.connect.lastTry.${failure}`)}</p>
+      {CONNECT_FAILURES[failure]?.contact && <ContactLink />}
+    </div>
   );
 }
 
@@ -475,8 +689,14 @@ function BookingComCard({
   const [hotelId, setHotelId] = useState("");
   const [found, setFound] = useState<SelfServeBookingComCheckResponse | null>(null);
   const [busy, setBusy] = useState<"check" | "connect" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setError(null), [channel?.phase, channel?.problem]);
+  const [error, setError] = useRefusal(`${channel?.phase}:${channel?.problem}`);
+  // Once a connect is on its way, the checked hotel is done with: when the channel comes back (the connect
+  // failed, or a wrong hotel was removed), the form is empty, not one press away from the same hotel.
+  useEffect(() => {
+    if (stage === "not_connected") return;
+    setFound(null);
+    setHotelId("");
+  }, [stage]);
 
   const id = hotelId.trim();
   const check = async () => {
@@ -514,6 +734,9 @@ function BookingComCard({
           onOpen={onOpen}
           focus={focus}
         />
+      )}
+      {stage === "not_connected" && owner && channel?.connectFailed && !error && !found && (
+        <LastTry failure={channel.connectFailed} />
       )}
       {stage === "not_connected" && owner && (
         <div className="flex flex-col gap-3">
@@ -617,8 +840,9 @@ function AirbnbCard({
   // The browser didn't open the tab (a popup blocker): the owner opens the link below themselves.
   const [blocked, setBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setError(null), [channel?.phase, channel?.problem]);
+  const [error, setError] = useRefusal(`${channel?.phase}:${channel?.problem}`);
+  // Connecting Airbnb is switched off for now: the card says so instead of offering a press that's refused.
+  const off = stage === "not_connected" ? (channel?.connectRefusal ?? null) : null;
   const linkUsable = link !== null && Date.parse(link.expiresAt) > Date.now();
 
   const signIn = async () => {
@@ -664,7 +888,13 @@ function AirbnbCard({
           focus={focus}
         />
       )}
-      {stage === "not_connected" && owner && (
+      {off && (
+        <p className="text-[13px] leading-5 text-gray-600">{t(`${K}.channel.refusal.${off}`)}</p>
+      )}
+      {stage === "not_connected" && owner && !off && channel?.connectFailed && !error && (
+        <LastTry failure={channel.connectFailed} />
+      )}
+      {stage === "not_connected" && owner && !off && (
         <div className="flex flex-col gap-3">
           <p className="text-[13px] leading-5 text-gray-700">{t(`${K}.airbnb.body`)}</p>
           {signInButton(false)}
@@ -692,7 +922,8 @@ function AirbnbCard({
           </div>
         </div>
       )}
-      {error && (
+      {/* Refused because it's switched off: the line above says it already. */}
+      {error && !off && (
         <p role="alert" className="text-[13px] leading-5 text-red-700">
           {t(error)}
         </p>

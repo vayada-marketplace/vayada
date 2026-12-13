@@ -325,7 +325,7 @@ test("pauses a live channel after the owner says so, and it goes live again only
   await card.getByRole("button", { name: "Pause selling now" }).click();
   await expect(card.getByText("Pausing…")).toBeVisible();
   await expect(
-    card.getByText("It keeps selling until Channex confirms it's off.", { exact: false }),
+    card.getByText("It keeps selling until Channex confirms.", { exact: false }),
   ).toBeVisible();
 
   // Channex confirms: the next read finds it paused.

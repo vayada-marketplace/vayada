@@ -14,7 +14,7 @@ import type {
   SelfServeGoLiveRefusal,
   SelfServePauseRefusal,
 } from "@vayada/domain-pms-channex";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
@@ -179,6 +179,21 @@ export function StateIcon({ state }: { state: RowState }) {
   return <span className="block h-5 w-5 rounded-full border-2 border-gray-200" />;
 }
 
+/**
+ * What a refused press says, until the channel moves on (`now` changes). The page reads the channels again
+ * before a refusal arrives, and React shows both at once: the move a refusal came with doesn't clear it.
+ */
+export function useRefusal<T = string>(now: string) {
+  const [error, setError] = useState<T | null>(null);
+  const shown = useRef({ error, now });
+  useEffect(() => {
+    const before = shown.current;
+    shown.current = { error, now };
+    if (error !== null && before.error === error && before.now !== now) setError(null);
+  }, [error, now]);
+  return [error, setError] as const;
+}
+
 export /** A channel step that stopped: what happened in plain words, and Retry of that one step. */
 function ChannelProblem({
   channel,
@@ -191,10 +206,9 @@ function ChannelProblem({
 }) {
   const { t } = useTranslation();
   const [retrying, setRetrying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useRefusal(`${channel.phase}:${channel.problem}`);
   const key = `${K}.channel.problem.${channel.problem}`;
   const text = t(key) === key ? t(`${K}.channel.problem.unknown`) : t(key);
-  useEffect(() => setError(null), [channel.phase, channel.problem]);
 
   const retry = async () => {
     setRetrying(true);
