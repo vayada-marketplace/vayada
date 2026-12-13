@@ -347,7 +347,7 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       roomsReadAt: "2026-12-13T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: otherPropertyId },
-        { externalRoomId: "r2", roomTypeId: null, confirmGuestWarning: true },
+        { externalRoomId: "r2", roomTypeId: null, confirmGuestWarning: true, confirmMeals: true },
       ],
     };
     response = await app.inject({

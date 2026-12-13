@@ -147,6 +147,7 @@ export type SelfServeStoredMatch = Readonly<{
   externalRoomId: string;
   roomTypeId: string | null;
   guestWarningConfirmed: boolean;
+  mealsConfirmed: boolean;
   rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
 }>;
 
@@ -278,6 +279,7 @@ export async function readSelfServeMatches(
   const { rows } = await db.query<SelfServeStoredMatch>(
     `SELECT m.external_room_id AS "externalRoomId", m.room_type_id::text AS "roomTypeId",
             m.guest_warning_confirmed AS "guestWarningConfirmed",
+            m.meals_confirmed AS "mealsConfirmed",
             COALESCE(jsonb_agg(jsonb_build_object('externalRateId', r.external_rate_id,
               'offerId', r.offer_target_id::text) ORDER BY r.external_rate_id)
               FILTER (WHERE r.external_rate_id IS NOT NULL), '[]'::jsonb) AS rates
@@ -285,7 +287,7 @@ export async function readSelfServeMatches(
        LEFT JOIN pms.channex_self_serve_rate_matches r
          ON r.property_id = m.property_id AND r.ota = m.ota AND r.external_room_id = m.external_room_id
       WHERE m.property_id = $1::uuid AND m.ota = $2
-      GROUP BY m.external_room_id, m.room_type_id, m.guest_warning_confirmed
+      GROUP BY m.external_room_id, m.room_type_id, m.guest_warning_confirmed, m.meals_confirmed
       ORDER BY m.external_room_id`,
     [propertyId, ota],
   );
@@ -320,9 +322,11 @@ export async function replaceSelfServeMatches(
   if (matches.length) {
     await client.query(
       `INSERT INTO pms.channex_self_serve_room_matches
-         (property_id, ota, external_room_id, room_type_id, guest_warning_confirmed, saved_by)
-       SELECT $1::uuid, $2, room.id, room.type::uuid, room.confirmed, $6::uuid
-         FROM unnest($3::text[], $4::text[], $5::boolean[]) AS room(id, type, confirmed)
+         (property_id, ota, external_room_id, room_type_id, guest_warning_confirmed,
+          meals_confirmed, saved_by)
+       SELECT $1::uuid, $2, room.id, room.type::uuid, room.guests, room.meals, $7::uuid
+         FROM unnest($3::text[], $4::text[], $5::boolean[], $6::boolean[])
+           AS room(id, type, guests, meals)
         ORDER BY room.id`,
       [
         propertyId,
@@ -330,6 +334,7 @@ export async function replaceSelfServeMatches(
         matches.map((match) => match.externalRoomId),
         matches.map((match) => match.roomTypeId),
         matches.map((match) => match.guestWarningConfirmed),
+        matches.map((match) => match.mealsConfirmed),
         input.savedBy,
       ],
     );
@@ -373,7 +378,8 @@ export async function replaceSelfServeMatches(
  * Writes the channel's rooms as just read (connect, or a later read): rooms it still has keep their
  * match, and a rate it no longer has loses its placement; a room it no longer has loses its match.
  * Moves `roomsReadAt` (to the millisecond, as the screens send it back) and `updatedAt`, and
- * recomputes `changesPending`. In the caller's transaction, with the channel's row locked. An empty
+ * recomputes `changesPending`. The owner's confirmations hold for what they saw: the guest one is
+ * cleared when the room's guest count changed, the meals one when its rates did. In the caller's transaction, with the channel's row locked. An empty
  * read, or one that names a room twice, is refused: it would drop every match.
  */
 export async function replaceSelfServeChannelRooms(
@@ -389,6 +395,24 @@ export async function replaceSelfServeChannelRooms(
     `DELETE FROM pms.channex_self_serve_channel_rooms
       WHERE property_id = $1::uuid AND ota = $2 AND NOT (external_room_id = ANY($3::text[]))`,
     [propertyId, ota, ids],
+  );
+  await client.query(
+    `UPDATE pms.channex_self_serve_room_matches m
+        SET guest_warning_confirmed = m.guest_warning_confirmed
+              AND old.max_guests IS NOT DISTINCT FROM read.guests,
+            meals_confirmed = m.meals_confirmed AND old.rates = read.rates
+       FROM pms.channex_self_serve_channel_rooms old,
+            unnest($3::text[], $4::smallint[], $5::jsonb[]) AS read(id, guests, rates)
+      WHERE m.property_id = $1::uuid AND m.ota = $2 AND m.external_room_id = read.id
+        AND old.property_id = m.property_id AND old.ota = m.ota AND old.external_room_id = read.id
+        AND (m.guest_warning_confirmed OR m.meals_confirmed)`,
+    [
+      propertyId,
+      ota,
+      ids,
+      rooms.map((room) => room.maxGuests),
+      rooms.map((room) => JSON.stringify(room.rates)),
+    ],
   );
   await client.query(
     `INSERT INTO pms.channex_self_serve_channel_rooms

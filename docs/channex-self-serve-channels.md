@@ -77,6 +77,10 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
 - **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
 - **No Resume:** a paused channel goes live again through the screen 5 check.
+- **Opening offers for sale (part 4):** an offer starts closed for sale in Channex, and closes again when it gets a new version there.
+  - Go live opens exactly the offers it maps.
+  - When an offer that a live channel already sells gets a new version, it opens again by itself only after the new version passed its check in Channex and its prices were delivered.
+  - Until then it stays closed, and screen 6 says so with the reason. It never stays closed silently.
 - **Problems:** a failed step keeps its phase, and sets `problem` on the channel. `retry` runs that step again. Nothing is undone automatically.
 - **Audit:** every action is audited, with the owner as the actor.
 

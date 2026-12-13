@@ -411,6 +411,7 @@ export async function registerPmsChannexManagementRoutes(
               externalRoomId: z.string().min(1).max(100),
               roomTypeId: z.uuid().nullable(),
               confirmGuestWarning: z.boolean().optional(),
+              confirmMeals: z.boolean().optional(),
             })
             .strict(),
         )

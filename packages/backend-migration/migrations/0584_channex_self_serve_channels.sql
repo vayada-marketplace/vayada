@@ -88,7 +88,10 @@ CREATE TABLE pms.channex_self_serve_room_matches (
   ota TEXT NOT NULL,
   external_room_id TEXT NOT NULL,
   room_type_id UUID,
+  -- The owner confirmed that the channel sells the room for more guests than the vayada room takes.
   guest_warning_confirmed BOOLEAN NOT NULL DEFAULT false,
+  -- The owner confirmed that rates whose name says nothing about meals don't include any.
+  meals_confirmed BOOLEAN NOT NULL DEFAULT false,
   saved_by UUID NOT NULL REFERENCES identity.users(id),
   saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (property_id, ota, external_room_id),
