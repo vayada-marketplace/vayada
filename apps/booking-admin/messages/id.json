@@ -2566,6 +2566,8 @@
   "concierge.connect.elsewhere.body": "Satu akun Instagram hanya dapat menjawab untuk satu hotel. Putuskan dulu di sana, atau hubungi dukungan vayada jika itu bukan hotel Anda.",
   "concierge.connect.failed.title": "Instagram tidak merespons",
   "concierge.connect.failed.body": "Terjadi kesalahan di pihak Meta. Coba lagi dalam beberapa menit. Jika terus terjadi, hubungi dukungan vayada.",
+  "concierge.connect.refused.title": "Kami tidak dapat menyelesaikan koneksi",
+  "concierge.connect.refused.body": "Meta menolak akses yang dibutuhkan Concierge, jadi tidak ada yang terhubung. Hubungi dukungan vayada sebelum mencoba lagi.",
   "concierge.settings.liveTitle": "Concierge aktif",
   "concierge.settings.liveText": "Matikan untuk menghentikan semua balasan otomatis. Tamu tetap dapat mengirim pesan kepada Anda.",
   "concierge.settings.pausedTitle": "Concierge dijeda",
