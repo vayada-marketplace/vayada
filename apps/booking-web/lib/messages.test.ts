@@ -13,14 +13,17 @@ const placeholders = (text: string) => (text.match(/\{\w+/g) ?? []).sort();
 
 // VAY-2676: a missing message shows as nothing (i18n/request.ts), so the checkout's own words are
 // checked here: every language has each of them, translated, with the same values in it.
-it.each(Object.entries({ de, es, fr, id }))("has the whole checkout in %s", (_, messages) => {
-  for (const name of ["checkout", "bookingErrors"] as const) {
-    const translated = new Map(flat(messages[name]));
-    const english = flat(en[name]);
-    expect(Array.from(translated.keys())).toEqual(english.map(([key]) => key));
-    for (const [key, text] of english) {
-      expect([key, placeholders(translated.get(key)!)]).toEqual([key, placeholders(text)]);
-      if (!key.startsWith("unit")) expect([key, translated.get(key)]).not.toEqual([key, text]);
+it.each(Object.entries({ de, es, fr, id }))(
+  "has the checkout, promo and calendar words in %s",
+  (_, messages) => {
+    for (const name of ["checkout", "bookingErrors", "promo", "calendar"] as const) {
+      const translated = new Map(flat(messages[name]));
+      const english = flat(en[name]);
+      expect(Array.from(translated.keys())).toEqual(english.map(([key]) => key));
+      for (const [key, text] of english) {
+        expect([key, placeholders(translated.get(key)!)]).toEqual([key, placeholders(text)]);
+        if (!key.startsWith("unit")) expect([key, translated.get(key)]).not.toEqual([key, text]);
+      }
     }
-  }
-});
+  },
+);

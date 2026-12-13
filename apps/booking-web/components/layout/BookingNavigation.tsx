@@ -56,6 +56,19 @@ const CURRENCY_LABELS: Record<string, string> = {
   HRK: "kn Croatian Kuna",
 };
 
+/** "Rp Indonesian Rupiah": the symbol and the currency's name in the page's language. */
+export function currencyLabel(code: string, locale: string): string {
+  const english = CURRENCY_LABELS[code];
+  if (!english || locale === "en") return english || code;
+  const symbol = english.split(" ")[0]!;
+  try {
+    const name = new Intl.DisplayNames(locale, { type: "currency", fallback: "none" }).of(code);
+    return name ? `${symbol} ${name.charAt(0).toLocaleUpperCase(locale)}${name.slice(1)}` : english;
+  } catch {
+    return english;
+  }
+}
+
 function useClickOutside(ref: React.RefObject<HTMLElement | null>, handler: () => void) {
   useEffect(() => {
     const listener = (e: MouseEvent) => {
@@ -314,23 +327,21 @@ export default function BookingNavigation({
     const codes = new Set<string>(nav.languages.filter(Boolean));
     return LANGUAGES.filter((l) => codes.has(l.code));
   }, [nav.languages]);
-  const selectedLangLabel =
-    LANGUAGES.find((l) => l.code === locale)
-      ?.label.slice(0, 2)
-      .toUpperCase() || "EN";
+  // The language's code ("ID", "NL"), not the first letters of its name.
+  const selectedLangLabel = locale.toUpperCase();
 
   const currencyItems = useMemo(() => {
     return availableCurrencies
       .map((code: string) => ({
         value: code,
-        label: CURRENCY_LABELS[code] || code,
+        label: currencyLabel(code, locale),
       }))
       .sort((a, b) => {
         const nameA = a.label.split(" ").slice(1).join(" ") || a.label;
         const nameB = b.label.split(" ").slice(1).join(" ") || b.label;
         return nameA.localeCompare(nameB);
       });
-  }, [availableCurrencies]);
+  }, [availableCurrencies, locale]);
 
   const closeAll = () => {
     setContactOpen(false);

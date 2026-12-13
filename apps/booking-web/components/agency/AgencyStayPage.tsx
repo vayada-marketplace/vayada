@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "@/components/ReadyImage";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { usePromoErrorText } from "@/lib/promoMessage";
 import StayHero from "@/components/booking/StayHero";
 import StaySearchCard, { type SearchPanel } from "@/components/booking/StaySearchCard";
 import PromoField from "@/components/booking/PromoField";
@@ -81,6 +82,7 @@ export default function AgencyStayPage({ agency, stay }: { agency: AgencyPage; s
 
 function StayContent({ agency, stay }: { agency: AgencyPage; stay: AgencyStay }) {
   const th = useTranslations("home");
+  const promoErrorText = usePromoErrorText();
   const tc = useTranslations("common");
   const { hotel } = useHotel();
   const { slug } = useSlug();
@@ -331,9 +333,9 @@ function StayContent({ agency, stay }: { agency: AgencyPage; stay: AgencyStay })
                       discountValue: result.discountValue!,
                     });
                     setPanel(null);
-                  } else setPromoError(result.message);
+                  } else setPromoError(promoErrorText(result.message));
                 } catch {
-                  setPromoError("Failed to validate promo code");
+                  setPromoError(promoErrorText());
                 } finally {
                   setPromoLoading(false);
                 }

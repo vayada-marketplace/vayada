@@ -1,1 +1,1 @@
-export { default, metadata } from "@/app/[locale]/booking/[reference]/around/page";
+export { default, generateMetadata } from "@/app/[locale]/booking/[reference]/around/page";

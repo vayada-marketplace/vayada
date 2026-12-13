@@ -241,6 +241,18 @@
     "previousMonth": "Vorheriger Monat",
     "nextMonth": "Nächster Monat"
   },
+  "promo": {
+    "required": "Bitte geben Sie einen Aktionscode ein.",
+    "notOffered": "In diesem Hotel gibt es keine Aktionscodes.",
+    "invalid": "Ungültiger Aktionscode.",
+    "notActive": "Dieser Aktionscode ist nicht aktiv.",
+    "expired": "Dieser Aktionscode ist abgelaufen.",
+    "notForDates": "Dieser Aktionscode gilt nicht für Ihre Reisedaten.",
+    "usedUp": "Dieser Aktionscode wurde bereits so oft wie möglich eingelöst.",
+    "notForRoom": "Dieser Aktionscode gilt nicht für das gewählte Zimmer.",
+    "minimum": "Ihre Buchung muss mindestens {amount} betragen, um diesen Code zu nutzen.",
+    "failed": "Der Aktionscode konnte nicht geprüft werden. Bitte versuchen Sie es erneut."
+  },
   "rooms": {
     "title": "Unsere Zimmer",
     "subtitle": "Finden Sie Ihren perfekten alpinen Rückzugsort"
@@ -768,8 +780,7 @@
     "notOnline": "Für diese Zahlungsart ist keine Online-Bestätigung möglich.",
     "continueToAuthorisation": "Weiter zur Kartenautorisierung",
     "continueToPayment": "Weiter zur Kartenzahlung",
-    "pageTitle": "Aufenthalt buchen",
-    "pageDescription": "Ihre Extras, Angaben und Zahlung für die gewählten Zimmer."
+    "pageTitle": "Aufenthalt buchen"
   },
   "notFound": {
     "title": "Diese Seite gibt es nicht",
