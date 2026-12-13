@@ -47,6 +47,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 - **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
+  - `provider_not_selected` covers two cases that Booking.com doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, or the hotel ID is wrong. The screen names both.
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
@@ -68,6 +69,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
   3. It reads back 12 months of free rooms.
   4. It works out one night's price example from the same published price and markup that will go out.
+  5. Booking.com refuses prices below 5 EUR. Part 4 adds a blocker for a price that would go out below that.
   - While the channel sells, the bookings step is `skipped`: its bookings already arrive. A paused channel runs it like the first go live, because bookings made on the channel while it was off may not have reached the PMS.
   - "Check again" also retries the bookings the last check couldn't place. The owner doesn't need Retry import first.
   - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry continues the same check.

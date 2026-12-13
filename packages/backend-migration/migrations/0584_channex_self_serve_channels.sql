@@ -88,10 +88,12 @@ CREATE TABLE pms.channex_self_serve_room_matches (
   ota TEXT NOT NULL,
   external_room_id TEXT NOT NULL,
   room_type_id UUID,
-  -- The owner confirmed that the channel sells the room for more guests than the vayada room takes.
-  guest_warning_confirmed BOOLEAN NOT NULL DEFAULT false,
-  -- The owner confirmed that rates whose name says nothing about meals don't include any.
-  meals_confirmed BOOLEAN NOT NULL DEFAULT false,
+  -- The owner confirmed that the channel sells the room for more guests than the vayada room takes: both
+  -- counts as they were then, so the confirmation ends when either changes.
+  confirmed_channel_guests SMALLINT CHECK (confirmed_channel_guests BETWEEN 1 AND 999),
+  confirmed_room_guests SMALLINT CHECK (confirmed_room_guests BETWEEN 1 AND 999),
+  CONSTRAINT channex_self_serve_room_matches_guests CHECK (
+    (confirmed_channel_guests IS NULL) = (confirmed_room_guests IS NULL)),
   saved_by UUID NOT NULL REFERENCES identity.users(id),
   saved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (property_id, ota, external_room_id),
@@ -109,6 +111,12 @@ CREATE TABLE pms.channex_self_serve_rate_matches (
     external_rate_id <> '' AND external_rate_id = btrim(external_rate_id)
     AND char_length(external_rate_id) <= 100),
   offer_target_id UUID,
+  -- The meals the owner confirmed this rate includes at this offer, for a rate whose name doesn't say.
+  -- Kept as the meals themselves: the offer's own can change later under the same id.
+  confirmed_meal TEXT CHECK (confirmed_meal IN (
+    'room_only', 'breakfast', 'half_board', 'full_board', 'all_inclusive')),
+  CONSTRAINT channex_self_serve_rate_matches_confirmed CHECK (
+    confirmed_meal IS NULL OR offer_target_id IS NOT NULL),
   PRIMARY KEY (property_id, ota, external_room_id, external_rate_id),
   FOREIGN KEY (property_id, ota, external_room_id)
     REFERENCES pms.channex_self_serve_room_matches(property_id, ota, external_room_id) ON DELETE CASCADE
@@ -126,9 +134,9 @@ CREATE TABLE pms.channex_self_serve_go_live_checks (
   basis TEXT NOT NULL CHECK (basis ~ '^[0-9a-f]{64}$'),
   result JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (
     jsonb_typeof(result) = 'object' AND octet_length(result::text) <= 65536),
-  blockers TEXT[] NOT NULL DEFAULT '{}' CHECK (blockers <@ ARRAY[
-    'matches_incomplete', 'booking_not_placed', 'availability_mismatch', 'prices_not_published',
-    'check_failed', 'check_stopped']::text[]),
+  -- SelfServeGoLiveBlocker codes; the contract holds the list.
+  blockers TEXT[] NOT NULL DEFAULT '{}' CHECK (
+    cardinality(blockers) <= 20 AND array_position(blockers, NULL) IS NULL),
   step_job_id UUID,
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   finished_at TIMESTAMPTZ,

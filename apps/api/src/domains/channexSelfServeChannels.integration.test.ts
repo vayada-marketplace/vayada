@@ -202,18 +202,16 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       {
         externalRoomId: "r1",
         roomTypeId: roomType,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
+        confirmedGuests: null,
         rates: [
-          { externalRateId: "a", offerId: offer },
-          { externalRateId: "b", offerId: null },
+          { externalRateId: "a", offerId: offer, confirmedMeal: null },
+          { externalRateId: "b", offerId: null, confirmedMeal: null },
         ],
       },
       {
         externalRoomId: "r3",
         roomTypeId: null,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
+        confirmedGuests: null,
         rates: [],
       },
     ];
@@ -237,18 +235,16 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       {
         externalRoomId: "r1",
         roomTypeId: roomType,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
+        confirmedGuests: null,
         rates: [
-          { externalRateId: "a", offerId: offer },
-          { externalRateId: "b", offerId: offer },
+          { externalRateId: "a", offerId: offer, confirmedMeal: null },
+          { externalRateId: "b", offerId: offer, confirmedMeal: null },
         ],
       },
       {
         externalRoomId: "r3",
         roomTypeId: null,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
+        confirmedGuests: null,
         rates: [],
       },
     ]);
@@ -264,9 +260,8 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       {
         externalRoomId: "r1",
         roomTypeId: roomType,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
-        rates: [{ externalRateId: "a", offerId: offer }],
+        confirmedGuests: null,
+        rates: [{ externalRateId: "a", offerId: offer, confirmedMeal: null }],
       },
     ]);
     const after = await readSelfServeChannel(db, id, "booking_com");
@@ -307,9 +302,8 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       {
         externalRoomId: "r1",
         roomTypeId: roomType,
-        guestWarningConfirmed: true,
-        mealsConfirmed: false,
-        rates: [{ externalRateId: "a", offerId: offer }],
+        confirmedGuests: { channel: 4, room: 3 },
+        rates: [{ externalRateId: "a", offerId: offer, confirmedMeal: null }],
       },
     ];
     // What the go live wrote to Channex.
@@ -325,12 +319,14 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       id,
       user,
       [
-        { ...live[0]!, rates: [...live[0]!.rates, { externalRateId: "b", offerId: null }] },
+        {
+          ...live[0]!,
+          rates: [...live[0]!.rates, { externalRateId: "b", offerId: null, confirmedMeal: null }],
+        },
         {
           externalRoomId: "r3",
           roomTypeId: null,
-          guestWarningConfirmed: false,
-          mealsConfirmed: false,
+          confirmedGuests: null,
           rates: [],
         },
       ],
@@ -414,44 +410,77 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
     expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(quoted);
   });
 
-  it("clears a confirmation when what the owner confirmed changed", async () => {
+  it("ends a confirmation when what the owner confirmed changed", async () => {
     const { id, user, roomType, offer } = await hotel();
-    await channel(id, user);
+    await channel(id, user, { phase: "live", selling: true, live_since: new Date() });
     const read = (next: SelfServeStoredChannelRoom[]) =>
       inTransaction((client) => replaceSelfServeChannelRooms(client, id, "booking_com", next));
+    const counts = { channel: 4, room: 3 };
     const confirmed = async () => {
       const [match] = await readSelfServeMatches(db, id, "booking_com");
-      return [match!.guestWarningConfirmed, match!.mealsConfirmed];
+      return [match!.confirmedGuests, ...match!.rates.map((rate) => rate.confirmedMeal)];
     };
-    const room = rooms[1]!;
+    const room: SelfServeStoredChannelRoom = {
+      ...rooms[1]!,
+      rates: [
+        { externalRateId: "c", name: "Standard", mealPlan: null, refundable: null },
+        { externalRateId: "d", name: "Saver", mealPlan: null, refundable: null },
+      ],
+    };
     await read([room]);
     const saved: SelfServeStoredMatch = {
       externalRoomId: room.externalRoomId,
       roomTypeId: roomType,
-      guestWarningConfirmed: true,
-      mealsConfirmed: true,
-      rates: [{ externalRateId: "c", offerId: offer }],
+      confirmedGuests: { channel: 4, room: 3 },
+      rates: [
+        { externalRateId: "c", offerId: offer, confirmedMeal: "room_only" },
+        { externalRateId: "d", offerId: offer, confirmedMeal: "breakfast" },
+      ],
     };
-    await save(id, user, [saved]);
-    expect(await confirmed()).toEqual([true, true]);
-    // The same rooms read again, only renamed: both confirmations hold.
-    await read([{ ...room, name: "Villa" }]);
-    expect(await confirmed()).toEqual([true, true]);
-    // Booking.com now sells it for six: the guest confirmation was for four.
+    // Channex never sees a confirmation: it isn't a change to send.
+    await db.query(
+      `UPDATE pms.channex_self_serve_channels SET applied = $2::jsonb
+        WHERE property_id = $1 AND ota = 'booking_com'`,
+      [
+        id,
+        JSON.stringify(
+          selfServeMatchesDocument("0", [
+            { ...saved, rates: saved.rates.map((rate) => ({ ...rate, confirmedMeal: null })) },
+          ]),
+        ),
+      ],
+    );
+    await save(id, user, [saved], "0");
+    expect(await readSelfServeMatches(db, id, "booking_com")).toEqual([saved]);
+    expect((await phaseOf(id)).changesPending).toBe(false);
+    // The room renamed and its rates in another order: everything confirmed still holds.
+    await read([{ ...room, name: "Villa", rates: [room.rates[1]!, room.rates[0]!] }]);
+    expect(await confirmed()).toEqual([counts, "room_only", "breakfast"]);
+    // Booking.com now sells it for six: the counts stay as confirmed, and no longer match.
     await read([{ ...room, maxGuests: 6 }]);
-    expect(await confirmed()).toEqual([false, true]);
-    // A new rate: its meals weren't confirmed.
+    expect(await confirmed()).toEqual([counts, "room_only", "breakfast"]);
+    // One rate has a new name: only its confirmation ends.
     await read([
       {
         ...room,
         maxGuests: 6,
-        rates: [
-          ...room.rates,
-          { externalRateId: "d", name: "Standard", mealPlan: null, refundable: null },
-        ],
+        rates: [{ ...room.rates[0]!, name: "Standard, breakfast included" }, room.rates[1]!],
       },
     ]);
-    expect(await confirmed()).toEqual([false, false]);
+    expect(await confirmed()).toEqual([counts, null, "breakfast"]);
+
+    await expect(
+      db.query(
+        `UPDATE pms.channex_self_serve_room_matches SET confirmed_room_guests = NULL
+          WHERE property_id = $1`,
+        [id],
+      ),
+    ).rejects.toThrow(/room_matches_guests/);
+    // Meals are one of the five kinds, and belong to an offer.
+    const refused = (rate: Partial<SelfServeStoredMatch["rates"][number]>) =>
+      save(id, user, [{ ...saved, rates: [{ ...saved.rates[0]!, ...rate }] }]);
+    await expect(refused({ offerId: null })).rejects.toThrow(/rate_matches_confirmed/);
+    await expect(refused({ confirmedMeal: "brunch" as never })).rejects.toThrow(/confirmed_meal/);
   });
 
   it("stores when the rooms were read to the millisecond, as the screens send it back", async () => {
@@ -480,15 +509,13 @@ describe.skipIf(!url)("VAY-2657 self-serve channels store", () => {
       {
         externalRoomId: "r1",
         roomTypeId: roomType,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
-        rates: [{ externalRateId: "a", offerId: offer }],
+        confirmedGuests: null,
+        rates: [{ externalRateId: "a", offerId: offer, confirmedMeal: null }],
       },
       {
         externalRoomId: "r3",
         roomTypeId: null,
-        guestWarningConfirmed: false,
-        mealsConfirmed: false,
+        confirmedGuests: null,
         rates: [],
       },
     ];

@@ -347,7 +347,12 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       roomsReadAt: "2026-12-13T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: otherPropertyId },
-        { externalRoomId: "r2", roomTypeId: null, confirmGuestWarning: true, confirmMeals: true },
+        {
+          externalRoomId: "r2",
+          roomTypeId: otherPropertyId,
+          confirmGuestWarning: true,
+          confirmMeals: [{ externalRateId: "c", offerId: otherPropertyId, meal: "room_only" }],
+        },
       ],
     };
     response = await app.inject({
@@ -413,6 +418,25 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       ],
       [{ markupPercent: "0", rooms: [] }, undefined, "invalid_body"],
       [{ ...valid, extra: true }, undefined, "invalid_body"],
+      [
+        { ...valid, rooms: [{ externalRoomId: "r1", roomTypeId: null, confirmMeals: true }] },
+        undefined,
+        "invalid_body",
+      ],
+      [
+        {
+          ...valid,
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: null,
+              confirmMeals: [{ externalRateId: "c", offerId: otherPropertyId, meal: "brunch" }],
+            },
+          ],
+        },
+        undefined,
+        "invalid_body",
+      ],
     ] as const) {
       response = await put(payload, rest);
       expect([response.statusCode, response.json()]).toEqual([400, { code }]);

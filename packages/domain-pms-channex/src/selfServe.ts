@@ -242,7 +242,8 @@ export type SelfServeBookingComCheckResponse = Readonly<{
 export type SelfServeConnectRefusal =
   /** Not a Booking.com hotel ID (digits only). */
   | "hotel_id_invalid"
-  /** Booking.com doesn't let Channex read this hotel: Channex isn't chosen as its connectivity provider yet. */
+  /** Booking.com doesn't let Channex read this hotel. It gives no reason: the hotel hasn't chosen Channex as
+   * its connectivity provider yet, or the hotel ID is wrong. The screen names both. */
   | "provider_not_selected"
   /** The hotel ID is already connected to another Channex hotel. */
   | "hotel_id_in_use"

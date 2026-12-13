@@ -411,7 +411,25 @@ export async function registerPmsChannexManagementRoutes(
               externalRoomId: z.string().min(1).max(100),
               roomTypeId: z.uuid().nullable(),
               confirmGuestWarning: z.boolean().optional(),
-              confirmMeals: z.boolean().optional(),
+              // The meals the owner confirmed, each for the offer the screen showed (VAY-2657).
+              confirmMeals: z
+                .array(
+                  z
+                    .object({
+                      externalRateId: z.string().min(1).max(100),
+                      offerId: z.uuid(),
+                      meal: z.enum([
+                        "room_only",
+                        "breakfast",
+                        "half_board",
+                        "full_board",
+                        "all_inclusive",
+                      ]),
+                    })
+                    .strict(),
+                )
+                .max(100)
+                .optional(),
             })
             .strict(),
         )
