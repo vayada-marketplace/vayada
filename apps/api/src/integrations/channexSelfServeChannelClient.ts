@@ -26,6 +26,8 @@ export class ChannexChannelError extends Error {
     readonly kind: "unavailable" | "refused" | "unknown",
     readonly call: string,
     readonly status: number | null = null,
+    /** Channex refused a create because a channel for this hotel ID exists already, in any Channex account. */
+    readonly inUse = false,
   ) {
     super(`channex_${call}_${kind}${status === null ? "" : `_${status}`}`);
     this.name = "ChannexChannelError";
@@ -90,7 +92,14 @@ export function createChannexSelfServeChannelClient(config: {
           : options.writes
             ? "refused"
             : "unavailable";
-      throw new ChannexChannelError(kind, call, response.status);
+      // Channex's one answer that says something about the hotel itself, checked on staging 2026-12-13.
+      const inUse =
+        kind === "refused" &&
+        response.status === 422 &&
+        JSON.stringify(await response.json().catch(() => null)).includes(
+          "channel with the same settings already exists",
+        );
+      throw new ChannexChannelError(kind, call, response.status, inUse);
     }
     try {
       return record(await response.json());
@@ -156,9 +165,10 @@ export function createChannexSelfServeChannelClient(config: {
       throw new ChannexChannelError("unavailable", "channels_read");
     },
 
-    /** Whether this hotel can be connected. Channex gives no reason when it can't: a wrong hotel ID, a hotel
-     * that hasn't chosen Channex as its connectivity provider, and one that already has a channel in Channex
-     * (ours included) look the same. */
+    /** Whether Booking.com lets Channex read this hotel. False gives no reason: a wrong hotel ID and a hotel
+     * that hasn't chosen Channex as its connectivity provider look the same. True doesn't mean the hotel ID is
+     * free: a channel for it in another Channex account doesn't show here (staging, 2026-12-13); only the
+     * create says so (`inUse`). */
     async testBookingCom(hotelId: string): Promise<boolean> {
       const body = await send("test_connection", "POST", "/api/v1/channels/test_connection", {
         body: bookingCom(hotelId),

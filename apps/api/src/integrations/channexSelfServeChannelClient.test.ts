@@ -193,6 +193,28 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       expect((await failure(create(client(result()).channex))).kind).toBe(write);
       expect((await failure(client(result()).channex.testBookingCom("1"))).kind).toBe(read);
     }
+    // A hotel ID that another Channex account holds: Channex's answer on staging, word for word.
+    const held = await failure(
+      create(
+        client(
+          answer(
+            {
+              errors: {
+                code: "validation_error",
+                title: "Validation Error",
+                details: { settings: ["channel with the same settings already exists"] },
+              },
+            },
+            422,
+          ),
+        ).channex,
+      ),
+    );
+    expect([held.kind, held.inUse]).toEqual(["refused", true]);
+    const other = await failure(
+      create(client(answer({ errors: { details: { group_id: ["is invalid"] } } }, 422)).channex),
+    );
+    expect([other.kind, other.inUse]).toEqual(["refused", false]);
     // Taken, but without an id: read Channex again rather than create another.
     expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
   });
