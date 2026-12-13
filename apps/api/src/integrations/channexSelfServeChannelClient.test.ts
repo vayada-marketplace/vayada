@@ -264,6 +264,157 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       );
   });
 
+  it("reads one channel with its settings, mappings, currency and removal date", async () => {
+    const full = (overrides: Record<string, unknown> = {}) =>
+      answer({
+        data: listed({
+          currency: "EUR",
+          rate_plans: [{ rate_plan_id: "rate", settings: { occupancy: 2 } }],
+          expected_removal_date: "2027-01-12",
+          ...overrides,
+        }),
+      });
+    expect(await client(full()).channex.channel(CHANNEL)).toEqual({
+      id: CHANNEL,
+      ota: "booking_com",
+      otaPropertyId: "5868189",
+      active: false,
+      shared: false,
+      title: "Opera",
+      currency: "EUR",
+      settings: { hotel_id: "5868189" },
+      ratePlans: [{ rate_plan_id: "rate", settings: { occupancy: 2 } }],
+      removalDate: "2027-01-12",
+    });
+    const bare = client(full({ currency: null, expected_removal_date: null, is_active: true }));
+    expect(await bare.channex.channel(CHANNEL)).toMatchObject({
+      active: true,
+      currency: null,
+      removalDate: null,
+    });
+    expect(await client(answer({ errors: {} }, 404)).channex.channel(CHANNEL)).toBeNull();
+    // Half an answer is no answer: it would look like "nothing mapped" or "switched off".
+    for (const missing of ["rate_plans", "is_active", "properties"])
+      expect(
+        (await failure(client(full({ [missing]: undefined })).channex.channel(CHANNEL))).kind,
+      ).toBe("unavailable");
+  });
+
+  it("reads what a mapping needs of Booking.com's rates and of ours", async () => {
+    const details = {
+      data: {
+        pricing_type: "OBP",
+        rooms: [
+          {
+            id: 586818903,
+            title: "Double Room",
+            rates: [
+              { id: 16385046, max_persons: 2, occupancies: [1, 2], pricing: "RLO", readonly: true },
+              { id: 16385047, max_persons: null, occupancies: null },
+            ],
+          },
+        ],
+      },
+    };
+    expect(await client(answer(details)).channex.bookingComRates("5868189")).toEqual([
+      {
+        externalRoomId: "586818903",
+        externalRateId: "16385046",
+        pricingType: "RLO",
+        maxPersons: 2,
+        occupancies: [1, 2],
+        readonly: true,
+      },
+      // The hotel's pricing model, where the rate names none.
+      {
+        externalRoomId: "586818903",
+        externalRateId: "16385047",
+        pricingType: "OBP",
+        maxPersons: null,
+        occupancies: [],
+        readonly: false,
+      },
+    ]);
+    const unnamed = { data: { ...details.data, pricing_type: undefined } };
+    expect((await failure(client(answer(unnamed)).channex.bookingComRates("1"))).kind).toBe(
+      "unavailable",
+    );
+    // Our rate, in the shape staging answered with on 2026-12-13.
+    const ours = (options: unknown) => answer({ data: { id: "r2", attributes: { options } } });
+    const options = [
+      { id: "r2", occupancy: 2, is_primary: true, derived_option: null },
+      { id: "r1", occupancy: 1, is_primary: false, derived_option: { rate: [] } },
+    ];
+    expect(await client(ours(options)).channex.rateOptions("r2")).toEqual({
+      primaryOccupancy: 2,
+      options: [
+        { occupancy: 2, ratePlanId: "r2" },
+        { occupancy: 1, ratePlanId: "r1" },
+      ],
+    });
+    for (const unusable of [undefined, [], [{ ...options[0], is_primary: false }]])
+      expect((await failure(client(ours(unusable)).channex.rateOptions("r2"))).kind).toBe(
+        "unavailable",
+      );
+  });
+
+  it("replaces the mappings and the channel's own rule together, and keeps its other settings", async () => {
+    const { channex, request } = client(answer({ data: {} }));
+    const rule = { stop_sell: [["set", true]] } as const;
+    const mapping = {
+      rate_plan_id: "rate",
+      settings: {
+        room_type_code: 586818903,
+        rate_plan_code: 16385046,
+        occupancy: 2,
+        pricing_type: "OBP",
+        primary_occ: true,
+        readonly: false,
+        derived_option: rule,
+      },
+    };
+    const settings = { hotel_id: "5868189", vcc: true, derived_option: {} };
+    await channex.updateBookingCom({ id: CHANNEL, settings }, [mapping], rule);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual(["PUT", `/api/v1/channels/${CHANNEL}`]);
+    expect(JSON.parse(String(init!.body))).toEqual({
+      channel: {
+        settings: { hotel_id: "5868189", vcc: true, derived_option: rule },
+        rate_plans: [mapping],
+      },
+    });
+  });
+
+  it("asks what's missing, switches on and asks for the bookings, each by its own call", async () => {
+    const ready = client(answer({ data: [] }));
+    expect(await ready.channex.readiness(CHANNEL)).toEqual([]);
+    const issues = [{ error_code: "no_mapped_rates" }, { error_code: "Hotel 7742783!" }];
+    expect(await client(answer({ data: issues })).channex.readiness(CHANNEL)).toEqual([
+      "no_mapped_rates",
+      "unknown",
+    ]);
+    const on = client(answer({ data: {} }), answer({ data: {} }));
+    await on.channex.activate(CHANNEL);
+    await on.channex.loadFutureReservations(CHANNEL);
+    const sent = [ready, on].flatMap(({ request }) =>
+      request.mock.calls.map(([url, init]) => [init!.method, url.pathname, init!.body]),
+    );
+    expect(sent).toEqual(
+      ["check_readiness", "activate", "execute/load_future_reservations"].map((action) => [
+        "POST",
+        `/api/v1/channels/${CHANNEL}/${action}`,
+        undefined,
+      ]),
+    );
+    // A write without a clear answer may have gone through; asking what's missing never changes anything.
+    for (const [call, kind] of [
+      [(channex: typeof on.channex) => channex.activate(CHANNEL), "unknown"],
+      [(channex: typeof on.channex) => channex.loadFutureReservations(CHANNEL), "unknown"],
+      [(channex: typeof on.channex) => channex.readiness(CHANNEL), "unavailable"],
+    ] as const)
+      expect((await failure(call(client(answer("", 502)).channex))).kind).toBe(kind);
+  });
+
   it("gets Airbnb's sign-in page for this hotel, back to its own return address", async () => {
     const url = "https://www.airbnb.com/oauth2/auth?client_id=1";
     const link = (channelId: string | null, ...answers: Response[]) => {

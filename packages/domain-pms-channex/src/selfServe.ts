@@ -203,6 +203,8 @@ export type SelfServeChannelProblem =
   | "matches_write_failed"
   | "bookings_import_failed"
   | "availability_check_failed"
+  /** The prices couldn't be worked out or read, for a reason that publishing them doesn't fix. */
+  | "prices_check_failed"
   | "send_failed"
   | "activation_failed"
   | "pause_failed"

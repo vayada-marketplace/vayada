@@ -4182,6 +4182,7 @@
   "channelManager.selfServe.channel.problem.matches_write_failed": "Ihre Zuordnungen konnten nicht in Channex gespeichert werden.",
   "channelManager.selfServe.channel.problem.bookings_import_failed": "Die Buchungen des Kanals konnten nicht importiert werden.",
   "channelManager.selfServe.channel.problem.availability_check_failed": "Ihre freien Zimmer konnten in Channex nicht geprüft werden.",
+  "channelManager.selfServe.channel.problem.prices_check_failed": "Ihre Preise konnten nicht geprüft werden.",
   "channelManager.selfServe.channel.problem.send_failed": "Ihre Preise und freien Zimmer konnten nicht gesendet werden.",
   "channelManager.selfServe.channel.problem.activation_failed": "Der Kanal konnte nicht eingeschaltet werden.",
   "channelManager.selfServe.channel.problem.pause_failed": "Der Kanal konnte nicht pausiert werden.",
