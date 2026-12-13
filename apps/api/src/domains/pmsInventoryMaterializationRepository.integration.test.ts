@@ -1312,9 +1312,12 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         'UPDATE pms.operational_booking_assignments SET assignment_payload=assignment_payload||\'{"version":"staff-edited"}\'::jsonb WHERE id=$1',
         [reduced[0].id],
       );
-      await expect(generic([{ ...roomStay, adults: 2 }])).rejects.toThrow(
-        "operational_assignment_conflict",
-      );
+      // VAY-2665: the OTA's change applies to a room the hotel chose, and the room stays the hotel's.
+      await expect(generic([{ ...roomStay, adults: 2 }])).resolves.toBe(true);
+      expect((await readSlots())[0]).toMatchObject({
+        status: reduced[0].status,
+        room_id: reduced[0].room_id,
+      });
       await admin.query("ROLLBACK TO SAVEPOINT staff_edit");
       await expect(generic([{ ...roomStay, adults: 2 }])).resolves.toBe(true);
       expect((await readSlots())[1]).toEqual(reduced[1]);
