@@ -2,6 +2,7 @@ import { coversAlertScope } from "./channexManagementPlans.js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannexManagementJob } from "../jobs/pmsChannexManagementWorker.js";
+import { ChannexMealSyncError } from "./channexMealSync.js";
 import {
   CHANNEX_READ_RETRY_MS,
   CHANNEX_TASK_PENDING_LIMIT_MS,
@@ -59,6 +60,12 @@ describe("Channex management provider", () => {
       throw new Error("ARI must wait for creation");
     };
     const failing = (code: string) =>
+      failingWith(
+        Object.assign(new Error("permission denied for table bank_transfer_destinations"), {
+          code,
+        }),
+      );
+    const failingWith = (error: Error) =>
       createChannexManagementProvider({
         apiBaseUrl: "https://staging.channex.io",
         apiKey: "test",
@@ -69,9 +76,7 @@ describe("Channex management provider", () => {
         reconcileRoomAvailability: unused,
         prepareRoomAvailability: unused,
         advancePublishedOffers: async () => {
-          throw Object.assign(new Error("permission denied for table bank_transfer_destinations"), {
-            code,
-          });
+          throw error;
         },
       });
     // A refused privilege never passes on a retry: the job fails at once, naming the SQLSTATE.
@@ -86,6 +91,21 @@ describe("Channex management provider", () => {
       ok: false,
       code: "provider_unavailable",
       message: "Channex offer creation unavailable (SQLSTATE 40001).",
+    });
+    // VAY-2656: our own check of Channex's answer, and a failed read, name themselves.
+    const stopped = (error: Error) =>
+      failingWith(error).execute(job("sync_ari"), { workerId: "worker" });
+    expect(await stopped(new ChannexMealSyncError("Channex room mismatch"))).toEqual({
+      ok: false,
+      code: "provider_unavailable",
+      message: "Channex offer creation unavailable: Channex room mismatch.",
+    });
+    expect(await stopped(new ChannexReadUnavailableError("http_status", 503))).toMatchObject({
+      message: expect.stringMatching(/^Channex offer creation unavailable: .*503/),
+    });
+    // Any other error's text may quote values: it stays out.
+    expect(await stopped(new Error("guest Jane"))).toMatchObject({
+      message: "Channex offer creation unavailable.",
     });
     // A broken socket's code is five letters too, but it is no SQLSTATE.
     expect(await failing("EPIPE").execute(job("sync_ari"), { workerId: "worker" })).toEqual({
@@ -1386,7 +1406,11 @@ describe("closed upload worker completion", () => {
       },
     );
     it.each([
-      ["refused", "invalid_state", "Initial Channex preparation does not complete full sync."],
+      [
+        "refused",
+        "invalid_state",
+        "Initial Channex preparation does not complete full sync (lease_unavailable).",
+      ],
       ["throw", "provider_unavailable", "Initial Channex upload unavailable."],
     ] as const)("keeps the failure for a first upload that is %s", async (first, code, message) => {
       const turn = pacedUploads([first]);

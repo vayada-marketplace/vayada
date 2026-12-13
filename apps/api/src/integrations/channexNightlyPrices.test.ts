@@ -781,7 +781,7 @@ describe("Channex published adult room preflight", () => {
     (response.data.attributes as Record<string, unknown>)[key as string] = value;
     await expect(verifyChannexOfferRoom(room, identity, request)).rejects.toThrow();
   });
-  it("accepts a room with price-neutral children, also on a legacy all-adult room type", async () => {
+  it("accepts a room with free children on every room type we have in Channex", async () => {
     const { response, request } = setup();
     const base = fixture();
     const family = {
@@ -797,13 +797,20 @@ describe("Channex published adult room preflight", () => {
     // Legacy created Channex room types with occ_adults = max_occupancy (every guest an adult).
     response.data.attributes.occ_adults = 4;
     expect(await verifyChannexOfferRoom(family, identity, request)).toEqual(expected);
-    for (const [key, value] of [
-      ["occ_adults", 5],
-      ["occ_adults", 2],
-      ["occ_children", 1],
-    ] as const) {
+    // VAY-2656: our own room-type step creates it with the PMS room's child places.
+    Object.assign(response.data.attributes, { occ_adults: 3, occ_children: 1 });
+    expect(await verifyChannexOfferRoom(family, identity, request)).toEqual(expected);
+    for (const places of [
+      { occ_adults: 5 },
+      { occ_adults: 2 },
+      { occ_children: 2 },
+      { occ_children: "1" },
+      { occ_children: undefined },
+      // Every guest as an adult AND child places: one guest too many.
+      { occ_adults: 4, occ_children: 1 },
+    ]) {
       const { response: other, request: otherRequest } = setup();
-      (other.data.attributes as Record<string, unknown>)[key] = value;
+      Object.assign(other.data.attributes, places);
       await expect(verifyChannexOfferRoom(family, identity, otherRequest)).rejects.toThrow();
     }
     const priced = {

@@ -258,7 +258,8 @@ async function enablePlan(
           latitude: property.latitude,
           longitude: property.longitude,
           timezone: property.timezone,
-          settings: { min_stay_type: "arrival" },
+          // The rates send both minimum-stay fields (channexMinimumStayCapability.ts, VAY-2656).
+          settings: { min_stay_type: "both" },
         }),
       ),
     ],

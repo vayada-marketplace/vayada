@@ -29,6 +29,26 @@ import { createPgChannexAriSchedule } from "../jobs/pmsChannexAriSchedule.js";
 import { runPmsChannexManagementWorkerOnce } from "../jobs/pmsChannexManagementWorker.js";
 import { createPmsChannexManagementTargetState } from "../jobs/pmsChannexManagementTargetState.js";
 import { createChannexManagementProvider } from "../integrations/channexManagement.js";
+import { createPgChannexManagementPlanPort } from "../integrations/channexManagementPlans.js";
+import { advancePublishedChannexOfferCreates } from "./channexPublishedOfferCreate.js";
+import { dispatchNextChannexClosedUpload } from "./channexNextClosedUpload.js";
+import { reconcilePendingChannexUploads } from "./channexPendingUploadReconciliation.js";
+import { activatePublishedChannexOffers } from "./replacementPricingOfferOwners.js";
+import {
+  prepareNextChannexOfferAriDelivery,
+  reconcilePendingChannexOfferAriDeliveries,
+} from "./channexOfferAriDelivery.js";
+import { createChannexSelfServeSetup } from "./channexSelfServeSetup.js";
+import { lockBookingPricingTermsSource } from "./bookingPricingOfferTerms.js";
+import { lockFinanceReplacementPricingReadiness } from "./financeReplacementPricingReadiness.js";
+import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
+import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
+import {
+  createReplacementChargeDeclarationStore,
+  replacementChargeFingerprint,
+} from "./replacementChargeDeclarations.js";
+import type { ReplacementOfferTerms } from "@vayada/domain-booking";
+import type { RequestContext } from "@vayada/backend-auth";
 import { ChannexAriTaskPendingError } from "../integrations/channexAriTaskReadback.js";
 import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import { createTargetPmsInventoryReservationPort } from "./pmsInventoryReservation.js";
@@ -63,6 +83,14 @@ import {
 
 import { assertChannexAlterationAvailability } from "./channexAlterationAvailability.js";
 import { reconcilePmsOccupiedInventory } from "./pmsOccupiedInventory.js";
+
+// The sync's window, 499 nights; the self-serve walk below sends four of them, one POST each.
+const horizon = vi.hoisted(() => ({ daysAhead: 498 }));
+vi.mock("../jobs/pmsChannexAriHorizon.js", () => ({
+  get DEFAULT_FULL_ARI_DAYS_AHEAD() {
+    return horizon.daysAhead;
+  },
+}));
 
 const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"];
 const ACCEPTED_AT = new Date("2026-08-04T09:00:00.000Z");
@@ -6806,6 +6834,712 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       }
     });
   });
+});
+
+// VAY-2656: the pilot's set-up stopped twice on a step that refused what the step before it had
+// made. Here nothing is written for the worker: the real set-up and the real worker, on its
+// restricted login, run against one stand-in Channex that answers with what our own requests
+// created, in the shapes staging answered with on 2026-12-13.
+describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to ready", () => {
+  const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL });
+  const repositories: PmsInventoryMaterializationRepository[] = [];
+  const fullWindow = horizon.daysAhead;
+  beforeAll(() => {
+    horizon.daysAhead = Number(process.env.SELF_SERVE_WALK_DAYS_AHEAD ?? 3);
+  });
+  afterAll(async () => {
+    horizon.daysAhead = fullWindow;
+    await Promise.all(repositories.map((repository) => repository.close()));
+    await pool.end();
+  });
+
+  function standInChannex() {
+    type Row = Record<string, unknown>;
+    const id = () => randomUUID();
+    const properties = new Map<string, Row>(),
+      rooms = new Map<string, Row>(),
+      rates = new Map<string, Row>(),
+      tasks = new Map<string, unknown>(),
+      availability = new Map<string, Map<string, number>>(),
+      nights = new Map<string, Map<string, Row>>(),
+      posts: { path: string; body: Row }[] = [];
+    const nextNight = (date: string) =>
+      new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
+    const eachNight = (value: Row, set: (night: string) => void) => {
+      const from = (value.date ?? value.date_from) as string,
+        through = (value.date ?? value.date_to) as string;
+      for (let night = from; night <= through; night = nextNight(night)) set(night);
+    };
+    const of = <T>(map: Map<string, Map<string, T>>, key: string) =>
+      map.get(key) ?? map.set(key, new Map()).get(key)!;
+    const room = (row: Row) => {
+      const { property_id, ...attributes } = row;
+      return {
+        type: "room_type",
+        id: row.id,
+        attributes: { capacity: null, ...attributes },
+        relationships: { property: { data: { id: property_id, type: "property" } } },
+      };
+    };
+    // A child rate per other guest count, each with its own id; the primary one has the rate's id.
+    const rate = (row: Row) => {
+      const { property_id, room_type_id, parent_rate_plan_id: _parent, ...attributes } = row;
+      return {
+        type: "rate_plan",
+        id: row.id,
+        attributes: { ...attributes, children_fee: "0.00", infant_fee: "0.00" },
+        relationships: {
+          property: { data: { id: property_id, type: "property" } },
+          room_type: { data: { id: room_type_id, type: "room_type" } },
+        },
+      };
+    };
+    const task = (kind: string, body: unknown) => {
+      const taskId = id();
+      tasks.set(taskId, { kind, body });
+      return Response.json({ data: [{ type: "task", id: taskId }], meta: { message: "Success" } });
+    };
+    const list = (rows: Row[], url: URL, view: (row: Row) => unknown) =>
+      Response.json({
+        data: rows
+          .filter((row) => {
+            const title = url.searchParams.get("filter[title]"),
+              property = url.searchParams.get("filter[property_id]");
+            return (!title || row.title === title) && (!property || row.property_id === property);
+          })
+          .map(view),
+        meta: { total: rows.length, page: 1, limit: 100 },
+      });
+    const send = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input)),
+        [, kind, one] = /^\/api\/v1\/([a-z_]+)(?:\/([^/]+))?$/.exec(url.pathname) ?? [];
+      const missing = () =>
+        Response.json({ errors: { code: "resource_not_found" } }, { status: 404 });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, Row>;
+        posts.push({ path: url.pathname, body });
+        if (kind === "properties") {
+          const row = { ...body.property!, id: id() };
+          properties.set(row.id, row);
+          return Response.json(
+            { data: { type: "property", id: row.id, attributes: row } },
+            { status: 201 },
+          );
+        }
+        if (kind === "room_types") {
+          const row = { ...body.room_type!, id: id() };
+          rooms.set(row.id, row);
+          return Response.json({ data: room(row) }, { status: 201 });
+        }
+        if (kind === "rate_plans") {
+          const sent = body.rate_plan!,
+            rateId = id(),
+            parent = rooms.get(sent.room_type_id as string);
+          const options = sent.options as { occupancy: number; is_primary: boolean }[];
+          // Channex refuses a rate for more adults than its room type takes.
+          if (!parent || options.some((o) => o.occupancy > (parent.occ_adults as number)))
+            return Response.json({ errors: { code: "validation_error" } }, { status: 422 });
+          const row = {
+            ...sent,
+            id: rateId,
+            options: options.map((option) => ({
+              id: option.is_primary ? rateId : id(),
+              occupancy: option.occupancy,
+              is_primary: option.is_primary,
+              rate: "0.00",
+              inherit_rate: false,
+              derived_option: option.is_primary ? null : { rate: [] },
+            })),
+          };
+          rates.set(rateId, row);
+          return Response.json({ data: rate(row) }, { status: 201 });
+        }
+        if (kind === "availability") {
+          for (const value of body.values as unknown as Row[]) {
+            if (!rooms.has(value.room_type_id as string)) return missing();
+            eachNight(value, (night) =>
+              of(availability, value.room_type_id as string).set(
+                night,
+                value.availability as number,
+              ),
+            );
+          }
+          return task("Property.UpdateAvailability", body);
+        }
+        if (kind === "restrictions") {
+          for (const value of body.values as unknown as Row[]) {
+            const {
+              property_id: _p,
+              rate_plan_id,
+              date,
+              date_from,
+              date_to,
+              rates: prices,
+            } = value;
+            const row = rates.get(rate_plan_id as string);
+            if (!row) return missing();
+            const limits = Object.fromEntries(
+              Object.entries(value).filter(
+                ([key]) =>
+                  ![
+                    "property_id",
+                    "rate_plan_id",
+                    "date",
+                    "date_from",
+                    "date_to",
+                    "rates",
+                  ].includes(key),
+              ),
+            );
+            eachNight({ date, date_from, date_to }, (night) => {
+              for (const option of row.options as { id: string; occupancy: number }[]) {
+                const price = (prices as { occupancy: number; rate: string }[] | undefined)?.find(
+                  (entry) => entry.occupancy === option.occupancy,
+                );
+                const shown = of(nights, option.id);
+                shown.set(night, {
+                  ...shown.get(night),
+                  ...limits,
+                  ...(price ? { rate: price.rate } : {}),
+                });
+              }
+            });
+          }
+          return task("Property.UpdateRestrictions", body);
+        }
+        throw new Error(`Unexpected Channex POST ${url.pathname}`);
+      }
+      if (init?.method && init.method !== "GET")
+        throw new Error(`Unexpected Channex ${init.method} ${url.pathname}`);
+      if (kind === "tasks") {
+        const found = tasks.get(one!) as { kind: string; body: unknown } | undefined;
+        return found
+          ? Response.json({
+              data: {
+                type: "task",
+                id: one,
+                attributes: {
+                  id: one,
+                  task: found.kind,
+                  payload: found.body,
+                  success: true,
+                  errors: [],
+                  received_at: "2026-09-16T00:00:00.000001",
+                  executed_at: "2026-09-16T00:00:00.000002",
+                  finished_at: "2026-09-16T00:00:00.000003",
+                },
+              },
+            })
+          : missing();
+      }
+      if (kind === "properties") {
+        const view = (row: Row) => ({
+          type: "property",
+          id: row.id,
+          attributes: {
+            ...row,
+            settings: { ...(row.settings as Row), cut_off_time: null, cut_off_days: null },
+          },
+        });
+        if (!one) return list([...properties.values()], url, view);
+        const row = properties.get(one);
+        return row ? Response.json({ data: view(row) }) : missing();
+      }
+      if (kind === "room_types") {
+        if (!one) return list([...rooms.values()], url, room);
+        const row = rooms.get(one);
+        return row ? Response.json({ data: room(row) }) : missing();
+      }
+      if (kind === "rate_plans") {
+        if (one === "options")
+          return list([...rates.values()], url, (row) => ({
+            type: "rate_plan",
+            id: row.id,
+            attributes: {
+              id: row.id,
+              property_id: row.property_id,
+              room_type_id: row.room_type_id,
+              parent_rate_plan_id: null,
+              currency: row.currency,
+              sell_mode: row.sell_mode,
+              meal_type: row.meal_type,
+            },
+          }));
+        const row = one ? rates.get(one) : undefined;
+        return row ? Response.json({ data: rate(row) }) : missing();
+      }
+      if (kind === "availability") {
+        const from = url.searchParams.get("filter[date][gte]")!,
+          through = url.searchParams.get("filter[date][lte]")!;
+        return Response.json({
+          data: Object.fromEntries(
+            [...rooms.keys()].map((roomId) => [
+              roomId,
+              Object.fromEntries(
+                [...of(availability, roomId)].filter(
+                  ([night]) => night >= from && night <= through,
+                ),
+              ),
+            ]),
+          ),
+        });
+      }
+      if (kind === "restrictions") {
+        const date = url.searchParams.get("filter[date]")!,
+          fields = url.searchParams.get("filter[restrictions]")!.split(","),
+          only = url.searchParams.get("filter[rate_plan_id]");
+        return Response.json({
+          data: Object.fromEntries(
+            [...nights]
+              .filter(([key]) => !only || key === only)
+              .map(([key, dates]) => [
+                key,
+                {
+                  [date]: Object.fromEntries(
+                    Object.entries(dates.get(date) ?? {}).filter(([field]) =>
+                      fields.includes(field),
+                    ),
+                  ),
+                },
+              ]),
+          ),
+        });
+      }
+      throw new Error(`Unexpected Channex GET ${url.pathname}`);
+    };
+    return { send, posts, rooms, rates, nights, availability };
+  }
+
+  /** Published prices, as the PMS publishes them: one flexible offer, taxes included, paid at the
+   * hotel or by bank transfer (the pilot's set-up), in IDR. */
+  async function publishPrices(f: Fixture, children: number) {
+    const { propertyId, organizationId, roomTypeId, actorUserId } = f,
+      membershipId = randomUUID(),
+      roleKey = `walk_${randomUUID()}`,
+      capacity = { total: 2 + children, adults: 2, children },
+      scope = { actorUserId, organizationId, propertyId };
+    await pool.query("UPDATE pms.room_types SET occupancy_limits=$2 WHERE id=$1", [
+      roomTypeId,
+      capacity,
+    ]);
+    await pool.query(
+      `INSERT INTO pms.rooms(property_id,room_type_id,room_number,status)
+       VALUES($1,$2,'1','available'),($1,$2,'2','available')`,
+      [propertyId, roomTypeId],
+    );
+    await pool.query(
+      "INSERT INTO pms.property_pricing_settings(property_id,currency) VALUES($1,'IDR')",
+      [propertyId],
+    );
+    await pool.query(
+      `INSERT INTO hotel_catalog.property_locations(property_id,timezone,country_code,city,street_address)
+       VALUES($1,'Europe/Berlin','DE','Berlin','Teststrasse 1')`,
+      [propertyId],
+    );
+    await pool.query(
+      `INSERT INTO identity.organization_memberships(id,organization_id,user_id,role_key,property_access_mode,access_origin)
+       VALUES($1,$2,$3,$4,'all','agency')`,
+      [membershipId, organizationId, actorUserId, roleKey],
+    );
+    const permissions = ["pms.rooms_rates.read", "pms.rooms_rates.manage"];
+    for (const permission of permissions)
+      await pool.query(
+        `INSERT INTO identity.role_permission_grants(organization_kind,role_key,permission_key)
+         VALUES('hotel_group',$1,$2)`,
+        [roleKey, permission],
+      );
+    await pool.query(
+      `INSERT INTO identity.organization_resource_links(organization_id,product,resource_type,resource_id,relationship)
+       VALUES($1,'hotel_catalog','property',$2,'owner'),($1,'pms','pms_property',$2,'owner')`,
+      [organizationId, propertyId],
+    );
+    await pool.query(
+      "INSERT INTO identity.product_entitlements(organization_id,product,entitlement_key) VALUES($1,'pms','property-management')",
+      [organizationId],
+    );
+    const context = {
+      actor: {
+        internalUserId: actorUserId,
+        email: "walk@example.test",
+        status: "active",
+        providerIdentity: { provider: "workos", providerUserId: "walk" },
+      },
+      selectedOrganization: { organizationId, kind: "hotel_group", status: "active" },
+      membership: { membershipId, roleKey, status: "active", permissions, workosRoleSlugs: [] },
+      linkedResources: [
+        {
+          product: "pms",
+          resourceType: "pms_property",
+          resourceId: propertyId,
+          relationship: "owner",
+          status: "active",
+        },
+      ],
+      entitlements: [{ product: "pms", key: "property-management", status: "active" }],
+      locale: "en",
+      currency: "IDR",
+      audit: { requestId: randomUUID(), source: "web", receivedAt: new Date().toISOString() },
+    } as unknown as RequestContext;
+    const terms = {
+      roomTypeId,
+      offerId: "flex",
+      revision: randomUUID(),
+      cancellation: { kind: "non_refundable" },
+      payment: { kind: "full", acceptedMethods: ["pay_at_property", "bank_transfer"] },
+    } as ReplacementOfferTerms;
+    await pool.query(
+      `INSERT INTO booking.pricing_v2_offer_terms(property_id,room_type_id,offer_id,revision,terms,request_id,request_hash,actor_user_id)
+       VALUES($1,$2,'flex',$3,$4,$5,$6,$7)`,
+      [propertyId, roomTypeId, terms.revision, terms, randomUUID(), "0".repeat(64), actorUserId],
+    );
+    await pool.query(
+      "INSERT INTO booking.pricing_v2_offer_term_heads(property_id,room_type_id,offer_id,revision) VALUES($1,$2,'flex',$3)",
+      [propertyId, roomTypeId, terms.revision],
+    );
+    await pool.query(
+      `INSERT INTO finance.payment_settings(property_id,payments_enabled,accepted_methods,default_currency)
+       VALUES($1,true,'{pay_at_property,bank_transfer}','IDR')`,
+      [propertyId],
+    );
+    await pool.query(
+      `INSERT INTO finance.bank_transfer_destinations(property_id,revision,ciphertext,key_arn,account_last4)
+       VALUES($1,1,$2,'key','3000')`,
+      [propertyId, Buffer.alloc(40)],
+    );
+    const client = await pool.connect();
+    let sources, finance;
+    try {
+      await client.query("BEGIN");
+      sources = {
+        room: (await lockPmsReplacementPricingRoomSource(client, propertyId))!,
+        terms: (await lockBookingPricingTermsSource(client, propertyId))!,
+        finance: (await lockFinanceReplacementPricingSource(client, propertyId))!,
+      };
+      finance = await lockFinanceReplacementPricingReadiness(client, {
+        propertyId,
+        currency: "IDR",
+        pricingRevision: 1,
+        terms: [terms],
+      });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    if (finance.kind !== "ready")
+      throw new Error(`Finance is not ready: ${JSON.stringify(finance)}`);
+    const rules = {
+      minArrivalNights: 1,
+      maxStayNights: null,
+      closedToArrival: false,
+      closedToDeparture: false,
+      stopSell: false,
+    };
+    const configuration = {
+      version: "pricing.v2",
+      propertyId,
+      roomTypeId,
+      revision: 1,
+      currency: "IDR",
+      capacity,
+      children: {
+        adultFromAge: 18,
+        bands: [{ fromAge: 0, throughAge: 17, nightlyMinor: "0", countsTowardCapacity: true }],
+      },
+      offers: [
+        {
+          id: "flex",
+          termsRevision: terms.revision,
+          meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
+          price: {
+            kind: "independent",
+            calendar: {
+              base: { mode: "flat", amountMinor: "50000000" },
+              months: [],
+              seasons: [],
+              weekdays: [],
+              dates: [],
+            },
+          },
+          restrictions: { kind: "own", rules, seasons: [], dates: [] },
+        },
+      ],
+    };
+    const snapshot = {
+        currency: "IDR",
+        ownerReferences: { finance: finance.evidenceId },
+        rooms: [configuration],
+      } as unknown as Parameters<typeof replacementChargeFingerprint>[1],
+      draftId = randomUUID();
+    await pool.query("INSERT INTO pms.pricing_v2_heads(property_id) VALUES($1)", [propertyId]);
+    await pool.query(
+      `INSERT INTO pms.pricing_v2_drafts(property_id,draft_id,draft_revision,base_revision,source_revisions,snapshot,actor_user_id)
+       VALUES($1,$2,1,0,$3,$4,$5)`,
+      [propertyId, draftId, sources, snapshot, actorUserId],
+    );
+    const charges = await createReplacementChargeDeclarationStore(pool).confirm(context, scope, {
+      draftId,
+      expectedDraftRevision: 1,
+      claimedFingerprint: replacementChargeFingerprint(propertyId, snapshot, sources)!,
+      declaration: "all_mandatory_charges_included",
+      requestId: randomUUID(),
+    });
+    const publish = await pool.connect();
+    try {
+      await publish.query("BEGIN");
+      await publish.query(
+        `INSERT INTO pms.pricing_v2_revisions(property_id,revision,currency,source_revisions,owner_references,request_id,request_hash,actor_user_id,room_count)
+         VALUES($1,1,'IDR',$2,$3,$4,$5,$6,1)`,
+        [
+          propertyId,
+          sources,
+          { ...snapshot.ownerReferences, charges: charges.id },
+          randomUUID(),
+          "a".repeat(64),
+          actorUserId,
+        ],
+      );
+      await publish.query(
+        "INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration) VALUES($1,1,$2,'IDR',$3)",
+        [propertyId, roomTypeId, configuration],
+      );
+      await publish.query("UPDATE pms.pricing_v2_heads SET revision=1 WHERE property_id=$1", [
+        propertyId,
+      ]);
+      await publish.query("COMMIT");
+    } finally {
+      await publish.query("ROLLBACK");
+      publish.release();
+    }
+    return context;
+  }
+
+  it.each([
+    ["a place for a child, as the pilot's", 1],
+    ["adults only", 0],
+  ])(
+    "creates, opens and sends a room with %s, each step using the last one's result",
+    async (_room, children) => {
+      const admin = await pool.connect();
+      let f: Fixture;
+      try {
+        f = await createFixture(admin, repositories, [2]);
+      } finally {
+        admin.release();
+      }
+      const { propertyId, roomTypeId } = f;
+      const context = await publishPrices(f, children);
+      const days = (
+        await pool.query<{ day: string }>(
+          `SELECT ((clock_timestamp() AT TIME ZONE 'Europe/Berlin')::date + n)::text AS day
+         FROM generate_series(0,$1::int) n ORDER BY n`,
+          [Math.min(horizon.daysAhead, 365)],
+        )
+      ).rows.map(({ day }) => day);
+      await f.repository.materializeInventory(
+        materializationCommand(f, "vay-2656-walk", 1, days[0]!, days.at(-1)!),
+      );
+      const channex = standInChannex();
+      const read = async (path: string) => {
+        const response = await channex.send(new URL(path, "https://staging.channex.io"));
+        if (!response.ok) throw new Error(`channex_read_${response.status}`);
+        return response.json();
+      };
+      const setup = createChannexSelfServeSetup({
+        pool,
+        readiness: { read: async () => ({ ready: true }) as never },
+        pilotIds: () => [propertyId],
+        channexGet: read,
+        ownershipChanged: async () => undefined,
+      });
+
+      const role = CHANNEX_MANAGEMENT_WORKER_ROLE;
+      const admitted = [
+        ["platform.channex_management_worker_operations", ["enable"]],
+        ["platform.channex_management_worker_claimed_operations", ["provision", "sync_ari"]],
+      ] as const;
+      const added: [string, string][] = [];
+      await pool.query(
+        `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+      );
+      const login = new URL(TEST_DATABASE_URL!);
+      login.username = role;
+      login.password = "fixture";
+      const worker = new pg.Pool({ connectionString: login.toString(), max: 4 });
+      const inventory = f.workerRepository(login.toString());
+      const plans = createPgChannexManagementPlanPort({
+        connectionString: login.toString(),
+        roomTypeProvisioning: true,
+        bookingRevisionHandoff: async () => undefined,
+      });
+      try {
+        await pool.query(
+          `GRANT USAGE ON SCHEMA platform,pms,identity,hotel_catalog,booking,finance TO ${role}`,
+        );
+        for (const [table, grants] of Object.entries(channexManagementWorkerPrivileges))
+          for (const [kind, columns] of Object.entries(grants))
+            await pool.query(
+              `GRANT ${kind}${columns === true ? "" : `(${columns.join(",")})`} ON ${table} TO ${role}`,
+            );
+        await pool.query(
+          `GRANT SELECT ON platform.channex_management_worker_claimed_operations TO ${role}`,
+        );
+        // Production's admitted operations: enable for a hotel not connected yet, the rest for the
+        // hotels with an active claim. Only rows this test added are removed again.
+        for (const [table, operations] of admitted)
+          for (const operation of operations) {
+            const row = await pool.query(
+              `INSERT INTO ${table}(operation_type) VALUES($1) ON CONFLICT DO NOTHING`,
+              [operation],
+            );
+            if (row.rowCount) added.push([table, operation]);
+          }
+        const store = createPgPmsChannexManagementWorkerStore({
+          connectionString: login.toString(),
+          // The production claim query, limited to this hotel: other suites' jobs stay where they are.
+          pool: {
+            connect: async () => {
+              const client = await worker.connect();
+              return {
+                release: client.release.bind(client),
+                query: (text: string, values?: unknown[]) =>
+                  client.query(
+                    text.includes('max_attempts AS "maxAttempts"')
+                      ? text.replace(
+                          "WHERE queue_name = $1",
+                          `WHERE property_id='${propertyId}'::uuid AND queue_name = $1`,
+                        )
+                      : text,
+                    values,
+                  ),
+              };
+            },
+            end: async () => {},
+          },
+          targetState: createPmsChannexManagementTargetState(),
+          ariSyncMutating: true,
+          claimedOwnedPropertyIds: [propertyId],
+          claimedEnableJobs: true,
+          selfServeProvisioning: true,
+        });
+        // As server.ts wires it under the claimed scope.
+        const provider = createChannexManagementProvider({
+          apiBaseUrl: "https://staging.channex.io",
+          apiKey: "synthetic",
+          canSyncAri: true,
+          fetch: channex.send as typeof fetch,
+          // As many nights per turn as production sends, without its waits.
+          uploadPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
+          availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
+          plans,
+          dispatchClosedUpload: (lease, ports) =>
+            dispatchNextChannexClosedUpload(worker, lease, ports),
+          advancePublishedOffers: (lease, ports) =>
+            advancePublishedChannexOfferCreates(worker, lease, ports),
+          reconcileClosedUploads: (lease, get) =>
+            reconcilePendingChannexUploads(worker, lease, get),
+          reconcileRoomAvailability: async (lease, get) => {
+            const batch = await reconcilePendingChannexRoomAvailabilityBatch(worker, lease, get);
+            return batch.kind === "pending_availability_reconciled"
+              ? reconcilePendingChannexRoomAvailability(worker, inventory, lease, get)
+              : batch;
+          },
+          prepareRoomAvailability: (lease, get) =>
+            prepareNextChannexRoomAvailabilityDispatch(worker, inventory, lease, get),
+          activatePublishedOffers: (lease, options) =>
+            activatePublishedChannexOffers(worker, lease, options),
+          reconcileOfferDeliveries: (lease, get) =>
+            reconcilePendingChannexOfferAriDeliveries(worker, lease, get),
+          prepareOfferDelivery: (lease) => prepareNextChannexOfferAriDelivery(worker, lease),
+        });
+        const schedule = createPgChannexAriSchedule(TEST_DATABASE_URL!, {
+          propertyIds: [propertyId],
+        });
+        const state = async () =>
+          (
+            await pool.query(
+              `SELECT step,status,failure_code AS "failureCode",progress FROM pms.channex_self_serve_setups WHERE property_id=$1`,
+              [propertyId],
+            )
+          ).rows[0];
+        const failures = async () =>
+          (
+            await pool.query(
+              `SELECT job.job_type AS job,attempt.attempt_number AS attempt,attempt.error_message AS error
+             FROM platform.job_attempts attempt JOIN platform.jobs job ON job.id=attempt.job_id
+             WHERE job.property_id=$1 AND attempt.error_message IS NOT NULL ORDER BY attempt.started_at`,
+              [propertyId],
+            )
+          ).rows;
+        const steps: string[] = [];
+        try {
+          expect(await setup.start(context, propertyId)).toMatchObject({ ok: true });
+          for (let turn = 0; turn < 120; turn += 1) {
+            await setup.advance(propertyId);
+            const now = await state();
+            if (steps.at(-1) !== now.step) steps.push(now.step);
+            if (now.status !== "running") break;
+            await schedule.enqueue();
+            await pool.query(
+              `UPDATE platform.jobs SET run_after=now()
+             WHERE property_id=$1 AND queue_name='pms.channex.management' AND status='pending'`,
+              [propertyId],
+            );
+            await runPmsChannexManagementWorkerOnce({ store, provider, workerId: "walk" });
+          }
+        } finally {
+          await schedule.close();
+        }
+        expect({ ...(await state()), failures: await failures() }).toMatchObject({
+          step: "ready",
+          status: "done",
+          failureCode: null,
+          failures: [],
+        });
+        // The set-up takes two steps of its own in the same call: convert_claim and open_sales.
+        expect(steps).toEqual([
+          "create_property",
+          "create_room_types",
+          "create_rates",
+          "send",
+          "ready",
+        ]);
+        // What Channex holds now: one room with the PMS's places, one rate, open and at the price.
+        expect([...channex.rooms.values()]).toMatchObject([
+          { occ_adults: 2, occ_children: children },
+        ]);
+        expect(channex.rates.size).toBe(1);
+        const [rateId] = channex.rates.keys();
+        for (const day of days) {
+          expect(channex.nights.get(rateId!)?.get(day)).toMatchObject({
+            rate: "500000.00",
+            stop_sell: false,
+          });
+          expect([...channex.availability.values()][0]?.get(day)).toBe(2);
+        }
+        expect(
+          (
+            await pool.query(
+              "SELECT sales_state FROM pms.channex_offer_targets WHERE property_id=$1 AND room_type_id=$2",
+              [propertyId, roomTypeId],
+            )
+          ).rows,
+        ).toEqual([{ sales_state: "open" }]);
+      } finally {
+        await plans.close();
+        await inventory.close();
+        await worker.end();
+        for (const [table, operation] of added)
+          await pool.query(`DELETE FROM ${table} WHERE operation_type=$1`, [operation]);
+        await pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+        await pool.query(
+          `UPDATE platform.jobs SET status='canceled',finished_at=now(),locked_at=NULL,locked_by=NULL
+         WHERE property_id=$1 AND status IN ('pending','running')`,
+          [propertyId],
+        );
+      }
+    },
+    120_000,
+  );
 });
 
 async function createFixture(

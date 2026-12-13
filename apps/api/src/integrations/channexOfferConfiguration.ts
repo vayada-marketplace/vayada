@@ -193,13 +193,19 @@ export async function verifyChannexOfferRoom(
     externalRoomTypeId: identity?.externalRoomTypeId,
     adults: configuration.capacity.adults,
   };
-  // Legacy created Channex room types with every guest as an adult (occ_adults = the total);
-  // with price-neutral children that room type still carries the adults-only offer.
-  const channexAdults = new Set(
-    configuration.capacity.children > 0
-      ? [expected.adults, configuration.capacity.total]
-      : [expected.adults],
-  );
+  // The offer names adults only, and children are free here (checked above), so each of these
+  // Channex room types carries it, as [occ_adults, occ_children]: the adults alone; the adults and
+  // the child places, as our own room-type step creates it (channexManagementPlans.ts, VAY-2656);
+  // and every guest as an adult, as legacy created it.
+  const { adults, children, total } = configuration.capacity;
+  const channexPlaces: readonly (readonly [unknown, unknown])[] =
+    children > 0
+      ? [
+          [adults, 0],
+          [adults, children],
+          [total, 0],
+        ]
+      : [[adults, 0]];
   if (
     ![expected.externalPropertyId, expected.externalRoomTypeId].every(
       (id) => typeof id === "string" && id.length > 0 && id === id.trim(),
@@ -225,11 +231,10 @@ export async function verifyChannexOfferRoom(
     (propertyRelationship !== undefined && relatedProperty !== expected.externalPropertyId) ||
     attributes.room_kind !== "room" ||
     attributes.capacity !== null ||
-    !channexAdults.has(attributes.occ_adults as number) ||
-    attributes.occ_children !== 0 ||
+    !channexPlaces.some(([a, c]) => attributes.occ_adults === a && attributes.occ_children === c) ||
     attributes.occ_infants !== 0
   )
-    throw new ChannexMealSyncError("Channex room identity or adult capacity mismatch");
+    throw new ChannexMealSyncError("Channex room identity or capacity mismatch");
   return { ...expected, children: 0 as const, infants: 0 as const, roomKind: "room" as const };
 }
 
