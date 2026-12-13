@@ -192,7 +192,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });
     });
     expect(text(booking)).toContain(
-      "Booking.com doesn't let Channex read this hotel yet. Choose Channex as your connectivity provider",
+      "Check the hotel ID, and that Channex is chosen as your connectivity provider",
     );
     await act(async () => {
       booking.findByType("form").props.onSubmit({ preventDefault: () => undefined });

@@ -49,19 +49,29 @@ const room = (overrides: Partial<SelfServeRoomMatch> = {}): SelfServeRoomMatch =
   decided: false,
   roomTypeId: null,
   rates: [],
+  outdated: false,
   suggested: false,
   guestWarning: false,
   guestWarningConfirmed: false,
+  mealWarning: false,
+  mealWarningConfirmed: false,
   ...overrides,
 });
 
-// How the PMS words an offer (the API sends it; screen 4 shows `name` until it words the key).
+// How the PMS words an offer: the API sends the key, screen 4 words it.
 const key = (cancellation: "free" | "non_refundable") => ({
   meal: "room_only" as const,
   cancellation,
   days: null,
   number: null,
 });
+
+/** A channel rate as the API read it; by default its name says nothing about meals or cancellation. */
+const rate = (
+  externalRateId: string,
+  name: string,
+  says: Partial<SelfServeMatching["channelRooms"][number]["rates"][number]["says"]> = {},
+) => ({ externalRateId, name, says: { meal: null, mealSure: true, cancellation: null, ...says } });
 
 // Three Booking.com rooms: one suggested by name (two rates placed), one suggested into a smaller room
 // (guest note), one without a suggestion.
@@ -74,21 +84,21 @@ const matching = (overrides: Partial<SelfServeMatching> = {}): SelfServeMatching
       name: "Deluxe Double Room",
       maxGuests: 2,
       rates: [
-        { externalRateId: "a", name: "Standard Rate" },
-        { externalRateId: "b", name: "Non-refundable Rate" },
+        rate("a", "Standard Rate"),
+        rate("b", "Non-refundable Rate", { cancellation: "non_refundable" }),
       ],
     },
     {
       externalRoomId: "r2",
       name: "Family Suite",
       maxGuests: 4,
-      rates: [{ externalRateId: "c", name: "Standard Rate" }],
+      rates: [rate("c", "Standard Rate")],
     },
     {
       externalRoomId: "r3",
       name: "Budget Single",
       maxGuests: 1,
-      rates: [{ externalRateId: "d", name: "Standard Rate" }],
+      rates: [rate("d", "Standard Rate")],
     },
   ],
   vayadaRooms: [
@@ -149,7 +159,7 @@ const savedSet = matching({
       roomTypeId: "deluxe",
       rates: [
         { externalRateId: "a", offerId: "o1" },
-        { externalRateId: "b", offerId: null },
+        { externalRateId: "b", offerId: "o2" },
       ],
     }),
     room({
@@ -209,7 +219,8 @@ const typeMarkup = async (root: ReactTestInstance, value: string) => {
 const confirmNote = async (root: ReactTestInstance) => {
   await act(async () => {
     root
-      .find((node) => node.type === "input" && node.props.type === "checkbox")
+      .find((node) => node.type === "label" && text(node).includes("I understand"))
+      .find((node) => node.type === "input")
       .props.onChange({ target: { checked: true } });
   });
 };
@@ -237,8 +248,9 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(select(root, "Budget Single").props.value).toBe("");
     expect(all).toContain("Suggested by name");
     // The API's placements, read-only: the owner picks rooms, not rates.
-    expect(all).toContain("Standard Rate: sells at Flexible");
-    expect(all).toContain("Non-refundable Rate: sells at Non-refundable");
+    // Offers in the PMS's own words (Rooms & Rates), not the API's English name ("Flexible").
+    expect(all).toContain("Standard Rate: sells at “Flexible rate”");
+    expect(all).toContain("Non-refundable Rate: sells at “Non-refundable”");
     expect(all).toContain("Booking.com sells this room for 4 guests, but Garden Villa takes 3.");
     // 0 % by default: the channel sells at the hotel's own price.
     expect(markupInput(root).props.value).toBe("0");
@@ -280,13 +292,13 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
       roomsReadAt: "2026-12-12T10:00:00.000Z",
       rooms: [
         { externalRoomId: "r1", roomTypeId: "deluxe" },
-        { externalRoomId: "r2", roomTypeId: "villa", confirmGuestWarning: true },
+        { externalRoomId: "r2", roomTypeId: "villa", confirmGuests: { channel: 4, room: 3 } },
         { externalRoomId: "r3", roomTypeId: null },
       ],
     });
     const all = text(root);
     expect(all).toContain("Your matches are saved. Next, check everything and go live.");
-    expect(all).toContain("Non-refundable Rate: not sold, no published price fits");
+    expect(all).toContain("Non-refundable Rate: sells at “Non-refundable”");
     expect(all).not.toContain("Suggested by name");
     // A saved "Don't sell" reads as such, not as "Choose a room".
     expect(select(root, "Budget Single").props.value).toBe(DONT_SELL);
@@ -294,12 +306,13 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(buttons(root).map(text)).not.toContain("Continue");
   });
 
-  it("says a changed room's rates are placed when the owner saves", async () => {
+  it("shows where a changed room's rates sell before the save", async () => {
     const root = (await render()).root;
     await choose(root, "Deluxe Double Room", "villa");
     const all = text(root);
-    expect(all).toContain("Rates are placed on your published prices when you save.");
-    expect(all).not.toContain("Non-refundable Rate: sells at Non-refundable");
+    // The villa has one offer: every rate sells at it.
+    expect(all).toContain("Non-refundable Rate: sells at “Flexible rate”");
+    expect(all).not.toContain("Non-refundable Rate: sells at “Non-refundable”");
     // A room moved into a smaller one gets the guest note, unticked.
     await choose(root, "Family Suite", "deluxe");
     expect(text(root)).toContain(
@@ -402,7 +415,7 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(getMatching).toHaveBeenCalledTimes(2);
     expect(select(root, "Budget Single").props.value).toBe("villa");
     expect(text(root.find((node) => node.props.role === "alert"))).toContain(
-      "None of the published prices of a chosen room fits",
+      words[`${K}.match.refusal.no_rate_placed`],
     );
     // The room the refusal names is marked until the owner changes it.
     expect(select(root, "Budget Single").props["aria-invalid"]).toBe(true);
@@ -584,6 +597,213 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(text(root)).toContain("Saving sends nothing to Booking.com yet.");
   });
 
+  describe("rates whose names don't say what meals they include", () => {
+    // The Deluxe Room has a breakfast offer too.
+    const withBreakfast = (overrides: Partial<SelfServeMatching> = {}) => {
+      const base = matching();
+      const [deluxe, villa] = base.vayadaRooms;
+      const breakfast = {
+        offerId: "o4",
+        name: "Breakfast",
+        nameKey: { ...key("free"), meal: "breakfast" as const },
+        mealPlan: "breakfast",
+        maxGuests: 2,
+      };
+      return matching({
+        ...overrides,
+        vayadaRooms: [{ ...deluxe, offers: [...deluxe.offers, breakfast] }, villa],
+      });
+    };
+    const tick = (root: ReactTestInstance) =>
+      root
+        .findAll(
+          (node) => node.type === "label" && text(node).includes("These rates don't include"),
+        )
+        .flatMap((label) => label.findAll((node) => node.type === "input"))[0];
+    const answer = async (root: ReactTestInstance, checked: boolean) => {
+      await act(async () => {
+        tick(root).props.onChange({ target: { checked } });
+      });
+    };
+
+    it("lists them with their price and keeps Save off until the owner confirms", async () => {
+      const actions = matchActions({
+        getMatching: vi.fn(async () => withBreakfast()),
+        saveMatching: vi.fn(async () => withBreakfast(savedSet)),
+      });
+      const root = (await render(actions)).root;
+      expect(text(root)).toContain(
+        "Deluxe Double Room, Standard Rate: sells at “Flexible rate”, without breakfast",
+      );
+      expect(text(root)).toContain(
+        "Deluxe Double Room, Non-refundable Rate: sells at “Non-refundable”, without breakfast",
+      );
+      // The villa has one offer: nothing to ask there.
+      expect(text(root)).not.toContain("Family Suite, Standard Rate");
+      await choose(root, "Budget Single", DONT_SELL);
+      await confirmNote(root);
+      expect(button(root, "Save matches").props.disabled).toBe(true);
+      expect(text(root)).toContain(words[`${K}.match.meals.needed`]);
+      await answer(root, true);
+      expect(text(root)).not.toContain(words[`${K}.match.meals.needed`]);
+      await save(root);
+      expect(actions.saveMatching).toHaveBeenCalledWith(
+        "booking_com",
+        expect.objectContaining({
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: "deluxe",
+              // What was on the list: each rate, its offer and that offer's meals.
+              confirmMeals: [
+                { externalRateId: "a", offerId: "o1", meal: "room_only" },
+                { externalRateId: "b", offerId: "o2", meal: "room_only" },
+              ],
+            },
+            { externalRoomId: "r2", roomTypeId: "villa", confirmGuests: { channel: 4, room: 3 } },
+            { externalRoomId: "r3", roomTypeId: null },
+          ],
+        }),
+      );
+    });
+
+    it("asks about a meal in a name with unknown words, for what the rate shows", async () => {
+      const base = withBreakfast();
+      const [first, ...others] = base.channelRooms;
+      const seaside = rate("a", "Breakfast Seaside Package", {
+        meal: "breakfast",
+        mealSure: false,
+      });
+      const getMatching = async () => ({
+        ...base,
+        channelRooms: [{ ...first, rates: [seaside] }, ...others],
+      });
+      const root = (await render(matchActions({ getMatching }))).root;
+      expect(text(root)).toContain(
+        "Deluxe Double Room, Breakfast Seaside Package: sells at “Breakfast included”, with breakfast only",
+      );
+      expect(text(root)).toContain("These rates include no more meals than shown here.");
+      expect(text(root)).not.toContain("These rates don't include breakfast");
+    });
+
+    it("asks again when the list changes, and keeps an answer for the same list", async () => {
+      const root = (await render(matchActions({ getMatching: async () => withBreakfast() }))).root;
+      await answer(root, true);
+      await choose(root, "Budget Single", "deluxe");
+      expect(text(root)).toContain("Budget Single, Standard Rate: sells at “Flexible rate”");
+      expect(tick(root).props.checked).toBe(false);
+      await choose(root, "Budget Single", DONT_SELL);
+      expect(tick(root).props.checked).toBe(true);
+    });
+
+    it("takes the saved answer, and asks when the hotel added breakfast after the save", async () => {
+      const saved = (confirmed: boolean) =>
+        withBreakfast({
+          ...savedSet,
+          complete: confirmed,
+          matches: savedSet.matches.map((match) =>
+            match.externalRoomId === "r1"
+              ? { ...match, mealWarning: true, mealWarningConfirmed: confirmed }
+              : match,
+          ),
+        });
+      const done = (await render(matchActions({ getMatching: async () => saved(true) }))).root;
+      expect(tick(done).props.checked).toBe(true);
+      expect(button(done, "Save matches").props.disabled).toBe(true);
+      expect(text(done)).not.toContain(words[`${K}.match.unsaved`]);
+
+      const added = (await render(matchActions({ getMatching: async () => saved(false) }))).root;
+      expect(text(added)).toContain(words[`${K}.match.savedIncomplete`]);
+      expect(text(added)).toContain(words[`${K}.match.meals.needed`]);
+      await answer(added, true);
+      expect(button(added, "Save matches").props.disabled).toBe(false);
+
+      const staff = (await render(matchActions({ getMatching: async () => saved(true) }), false))
+        .root;
+      expect(tick(staff)).toBeUndefined();
+      expect(text(staff)).toContain("without breakfast");
+      expect(text(staff)).toContain(words[`${K}.match.guestConfirmed`]);
+    });
+  });
+
+  it("keeps Save off, with the reason, while a chosen room can't sell any of the channel's rates", async () => {
+    const base = matching();
+    const [first, second, third] = base.channelRooms;
+    const getMatching = async () =>
+      matching({
+        channelRooms: [
+          first,
+          second,
+          { ...third, rates: [rate("d", "Breakfast Rate", { meal: "breakfast" })] },
+        ],
+      });
+    const root = (await render(matchActions({ getMatching }))).root;
+    await confirmNote(root);
+    // The Deluxe Room has no breakfast price, and neither has the villa, its only offer included.
+    for (const choice of ["deluxe", "villa"]) {
+      await choose(root, "Budget Single", choice);
+      expect(text(root)).toContain("Breakfast Rate: not sold, no published price fits");
+      expect(text(root)).toContain("None of the rates of “Budget Single” can sell");
+      expect(button(root, "Save matches").props.disabled).toBe(true);
+    }
+    await choose(root, "Budget Single", DONT_SELL);
+    expect(text(root)).not.toContain("None of the rates of");
+    expect(button(root, "Save matches").props.disabled).toBe(false);
+  });
+
+  it("says why a rate isn't sold: its price isn't in Channex yet, or its name isn't clear", async () => {
+    const base = matching();
+    const [deluxe, villa] = base.vayadaRooms;
+    const [first, ...others] = base.channelRooms;
+    const getMatching = async () =>
+      matching({
+        vayadaRooms: [
+          { ...deluxe, offers: [deluxe.offers[0], { ...deluxe.offers[1], offerId: null }] },
+          villa,
+        ],
+        channelRooms: [
+          { ...first, rates: [...first.rates, rate("e", "Dinner Special", { meal: "unclear" })] },
+          ...others,
+        ],
+      });
+    const all = text((await render(matchActions({ getMatching }))).root);
+    expect(all).toContain("Standard Rate: sells at “Flexible rate”");
+    expect(all).toContain(
+      "Non-refundable Rate: not sold yet. “Non-refundable” isn't in Channex yet; the rate sells once it is.",
+    );
+    expect(all).toContain("Dinner Special: not sold, its meals or cancellation terms aren't clear");
+  });
+
+  it("lets the owner save again when prices or rates moved since the save", async () => {
+    const moved: SelfServeMatching = {
+      ...savedSet,
+      complete: false,
+      matches: savedSet.matches.map((match) =>
+        match.externalRoomId === "r1" ? { ...match, outdated: true } : match,
+      ),
+    };
+    const actions = matchActions({ getMatching: vi.fn(async () => moved) });
+    const root = (await render(actions)).root;
+    const before = text(root);
+    expect(before).toContain(words[`${K}.match.rate.outdated`]);
+    expect(before).toContain(words[`${K}.match.outdated`]);
+    // It isn't the owner's edit, and no price is missing.
+    expect(before).not.toContain(words[`${K}.match.unsaved`]);
+    expect(before).not.toContain("no published price fits");
+    expect(button(root, "Save matches").props.disabled).toBe(false);
+    await save(root);
+    expect(actions.saveMatching).toHaveBeenCalledTimes(1);
+    expect(text(root)).not.toContain(words[`${K}.match.rate.outdated`]);
+    expect(button(root, "Save matches").props.disabled).toBe(true);
+
+    const staff = text(
+      (await render(matchActions({ getMatching: async () => moved }), false)).root,
+    );
+    expect(staff).toContain(words[`${K}.match.rate.outdated`]);
+    expect(staff).toContain(words[`${K}.match.savedIncomplete`]);
+    expect(staff).not.toContain(words[`${K}.match.outdated`]);
+  });
+
   it("brings back the saved guest confirmation when the owner returns to the saved room", async () => {
     const root = (await render(matchActions({ getMatching: vi.fn(async () => savedSet) }))).root;
     const tick = () =>
@@ -639,6 +859,7 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
       no_rate_placed: true,
       room_not_sellable: true,
       guest_warning_unconfirmed: true,
+      meals_unconfirmed: true,
       markup_invalid: true,
       channel_rooms_changed: true,
       channel_busy: true,
@@ -697,6 +918,8 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(all).toContain(wordsDe[`${K}.match.title.booking_com`]);
     expect(all).toContain(wordsDe[`${K}.match.choose`]);
     expect(all).toContain(wordsDe[`${K}.match.save`]);
+    expect(all).toContain("Standard Rate: verkauft zu „Flexibler Tarif“");
+    expect(all).toContain("Non-refundable Rate: verkauft zu „Nicht erstattbar“");
     await typeMarkup(root, "12,5");
     await choose(root, "Deluxe Double Room", "");
     const after = text(root);

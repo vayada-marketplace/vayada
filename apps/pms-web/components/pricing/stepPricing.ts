@@ -54,6 +54,25 @@ export function headlineMinor(price: RoomPrice): string {
   return price.amountsMinor.reduce((low, amount) => (BigInt(amount) < BigInt(low) ? amount : low));
 }
 
+/** An option's name key as the booking domain builds it (the Channel manager's API sends the same). */
+type OfferNameKey = Pick<
+  ReturnType<typeof pricingOfferNameKeys>[number],
+  "meal" | "cancellation" | "number"
+>;
+
+/** An option's name in the PMS's words. Without terms (`cancellation` null) its meal and its place in the
+ * room name it; a later option with the same name is numbered. */
+export function offerName(key: OfferNameKey, position: number, t: Translate): string {
+  if (!key.cancellation)
+    return t("pricing.steps.name.fallback", {
+      number: position,
+      meal: t(`pricing.meal.${key.meal}`),
+    });
+  const kind = key.cancellation === "free" ? "flexible" : key.cancellation;
+  const name = t(`pricing.steps.name.${kind}.${key.meal}`);
+  return key.number ? t("pricing.steps.name.numbered", { name, number: key.number }) : name;
+}
+
 /** Option names, since the engine stores none: from the meal plan and the cancellation terms ("Flexible rate",
  * "Breakfast included, non-refundable"), with the booking page's rule (VAY-2188). Without terms (still loading, or
  * failed) the meal plan and position name it. Later options with the same name are numbered. */
@@ -72,23 +91,7 @@ export function optionNames(
     }),
   );
   return Object.fromEntries(
-    room.offers.map((offer, index) => {
-      const key = keys[index];
-      if (!key.cancellation)
-        return [
-          offer.id,
-          t("pricing.steps.name.fallback", {
-            number: index + 1,
-            meal: t(`pricing.meal.${offer.meal.kind}`),
-          }),
-        ];
-      const kind = key.cancellation === "free" ? "flexible" : key.cancellation;
-      const name = t(`pricing.steps.name.${kind}.${key.meal}`);
-      return [
-        offer.id,
-        key.number ? t("pricing.steps.name.numbered", { name, number: key.number }) : name,
-      ];
-    }),
+    room.offers.map((offer, index) => [offer.id, offerName(keys[index], index + 1, t)]),
   );
 }
 

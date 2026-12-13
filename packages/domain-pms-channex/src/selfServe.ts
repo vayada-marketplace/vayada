@@ -285,7 +285,20 @@ export type SelfServeChannelRoom = Readonly<{
   name: string;
   /** The most guests the channel sells it for; null when the channel doesn't say. */
   maxGuests: number | null;
-  rates: readonly Readonly<{ externalRateId: string; name: string }>[];
+  rates: readonly Readonly<{ externalRateId: string; name: string; says: SelfServeRateSays }>[];
+}>;
+
+/**
+ * What a channel rate states, from the channel's own fields or else the rate's name, as the API read it.
+ * null: it states nothing. "unclear": it states something the API can't read, or states two things, so the
+ * rate isn't sold rather than sold at a guess.
+ */
+export type SelfServeRateSays = Readonly<{
+  meal: SelfServeOfferNameKey["meal"] | "unclear" | null;
+  /** False when the name has words beside the meal that the API doesn't know: there may be more to it, so
+   * the owner confirms. */
+  mealSure: boolean;
+  cancellation: NonNullable<SelfServeOfferNameKey["cancellation"]> | "unclear" | null;
 }>;
 
 /**
@@ -300,14 +313,18 @@ export type SelfServeOfferNameKey = Readonly<{
   number: number | null;
 }>;
 
-/** A vayada room type the channel can sell, with its published offers (the only prices a rate maps to). */
+/**
+ * A vayada room type the channel can sell, with all of its published offers in the room's order (the only
+ * prices a rate maps to). At least one has a rate in Channex.
+ */
 export type SelfServeVayadaRoom = Readonly<{
   roomTypeId: string;
   name: string;
   maxGuests: number | null;
   offers: readonly Readonly<{
-    /** The published offer's target id (ChannelManagerRoom.targetId). */
-    offerId: string;
+    /** The published offer's target id (ChannelManagerRoom.targetId); null while Channex has no rate for
+     * it, so a channel rate that belongs to it can't be sold yet. */
+    offerId: string | null;
     /** English, for logs and support; the screens word `nameKey`. */
     name: string;
     nameKey: SelfServeOfferNameKey;
@@ -329,17 +346,24 @@ export type SelfServeRoomMatch = Readonly<{
    */
   roomTypeId: string | null;
   /**
-   * Each of the channel room's rates and the published offer it sells at, placed by the API (the owner
-   * doesn't pick rates): by meal plan and cancellation terms where the channel names them, otherwise by
-   * name; a room with one offer sells every rate at it. null = no offer fits, so the rate isn't sold.
-   * Empty while `roomTypeId` is null.
+   * Each of the channel room's rates and the published offer it sells at, as `selfServePlaceRates` places
+   * them (the owner doesn't pick rates). null = not sold. Empty while `roomTypeId` is null.
    */
   rates: readonly Readonly<{ externalRateId: string; offerId: string | null }>[];
+  /**
+   * The hotel's offers or the channel's rates changed since the save, so saving again would place this
+   * room's rates differently. The matching isn't `complete` until then.
+   */
+  outdated: boolean;
   /** `roomTypeId` is proposed by name and not yet saved (only while not `decided`). */
   suggested: boolean;
   /** `selfServeGuestWarning(channel room, chosen vayada room)`. */
   guestWarning: boolean;
   guestWarningConfirmed: boolean;
+  /** Some of its rates sell at an offer with fewer meals than another, and don't say what they include
+   * (`selfServePlaceRates(…).mealAssumed`): the owner confirms they include no more. */
+  mealWarning: boolean;
+  mealWarningConfirmed: boolean;
 }>;
 
 /** GET …/channels/:ota/matching. `matches` has one entry per channel room, in the channel's order. */
@@ -349,8 +373,8 @@ export type SelfServeMatching = Readonly<{
   channelRooms: readonly SelfServeChannelRoom[];
   vayadaRooms: readonly SelfServeVayadaRoom[];
   matches: readonly SelfServeRoomMatch[];
-  /** Every channel room is decided: matched (with at least one rate placed) or marked "Don't sell", and
-   * every guest warning is confirmed. Continue is enabled. */
+  /** Every channel room is decided: matched (with at least one rate placed, none `outdated`) or marked
+   * "Don't sell", and every guest and meal warning is confirmed. Continue is enabled. */
   complete: boolean;
   /** When the channel's rooms were last read from Booking.com or Airbnb. The update sends it back. */
   roomsReadAt: string;
@@ -369,8 +393,15 @@ export type SelfServeMatchingUpdate = Readonly<{
   rooms: readonly Readonly<{
     externalRoomId: string;
     roomTypeId: string | null;
-    /** Required true when the room has a guest warning. */
-    confirmGuestWarning?: boolean;
+    /** Required when the room has a guest warning: both guest counts, as the owner saw and confirmed them. */
+    confirmGuests?: Readonly<{ channel: number; room: number }>;
+    /** Required when the room has a meal warning: each rate it's about, with the offer it sells at and that
+     * offer's meals, as the owner saw and confirmed them. */
+    confirmMeals?: readonly Readonly<{
+      externalRateId: string;
+      offerId: string;
+      meal: SelfServeOfferNameKey["meal"];
+    }>[];
   }>[];
 }>;
 
@@ -385,6 +416,9 @@ export type SelfServeMatchingRefusal =
   /** The chosen room isn't an active room type with published prices. */
   | "room_not_sellable"
   | "guest_warning_unconfirmed"
+  /** A rate that doesn't say what meals it includes needs the owner's word that it includes no more, for
+   * the offer it sells at now (also when the hotel's offers changed since the owner confirmed). */
+  | "meals_unconfirmed"
   /** Not a number from 0 to 100 with at most two decimals. */
   | "markup_invalid"
   /** The channel's rooms changed on Booking.com or Airbnb since they were read: read matching again. */
@@ -394,7 +428,7 @@ export type SelfServeMatchingRefusal =
 
 /**
  * The 409 body of the matching update. The codes about rooms (`matches_incomplete`, `no_rate_placed`,
- * `room_not_sellable`, `guest_warning_unconfirmed`) name the channel rooms they refuse, so the screen can mark
+ * `room_not_sellable`, `guest_warning_unconfirmed`, `meals_unconfirmed`) name the channel rooms they refuse, so the screen can mark
  * those rows.
  */
 export type SelfServeMatchingRefusalBody = Readonly<{
@@ -417,6 +451,91 @@ export function selfServeGuestWarning(
     vayadaRoom.maxGuests !== null &&
     channelRoom.maxGuests > vayadaRoom.maxGuests
   );
+}
+
+/** From the fewest meals to the most. */
+const SELF_SERVE_MEALS: readonly SelfServeOfferNameKey["meal"][] = [
+  "room_only",
+  "breakfast",
+  "half_board",
+  "full_board",
+  "all_inclusive",
+];
+type SelfServeOffer = SelfServeVayadaRoom["offers"][number];
+const mealRank = (offer: SelfServeOffer) => SELF_SERVE_MEALS.indexOf(offer.nameKey.meal);
+const onlyOffer = (says: SelfServeRateSays, offer: SelfServeOffer) => {
+  const stated =
+    says.meal === "unclear"
+      ? SELF_SERVE_MEALS.length - 1
+      : says.meal === null
+        ? 0
+        : SELF_SERVE_MEALS.indexOf(says.meal);
+  return stated > mealRank(offer) ? null : offer;
+};
+
+/** The cancellation terms an offer may have for a rate that states these, best first. A refundable rate
+ * never goes to a non-refundable offer (the cheaper price), and a non-refundable rate goes nowhere else. */
+const FITTING_TERMS = {
+  free: ["free", "partial_refund"],
+  partial_refund: ["partial_refund", "free"],
+  non_refundable: ["non_refundable"],
+} as const;
+
+/**
+ * Where each rate of a channel room sells when it's matched to this vayada room. The API saves this, and
+ * screen 4 shows it before the save.
+ * - A room with one published offer sells every rate at it, except one that states more meals than it has
+ *   (or meals that can't be read): that would give them away.
+ * - Otherwise the rate needs an offer with the meals and the cancellation terms it states. One that states
+ *   no terms takes the offer that refunds most, and a non-refundable one only where the room has no other.
+ * - One that states no meals takes the fitting offer with the fewest.
+ * - `mealAssumed`: the owner has to confirm that the rate includes no more meals than the offer, because it
+ *   states none and another offer of the room has more, or because its name isn't fully known (except at
+ *   an all-inclusive offer: there is no more).
+ * - Several offers left alike: the first, in the room's order.
+ * `offer` is null when none fits. An offer without an `offerId` isn't in Channex yet: not sold either.
+ */
+export function selfServePlaceRates(
+  channelRoom: Pick<SelfServeChannelRoom, "rates">,
+  vayadaRoom: Pick<SelfServeVayadaRoom, "offers">,
+): { externalRateId: string; offer: SelfServeOffer | null; mealAssumed: boolean }[] {
+  const { offers } = vayadaRoom;
+  return channelRoom.rates.map(({ externalRateId, says }) => {
+    const offer = offers.length === 1 ? onlyOffer(says, offers[0]!) : fittingOffer(says, offers);
+    return {
+      externalRateId,
+      offer,
+      mealAssumed:
+        offer !== null &&
+        offer.offerId !== null &&
+        (says.meal === null
+          ? offers.some((other) => mealRank(other) > mealRank(offer))
+          : !says.mealSure && offer.nameKey.meal !== "all_inclusive"),
+    };
+  });
+}
+
+function fittingOffer(
+  says: SelfServeRateSays,
+  offers: readonly SelfServeOffer[],
+): SelfServeOffer | null {
+  if (says.meal === "unclear" || says.cancellation === "unclear") return null;
+  const allFixed = offers.every((offer) => offer.nameKey.cancellation === "non_refundable");
+  const terms: readonly SelfServeOfferNameKey["cancellation"][] = says.cancellation
+    ? FITTING_TERMS[says.cancellation]
+    : allFixed
+      ? ["non_refundable"]
+      : ["free", "partial_refund", null];
+  for (const cancellation of terms) {
+    const fitting = offers.filter(
+      (offer) =>
+        offer.nameKey.cancellation === cancellation &&
+        (says.meal === null || offer.nameKey.meal === says.meal),
+    );
+    if (fitting.length)
+      return fitting.reduce((best, offer) => (mealRank(offer) < mealRank(best) ? offer : best));
+  }
+  return null;
 }
 
 // Screen 5: check and go live -------------------------------------------------------------------

@@ -350,7 +350,7 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
         {
           externalRoomId: "r2",
           roomTypeId: otherPropertyId,
-          confirmGuestWarning: true,
+          confirmGuests: { channel: 4, room: 3 },
           confirmMeals: [{ externalRateId: "c", offerId: otherPropertyId, meal: "room_only" }],
         },
       ],

@@ -3,12 +3,14 @@
 import { ArrowLeftIcon, ArrowPathIcon, ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 import {
   selfServeGuestWarning,
+  selfServePlaceRates,
   type ChannelManagerOta,
   type SelfServeMatchingRefusal,
   type SelfServeMatchingRefusalBody,
 } from "@vayada/domain-pms-channex";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { offerName } from "@/components/pricing/stepPricing";
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import type {
@@ -16,6 +18,7 @@ import type {
   SelfServeMatching,
   SelfServeMatchingUpdate,
   SelfServeRoomMatch,
+  SelfServeVayadaRoom,
 } from "@/services/channelManager/selfServe";
 
 import {
@@ -44,6 +47,7 @@ const MATCHING_REFUSALS: Record<Exclude<SelfServeMatchingRefusal, "channel_busy"
   no_rate_placed: true,
   room_not_sellable: true,
   guest_warning_unconfirmed: true,
+  meals_unconfirmed: true,
   markup_invalid: true,
   channel_rooms_changed: true,
 };
@@ -55,6 +59,7 @@ const ROOM_REFUSALS: ReadonlySet<string> = new Set<SelfServeMatchingRefusal>([
   "no_rate_placed",
   "room_not_sellable",
   "guest_warning_unconfirmed",
+  "meals_unconfirmed",
   "channel_rooms_changed",
 ]);
 
@@ -77,6 +82,9 @@ export function matchingErrorKey(error: unknown): string {
 }
 
 type RateLine = { key: string; text: string };
+
+const rateName = (room: SelfServeChannelRoom, externalRateId: string) =>
+  room.rates.find((rate) => rate.externalRateId === externalRateId)?.name ?? externalRateId;
 
 /** A choice for a channel room: a vayada room type id, "Don't sell" (null), or not decided yet. */
 type Choice = string | null | undefined;
@@ -151,9 +159,10 @@ export function markupValue(input: string): string | null {
 }
 
 /**
- * Screen 4: each Booking.com room or Airbnb listing sells one vayada room, or isn't sold. The API places
- * the channel's rates on the room's published offers; the screen shows that read-only. One markup per
- * channel, 0 % by default. Nothing reaches Channex on save: the matches go there in the go-live check.
+ * Screen 4: each Booking.com room or Airbnb listing sells one vayada room, or isn't sold. The channel's
+ * rates are placed on the room's published offers by the API's own rule, shown read-only as soon as a room
+ * is picked; where a rate doesn't say what meals it includes, the owner confirms. One markup per channel,
+ * 0 % by default. Nothing reaches Channex on save: the matches go there in the go-live check.
  */
 export function MatchRooms({
   ota,
@@ -180,6 +189,9 @@ export function MatchRooms({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const saveErrorId = useId();
+  const mealsId = useId();
+  const mealsHintId = useId();
+  const reasonId = useId();
   // The API's answer and the owner's edits on it, together, so an answer merges with the edits it finds.
   const [view, setView] = useState<{ matching: SelfServeMatching | null; edits: Edits }>({
     matching: null,
@@ -197,6 +209,8 @@ export function MatchRooms({
   // The rooms the last refused save named; a room drops out once the owner changes it.
   const [flagged, setFlagged] = useState<readonly string[]>([]);
   const [saved, setSaved] = useState(false);
+  // The owner's answer about the rates that don't name their meals, for exactly the list it was given on.
+  const [mealsAnswer, setMealsAnswer] = useState<{ list: string; confirmed: boolean } | null>(null);
   // The page builds its actions on every render; the reads use the latest without reading again.
   const actionsRef = useRef(actions);
   useEffect(() => {
@@ -258,33 +272,73 @@ export function MatchRooms({
       const warning =
         !gone &&
         (changed ? selfServeGuestWarning(room, vayada ?? null) : Boolean(match?.guestWarning));
-      return { room, match, choice, changed, vayada, gone, warning };
+      const placed = vayada ? selfServePlaceRates(room, vayada) : [];
+      return { room, match, choice, changed, vayada, gone, warning, placed };
     });
   }, [matching, choices]);
 
   const markupPercent = markupValue(markup);
   const undecided = rows.filter((row) => row.choice === undefined || row.gone);
+  // A chosen room none of the channel's rates can sell at: the API would refuse it.
+  const unsellable = rows.filter(
+    (row) => row.vayada && !row.placed.some((rate) => rate.offer?.offerId),
+  );
   const unconfirmed = rows.filter((row) => row.warning && !confirms[row.room.externalRoomId]);
+  // Rates that don't say what they include, sold at an offer with fewer meals than another.
+  const silent = rows.flatMap((row) =>
+    row.placed.flatMap((rate) =>
+      rate.mealAssumed && rate.offer ? [{ row, rate, offer: rate.offer }] : [],
+    ),
+  );
+  const vouched = (id: string) =>
+    silent
+      .filter(({ row }) => row.room.externalRoomId === id)
+      .map(({ rate, offer }) => ({
+        externalRateId: rate.externalRateId,
+        offerId: offer.offerId!,
+        meal: offer.nameKey.meal,
+      }));
+  // An answer counts for the list it was given on: the rates and their names, offers and meals.
+  const silentList = JSON.stringify(
+    silent.map(({ row, rate, offer }) => [
+      row.room.externalRoomId,
+      rate.externalRateId,
+      rateName(row.room, rate.externalRateId),
+      offer.offerId,
+      offer.nameKey.meal,
+    ]),
+  );
+  const mealsSaved =
+    silent.length > 0 && silent.every(({ row }) => !row.changed && row.match?.mealWarningConfirmed);
+  const mealsConfirmed =
+    mealsAnswer?.list === silentList ? mealsAnswer.confirmed : Boolean(mealsSaved);
+  const mealsOpen = silent.length > 0 && !mealsConfirmed;
   // Anything the API doesn't hold yet, a suggestion nobody saved included.
-  const dirty =
+  const edited =
     matching !== null &&
     (rows.some(
       (row) =>
         row.changed || (row.match !== undefined && !row.match.decided && row.choice !== undefined),
     ) ||
       markupPercent !== markupValue(matching.markupPercent) ||
+      (silent.length > 0 && mealsConfirmed !== mealsSaved) ||
       rows.some(
         (row) =>
           row.warning &&
           confirms[row.room.externalRoomId] !== Boolean(row.match?.guestWarningConfirmed),
       ));
+  // The hotel's prices or the channel's rates moved since the save: the same choices need saving again.
+  const outdated = rows.some((row) => row.match?.outdated && !row.changed);
+  const dirty = edited || (owner && outdated);
   const canSave =
     owner &&
     !saving &&
     !reading &&
     dirty &&
     undecided.length === 0 &&
+    unsellable.length === 0 &&
     unconfirmed.length === 0 &&
+    !mealsOpen &&
     markupPercent !== null;
 
   const save = async () => {
@@ -300,8 +354,11 @@ export function MatchRooms({
         rooms: rows.map((row) => ({
           externalRoomId: row.room.externalRoomId,
           roomTypeId: row.choice ?? null,
-          ...(row.warning
-            ? { confirmGuestWarning: confirms[row.room.externalRoomId] === true }
+          ...(row.warning && confirms[row.room.externalRoomId]
+            ? { confirmGuests: { channel: row.room.maxGuests!, room: row.vayada!.maxGuests! } }
+            : {}),
+          ...(row.placed.some((rate) => rate.mealAssumed)
+            ? { confirmMeals: vouched(row.room.externalRoomId) }
             : {}),
         })),
       });
@@ -332,27 +389,43 @@ export function MatchRooms({
           });
   const price = (row: (typeof rows)[number]) => (row.choice && !row.gone ? priceText() : "–");
 
+  // Named as Rooms & Rates names it, in the hotel's language (the API's `name` is English, for logs).
+  const nameOf = (vayada: SelfServeVayadaRoom, offer: SelfServeVayadaRoom["offers"][number]) =>
+    offerName(offer.nameKey, vayada.offers.indexOf(offer) + 1, t);
+
   const rateLines = (row: (typeof rows)[number]): RateLine[] => {
-    if (!row.choice || row.gone) return [];
-    // A changed room, or one the API hasn't placed rates for yet: placed when the owner saves.
-    if (row.changed || !row.match || row.match.rates.length === 0)
-      return [{ key: "after-save", text: t(`${K}.match.rate.afterSave`) }];
-    return row.match.rates.map((placed) => {
-      const rate =
-        row.room.rates.find((item) => item.externalRateId === placed.externalRateId)?.name ??
-        placed.externalRateId;
-      const offer = placed.offerId
-        ? row.vayada?.offers.find((item) => item.offerId === placed.offerId)?.name
-        : undefined;
-      return {
-        key: placed.externalRateId,
-        text: offer
-          ? t(`${K}.match.rate.placed`, { rate, offer })
-          : t(`${K}.match.rate.notSold`, { rate }),
-      };
+    const { vayada } = row;
+    if (!vayada) return [];
+    const lines = row.placed.map(({ externalRateId, offer }) => {
+      const rate = rateName(row.room, externalRateId);
+      const says = row.room.rates.find((item) => item.externalRateId === externalRateId)?.says;
+      const text = offer
+        ? // Published, but its price hasn't reached Channex: the owner waits, another room won't help.
+          t(`${K}.match.rate.${offer.offerId ? "placed" : "waiting"}`, {
+            rate,
+            offer: nameOf(vayada, offer),
+          })
+        : t(
+            `${K}.match.rate.${
+              says?.meal === "unclear" || says?.cancellation === "unclear" ? "unclear" : "notSold"
+            }`,
+            { rate },
+          );
+      return { key: externalRateId, text };
     });
+    return row.match?.outdated && !row.changed
+      ? [{ key: "outdated", text: t(`${K}.match.rate.outdated`) }, ...lines]
+      : lines;
   };
 
+  /** The rooms by name; the words for one room quote its name themselves. */
+  const roomNames = (some: typeof rows) =>
+    some.length === 1
+      ? some[0].room.name
+      : listText(
+          some.map((row) => row.room.name),
+          locale,
+        );
   const title = t(`${K}.match.title.${ota}`);
   return (
     <Panel label={title}>
@@ -471,6 +544,68 @@ export function MatchRooms({
               </ul>
             </div>
 
+            {silent.length > 0 && (
+              <div
+                role="group"
+                aria-labelledby={mealsId}
+                className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4"
+              >
+                <p id={mealsId} className="text-sm font-semibold leading-5 text-amber-900">
+                  {t(`${K}.match.meals.title`)}
+                </p>
+                <p className="text-[13px] leading-5 text-amber-900">
+                  {t(`${K}.match.meals.body`, { channel: channelName })}
+                </p>
+                <ul className="flex list-disc flex-col gap-0.5 pl-5">
+                  {silent.map(({ row, rate, offer }) => (
+                    <li
+                      key={`${row.room.externalRoomId}:${rate.externalRateId}`}
+                      className="text-[13px] leading-5 text-gray-900 [overflow-wrap:anywhere]"
+                    >
+                      {t(`${K}.match.meals.line.${offer.nameKey.meal}`, {
+                        room: row.room.name,
+                        rate: rateName(row.room, rate.externalRateId),
+                        offer: row.vayada ? nameOf(row.vayada, offer) : offer.name,
+                      })}
+                    </li>
+                  ))}
+                </ul>
+                {owner ? (
+                  <label className="flex items-start gap-2 text-[13px] font-medium leading-5 text-gray-900">
+                    <input
+                      type="checkbox"
+                      aria-describedby={mealsHintId}
+                      checked={mealsConfirmed}
+                      onChange={(event) => {
+                        const asked = silent.map(({ row }) => row.room.externalRoomId);
+                        setFlagged((current) => current.filter((id) => !asked.includes(id)));
+                        setMealsAnswer({ list: silentList, confirmed: event.target.checked });
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300"
+                    />
+                    {t(
+                      `${K}.match.meals.${
+                        silent.every(({ offer }) => offer.nameKey.meal === "room_only")
+                          ? "confirmNone"
+                          : "confirmShown"
+                      }`,
+                    )}
+                  </label>
+                ) : (
+                  mealsConfirmed && (
+                    <p className="text-[13px] leading-5 text-gray-700">
+                      {t(`${K}.match.guestConfirmed`)}
+                    </p>
+                  )
+                )}
+                {owner && (
+                  <p id={mealsHintId} className="text-[13px] leading-5 text-amber-900">
+                    {t(`${K}.match.meals.hint`)}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-col gap-2 rounded-lg bg-gray-50 p-4">
               {owner ? (
                 <label htmlFor={markupId} className="text-[13px] font-semibold text-gray-900">
@@ -513,22 +648,21 @@ export function MatchRooms({
             </div>
           </fieldset>
 
-          {owner && undecided.length > 0 && (
-            <p className="text-[13px] leading-5 text-amber-800">
-              {t(`${K}.match.unmatched.${undecided.length === 1 ? "one" : "other"}`, {
-                // The one-room words quote the name themselves.
-                rooms:
-                  undecided.length === 1
-                    ? undecided[0].room.name
-                    : listText(
-                        undecided.map((row) => row.room.name),
-                        locale,
-                      ),
-              })}
-            </p>
-          )}
-          {owner && undecided.length === 0 && unconfirmed.length > 0 && (
-            <p className="text-[13px] leading-5 text-amber-800">{t(`${K}.match.confirmNeeded`)}</p>
+          {/* Why Save is off, the first reason only; always there, so a change is announced. */}
+          {owner && (
+            <div id={reasonId} aria-live="polite" className="text-[13px] leading-5 text-amber-800">
+              {undecided.length > 0
+                ? t(`${K}.match.unmatched.${undecided.length === 1 ? "one" : "other"}`, {
+                    rooms: roomNames(undecided),
+                  })
+                : unsellable.length > 0
+                  ? t(`${K}.match.unsellable.${unsellable.length === 1 ? "one" : "other"}`, {
+                      rooms: roomNames(unsellable),
+                    })
+                  : unconfirmed.length > 0
+                    ? t(`${K}.match.confirmNeeded`)
+                    : mealsOpen && t(`${K}.match.meals.needed`)}
+            </div>
           )}
 
           {owner && (
@@ -537,15 +671,18 @@ export function MatchRooms({
                 type="button"
                 onClick={() => void save()}
                 disabled={!canSave}
+                aria-describedby={reasonId}
                 className={`${primaryButton} w-full sm:w-fit`}
               >
                 {saving && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
                 {t(`${K}.match.${saving ? "saving" : "save"}`)}
               </button>
               <p className="text-[13px] leading-5 text-gray-600">
-                {dirty
+                {edited
                   ? t(`${K}.match.unsaved`)
-                  : t(`${K}.match.saveHint`, { channel: channelName })}
+                  : outdated && unsellable.length === 0
+                    ? t(`${K}.match.outdated`)
+                    : t(`${K}.match.saveHint`, { channel: channelName })}
               </p>
             </div>
           )}
