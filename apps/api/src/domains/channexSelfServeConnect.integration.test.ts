@@ -38,7 +38,8 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
   let allowed = true;
   let rooms = ROOMS;
   let duringRead: (() => Promise<unknown>) | null = null;
-  let links: { channelId: string | null; returnUrl: string; token: string }[] = [];
+  let titles: string[] = [];
+  let links: { channelId: string | null; returnUrl: string; token: string; title: string }[] = [];
   beforeEach(() => {
     held = [];
     creates = 0;
@@ -48,6 +49,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     allowed = true;
     rooms = ROOMS;
     duringRead = null;
+    titles = [];
     links = [];
   });
   const reading = <T>(value: T) => {
@@ -77,8 +79,9 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
         links.push(input);
         return reading("https://www.airbnb.com/oauth2/auth");
       },
-      createBookingCom: async ({ externalPropertyId, hotelId }) => {
+      createBookingCom: async ({ externalPropertyId, hotelId, title }) => {
         creates++;
+        titles.push(title);
         // Wide enough that a second press would overlap it.
         await new Promise((resolve) => setTimeout(resolve, 50));
         if (onCreate === "refused" || inUse(hotelId))
@@ -218,8 +221,17 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       },
     });
     expect(held).toMatchObject([{ otaPropertyId: hotelId, active: false, property: external }]);
+    // Our own id is in the channel's title: only what carries it was made by us.
+    const ref = (
+      await db.query<{ ref: string }>(
+        "SELECT create_ref::text AS ref FROM pms.channex_self_serve_channels WHERE property_id = $1",
+        [id],
+      )
+    ).rows[0]!.ref;
+    expect(titles).toEqual([`Hotel Sunbird (vayada ${ref})`]);
     expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(ROOMS);
     expect((await audits(id)).map((row) => [row.action.split(".").pop(), row.actor])).toEqual([
+      ["channel_checked", "user"],
       ["channel_connect_started", "user"],
       ["channel_create_sent", "system"],
       ["channel_created", "system"],
@@ -273,6 +285,40 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     expect(creates).toBe(1);
     expect(await connect.advance(id, "booking_com", later(2))).toBe("moved");
     expect([creates, held.length]).toEqual([2, 1]);
+    // Both creates carry the same id.
+    expect(new Set(titles).size).toBe(1);
+  });
+
+  it("takes the row back when nothing of ours is in Channex, so another hotel ID can be entered", async () => {
+    const { id, context } = await hotel();
+    onCreate = "lost_before";
+    await connect.bookingComConnect(context, id, hotelNumber());
+    // The next create is refused while the hotel ID is free: the lost one never arrived either.
+    onCreate = "refused";
+    expect(await connect.advance(id, "booking_com", later(2))).toBe("gone");
+    expect((await channelOf(id)).phase).toBe("not_connected");
+    onCreate = "ok";
+    expect((await connect.bookingComConnect(context, id, hotelNumber())).status).toBe(202);
+  });
+
+  it("says a hotel ID is in use when someone else connected it right after the check", async () => {
+    const { id, context } = await hotel();
+    const hotelId = hotelNumber();
+    duringRead = async () => {
+      held.push({
+        id: randomUUID(),
+        ota: "booking_com",
+        otaPropertyId: hotelId,
+        active: true,
+        shared: false,
+        property: "another-hotel",
+      });
+    };
+    expect(await connect.bookingComConnect(context, id, hotelId)).toEqual({
+      status: 409,
+      body: { code: "hotel_id_in_use" },
+    });
+    expect((await channelOf(id)).phase).toBe("not_connected");
   });
 
   it("takes its own channel after the process died right after the create", async () => {
@@ -351,12 +397,18 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
 
   it("holds no database connection while Channex answers, and loses to a newer step", async () => {
     const { id, context } = await hotel();
-    let idle = -1;
+    const inUseNow: number[] = [];
+    const watch = async () => {
+      inUseNow.push(db.totalCount - db.idleCount);
+    };
+    // The check's own read first, then the step's.
     duringRead = async () => {
-      idle = db.totalCount - db.idleCount;
+      await watch();
+      duringRead = watch;
     };
     await connect.bookingComConnect(context, id, hotelNumber());
-    expect(idle).toBe(0);
+    expect((await channelOf(id)).phase).toBe("matching");
+    expect(inUseNow).toEqual([0, 0]);
     // A refresh whose lease ran out while Booking.com answered writes nothing over the newer state.
     const before = await readSelfServeChannelRooms(db, id, "booking_com");
     duringRead = () =>
@@ -422,22 +474,37 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     });
   });
 
-  it("stops, and never takes over, a channel someone already switched on in Channex", async () => {
-    const { id, external, context } = await hotel();
+  it("never takes over a channel made in Channex by hand, nor creates one beside it", async () => {
     const hotelId = hotelNumber();
-    held.push({
-      id: randomUUID(),
-      ota: "booking_com",
-      otaPropertyId: hotelId,
-      active: true,
-      shared: false,
-      property: external,
-    });
-    expect(await connect.bookingComConnect(context, id, hotelId)).toMatchObject({
-      status: 202,
-      body: { channel: { phase: "connecting", problem: "channel_create_failed" } },
-    });
-    expect([creates, held.length]).toEqual([0, 1]);
+    for (const byHand of [{ active: true }, { shared: true }, { otaPropertyId: hotelNumber() }]) {
+      const { id, external, context } = await hotel();
+      const channel = {
+        id: randomUUID(),
+        ota: "booking_com" as const,
+        otaPropertyId: hotelId,
+        active: false,
+        shared: false,
+        property: external,
+        ...byHand,
+      };
+      held = [channel];
+      // Refused before anything is written, so the owner isn't left with a row that can only stop.
+      expect(await connect.bookingComConnect(context, id, hotelId)).toEqual({
+        status: 409,
+        body: { code: "channel_exists" },
+      });
+      expect((await channelOf(id)).phase).toBe("not_connected");
+      // Made by hand while ours was on its way: it stops, and leaves that one alone.
+      held = [];
+      onCreate = "lost_before";
+      await connect.bookingComConnect(context, id, hotelId);
+      onCreate = "ok";
+      held = [channel];
+      expect(await connect.advance(id, "booking_com", later(2))).toBe("stopped");
+      expect((await channelOf(id)).problem).toBe("channel_create_failed");
+      expect(held).toEqual([channel]);
+      await db.query("DELETE FROM pms.channex_self_serve_channels WHERE property_id = $1", [id]);
+    }
   });
 
   // Channex creates the channel when the owner signs in on Airbnb.
@@ -475,6 +542,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     expect(links[0]).toMatchObject({
       channelId: null,
       returnUrl: `https://pms.test/channel-manager/airbnb-return/${started.attemptId}`,
+      title: `Hotel Sunbird (vayada ${started.attemptId})`,
     });
     // The first tab waits meanwhile.
     expect((await airbnbOf(owner.id)).phase).toBe("connecting");
@@ -500,6 +568,27 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     expect(stored).toContain(channelId);
     expect(stored).not.toContain(started.token);
     expect(stored).not.toContain("oauth2");
+  });
+
+  it("finishes two sign-ins of the same owner, and shows a channel that comes a moment later", async () => {
+    const owner = await hotel();
+    const [one, two] = [await signIn(owner), await signIn(owner)];
+    expect((await complete(owner, one)).status).toBe(503);
+    signedIn(owner.external);
+    expect((await complete(owner, one)).status).toBe(202);
+    expect((await complete(owner, two)).status).toBe(202);
+    // Both stay finished, also once the channel is live.
+    await db.query(
+      `UPDATE pms.channex_self_serve_channels SET phase = 'live', selling = true, live_since = now()
+        WHERE property_id = $1 AND ota = 'airbnb'`,
+      [owner.id],
+    );
+    held = held.map((channel) => ({ ...channel, active: true }));
+    for (const attempt of [one, two])
+      expect(await complete(owner, attempt)).toMatchObject({
+        status: 202,
+        body: { channel: { phase: "live" } },
+      });
   });
 
   it("answers a return that isn't a finished sign-in, and never takes another hotel's", async () => {
@@ -536,9 +625,19 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     const first = await hotel();
     const channelId = signedIn(first.external);
     expect((await complete(first, await signIn(first))).status).toBe(202);
-    // Channex kept the account with the first hotel only.
+    // Channex kept the account with the first hotel only. For a moment it may just be late.
     const second = await hotel();
-    expect(await complete(second, await signIn(second))).toEqual(refused("account_in_use"));
+    const back = await signIn(second);
+    expect(await complete(second, back)).toEqual({
+      status: 503,
+      body: { code: "channex_unavailable" },
+    });
+    await db.query(
+      `UPDATE pms.channex_self_serve_airbnb_sign_ins
+          SET returned_at = returned_at - interval '3 minutes' WHERE id = $1`,
+      [back.attemptId],
+    );
+    expect(await complete(second, back)).toEqual(refused("account_in_use"));
     // Channex added the second hotel to the same channel.
     signedIn(second.external, { id: channelId, shared: true });
     expect(await connect.airbnbSignIn(second.context, second.id)).toEqual(

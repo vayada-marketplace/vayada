@@ -96,7 +96,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 ## Storage (migration 0584)
 
-Migration 0585 adds what connect needs on the channel's row: a short lease for the step that talks to Channex, when a create was sent, and one row per Channex channel.
+Migration 0585 adds what connect needs on the channel's row: a short lease for the step that talks to Channex, when a create was sent and under which id of ours, and one row per Channex channel. Every channel we create has that id in its title in Channex.
 
 The API runtime login owns all of it. No Channex worker login reads or writes these tables.
 
