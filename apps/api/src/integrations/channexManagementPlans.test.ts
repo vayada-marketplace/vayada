@@ -94,7 +94,7 @@ describe("target Channex management plans", () => {
         title: "Deluxe [Vayada:room-1]",
         count_of_rooms: 2,
         occ_adults: 1,
-        occ_children: 0,
+        occ_children: 1,
         occ_infants: 0,
         default_occupancy: 1,
         room_kind: "room",
@@ -106,6 +106,7 @@ describe("target Channex management plans", () => {
     expect(db.sql()).toContain("HAVING count(unit.id) > 0");
     expect(db.sql()).toContain("occupancy_limits ->> 'adults'");
     expect(db.sql()).toContain("occupancy_limits ->> 'children'");
+    expect(db.sql()).toContain("occupancy_limits ->> 'total'");
     expect(db.sql()).not.toContain("FROM pms.rate_plans");
     // A room whose only mapping is disabled or stale fails the job instead of silently passing.
     await expect(
@@ -272,8 +273,10 @@ class FakePool {
           name: "Deluxe",
           currency: "EUR",
           countOfRooms: 2,
+          // 2 guests: at most 1 adult, up to 2 children. One bed is left for a child only.
           adults: 1,
-          children: 0,
+          children: 2,
+          total: 2,
           mappingStatus: this.mode === "stale_mapping" ? "stale" : null,
         },
       ];
