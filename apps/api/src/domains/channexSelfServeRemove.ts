@@ -33,7 +33,8 @@ import {
   selfServeUser,
 } from "./channexSelfServeLease.js";
 
-/** After a create without an answer, how long Channex gets to show the channel. */
+/** After a connect or a Retry whose create got no answer, how long Channex gets to show the channel. Not from
+ * the last create: those go out again every minute. */
 const SHOWS_WITHIN_MS = 2 * 60_000;
 
 export function createChannexSelfServeRemove(
@@ -103,11 +104,16 @@ export function createChannexSelfServeRemove(
 
     try {
       const there = await inChannex();
+      // Without an id on the row: what a lost create may have made. A leftover for another hotel ID isn't this
+      // connection's; the next connect clears it away.
+      const made = there.filter(
+        (candidate) => ota === "airbnb" || candidate.otaPropertyId === row.otaPropertyId,
+      );
       const channel = row.channexChannelId
         ? there.find((candidate) => candidate.id === row.channexChannelId)
-        : there[0];
+        : made[0];
       if (channel) {
-        if (!row.channexChannelId && there.length > 1)
+        if (!row.channexChannelId && made.length > 1)
           return await refuse("contact_support", "several");
         const reason = await foreign(channel);
         if (reason) return await refuse("contact_support", reason);
@@ -140,7 +146,7 @@ export function createChannexSelfServeRemove(
           return await refuse("contact_support", "not_on_this_hotel");
       } else if (
         lease.createSentAt &&
-        Date.now() - lease.createSentAt.getTime() < SHOWS_WITHIN_MS
+        Date.now() - row.phaseStartedAt.getTime() < SHOWS_WITHIN_MS
       ) {
         // A create went out without an answer: our channel may show up in a moment. Nothing to delete yet.
         return await release(channexUnavailable());

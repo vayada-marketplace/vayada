@@ -1135,6 +1135,32 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       expect(held).toEqual([]);
     });
 
+    it("removes a connect that hangs, whatever else of ours is in Channex", async () => {
+      const owner = await hotel();
+      const wrong = hotelNumber();
+      onCreate = "lost_after";
+      hideNew = true;
+      await connect.bookingComConnect(owner.context, owner.id, wrong);
+      onCreate = "ok";
+      await connect.advance(owner.id, "booking_com", later(20));
+      held[0]!.hidden = false;
+      // Our leftover can't be deleted just now, so connecting the right hotel ID hangs.
+      onDelete = "lost_before";
+      const right = hotelNumber();
+      await connect.bookingComConnect(owner.context, owner.id, right);
+      const { connectedAt } = await channelOf(owner.id);
+      const leftover = held[0]!.id;
+      expect(
+        await remove(owner.context, owner.id, "booking_com", {
+          ota: "booking_com",
+          otaPropertyId: right,
+          connectedAt: connectedAt!,
+        }),
+      ).toMatchObject({ status: 200, body: { channel: { phase: "not_connected" } } });
+      // The leftover isn't this connection's: it stays until the next connect.
+      expect(held.map((item) => item.id)).toEqual([leftover]);
+    });
+
     it("removes an Airbnb account, also one a later sign-in renewed, and an open sign-in", async () => {
       const owner = await hotel();
       const shown = async () => ({
