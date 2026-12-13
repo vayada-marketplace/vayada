@@ -430,11 +430,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       body: { channel: { phase: "matching", connectFailed: null } },
     });
     expect([creates, held.length]).toEqual([3, 1]);
-    const { rows } = await db.query<{ ref: string }>(
-      "SELECT create_ref::text AS ref FROM pms.channex_self_serve_channels WHERE property_id = $1",
-      [id],
-    );
-    expect(held[0]!.title).toContain(rows[0]!.ref);
+    expect(held[0]!.title).toBe(ourTitle(id, hotelId));
   });
 
   it("clears away our own leftover for another hotel ID, so it never blocks the right one", async () => {
@@ -511,7 +507,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       status: 202,
       body: { channel: { phase: "connecting", problem: null } },
     });
-    readsDown = false;
+    readsDown = downAfterCreate = false;
     expect(await connect.advance(id, "booking_com")).toBe("hotel_id_in_use");
   });
 
