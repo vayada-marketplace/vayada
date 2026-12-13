@@ -72,11 +72,13 @@ export class MetaGraphError extends Error {
 }
 
 /**
- * Meta refused for a missing permission (code 10, or 200 to 299): the app, its login configuration
+ * Meta refused for a missing permission (code 3, 10, or 200 to 299): the app, its login configuration
  * or the person's role on the Page lacks it, so the same try fails again.
  */
 export const isMetaPermissionError = (error: MetaGraphError): boolean =>
-  error.code === 10 || (error.code !== null && error.code >= 200 && error.code <= 299);
+  error.code === 3 ||
+  error.code === 10 ||
+  (error.code !== null && error.code >= 200 && error.code <= 299);
 
 /**
  * For the logs of connecting and disconnecting, where no guest is involved. Calls about guests log
@@ -179,7 +181,9 @@ export function createMetaGraph(config: MetaAppConfig, fetchImpl: typeof fetch =
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const parsed = errorBody.safeParse(body);
-      const error = parsed.success ? parsed.data.error : {};
+      const error: Partial<z.infer<typeof errorBody>["error"]> = parsed.success
+        ? parsed.data.error
+        : {};
       throw new MetaGraphError(response.status, error.code ?? null, error.error_subcode ?? null, {
         call: `${method} ${path}`,
         type: error.type ? withoutSecrets(error.type) : null,

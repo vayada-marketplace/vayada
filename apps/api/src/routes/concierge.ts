@@ -182,12 +182,12 @@ export async function registerConciergeConnectRoutes(
         { propertyId: scope.propertyId, exchanging, ...metaErrorFields(error) },
         "Concierge Instagram connect refused by Meta",
       );
+      // Trying again can't help: the page says so instead of "in a few minutes".
+      if (isMetaPermissionError(error))
+        return reply.code(409).send({ code: "meta_permission_refused" });
       // A used, expired or foreign code: Meta answers 400 (OAuth code 100 or 190).
       if (exchanging && error.httpStatus === 400)
         return reply.code(409).send({ code: "connect_expired" });
-      // Trying again can't help: the page says so instead of "in a few minutes".
-      if (!exchanging && isMetaPermissionError(error))
-        return reply.code(409).send({ code: "meta_permission_refused" });
       return reply.code(502).send({ code: "meta_unavailable" });
     }
   });

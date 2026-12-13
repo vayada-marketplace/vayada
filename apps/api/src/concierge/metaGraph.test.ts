@@ -223,7 +223,7 @@ describe("Meta Graph client (VAY-2539)", () => {
   it("knows a permission error, which trying again can't fix", () => {
     const permission = (code: number | null) =>
       isMetaPermissionError(new MetaGraphError(403, code, null));
-    expect([10, 200, 210, 299].map(permission)).toEqual([true, true, true, true]);
+    expect([3, 10, 200, 210, 299].map(permission)).not.toContain(false);
     expect([null, 1, 2, 4, 100, 190, 300].map(permission)).not.toContain(true);
   });
 

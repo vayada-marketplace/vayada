@@ -99,8 +99,17 @@ type Auth = {
   userId?: string;
 };
 
-async function routeApp(f: ReturnType<typeof fakes>, auth: Auth = {}, now = Date.now) {
-  const app = Fastify({ logger: false });
+async function routeApp(
+  f: ReturnType<typeof fakes>,
+  auth: Auth = {},
+  now = Date.now,
+  logLines?: string[],
+) {
+  const app = Fastify({
+    logger: logLines
+      ? { level: "warn", stream: { write: (line: string) => void logLines.push(line) } }
+      : false,
+  });
   app.decorateRequest("authContext", null);
   app.addHook("onRequest", async (request) => {
     if (auth.signedIn === false || request.headers.authorization !== "Bearer valid-token") return;
@@ -432,6 +441,38 @@ describe("Concierge Instagram connect routes (VAY-2539)", () => {
       await app.close();
     },
   );
+
+  it("logs why Meta refused a connect", async () => {
+    const f = fakes();
+    f.graph.subscribePage.mockRejectedValueOnce(
+      new MetaGraphError(403, 200, null, {
+        call: "POST /100000000000001/subscribed_apps",
+        type: "OAuthException",
+        message: "(#200) a permission is missing",
+        fbtraceId: "AbCdEf123",
+      }),
+    );
+    const lines: string[] = [];
+    const app = await routeApp(f, {}, Date.now, lines);
+    await app.inject({
+      method: "POST",
+      url: `${url}/connect`,
+      headers,
+      payload: { code: "meta-code", state: await startState(app) },
+    });
+    await app.close();
+    const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        msg: "Concierge Instagram connect refused by Meta",
+        metaCall: "POST /100000000000001/subscribed_apps",
+        metaCode: 200,
+        metaMessage: "(#200) a permission is missing",
+        metaTraceId: "AbCdEf123",
+      }),
+    );
+    expect(lines.join("")).not.toContain(PAGE_TOKEN);
+  });
 
   it("disconnects: unsubscribes the Page with the stored token and ends the connection, even if Meta fails", async () => {
     const f = fakes();
