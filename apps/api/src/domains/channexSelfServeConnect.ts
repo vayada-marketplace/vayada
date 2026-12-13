@@ -11,7 +11,9 @@
  * A step takes a lease on the row, talks to Channex without holding a database connection, and writes the
  * result only while it still has the lease. Before a create goes out, `create_sent_at` is committed and
  * kept, also through Retry. So after a crash, a timeout or a lost answer, Channex is always read first, and
- * a refused create is never taken for "someone else's hotel" without looking for our own channel.
+ * a refused create is never taken for "someone else's hotel" without looking for our own channel. When
+ * Channex has no channel for the hotel ID at all, the row is taken back, so the owner is never stuck with it.
+ * Every channel we create carries our own id in its title.
  *
  * Airbnb: sign-in writes the row (`connecting`) and an attempt, and answers Airbnb's page. Channex creates the
  * channel when the owner signs in. Complete needs the attempt's token, which only a finished sign-in gets,
@@ -36,6 +38,7 @@ import type pg from "pg";
 
 import {
   ChannexChannelError,
+  type ChannexChannel,
   type ChannexSelfServeChannelClient,
 } from "../integrations/channexSelfServeChannelClient.js";
 import {
@@ -54,6 +57,8 @@ const CREATE_AGAIN_MS = 60_000;
 const STEP_LIMIT_MS = 15 * 60_000;
 /** Longer than every Channex call of one step together (15 s each). */
 const LEASE_MS = 3 * 60_000;
+/** After Airbnb sent the owner back, how long Channex gets to show the new channel. */
+const RETURN_MS = 2 * 60_000;
 /** Airbnb's sign-in page works for two hours. */
 const SIGN_IN_MS = 2 * 3_600_000;
 
@@ -68,7 +73,9 @@ type Lease = Readonly<{
   createSentAt: Date | null;
   scope: Scope | null;
 }>;
-type Moved = "moved" | "waiting" | "stopped" | "gone" | "idle";
+/** `gone`: the row was taken back, as nothing of ours is in Channex. `taken`: the same, and the hotel ID is in
+ * use there. */
+type Moved = "moved" | "waiting" | "stopped" | "gone" | "taken" | "idle";
 
 export type ChannexSelfServeConnectDependencies = Readonly<{
   pool: Pick<pg.Pool, "connect" | "query">;
@@ -160,11 +167,23 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
     });
   }
 
-  /** Whether the hotel ID can be connected, then the hotel's rooms as Booking.com has them. */
-  async function checkHotel(
-    propertyId: string,
-    hotelId: string,
-  ): Promise<{ ok: true; rooms: SelfServeStoredChannelRoom[] } | { ok: false; refused: Refused }> {
+  type Checked =
+    | { ok: true; rooms: SelfServeStoredChannelRoom[] }
+    | { ok: false; refused: Refused };
+
+  /** Whether the hotel ID can be connected, then the hotel's rooms as Booking.com has them. Audited. */
+  async function checkHotel(actor: string, propertyId: string, hotelId: string, step: string) {
+    const checked = await readHotel(propertyId, hotelId);
+    await audit(pool, propertyId, { user: actor }, "channel_checked", {
+      ota: "booking_com",
+      step,
+      hotelId: HOTEL_ID.test(hotelId) ? hotelId : null,
+      result: checked.ok ? "ok" : checked.refused.body.code,
+    });
+    return checked;
+  }
+
+  async function readHotel(propertyId: string, hotelId: string): Promise<Checked> {
     const no = (code: SelfServeConnectRefusal) => ({ ok: false as const, refused: refuse(code) });
     if (!HOTEL_ID.test(hotelId)) return no("hotel_id_invalid");
     const scope = await readScope(pool, propertyId);
@@ -177,14 +196,14 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
     if (taken.rows.some((row) => row.own)) return no("channel_exists");
     if (taken.rows.length) return no("hotel_id_in_use");
     try {
-      // The test also fails when our own earlier create is already there: that one is taken, not refused.
-      if (
-        !(await channex.testBookingCom(hotelId)) &&
-        !(await channex.channels(scope.externalPropertyId)).some(
-          (channel) => channel.ota === "booking_com" && channel.otaPropertyId === hotelId,
-        )
-      )
-        return no("provider_not_selected");
+      const there = (await channex.channels(scope.externalPropertyId)).filter(
+        (channel) => channel.ota === "booking_com",
+      );
+      const own = adoptable(there, hotelId);
+      // A channel made in Channex by hand is never taken over, and never gets a second one beside it.
+      if (there.length && !own) return no("channel_exists");
+      // The test also fails for our own channel, left there by an earlier try: that one is taken.
+      if (!own && !(await channex.testBookingCom(hotelId))) return no("provider_not_selected");
       const rooms = await channex.bookingComRooms(hotelId);
       return rooms.length ? { ok: true, rooms } : no("no_rooms");
     } catch (error) {
@@ -193,16 +212,11 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
     }
   }
 
-  /**
-   * One step of a `connecting` channel. `pressed`: the owner is waiting for the answer, so a hotel ID that
-   * Channex refuses is taken back (`gone`) and can be entered anew; the runner stops instead, with a problem
-   * the screen shows.
-   */
+  /** One step of a `connecting` channel. */
   async function advance(
     propertyId: string,
     ota: ChannelManagerOta,
     now = new Date(),
-    pressed = false,
   ): Promise<Moved> {
     if (ota === "airbnb") return expireSignIns(propertyId, now);
     const lease = await take(
@@ -239,9 +253,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       const there = (await channex.channels(scope.externalPropertyId)).filter(
         (channel) => channel.ota === ota,
       );
-      if (!there.length) return null;
-      const own = there.find((channel) => channel.otaPropertyId === hotelId);
-      return there.length === 1 && own && !own.active && !own.shared ? own.id : "other";
+      return there.length ? (adoptable(there, hotelId)?.id ?? "other") : null;
     };
     const keepChannel = (channelId: string, step: "channel_created" | "channel_adopted") =>
       result("moved", async (client) => {
@@ -277,14 +289,17 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       if (sent && now.getTime() - sent.getTime() < CREATE_AGAIN_MS) return await wait();
       if (sent && late) return await stop("channel_create_failed", "create_unanswered");
       const groupId = await channex.propertyGroup(scope.externalPropertyId);
+      let ref = "";
       const marked = await write(
         lease,
         async (client) => {
-          await client.query(
-            `UPDATE pms.channex_self_serve_channels SET create_sent_at = $3
-              WHERE property_id = $1::uuid AND ota = $2`,
-            [propertyId, ota, now],
+          const noted = await client.query<{ ref: string }>(
+            `UPDATE pms.channex_self_serve_channels
+                SET create_sent_at = clock_timestamp(), create_ref = COALESCE(create_ref, gen_random_uuid())
+              WHERE property_id = $1::uuid AND ota = $2 RETURNING create_ref::text AS ref`,
+            [propertyId, ota],
           );
+          ref = noted.rows[0]!.ref;
           await audit(client, propertyId, system, "channel_create_sent", { ota, hotelId });
         },
         { keep: true },
@@ -295,7 +310,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
           externalPropertyId: scope.externalPropertyId,
           groupId,
           hotelId,
-          title: scope.hotelName,
+          title: ownTitle(scope.hotelName, ref),
         });
         return await keepChannel(channelId, "channel_created");
       } catch (error) {
@@ -321,13 +336,17 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
         if (mine === "other")
           return await stop("channel_create_failed", "channel_already_in_channex");
         if (mine) return await keepChannel(mine, "channel_adopted");
-        if (sent) return await wait();
-        if (!pressed) return await stop("channel_create_failed", error.message);
-        return await result("gone", async (client) => {
+        // The test passes only while no channel in Channex uses the hotel ID: then no create of ours went
+        // through either. In use, after an earlier create without an answer: it may be ours, not shown yet.
+        const free = await channex.testBookingCom(hotelId);
+        if (!free && sent) return await wait();
+        return await result(free ? "gone" : "taken", async (client) => {
           await removeUnconnected(client, propertyId, ota);
           await audit(client, propertyId, system, "channel_connect_refused", {
             ota,
+            hotelId,
             status: error.status,
+            inUse: !free,
           });
         });
       }
@@ -368,13 +387,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       propertyId: string,
       hotelId: string,
     ): Promise<SelfServeAnswer<SelfServeBookingComCheckResponse>> {
-      const actor = userOf(context);
-      const checked = await checkHotel(propertyId, hotelId);
-      await audit(pool, propertyId, { user: actor }, "channel_checked", {
-        ota: "booking_com",
-        hotelId: HOTEL_ID.test(hotelId) ? hotelId : null,
-        result: checked.ok ? "ok" : checked.refused.body.code,
-      });
+      const checked = await checkHotel(userOf(context), propertyId, hotelId, "check");
       if (!checked.ok) return checked.refused;
       return {
         status: 200,
@@ -395,7 +408,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       hotelId: string,
     ): Promise<SelfServeAnswer<SelfServeChannelResponse>> {
       const actor = userOf(context);
-      const checked = await checkHotel(propertyId, hotelId);
+      const checked = await checkHotel(actor, propertyId, hotelId, "connect");
       if (!checked.ok) return checked.refused;
       const refused = await transaction(async (client) => {
         const written = await client.query(
@@ -416,13 +429,11 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       if (refused) return refused;
       // Create, then rooms. Whatever is left waiting, the runner finishes.
       for (let step = 0; step < 2; step++) {
-        const moved = await advance(propertyId, "booking_com", new Date(), true);
-        if (moved === "gone") {
-          // Connected elsewhere since the check, or something else Channex didn't like: only the first is
-          // about the hotel ID.
-          const free = await channex.testBookingCom(hotelId).catch(() => true);
-          return free ? unavailable() : refuse("hotel_id_in_use");
-        }
+        const moved = await advance(propertyId, "booking_com");
+        // Connected elsewhere since the check; or Channex didn't like something else, which isn't about the
+        // hotel ID.
+        if (moved === "taken") return refuse("hotel_id_in_use");
+        if (moved === "gone") return unavailable();
         if (moved !== "moved") break;
       }
       return {
@@ -457,7 +468,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
           groupId: await channex.propertyGroup(scope.externalPropertyId),
           // An earlier sign-in that never came back to us left its channel: renewed, never a second one.
           channelId: there[0]?.id ?? null,
-          title: scope.hotelName,
+          title: ownTitle(scope.hotelName, attemptId),
           returnUrl: `${dependencies.pmsWebOrigin}/channel-manager/airbnb-return/${attemptId}`,
           token,
         });
@@ -529,8 +540,18 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
           (channel) => channel.ota === "airbnb",
         );
         if (there.some((channel) => channel.shared)) return no("account_in_use");
-        // Signed in, but the channel isn't on this hotel: Channex kept the account with another one.
-        if (!there.length) return no("account_in_use", "no_channel");
+        if (!there.length) {
+          const first = await pool.query<{ justNow: boolean }>(
+            `UPDATE pms.channex_self_serve_airbnb_sign_ins
+                SET returned_at = COALESCE(returned_at, clock_timestamp()) WHERE id = $1::uuid
+              RETURNING returned_at > $2 AS "justNow"`,
+            [attemptId, new Date(Date.now() - RETURN_MS)],
+          );
+          // Channex may show the new channel a moment later: the return page can try again.
+          if (first.rows[0]!.justNow) return unavailable();
+          // Signed in, but never on this hotel: Channex kept the account with another one.
+          return no("account_in_use", "no_channel");
+        }
         if (there.length > 1 || there[0]!.active) return no("channel_exists");
         channelId = there[0]!.id;
         listings = await channex.airbnbListings(channelId);
@@ -545,9 +566,19 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       }
       const done = await transaction(async (client) => {
         const row = await ensureAirbnbRow(client, propertyId, actor);
-        // Both tabs, or a reload, at once: the first one connected it.
-        if (row.phase !== "connecting")
-          return row.channexChannelId === channelId ? "connected" : "channel_exists";
+        const finished = () =>
+          client.query(
+            `UPDATE pms.channex_self_serve_airbnb_sign_ins
+                SET completed_at = clock_timestamp(), channex_channel_id = $2::uuid
+              WHERE id = $1::uuid AND completed_at IS NULL`,
+            [attemptId, channelId],
+          );
+        // Two tabs, or two sign-ins, at once: the first one connected it, and both are done.
+        if (row.phase !== "connecting") {
+          if (row.channexChannelId !== channelId) return "channel_exists";
+          await finished();
+          return "connected";
+        }
         const elsewhere = await client.query(
           `SELECT 1 FROM pms.channex_self_serve_channels
             WHERE channex_channel_id = $2::uuid AND property_id <> $1::uuid`,
@@ -561,11 +592,7 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
         );
         await replaceSelfServeChannelRooms(client, propertyId, "airbnb", listings);
         await startMatching(client, propertyId, "airbnb");
-        await client.query(
-          `UPDATE pms.channex_self_serve_airbnb_sign_ins
-              SET completed_at = clock_timestamp(), channex_channel_id = $2::uuid WHERE id = $1::uuid`,
-          [attemptId, channelId],
-        );
+        await finished();
         await audit(client, propertyId, { user: actor }, "channel_connected", {
           ota: "airbnb",
           attemptId,
@@ -678,6 +705,19 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
       return rows.map((row) => row.propertyId);
     },
   };
+}
+
+/** The hotel's one channel for this hotel ID, when it's ours to take: switched off, and no other hotel's. */
+function adoptable(there: readonly ChannexChannel[], hotelId: string): ChannexChannel | null {
+  const [only] = there;
+  return there.length === 1 && only!.otaPropertyId === hotelId && !only!.active && !only!.shared
+    ? only!
+    : null;
+}
+
+/** A channel's title in Channex: the hotel's name for people, and our id, which says that we made it. */
+function ownTitle(hotelName: string, ref: string): string {
+  return `${hotelName.slice(0, 120)} (vayada ${ref})`;
 }
 
 /** What 0584 can hold: 1,000 rooms, 16 KB of rates each, and every room and rate once. The rates' size is
