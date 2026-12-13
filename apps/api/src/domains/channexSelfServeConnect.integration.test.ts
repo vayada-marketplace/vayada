@@ -770,7 +770,11 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       const hotelId = hotelNumber();
       await connect.bookingComConnect(owner.context, owner.id, hotelId);
       const channel = held.find((item) => item.otaPropertyId === hotelId)!;
-      const confirm = { ota: "booking_com" as const, otaPropertyId: hotelId };
+      const confirm = {
+        ota: "booking_com" as const,
+        otaPropertyId: hotelId,
+        connectedAt: (await channelOf(owner.id)).connectedAt!,
+      };
       return {
         ...owner,
         hotelId,
@@ -825,9 +829,10 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     it("removes only what the owner confirmed, and nothing that ever sold", async () => {
       const owner = await connected();
       for (const other of [
-        { ota: "booking_com" as const, otaPropertyId: hotelNumber() },
-        { ota: "booking_com" as const, otaPropertyId: null },
-        { ota: "airbnb" as const, otaPropertyId: owner.hotelId },
+        { ...owner.confirm, otaPropertyId: hotelNumber() },
+        { ...owner.confirm, otaPropertyId: null },
+        { ...owner.confirm, ota: "airbnb" as const },
+        { ...owner.confirm, connectedAt: new Date(0).toISOString() },
       ])
         expect(await owner.remove(other)).toEqual(refused("confirmation_required"));
       await set(owner.id, "phase = 'checking'");
@@ -889,10 +894,12 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       onCreate = "lost_after";
       hideNew = true;
       await connect.bookingComConnect(owner.context, owner.id, hotelId);
+      const { connectedAt } = await channelOf(owner.id);
       const take = () =>
         remove(owner.context, owner.id, "booking_com", {
           ota: "booking_com",
           otaPropertyId: hotelId,
+          connectedAt: connectedAt!,
         });
       expect(await take()).toEqual({ status: 503, body: { code: "channex_unavailable" } });
       held[0]!.hidden = false;
@@ -902,8 +909,12 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
 
     it("removes an Airbnb account, also one a later sign-in renewed, and an open sign-in", async () => {
       const owner = await hotel();
-      const take = () =>
-        remove(owner.context, owner.id, "airbnb", { ota: "airbnb", otaPropertyId: null });
+      const shown = async () => ({
+        ota: "airbnb" as const,
+        otaPropertyId: null,
+        connectedAt: (await airbnbOf(owner.id)).connectedAt!,
+      });
+      const take = async () => remove(owner.context, owner.id, "airbnb", await shown());
       // Nothing in Channex yet: only our row goes.
       await signIn(owner);
       expect((await take()).status).toBe(200);
@@ -912,8 +923,18 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       const channelId = signedIn(owner.external);
       expect((await complete(owner, await signIn(owner))).status).toBe(202);
       expect(held[0]!.title).toContain(first.attemptId);
+      // The confirmation stays open in one tab; another tab removes the account and connects the right one.
+      const stale = await shown();
       expect((await take()).status).toBe(200);
       expect([deletes, held]).toEqual([[channelId], []]);
+      const right = await signIn(owner);
+      signedIn(owner.external);
+      expect((await complete(owner, right)).status).toBe(202);
+      expect(await remove(owner.context, owner.id, "airbnb", stale)).toEqual(
+        refused("confirmation_required"),
+      );
+      expect([deletes.length, held.length]).toEqual([1, 1]);
+      expect((await take()).status).toBe(200);
       expect((await airbnbOf(owner.id)).phase).toBe("not_connected");
     });
   });

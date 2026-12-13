@@ -88,7 +88,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
 - **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
 - **Removing a wrong connection:** the owner can remove a channel that never went live, for example after connecting the wrong hotel. This is the only thing self-serve deletes in Channex.
-  - The owner confirms which channel and which Booking.com hotel ID. Anything else is refused (`confirmation_required`).
+  - The owner confirms which channel, which Booking.com hotel ID and which connection (`connectedAt`). Anything else is refused (`confirmation_required`), so a confirmation left open in another tab never removes a newer connection.
   - Right before the delete, Channex has to show the channel on our row, on this hotel's property only, switched off, and with our own id in its title. Otherwise it stays, and the owner is sent to support (`contact_support`).
   - A channel that was ever live is never removed (`was_live`).
   - After a delete without a clear answer, Channex is read again. Until it's really gone, the answer is `channex_unavailable`.
