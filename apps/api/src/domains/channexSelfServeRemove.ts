@@ -1,0 +1,169 @@
+/**
+ * VAY-2657: the owner connected the wrong Booking.com hotel or Airbnb account and removes the connection,
+ * before it ever went live. This is the one thing self-serve deletes in Channex: the switched-off channel
+ * that self-serve itself created there.
+ *
+ * Channex is read right before the delete, and every one of these has to hold: the channel is the one on our
+ * row, on this hotel's Channex property and no other, switched off, and has our own id in its title. A channel
+ * made by hand in Channex is never deleted: the owner is sent to support. A delete without a clear answer is
+ * settled by reading Channex again before the owner hears anything.
+ */
+import type { RequestContext } from "@vayada/backend-auth";
+import type {
+  ChannelManagerOta,
+  SelfServeChannelResponse,
+  SelfServeRemove,
+  SelfServeRemoveRefusal,
+} from "@vayada/domain-pms-channex";
+import type pg from "pg";
+
+import {
+  ChannexChannelError,
+  type ChannexChannel,
+  type ChannexSelfServeChannelClient,
+} from "../integrations/channexSelfServeChannelClient.js";
+import { readSelfServeChannel, type SelfServeAnswer } from "./channexSelfServeChannels.js";
+import {
+  auditSelfServe,
+  channexUnavailable,
+  createSelfServeLeases,
+  refuseSelfServe,
+  selfServeUser,
+} from "./channexSelfServeLease.js";
+
+export function createChannexSelfServeRemove(
+  dependencies: Readonly<{
+    pool: Pick<pg.Pool, "connect" | "query">;
+    channex: Pick<ChannexSelfServeChannelClient, "channels" | "testBookingCom" | "deleteChannel">;
+  }>,
+) {
+  const { pool, channex } = dependencies;
+  const { take, write } = createSelfServeLeases(pool);
+
+  return async function remove(
+    context: RequestContext,
+    propertyId: string,
+    ota: ChannelManagerOta,
+    confirmed: SelfServeRemove,
+  ): Promise<SelfServeAnswer<SelfServeChannelResponse>> {
+    const actor = { user: selfServeUser(context) };
+    const no = (code: SelfServeRemoveRefusal) => refuseSelfServe(code);
+    const current = await readSelfServeChannel(pool, propertyId, ota);
+    if (current.phase === "not_connected") return no("not_connected");
+    if (current.liveSince !== null || current.selling) return no("was_live");
+    // The owner confirms exactly what is removed: this channel, and this Booking.com hotel.
+    if (confirmed.ota !== ota || confirmed.otaPropertyId !== current.otaPropertyId)
+      return no("confirmation_required");
+    const lease = await take(
+      propertyId,
+      ota,
+      (row) =>
+        row.liveSince === null &&
+        !row.selling &&
+        row.otaPropertyId === confirmed.otaPropertyId &&
+        ["connecting", "matching", "ready_to_go_live"].includes(row.phase),
+      new Date(),
+    );
+    if (!lease) return no("channel_busy");
+    const { row, scope } = lease;
+    const release = async <T>(answer: T) => {
+      await write(lease, async () => undefined);
+      return answer;
+    };
+    const refuse = async (code: SelfServeRemoveRefusal, reason: string) => {
+      await write(lease, (client) =>
+        auditSelfServe(client, propertyId, actor, "channel_remove_refused", { ota, code, reason }),
+      );
+      return no(code);
+    };
+    if (!scope) return refuse("contact_support", "setup_not_ready");
+
+    const inChannex = async () =>
+      (await channex.channels(scope.externalPropertyId)).filter((channel) => channel.ota === ota);
+    /** Why a channel isn't ours to delete; null when it is. */
+    const foreign = async (channel: ChannexChannel) => {
+      if (channel.active) return "active";
+      if (channel.shared) return "shared";
+      if (ota === "booking_com" && channel.otaPropertyId !== row.otaPropertyId)
+        return "other_hotel";
+      return (await isOurs(pool, propertyId, lease.createRef, channel.title)) ? null : "not_ours";
+    };
+
+    try {
+      const there = await inChannex();
+      const channel = row.channexChannelId
+        ? there.find((candidate) => candidate.id === row.channexChannelId)
+        : there[0];
+      if (channel) {
+        if (!row.channexChannelId && there.length > 1)
+          return await refuse("contact_support", "several");
+        const reason = await foreign(channel);
+        if (reason) return await refuse("contact_support", reason);
+        const noted = await write(
+          lease,
+          (client) =>
+            auditSelfServe(client, propertyId, actor, "channel_remove_sent", {
+              ota,
+              channelId: channel.id,
+              otaPropertyId: row.otaPropertyId,
+            }),
+          { keep: true },
+        );
+        if (!noted) return no("channel_busy");
+        try {
+          await channex.deleteChannel(channel.id);
+        } catch (error) {
+          if (!(error instanceof ChannexChannelError)) throw error;
+          // Refused or no clear answer: what Channex has now decides.
+          const left = (await inChannex()).find((candidate) => candidate.id === channel.id);
+          if (left?.active) return await refuse("contact_support", "active");
+          if (left) return await release(channexUnavailable());
+        }
+      } else if (
+        ota === "booking_com" &&
+        !row.channexChannelId &&
+        lease.createSentAt &&
+        !(await channex.testBookingCom(row.otaPropertyId!))
+      ) {
+        // A create went out and the hotel ID is in use: our channel may still show up. Nothing to delete yet.
+        return await release(channexUnavailable());
+      }
+      const removed = await write(lease, async (client) => {
+        const keys = [propertyId, ota];
+        for (const table of ["go_live_checks", "channel_rooms", "channels"])
+          await client.query(
+            `DELETE FROM pms.channex_self_serve_${table} WHERE property_id = $1::uuid AND ota = $2`,
+            keys,
+          );
+        await auditSelfServe(client, propertyId, actor, "channel_removed", {
+          ota,
+          channelId: channel?.id ?? row.channexChannelId,
+          otaPropertyId: row.otaPropertyId,
+        });
+      });
+      if (!removed) return no("channel_busy");
+    } catch (error) {
+      if (!(error instanceof ChannexChannelError)) throw error;
+      return release(channexUnavailable());
+    }
+    return { status: 200, body: { channel: await readSelfServeChannel(pool, propertyId, ota) } };
+  };
+}
+
+/** Whether self-serve created the channel for this hotel: its title ends with the id we gave it, the row's own
+ * or one of the hotel's Airbnb sign-ins. */
+async function isOurs(
+  db: Pick<pg.Pool, "query">,
+  propertyId: string,
+  createRef: string | null,
+  title: string,
+): Promise<boolean> {
+  const ref = /\(vayada ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(title)?.[1];
+  if (!ref) return false;
+  if (ref === createRef) return true;
+  const attempt = await db.query(
+    "SELECT 1 FROM pms.channex_self_serve_airbnb_sign_ins WHERE id = $1::uuid AND property_id = $2::uuid",
+    [ref, propertyId],
+  );
+  return attempt.rowCount === 1;
+}

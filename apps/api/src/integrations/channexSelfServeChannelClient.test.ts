@@ -51,6 +51,7 @@ const listed = (overrides: Record<string, unknown> = {}) => ({
   id: CHANNEL,
   attributes: {
     channel: "BookingCom",
+    title: "Opera",
     is_active: false,
     properties: [PROPERTY],
     settings: { hotel_id: "5868189" },
@@ -139,8 +140,15 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       }),
     );
     expect(await channex.channels(PROPERTY)).toEqual([
-      { id: CHANNEL, ota: "booking_com", otaPropertyId: "5868189", active: false, shared: false },
-      { id: "air", ota: "airbnb", otaPropertyId: null, active: true, shared: true },
+      {
+        id: CHANNEL,
+        ota: "booking_com",
+        otaPropertyId: "5868189",
+        active: false,
+        shared: false,
+        title: "Opera",
+      },
+      { id: "air", ota: "airbnb", otaPropertyId: null, active: true, shared: true, title: "Opera" },
     ]);
     expect(request.mock.calls.map(([url]) => url.searchParams.get("pagination[page]"))).toEqual([
       "1",
@@ -217,6 +225,26 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
     expect([other.kind, other.inUse]).toEqual(["refused", false]);
     // Taken, but without an id: read Channex again rather than create another.
     expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
+  });
+
+  it("deletes one channel by its id, and takes one that's already gone as deleted", async () => {
+    const { channex, request } = client(answer({ meta: { message: "Success" } }));
+    await channex.deleteChannel(CHANNEL);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname, init!.body]).toEqual([
+      "DELETE",
+      `/api/v1/channels/${CHANNEL}`,
+      undefined,
+    ]);
+    await client(answer({ errors: {} }, 404)).channex.deleteChannel(CHANNEL);
+    for (const [status, kind] of [
+      [422, "refused"],
+      [403, "unavailable"],
+      [502, "unknown"],
+    ] as const)
+      expect((await failure(client(answer({}, status)).channex.deleteChannel(CHANNEL))).kind).toBe(
+        kind,
+      );
   });
 
   it("gets Airbnb's sign-in page for this hotel, back to its own return address", async () => {

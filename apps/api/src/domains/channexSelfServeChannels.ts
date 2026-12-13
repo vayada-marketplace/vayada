@@ -20,6 +20,7 @@ import type {
   SelfServeMatching,
   SelfServeMatchingUpdate,
   SelfServeOfferNameKey,
+  SelfServeRemove,
 } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
@@ -80,6 +81,12 @@ export type ChannexSelfServeChannelsPort = Readonly<{
       update: SelfServeMatchingUpdate,
     ): Promise<SelfServeAnswer<SelfServeMatching>>;
   }>;
+  remove?(
+    context: RequestContext,
+    propertyId: string,
+    ota: ChannelManagerOta,
+    confirmed: SelfServeRemove,
+  ): Promise<SelfServeAnswer<SelfServeChannelResponse>>;
   /** Reads the channel's rooms again and stores them; the route then answers `matching.read`. */
   refreshRooms?(
     context: RequestContext,
