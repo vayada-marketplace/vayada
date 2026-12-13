@@ -170,6 +170,9 @@ describe("setupLanguage", () => {
   it("takes the browser's first language the booking page offers, else English", () => {
     expect(setupLanguage(["de-DE", "en"])).toBe("de");
     expect(setupLanguage(["xx-YY"])).toBe("en");
+    // The booking page has no Japanese texts: the next one it has.
+    expect(setupLanguage(["ja-JP", "fr"])).toBe("fr");
+    expect(setupLanguage(["ja-JP"])).toBe("en");
     expect(setupLanguage(undefined)).toBe("en");
   });
 });
