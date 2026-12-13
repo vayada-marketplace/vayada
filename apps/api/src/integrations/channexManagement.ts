@@ -591,7 +591,7 @@ export function createChannexManagementProvider(config: {
             "invalid_state",
             // The fixed reason code names the refusing check, as for offer creation above.
             new Error(
-              `Initial Channex preparation does not complete full sync (${"reason" in result ? result.reason : result.kind}).`,
+              `Initial Channex preparation does not complete full sync (${result.reason}).`,
             ),
           );
       }
