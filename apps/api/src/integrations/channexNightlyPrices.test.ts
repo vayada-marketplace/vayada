@@ -797,7 +797,7 @@ describe("Channex published adult room preflight", () => {
     // Legacy created Channex room types with occ_adults = max_occupancy (every guest an adult).
     response.data.attributes.occ_adults = 4;
     expect(await verifyChannexOfferRoom(family, identity, request)).toEqual(expected);
-    // VAY-2656: our own room-type step creates it with the PMS room's child places.
+    // VAY-2656: our own room-type step creates it with the beds only a child can take.
     Object.assign(response.data.attributes, { occ_adults: 3, occ_children: 1 });
     expect(await verifyChannexOfferRoom(family, identity, request)).toEqual(expected);
     for (const places of [
@@ -813,6 +813,12 @@ describe("Channex published adult room preflight", () => {
       Object.assign(other.data.attributes, places);
       await expect(verifyChannexOfferRoom(family, identity, otherRequest)).rejects.toThrow();
     }
+    // 3 guests: up to 3 adults or 3 children. No bed is a child's only, so Channex may not show one.
+    const overlapping = { ...family, capacity: { total: 3, adults: 3, children: 3 } };
+    Object.assign(response.data.attributes, { occ_adults: 3, occ_children: 0 });
+    expect(await verifyChannexOfferRoom(overlapping, identity, request)).toEqual(expected);
+    Object.assign(response.data.attributes, { occ_children: 1 });
+    await expect(verifyChannexOfferRoom(overlapping, identity, request)).rejects.toThrow();
     const priced = {
       ...family,
       children: {

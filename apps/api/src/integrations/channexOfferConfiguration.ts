@@ -179,6 +179,14 @@ export async function verifyChannexOfferConfiguration(
   return { ...observed, configuration: expected };
 }
 
+/** The beds only a child can take: what Channex calls a room type's `occ_children`. The PMS limits may overlap
+ * (2 guests: 2 adults or 2 children), and a child in an adult's place needs no bed of its own. */
+export function channexChildPlaces(
+  capacity: Readonly<{ total: number; adults: number; children: number }>,
+): number {
+  return Math.max(0, Math.min(capacity.children, capacity.total - capacity.adults));
+}
+
 /** Room metadata only; not current job authority, rate-primary selection or OTA proof. */
 export async function verifyChannexOfferRoom(
   room: unknown,
@@ -193,19 +201,16 @@ export async function verifyChannexOfferRoom(
     externalRoomTypeId: identity?.externalRoomTypeId,
     adults: configuration.capacity.adults,
   };
-  // The offer names adults only, and children are free here (checked above), so each of these
-  // Channex room types carries it, as [occ_adults, occ_children]: the adults alone; the adults and
-  // the child places, as our own room-type step creates it (channexManagementPlans.ts, VAY-2656);
-  // and every guest as an adult, as legacy created it.
+  // The offer names adults only, and children are free here (checked above). Channex's room type has the
+  // adults, plus at most the beds only a child can take (channexManagementPlans.ts, VAY-2656); or every guest
+  // as an adult, as legacy created it.
   const { adults, children, total } = configuration.capacity;
-  const channexPlaces: readonly (readonly [unknown, unknown])[] =
-    children > 0
-      ? [
-          [adults, 0],
-          [adults, children],
-          [total, 0],
-        ]
-      : [[adults, 0]];
+  const carries = (occAdults: unknown, occChildren: unknown) =>
+    (occAdults === adults &&
+      Number.isInteger(occChildren) &&
+      (occChildren as number) >= 0 &&
+      (occChildren as number) <= channexChildPlaces(configuration.capacity)) ||
+    (children > 0 && occAdults === total && occChildren === 0);
   if (
     ![expected.externalPropertyId, expected.externalRoomTypeId].every(
       (id) => typeof id === "string" && id.length > 0 && id === id.trim(),
@@ -231,7 +236,7 @@ export async function verifyChannexOfferRoom(
     (propertyRelationship !== undefined && relatedProperty !== expected.externalPropertyId) ||
     attributes.room_kind !== "room" ||
     attributes.capacity !== null ||
-    !channexPlaces.some(([a, c]) => attributes.occ_adults === a && attributes.occ_children === c) ||
+    !carries(attributes.occ_adults, attributes.occ_children) ||
     attributes.occ_infants !== 0
   )
     throw new ChannexMealSyncError("Channex room identity or capacity mismatch");

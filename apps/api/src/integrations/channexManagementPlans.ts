@@ -3,6 +3,7 @@ import pg from "pg";
 import { applyPmsChannexManagementProgress } from "../jobs/pmsChannexManagementTargetState.js";
 import type { ChannexManagementJob } from "../jobs/pmsChannexManagementWorker.js";
 import { CHANNEX_RESERVED_TEST_IDS } from "../domains/channexOwnershipGate.js";
+import { channexChildPlaces } from "./channexOfferConfiguration.js";
 import {
   channexRequests,
   type ChannexManagementActionPlan,
@@ -273,6 +274,7 @@ type RoomRow = {
   countOfRooms: number;
   adults: number;
   children: number;
+  total: number;
   mappingStatus: string | null;
 };
 
@@ -302,6 +304,8 @@ async function provisioningPlan(
        count(unit.id)::integer AS "countOfRooms",
        COALESCE((room.occupancy_limits ->> 'adults')::integer, 2) AS adults,
        COALESCE((room.occupancy_limits ->> 'children')::integer, 0) AS children,
+       COALESCE((room.occupancy_limits ->> 'total')::integer,
+         (room.occupancy_limits ->> 'adults')::integer, 2) AS total,
        mapping.status AS "mappingStatus"
      FROM pms.room_types room LEFT JOIN pms.rooms unit
        ON unit.room_type_id = room.id AND unit.status <> 'retired'
@@ -341,7 +345,7 @@ async function provisioningPlan(
             title,
             count_of_rooms: Math.max(1, room.countOfRooms),
             occ_adults: Math.max(1, room.adults),
-            occ_children: Math.max(0, room.children),
+            occ_children: channexChildPlaces(room),
             occ_infants: 0,
             default_occupancy: Math.min(2, Math.max(1, room.adults)),
             room_kind: "room",

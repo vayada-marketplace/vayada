@@ -7112,11 +7112,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
 
   /** Published prices, as the PMS publishes them: one flexible offer, taxes included, paid at the
    * hotel or by bank transfer (the pilot's set-up), in IDR. */
-  async function publishPrices(f: Fixture, children: number) {
+  async function publishPrices(
+    f: Fixture,
+    capacity: { total: number; adults: number; children: number },
+  ) {
     const { propertyId, organizationId, roomTypeId, actorUserId } = f,
       membershipId = randomUUID(),
       roleKey = `walk_${randomUUID()}`,
-      capacity = { total: 2 + children, adults: 2, children },
       scope = { actorUserId, organizationId, propertyId };
     await pool.query("UPDATE pms.room_types SET occupancy_limits=$2 WHERE id=$1", [
       roomTypeId,
@@ -7314,11 +7316,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
   }
 
   it.each([
-    ["a place for a child, as the pilot's", 1],
-    ["adults only", 0],
+    // The pilot's room: a child takes an adult's place, so Channex has no bed for a child only.
+    ["2 guests, one of them maybe a child", { total: 2, adults: 2, children: 1 }, 0],
+    ["a bed only a child can take", { total: 3, adults: 2, children: 1 }, 1],
+    ["adults only", { total: 2, adults: 2, children: 0 }, 0],
   ])(
     "creates, opens and sends a room with %s, each step using the last one's result",
-    async (_room, children) => {
+    async (_room, capacity, childPlaces) => {
       const admin = await pool.connect();
       let f: Fixture;
       try {
@@ -7327,7 +7331,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         admin.release();
       }
       const { propertyId, roomTypeId } = f;
-      const context = await publishPrices(f, children);
+      const context = await publishPrices(f, capacity);
       const days = (
         await pool.query<{ day: string }>(
           `SELECT ((clock_timestamp() AT TIME ZONE 'Europe/Berlin')::date + n)::text AS day
@@ -7358,9 +7362,6 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         ["platform.channex_management_worker_claimed_operations", ["provision", "sync_ari"]],
       ] as const;
       const added: [string, string][] = [];
-      await pool.query(
-        `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
-      );
       const login = new URL(TEST_DATABASE_URL!);
       login.username = role;
       login.password = "fixture";
@@ -7371,7 +7372,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         roomTypeProvisioning: true,
         bookingRevisionHandoff: async () => undefined,
       });
+      const cleanUpFailures: unknown[] = [];
       try {
+        await pool.query(
+          `CREATE ROLE ${role} LOGIN PASSWORD 'fixture' NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`,
+        );
         await pool.query(
           `GRANT USAGE ON SCHEMA platform,pms,identity,hotel_catalog,booking,finance TO ${role}`,
         );
@@ -7505,7 +7510,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         ]);
         // What Channex holds now: one room with the PMS's places, one rate, open and at the price.
         expect([...channex.rooms.values()]).toMatchObject([
-          { occ_adults: 2, occ_children: children },
+          { occ_adults: 2, occ_children: childPlaces },
         ]);
         expect(channex.rates.size).toBe(1);
         const [rateId] = channex.rates.keys();
@@ -7525,18 +7530,26 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           ).rows,
         ).toEqual([{ sales_state: "open" }]);
       } finally {
-        await plans.close();
-        await inventory.close();
-        await worker.end();
-        for (const [table, operation] of added)
-          await pool.query(`DELETE FROM ${table} WHERE operation_type=$1`, [operation]);
-        await pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
-        await pool.query(
-          `UPDATE platform.jobs SET status='canceled',finished_at=now(),locked_at=NULL,locked_by=NULL
-         WHERE property_id=$1 AND status IN ('pending','running')`,
-          [propertyId],
-        );
+        // Each step runs, also after one that failed: the next case and the other suites need the role gone.
+        for (const step of [
+          () => plans.close(),
+          () => inventory.close(),
+          () => worker.end(),
+          async () => {
+            for (const [table, operation] of added)
+              await pool.query(`DELETE FROM ${table} WHERE operation_type=$1`, [operation]);
+          },
+          () => pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`),
+          () =>
+            pool.query(
+              `UPDATE platform.jobs SET status='canceled',finished_at=now(),locked_at=NULL,locked_by=NULL
+               WHERE property_id=$1 AND status IN ('pending','running')`,
+              [propertyId],
+            ),
+        ])
+          await step().catch((error: unknown) => cleanUpFailures.push(error));
       }
+      expect(cleanUpFailures).toEqual([]);
     },
     120_000,
   );
