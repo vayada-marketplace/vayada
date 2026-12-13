@@ -210,3 +210,27 @@ test("an unknown reference reads as not found, not as a failure", async ({ page 
   await page.goto("/en/my-booking?reference=VAY-0000&email=ada%40example.test");
   await expect(page.getByText("No booking found with that reference and email.")).toBeVisible();
 });
+
+// VAY-2164: Enter did nothing here; only the button looked the booking up.
+test("looks a booking up with Enter, once both fields are filled", async ({ page }) => {
+  await mockBookingApis(page);
+  const lookups: unknown[] = [];
+  await page.route("**/api/booking-web/hotels/*/bookings/lookup", (route) => {
+    lookups.push(route.request().postDataJSON());
+    return route.fulfill({ json: { ...booking, status: "cancelled" } });
+  });
+  await page.goto("/en/my-booking");
+  // Roles skip the footer's closed Find My Booking window, which has the same two fields.
+  const reference = page.getByRole("textbox").first();
+  await reference.fill("vay-2308");
+  await reference.press("Enter");
+  const email = page.getByRole("textbox").nth(1);
+  await email.fill("ada@example.test");
+  expect(lookups).toEqual([]);
+  await email.press("Enter");
+  await expect(page.getByText("Booking Found", { exact: true })).toBeVisible();
+  expect(lookups).toEqual([
+    expect.objectContaining({ bookingReference: "VAY-2308", guestEmail: "ada@example.test" }),
+  ]);
+  await expect(page).toHaveURL(/\/en\/my-booking$|\/my-booking$/);
+});
