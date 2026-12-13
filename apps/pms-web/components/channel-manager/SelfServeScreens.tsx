@@ -137,8 +137,8 @@ const PRICE_REASONS = Object.keys({
   priced_child_meals: true,
 } satisfies Record<SelfServePriceUnsupportedReason, true>) as SelfServePriceUnsupportedReason[];
 
-/** One line per room and thing to change in its prices, each opening them; the rooms refused for
- * something else share one sentence. */
+/** One line per room and thing to change in its prices, each opening them, then what that does to direct
+ * bookings (the prices are the same); the rooms refused for something else share one sentence. */
 export function unsupportedPriceDetails(
   rooms: AvailableReadiness["checks"]["prices"]["unsupportedRooms"],
   t: (key: string, params?: Record<string, string | number>) => string,
@@ -147,6 +147,9 @@ export function unsupportedPriceDetails(
   const others = rooms
     .filter((room) => !PRICE_REASONS.some((reason) => room.reasons.includes(reason)))
     .map((room) => room.name);
+  const reasons = new Set(rooms.flatMap((room) => room.reasons));
+  // Channex needs both, so either way children up to 17 end up staying free.
+  const free = reasons.has("adult_age_under_18") || reasons.has("priced_children");
   return [
     ...rooms.flatMap((room) =>
       PRICE_REASONS.filter((reason) => room.reasons.includes(reason)).map((reason) => ({
@@ -154,6 +157,9 @@ export function unsupportedPriceDetails(
         href: `/rooms/${encodeURIComponent(room.roomTypeId)}?tab=prices`,
       })),
     ),
+    ...(free || reasons.has("priced_child_meals")
+      ? [t(`${K}.checks.unsupportedReason.${free ? "directFree" : "direct"}`)]
+      : []),
     ...(others.length
       ? [
           t(`${K}.checks.unsupported.${others.length === 1 ? "one" : "other"}`, {

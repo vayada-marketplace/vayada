@@ -284,6 +284,11 @@ test("names the fix for each refused price and links to that room's prices, on a
   await expect(
     screen.getByRole("link", { name: `${long}: make child prices 0 so Channex can sell it.` }),
   ).toHaveAttribute("href", "/rooms/rt-long?tab=prices");
+  await expect(
+    screen.getByText(
+      "This also applies to direct bookings: guests up to 17 then stay free there too.",
+    ),
+  ).toBeVisible();
   await expect(screen.getByText("a price Channex can't take", { exact: false })).toHaveCount(0);
   await expectNoSidewaysScroll(page);
   await assertHealthy();

@@ -3991,6 +3991,8 @@
   "channelManager.selfServe.checks.unsupportedReason.adult_age_under_18": "{room}: set “Children under” to 18 so Channex can sell it.",
   "channelManager.selfServe.checks.unsupportedReason.priced_children": "{room}: make child prices 0 so Channex can sell it.",
   "channelManager.selfServe.checks.unsupportedReason.priced_child_meals": "{room}: make the meal price for children 0 so Channex can sell it.",
+  "channelManager.selfServe.checks.unsupportedReason.directFree": "This also applies to direct bookings: guests up to 17 then stay free there too.",
+  "channelManager.selfServe.checks.unsupportedReason.direct": "This also applies to direct bookings.",
   "channelManager.selfServe.checks.gap.not_published": "Your prices aren't published yet.",
   "channelManager.selfServe.checks.gap.placeholder": "Your prices are still the first example prices. Set your real prices.",
   "channelManager.selfServe.checks.gap.rooms_changed": "Your rooms changed after your prices were saved. Save your prices again.",

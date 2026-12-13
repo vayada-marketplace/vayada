@@ -252,6 +252,20 @@ describe("Self-serve screen 1: the ready check (VAY-2659)", () => {
     );
   });
 
+  it("says once what the change does to direct bookings", () => {
+    const note = "This also applies to direct bookings";
+    const page = (reasons: Record<string, readonly string[]>) =>
+      text(render({ readiness: refusedPrices(reasons), setup: null }));
+    const both = page({ Villa: ["adult_age_under_18"], Loft: ["priced_children"] });
+    expect(both.split(note)).toHaveLength(2);
+    expect(both).toContain(`${note}: guests up to 17 then stay free there too.`);
+    // Only a child's meal becomes free.
+    const meals = page({ Villa: ["priced_child_meals"] });
+    expect(meals).toContain(`${note}.`);
+    expect(meals).not.toContain("stay free");
+    expect(page({ Villa: ["a_new_reason"] })).not.toContain(note);
+  });
+
   it("names the fix in German", () => {
     i18n.lang = "de";
     const page = text(
@@ -265,6 +279,9 @@ describe("Self-serve screen 1: the ready check (VAY-2659)", () => {
     );
     expect(page).toContain(
       "Test Room: Setzen Sie die Kinderpreise auf 0, damit Channex es verkaufen kann.",
+    );
+    expect(page).toContain(
+      "Das gilt auch für Direktbuchungen: Gäste bis 17 Jahre übernachten dann auch dort kostenlos.",
     );
   });
 
