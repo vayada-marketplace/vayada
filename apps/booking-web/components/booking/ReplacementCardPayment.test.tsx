@@ -1,13 +1,24 @@
 /** @vitest-environment jsdom */
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { NextIntlClientProvider } from "next-intl";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   completePricingCardPayment,
   type PricingCardPaymentRequired,
 } from "@/services/api/pricingAcceptance";
 import { trackEvent } from "@/services/api/tracking";
+import de from "@/messages/de.json";
+import en from "@/messages/en.json";
 import ReplacementCardPayment from "./ReplacementCardPayment";
+
+// The page's language around the card step (VAY-2164), as on the booking page.
+const inPage = (node: ReactNode, locale: "en" | "de" = "en") =>
+  createElement(NextIntlClientProvider, {
+    locale,
+    messages: locale === "de" ? de : en,
+    children: node,
+  });
 
 vi.mock("@/components/StripeProvider", () => ({
   default: ({ children }: { children: ReactNode }) => children,
@@ -48,13 +59,15 @@ it("holds the rooms until a 24-hour time and speaks as the hotel for a request",
   const root = createRoot(host);
   act(() =>
     root.render(
-      createElement(ReplacementCardPayment, {
-        slug: "hotel-alpenrose",
-        quoteId: "q",
-        required,
-        request: true,
-        onPaid: () => undefined,
-      }),
+      inPage(
+        createElement(ReplacementCardPayment, {
+          slug: "hotel-alpenrose",
+          quoteId: "q",
+          required,
+          request: true,
+          onPaid: () => undefined,
+        }),
+      ),
     ),
   );
   expect(host.textContent).toMatch(/Your rooms are held until \d{2}:\d{2}\. Booking reference/);
@@ -86,16 +99,18 @@ it.each([
   const root = createRoot(host);
   act(() =>
     root.render(
-      createElement(ReplacementCardPayment, {
-        slug: "hotel-alpenrose",
-        quoteId: "q",
-        required: {
-          bookingReference: "VAY-1268",
-          requestId: "r",
-          payment: { clientSecret: "pi_secret", expiresAt: "2026-10-14T20:15:00.000Z" },
-        } as unknown as PricingCardPaymentRequired,
-        onPaid,
-      }),
+      inPage(
+        createElement(ReplacementCardPayment, {
+          slug: "hotel-alpenrose",
+          quoteId: "q",
+          required: {
+            bookingReference: "VAY-1268",
+            requestId: "r",
+            payment: { clientSecret: "pi_secret", expiresAt: "2026-10-14T20:15:00.000Z" },
+          } as unknown as PricingCardPaymentRequired,
+          onPaid,
+        }),
+      ),
     ),
   );
   await act(async () => host.querySelector("button")!.click());
@@ -111,3 +126,61 @@ it.each([
   expect(JSON.stringify(vi.mocked(trackEvent).mock.calls)).not.toMatch(/card_declined|incomplete/);
   act(() => root.unmount());
 });
+
+// VAY-2164: a refused card says so in the steps' red box: Stripe's words, then that nothing was
+// charged, in the page's language. A payment the server can't confirm yet is amber.
+it.each([
+  [
+    "refused",
+    { error: { type: "card_error", message: "Ihre Karte wurde abgelehnt." } },
+    "bg-red-50",
+    ["Ihre Karte wurde abgelehnt.", "Es wurde nichts abgebucht."],
+  ],
+  [
+    // The connection dropped after Stripe got it: it may have gone through, so not "nothing".
+    "interrupted",
+    { error: { type: "api_connection_error", message: "Network error." } },
+    "bg-amber-50",
+    ["Wir konnten Ihre Zahlung noch nicht bestätigen", "Falls Ihre Karte belastet wurde"],
+  ],
+  [
+    "not confirmed yet",
+    {},
+    "bg-amber-50",
+    ["Wir konnten Ihre Zahlung noch nicht bestätigen", "bestätigen wir Ihre Buchung per E-Mail"],
+  ],
+] as const)(
+  "shows a card payment that is %s in a box, in German",
+  async (_, outcome, tone, words) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    stripe.current = { confirmPayment: vi.fn().mockResolvedValue(outcome) };
+    // Not a pending payment, so the server's answer isn't asked again.
+    vi.mocked(completePricingCardPayment).mockRejectedValue(new Error("network"));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() =>
+      root.render(
+        inPage(
+          createElement(ReplacementCardPayment, {
+            slug: "hotel-alpenrose",
+            quoteId: "q",
+            required: {
+              bookingReference: "VAY-1268",
+              requestId: "r",
+              payment: { clientSecret: "pi_secret", expiresAt: "2026-10-14T20:15:00.000Z" },
+            } as unknown as PricingCardPaymentRequired,
+            onPaid: vi.fn(),
+          }),
+          "de",
+        ),
+      ),
+    );
+    await act(async () => host.querySelector("button")!.click());
+    const alert = await vi.waitFor(() => host.querySelector<HTMLElement>('[role="alert"]')!);
+    expect(alert.className).toContain(tone);
+    for (const word of words) expect(alert.textContent).toContain(word);
+    if (tone === "bg-amber-50") expect(alert.textContent).not.toContain("nichts abgebucht");
+    act(() => root.unmount());
+  },
+);

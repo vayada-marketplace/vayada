@@ -8,7 +8,7 @@ import BookedRoomsList from "@/components/booking/BookedRoomsList";
 import { bookedMeal, singleRoomMeal } from "@/lib/bookedMeal";
 import type { BookedRoom } from "@/lib/types";
 import CancelRoomsList from "@/components/booking/CancelRoomsList";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import HotelHeroImage from "@/components/booking/HotelHeroImage";
 import { useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
@@ -21,6 +21,7 @@ import { bookingService, CancelPreview, type BookingLookupResponse } from "@/ser
 import { ApiError } from "@/services/api/client";
 import { readLastBooking } from "@/lib/storage/bookingDraft";
 import { isLastingRefusal, useGuestErrorText } from "@/lib/guestError";
+import { withdrawMoney } from "@/lib/withdrawMoney";
 
 /** Today's date (YYYY-MM-DD) in the hotel's time zone. */
 function todayIn(timeZone?: string): string {
@@ -58,6 +59,8 @@ export default function MyBookingPageClient() {
   const { hotel } = useHotel();
   const { formatPrice } = useCurrency();
   const errorText = useGuestErrorText();
+  const confirmTitleId = useId();
+  const withdrawTextId = useId();
   const searchParams = useSearchParams();
   const [reference, setReference] = useState("");
   const [email, setEmail] = useState("");
@@ -490,10 +493,30 @@ export default function MyBookingPageClient() {
       {/* Confirmation Dialog Overlay */}
       {showConfirmDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl">
-            <h3 className="text-lg font-bold text-gray-900 mb-3">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={confirmTitleId}
+            aria-describedby={isPending ? withdrawTextId : undefined}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl"
+          >
+            <h3 id={confirmTitleId} className="text-lg font-bold text-gray-900 mb-3">
               {isPending ? t("withdrawConfirmTitle") : t("cancelConfirmTitle")}
             </h3>
+            {/* VAY-2164: what withdrawing does, and what happens to the money. */}
+            {isPending && booking && (
+              <p id={withdrawTextId} className="mb-4 text-sm text-gray-700">
+                {t("withdrawExplain")}
+                {withdrawMoney(booking) && (
+                  <>
+                    {" "}
+                    {withdrawMoney(booking) === "hold"
+                      ? t("withdrawCardHold")
+                      : t("withdrawNothingCharged")}
+                  </>
+                )}
+              </p>
+            )}
 
             {/* Refund info for confirmed bookings */}
             {error && (

@@ -108,6 +108,7 @@ import { serverNow } from "@/lib/serverClock";
 import { resolveLocale } from "@/lib/utils";
 import { bookingService } from "@/services/api/booking";
 import { funnelErrorCode, trackEvent } from "@/services/api/tracking";
+import BookingNotice from "@/components/booking/BookingNotice";
 import {
   saveGuestDetails,
   saveLastBooking,
@@ -144,6 +145,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
   const t = useTranslations("home");
   const tAddons = useTranslations("addons");
   const tGuestErrors = useTranslations("guestErrors");
+  const tBookingErrors = useTranslations("bookingErrors");
   const tPayment = useTranslations("payment");
   const tDetails = useTranslations("guestDetails");
   const tReview = useTranslations("reviewPay");
@@ -494,6 +496,8 @@ function RoomQuoteForm({ slug }: { slug: string }) {
     slug,
     noWayToPay || guestProblems ? null : request,
   );
+  // VAY-2164: why the price was refused or ran out, in the page's language.
+  const errorTitle = error ? tBookingErrors(`quote.${error}`) : "";
   const { displayExact, converts, chargedPrice } = useCurrency();
   // VAY-2588: checkout's amounts in the guest's currency only, exactly ("US$346.50"); the
   // summary's last line names the charged amount once.
@@ -1146,7 +1150,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
   // on offer can be paid for these (VAY-2348), else another room. A way they don't take is named,
   // in the guest's language, where the guest can pick another.
   const priceNotice = noWayToPay ? (
-    <Notice
+    <BookingNotice
       tone="red"
       title={noWayToPayTitle}
       action={{
@@ -1154,12 +1158,12 @@ function RoomQuoteForm({ slug }: { slug: string }) {
         onClick: backToRooms,
       }}
     >
-      No booking was made and nothing was charged.
-    </Notice>
+      {tBookingErrors("nothingBooked")}
+    </BookingNotice>
   ) : (
     error &&
     !quote && (
-      <Notice
+      <BookingNotice
         tone="red"
         title={
           errorCode === "PAYMENT_METHOD_NOT_ACCEPTED" &&
@@ -1172,16 +1176,16 @@ function RoomQuoteForm({ slug }: { slug: string }) {
               ? tGuestErrors(
                   offeredMethods.length > 1 ? "paymentMethodWindow" : "paymentMethodWindowOnly",
                 )
-              : error
+              : errorTitle
         }
         action={
           refused
-            ? { label: "Choose another room", onClick: backToRooms }
-            : { label: "Try again", onClick: submit }
+            ? { label: tPayment("chooseAnotherRoom"), onClick: backToRooms }
+            : { label: tBookingErrors("tryAgain"), onClick: submit }
         }
       >
-        No booking was made and nothing was charged.
-      </Notice>
+        {tBookingErrors("nothingBooked")}
+      </BookingNotice>
     )
   );
   // VAY-2320: a chosen room sold out at the last step (another booking took it, or the hotel
@@ -1335,22 +1339,25 @@ function RoomQuoteForm({ slug }: { slug: string }) {
   // price…" shows in the total's place.
   const reviewNotice =
     error && quote && !attemptOpen ? (
-      <Notice
+      <BookingNotice
         tone="amber"
-        title={error}
-        action={{ label: "Get an updated price", onClick: submit }}
+        title={errorTitle}
+        action={{ label: tBookingErrors("getUpdatedPrice"), onClick: submit }}
       >
-        Nothing was booked or charged. Your extras and details are kept.
-      </Notice>
+        {tBookingErrors("keptBody")}
+      </BookingNotice>
     ) : error && !attemptOpen ? (
       priceNotice
     ) : priceChange && quote ? (
-      <Notice
+      <BookingNotice
         tone="amber"
-        title={`Your price changed from ${priceChange} to ${money(quote.totalMinor, quote.currency)}.`}
+        title={tBookingErrors("priceChangedTitle", {
+          from: priceChange,
+          to: money(quote.totalMinor, quote.currency),
+        })}
       >
-        Please check it and tick the box again.
-      </Notice>
+        {tBookingErrors("priceChangedBody")}
+      </BookingNotice>
     ) : null;
   const titles: Record<BookStep, string> = {
     rooms: tGroup("title"),
@@ -1394,12 +1401,17 @@ function RoomQuoteForm({ slug }: { slug: string }) {
         {step !== "rooms" && !settled ? (
           <p role="status">Loading your booking…</p>
         ) : step !== "rooms" ? null : catalogError ? (
-          <div role="alert">
-            We couldn’t load room options.{" "}
-            <button className={button} onClick={() => setReload((value) => value + 1)}>
-              Retry room options
-            </button>
-          </div>
+          // VAY-2164: in the steps' red box and the guest's language.
+          <BookingNotice
+            tone="red"
+            title={tBookingErrors("roomsFailedTitle")}
+            action={{
+              label: tBookingErrors("tryAgain"),
+              onClick: () => setReload((value) => value + 1),
+            }}
+          >
+            {tBookingErrors("roomsFailedBody")}
+          </BookingNotice>
         ) : rooms === null ? (
           <p role="status">Loading room options…</p>
         ) : rooms.length === 0 ? (
@@ -1471,20 +1483,16 @@ function RoomQuoteForm({ slug }: { slug: string }) {
             }
           >
             {addonError ? (
-              <div
-                role="alert"
-                className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700"
+              <BookingNotice
+                tone="red"
+                title={tBookingErrors("extrasFailedTitle")}
+                action={{
+                  label: tBookingErrors("tryAgain"),
+                  onClick: () => setAddonReload((value) => value + 1),
+                }}
               >
-                <p className="font-semibold">We couldn’t load our extras right now.</p>
-                <p className="mt-1">Your rooms are kept. You can continue without extras.</p>
-                <button
-                  type="button"
-                  className="mt-3 rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white"
-                  onClick={() => setAddonReload((value) => value + 1)}
-                >
-                  Try again
-                </button>
-              </div>
+                {tBookingErrors("extrasFailedBody")}
+              </BookingNotice>
             ) : (
               baseRequest && (
                 <ExtrasStep
@@ -1673,6 +1681,7 @@ function RoomQuoteForm({ slug }: { slug: string }) {
                     onAttemptChange={setAttempt}
                     onBooked={openConfirmation}
                     conciergeOffer={offerStay?.token ?? null}
+                    onNewPrice={submit}
                     soldOutNotice={soldOutNotice}
                     label={pricedOption?.button}
                     busyLabel={pricedOption?.busy}
@@ -1712,42 +1721,6 @@ function CheckoutColumns({ card, children }: { card: ReactNode; children: ReactN
     <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
       <div className="min-w-0 space-y-6">{children}</div>
       <div>{card}</div>
-    </div>
-  );
-}
-
-/** The old pages' notice boxes: amber for a price to refresh, red when nothing can be booked. */
-function Notice({
-  tone,
-  title,
-  children,
-  action,
-}: {
-  tone: "amber" | "red";
-  title: string;
-  children?: ReactNode;
-  action?: { label: string; onClick: () => void };
-}) {
-  return (
-    <div
-      role="alert"
-      className={`p-4 border rounded-xl text-sm ${
-        tone === "amber"
-          ? "bg-amber-50 border-amber-200 text-amber-800"
-          : "bg-red-50 border-red-200 text-red-700"
-      }`}
-    >
-      <p className="font-semibold">{title}</p>
-      {children && <p className="mt-1">{children}</p>}
-      {action && (
-        <button
-          type="button"
-          className="mt-3 rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white"
-          onClick={action.onClick}
-        >
-          {action.label}
-        </button>
-      )}
     </div>
   );
 }

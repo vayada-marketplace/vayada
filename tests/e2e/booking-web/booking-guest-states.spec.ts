@@ -80,6 +80,10 @@ for (const width of [1440, 390]) {
 
     const dialog = page.getByRole("dialog", { name: "Withdraw This Request?" });
     await expect(dialog).toBeVisible();
+    // VAY-2164: what withdrawing does, and (paying at the hotel) that nothing was charged.
+    await expect(dialog).toHaveAccessibleDescription(
+      "Your request is cancelled right away and we release the room. You can't undo this. Nothing was charged.",
+    );
     expect(withdrawals).toBe(0);
     await dialog.getByRole("button", { name: "Go Back" }).click();
     await expect(dialog).toHaveCount(0);
@@ -99,6 +103,34 @@ for (const width of [1440, 390]) {
     expect(withdrawals).toBe(1);
   });
 }
+
+// VAY-2164: My Booking's withdraw window says what happens, here to a card hold, in German.
+test("explains withdrawing a card request on My Booking in German", async ({ page }) => {
+  await mockBookingApis(page);
+  await page.route(`${hotelApi}/bookings/lookup`, (route) =>
+    route.fulfill({
+      json: {
+        ...booking,
+        status: "pending",
+        paymentMethod: "card",
+        paymentStatus: "authorized",
+        confirmationToken: token,
+      },
+    }),
+  );
+  let withdrawals = 0;
+  await page.route(`${hotelApi}/bookings/*/withdraw`, (route) => {
+    withdrawals++;
+    return route.fulfill({ json: { status: "cancelled" } });
+  });
+  await page.goto(`/de/my-booking?reference=VAY-1268&email=${encodeURIComponent(email)}`);
+  await page.getByRole("button", { name: "Anfrage zurückziehen" }).click();
+  const dialog = page.getByRole("dialog", { name: "Diese Anfrage zurückziehen?" });
+  await expect(dialog).toHaveAccessibleDescription(
+    "Ihre Anfrage wird sofort storniert und wir geben das Zimmer wieder frei. Das lässt sich nicht rückgängig machen. Wir geben die Reservierung auf Ihrer Karte frei.",
+  );
+  expect(withdrawals).toBe(0);
+});
 
 // VAY-2164: a refused withdrawal said the API's English text on every page language.
 test("says why a request can't be withdrawn online in the guest's language", async ({ page }) => {

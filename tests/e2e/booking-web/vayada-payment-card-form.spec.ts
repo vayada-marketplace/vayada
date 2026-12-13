@@ -75,6 +75,14 @@ for (const [mode, publishableKey] of [
     // Stripe.js was made for Vayada's own account with the key of the hotel's mode.
     await expect.poll(async () => (await stripe())?.key).toBe(publishableKey);
     expect((await stripe())?.account).toBeUndefined();
+    // VAY-2164: Stripe's own words (a refused card) in the page's language.
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __stripeElements?: { locale?: string } }).__stripeElements
+            ?.locale,
+      ),
+    ).toBe("en");
     await expect.poll(() => paid).toBe(true);
     await expect(page).toHaveURL(new RegExp(`/booking/${reference}`));
     expect(errors).toEqual([]);

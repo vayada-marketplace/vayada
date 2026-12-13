@@ -1,6 +1,8 @@
 "use client";
 
 import { Elements } from "@stripe/react-stripe-js";
+import type { StripeElementLocale } from "@stripe/stripe-js";
+import { useLocale } from "next-intl";
 import stripeForAccount from "@/lib/stripe";
 
 interface StripeProviderProps {
@@ -17,11 +19,15 @@ export default function StripeProvider({
   publishableKey,
   children,
 }: StripeProviderProps) {
+  // Stripe's own words (a refused card, an unfinished field) in the page's language, not the
+  // browser's (VAY-2164). Every booking page language is one Stripe has.
+  const locale = useLocale() as StripeElementLocale;
   return (
     <Elements
       stripe={stripeForAccount(stripeAccountId, publishableKey)}
       options={{
         clientSecret,
+        locale,
         appearance: {
           theme: "stripe",
           variables: {
