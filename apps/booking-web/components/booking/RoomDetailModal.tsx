@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 import { useTranslations } from "next-intl";
 import { bookingImageSizes } from "@/components/booking/imageSizes";
 import { useHotel } from "@/contexts/HotelContext";

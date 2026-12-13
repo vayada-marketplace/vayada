@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAgencyPage, getAgencyStayPrices, readAgencyPage } from "./agencyPage";
+import { forgetReadyPhotoSizes, readyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 const page = {
   version: "agency-page.v1",
@@ -169,6 +170,34 @@ describe("readAgencyPage", () => {
       cache: "no-store",
     });
   });
+});
+
+it("remembers the ready sizes of the page's photos, its header's large address included (VAY-2666)", async () => {
+  const photo =
+    "https://images.vayada.com/media/0b6f6a52-5c1f-4a4e-9a4a-4f1d2c3b4a5e/original_safe/sha256-a.webp";
+  const header = photo.replace("/original_safe/", "/large/");
+  const sizes = {
+    large: { url: header, width: 1280, height: 720 },
+    originalSafe: { url: photo, width: 1920, height: 1080 },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ ...page, photoVariants: { [photo]: sizes, [header]: sizes } }),
+        ),
+      ),
+  );
+  try {
+    await getAgencyPage("the-travel-ubud");
+    expect(readyPhotoSizes(photo)).toEqual(sizes);
+    expect(readyPhotoSizes(header)).toEqual(sizes);
+  } finally {
+    vi.unstubAllGlobals();
+    forgetReadyPhotoSizes();
+  }
 });
 
 describe("getAgencyStayPrices", () => {

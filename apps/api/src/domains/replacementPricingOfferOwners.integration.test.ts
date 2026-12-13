@@ -3,6 +3,7 @@ import {
   CHANNEX_MANAGEMENT_WORKER_ROLE,
 } from "../jobs/channexManagementWorkerPrivileges.js";
 import { createPublicPricingOfferCatalog } from "./publicPricingOfferCatalog.js";
+import { readPublicPhotoVariants } from "../platform/publicPhotoVariants.js";
 import { createPublicPricingDisplayPool } from "./publicPricingDisplayPool.js";
 import {
   NEXT_FREE_TRIES,
@@ -8338,6 +8339,35 @@ describe.skipIf(!url)("live replacement pricing offer owners", () => {
       "Second room": [],
     });
     expect(await photos(catalog)).toEqual({ "Terms room": [], "Second room": [] });
+    // VAY-2666: the booking pages also get the photo's ready sizes, for the original-safe address they
+    // already have, with each size's real width (fitted inside 1280×720 and 320×180, never enlarged).
+    const size = async (variantName: string, width: number, height: number) => {
+      const sum = createHash("sha256").update(`${mediaObjectId}:${variantName}`).digest("hex");
+      const key = `public/media/${mediaObjectId}/${variantName}/sha256-${sum}.webp`;
+      const url = `https://cdn.example.test/${key.slice("public/".length)}`;
+      await pool.query(
+        `INSERT INTO platform.media_variants (
+           media_object_id, variant_name, visibility, storage_key, content_type,
+           width_px, height_px, size_bytes, checksum_sha256, public_cdn_url
+         ) VALUES ($1::uuid, $2, 'public', $3, 'image/webp', $4, $5, 500, $6, $7)`,
+        [mediaObjectId, variantName, key, width, height, sum, url],
+      );
+      return url;
+    };
+    const largeUrl = await size("large", 1080, 720);
+    const thumbnailUrl = await size("thumbnail", 270, 180);
+    const someoneElse = `https://cdn.example.test/media/${randomUUID()}/original_safe/sha256-${checksum}.webp`;
+    expect(await readPublicPhotoVariants(pool, [photoUrl, someoneElse])).toEqual({
+      [photoUrl]: {
+        thumbnail: { url: thumbnailUrl, width: 270, height: 180 },
+        large: { url: largeUrl, width: 1080, height: 720 },
+        originalSafe: { url: photoUrl, width: 1200, height: 800 },
+      },
+    });
+    // An address that isn't the photo's own original-safe address gets nothing.
+    expect(
+      await readPublicPhotoVariants(pool, [photoUrl.replace(checksum, "0".repeat(64))]),
+    ).toEqual({});
     // A photo taken out of public use (its public variant gone, the object private) is dropped.
     await pool.query("DELETE FROM platform.media_variants WHERE media_object_id=$1", [
       mediaObjectId,

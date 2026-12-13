@@ -1,10 +1,13 @@
 import type { Hotel } from "@/lib/types";
 
 import { ApiError, bookingWebPublic, type ApiRequestInit } from "./client";
+import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 export const PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS = 60;
 
 export type BookingWebPublicHotelResponse = {
+  /** VAY-2666: the photos' ready sizes, by original-safe address (see lib/readyPhotoSizes). */
+  photoVariants?: unknown;
   hotel: {
     propertyId: string;
     slug: string;
@@ -148,9 +151,12 @@ export const bookingWebPublicApi = {
     const params = new URLSearchParams();
     if (query.locale) params.set("locale", query.locale);
     const qs = params.toString();
-    return bookingWebPublic.get<BookingWebPublicHotelResponse>(
+    const response = await bookingWebPublic.get<BookingWebPublicHotelResponse>(
       `/api/booking-web/hotels/${encodeURIComponent(slug)}${qs ? `?${qs}` : ""}`,
     );
+    // VAY-2666: the cover's and gallery's ready sizes, for ReadyImage.
+    rememberReadyPhotoSizes(response?.photoVariants);
+    return response;
   },
 };
 

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import StayHero from "@/components/booking/StayHero";

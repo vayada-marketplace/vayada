@@ -7,6 +7,7 @@ import {
   roomQuoteRequest,
   type PricingRoom,
 } from "./replacementOffers";
+import { readyPhotoSizes } from "@/lib/readyPhotoSizes";
 const key = `pricing-offer.v2:${"a".repeat(64)}`;
 const rooms: PricingRoom[] = [
   {
@@ -80,6 +81,25 @@ it("loads current keys from the same-origin no-store catalogue and rejects ambig
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify(bad)));
     await expect(getReplacementOffers("hotel")).rejects.toThrow("verified");
   }
+});
+it("remembers the room photos' ready sizes the catalogue names (VAY-2666)", async () => {
+  const photo =
+    "https://images.vayada.com/media/0b6f6a52-5c1f-4a4e-9a4a-4f1d2c3b4a5e/original_safe/sha256-a.webp";
+  const sizes = { originalSafe: { url: photo, width: 1920, height: 1080 } };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          version: "public-pricing-offers.v1",
+          rooms,
+          photoVariants: { [photo]: sizes },
+        }),
+      ),
+    ),
+  );
+  await getReplacementOffers("hotel");
+  expect(readyPhotoSizes(photo)).toEqual(sizes);
 });
 it("formats accounting units without float rounding or ICU zero-decimal shortcuts", () => {
   expect(displayQuoteMoney("9007199254740993", "EUR")).toBe("EUR 90071992547409.93");
