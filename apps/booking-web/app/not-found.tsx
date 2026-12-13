@@ -10,14 +10,16 @@ import { resolveSlugFromHost } from "@/lib/server/resolveSlug";
 import Providers from "./[locale]/providers";
 
 /**
- * The answer to an address no page has (status 404). VAY-2164 (decision 291): in a page language,
- * the hotel's own "We can't find this page". The language comes from the page middleware, which
- * reads it from the address (none counts as English). The hotel loads in the browser, as on every
- * page; here only the address's hotel is looked up (cached), never fetched.
+ * The answer to an address no page has (status 404). VAY-2164 (decision 291): an unknown page in a
+ * page language (`/en/nope`, `/de/xyz`, `/my-booking/typo`) gets the hotel's own "We can't find
+ * this page". The language comes from the page middleware. The hotel loads in the browser, as on
+ * every page; here only the address's hotel is looked up (cached), never fetched.
  *
- * A dotted address (a scanner's `/.env`, `/wp-login.php`) skips that middleware, so it has no
- * language: the plain 404, with nothing looked up (VAY-2672). Its first part reaches the [locale]
- * layout as the "language", which sends it here before any lookup.
+ * Scanners' addresses never get here with a language (VAY-2672): the middleware answers one that
+ * isn't a page language or a page (`/wp-admin`, `/admin`) with the plain 404 itself (see
+ * lib/pageAddress.ts). A dotted one (`/.env`, `/wp-login.php`) skips the middleware, reaches the
+ * [locale] layout with its first part as the "language" and comes here without one: the plain 404,
+ * with nothing looked up.
  *
  * A page that has nothing to show (a confirmation without its booking) has the same look from
  * ./[locale]/not-found.tsx.

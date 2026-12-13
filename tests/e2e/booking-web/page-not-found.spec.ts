@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { mockBookingApis } from "../support/bookingMocks";
 
-// VAY-2164 (decision 291): an address no page has gets the hotel's own "We can't find this page",
-// in the address's language (none counts as English), still a 404.
+// VAY-2164 (decision 291): an unknown page in a page language gets the hotel's own "We can't find
+// this page", still a 404: after an explicit language, or under one of the hotel's English pages.
 const pages: {
   path: string;
   status?: number;
@@ -19,7 +19,7 @@ const pages: {
     home: "/",
   },
   {
-    path: "/nope",
+    path: "/my-booking/nope",
     title: "We can't find this page",
     rooms: "See rooms and prices",
     find: "Find my booking",
@@ -73,9 +73,10 @@ for (const width of [1440, 390]) {
   }
 }
 
-// A dotted address skips the middleware, so its first part reaches the page as the "language":
-// scanners' probes. They keep the plain, cheap 404, with no hotel (VAY-2672).
-for (const probe of ["/.git/config", "/wp-login.php", "/.env"]) {
+// Scanners' probes keep the plain, cheap 404 with no hotel (VAY-2672): an address that isn't a page
+// language or one of the hotel's pages (answered by the middleware, before any lookup), and a
+// dotted one (it skips the middleware; its first part reaches the page as the "language").
+for (const probe of ["/wp-admin", "/admin", "/nope", "/.git/config", "/wp-login.php", "/.env"]) {
   test(`${probe} keeps the plain 404, without the hotel`, async ({ page }) => {
     const hotelReads: string[] = [];
     page.on("request", (request) => {

@@ -233,13 +233,57 @@ describe("Booking Web stay pages on an agency's address", () => {
   });
 
   it("asks nothing for other pages or on a development host", async () => {
-    for (const path of ["/", "/de", "/book?offer=x", "/booking/VAY-ABC123", "/staying"])
+    for (const path of ["/", "/de", "/book?offer=x", "/booking/VAY-ABC123"])
       expect((await load(agency, path)).status, path).not.toBe(404);
+    // Not a stay's page either; no page has this address, so it's the plain 404 (VAY-2164).
+    expect((await load(agency, "/staying")).status).toBe(404);
     await middleware(
       new NextRequest("http://localhost:3002/stays/other-hotel", {
         headers: { host: "localhost:3002" },
       }),
     );
     expect(bookingWebPublicApi.agencyPageStays).not.toHaveBeenCalled();
+  });
+});
+
+// VAY-2164 / VAY-2672: scanners probe hotel domains with `/wp-admin`, `/admin` and the like,
+// hundreds a minute. They get the plain 404 before any host lookup or layout; an unknown page
+// after a real language gets the hotel's own 404 page.
+describe("Booking Web addresses that aren't pages", () => {
+  beforeEach(() => vi.resetAllMocks());
+  const host = "hotel-alpenrose.next-booking.vayada.com";
+  const visit = (path: string) =>
+    middleware(new NextRequest(`https://${host}${path}`, { headers: { host } }));
+
+  it.each([
+    "/wp-admin",
+    "/wp-admin/setup-config",
+    "/admin",
+    "/phpmyadmin",
+    "/xmlrpc",
+    "/cgi-bin/luci",
+    "/nope",
+  ])("%s is the plain 404, with no host lookup", async (path) => {
+    const response = await visit(path);
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain("This page could not be found.");
+    expect(bookingWebPublicApi.resolveHost).not.toHaveBeenCalled();
+    expect(bookingWebPublicApi.agencyPageStays).not.toHaveBeenCalled();
+  });
+
+  it("sends an unknown English page to the hotel's 404 with its language, without a redirect", async () => {
+    const response = await visit("/en/nope");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("location")).toBeNull();
+    expect(response.headers.get("x-middleware-request-x-next-intl-locale")).toBe("en");
+    expect(bookingWebPublicApi.resolveHost).not.toHaveBeenCalled();
+  });
+
+  it("leaves real pages and other languages' unknown pages to the page routing", async () => {
+    vi.mocked(bookingWebPublicApi.resolveHost).mockResolvedValue(null as never);
+    for (const path of ["/book", "/de/gibt-es-nicht", "/my-booking/typo"]) {
+      const response = await visit(path);
+      expect(response.status).not.toBe(404);
+    }
   });
 });
