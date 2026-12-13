@@ -458,6 +458,21 @@ export async function registerPmsChannexManagementRoutes(
   );
 
   app.post<{ Params: ChannelParams }>(
+    `${channelsPath}/:ota/matching/refresh`,
+    async (request, reply) => {
+      const call = await channelRequest(request, reply, true);
+      if (!call) return reply;
+      const { matching, refreshRooms } = call.channels;
+      if (!matching || !refreshRooms) return answer(reply, undefined);
+      const read = await refreshRooms(call.context, call.propertyId, call.ota);
+      return answer(
+        reply,
+        read.status === 200 ? await matching.read(call.propertyId, call.ota) : read,
+      );
+    },
+  );
+
+  app.post<{ Params: ChannelParams }>(
     `${channelsPath}/:ota/go-live-check`,
     async (request, reply) => {
       const call = await channelRequest(request, reply, true);

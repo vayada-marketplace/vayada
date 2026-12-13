@@ -187,6 +187,77 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
     expect((await failure(create(client(answer({ data: {} }, 201)).channex))).kind).toBe("unknown");
   });
 
+  it("gets Airbnb's sign-in page for this hotel, back to its own return address", async () => {
+    const url = "https://www.airbnb.com/oauth2/auth?client_id=1";
+    const link = (channelId: string | null, ...answers: Response[]) => {
+      const { channex, request } = client(...answers);
+      return {
+        request,
+        result: channex.airbnbSignInUrl({
+          externalPropertyId: PROPERTY,
+          groupId: GROUP,
+          channelId,
+          title: "Hotel Sunbird",
+          returnUrl: "https://pms.test/channel-manager/airbnb-return/1",
+          token: "state",
+        }),
+      };
+    };
+    const page = () => answer({ data: { type: "connection_link", attributes: { url } } });
+    const first = link(null, page());
+    expect(await first.result).toBe(url);
+    expect(first.request.mock.calls[0]![0].pathname).toBe("/api/v1/meta/airbnb/connection_link");
+    const sent = {
+      group_id: GROUP,
+      properties: [PROPERTY],
+      redirect_uri: "https://pms.test/channel-manager/airbnb-return/1",
+      failure_redirect_uri: "https://pms.test/channel-manager/airbnb-return/1",
+      token: "state",
+      title: "Hotel Sunbird",
+    };
+    const body = (call: typeof first) => JSON.parse(String(call.request.mock.calls[0]![1]!.body));
+    expect(body(first)).toEqual({ connection_link: sent });
+    // Signing in again renews the channel that's already there, instead of asking for another.
+    const again = link(CHANNEL, page());
+    await again.result;
+    expect(body(again)).toEqual({ connection_link: { ...sent, channel_id: CHANNEL } });
+    for (const bad of ["javascript:alert(1)", "http://www.airbnb.com", "", null])
+      expect(
+        (await failure(link(null, answer({ data: { attributes: { url: bad } } })).result)).kind,
+      ).toBe("unavailable");
+  });
+
+  it("reads Airbnb's listings as rooms, each with one neutrally named rate", async () => {
+    const values = [
+      { id: "901", title: "Villa with breakfast terrace", occupancies: [1, 2, 3, 4] },
+      { id: "902", title: "Garden loft", occupancies: [] },
+    ];
+    const { channex, request } = client(answer({ data: { listing_id_dictionary: { values } } }));
+    const rate = { name: "Airbnb price", mealPlan: null, refundable: null };
+    expect(await channex.airbnbListings(CHANNEL)).toEqual([
+      {
+        externalRoomId: "901",
+        name: "Villa with breakfast terrace",
+        maxGuests: 4,
+        rates: [{ externalRateId: "901", ...rate }],
+      },
+      {
+        externalRoomId: "902",
+        name: "Garden loft",
+        maxGuests: null,
+        rates: [{ externalRateId: "902", ...rate }],
+      },
+    ]);
+    const [url, init] = request.mock.calls[0]!;
+    expect([init!.method, url.pathname]).toEqual([
+      "GET",
+      `/api/v1/channels/${CHANNEL}/action/listings`,
+    ]);
+    expect((await failure(client(answer({ data: {} })).channex.airbnbListings(CHANNEL))).kind).toBe(
+      "unavailable",
+    );
+  });
+
   it("never puts the key, a body or the hotel ID in an error", async () => {
     const error = await failure(
       create(client(answer({ errors: { detail: `hotel 5868189 ${KEY}` } }, 422)).channex),

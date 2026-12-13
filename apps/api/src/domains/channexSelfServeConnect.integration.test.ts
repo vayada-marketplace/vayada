@@ -22,7 +22,7 @@ const ROOMS = [
   },
 ];
 
-describe.skipIf(!url)("VAY-2657 self-serve connect, Booking.com", () => {
+describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
   const db = new pg.Pool({ connectionString: url });
   afterAll(() => db.end());
 
@@ -32,7 +32,11 @@ describe.skipIf(!url)("VAY-2657 self-serve connect, Booking.com", () => {
   let onCreate: "ok" | "lost_after" | "lost_before" | "refused" | "unavailable" = "ok";
   let readsDown = false;
   let allowed = true;
+  let rooms = ROOMS;
+  let links: { channelId: string | null; returnUrl: string; token: string }[] = [];
   beforeEach(() => {
+    rooms = ROOMS;
+    links = [];
     held = [];
     creates = 0;
     onCreate = "ok";
@@ -47,12 +51,18 @@ describe.skipIf(!url)("VAY-2657 self-serve connect, Booking.com", () => {
   const connect = createChannexSelfServeConnect({
     pool: db,
     pilotIds: () => pilot,
+    pmsWebOrigin: "https://pms.test",
     channex: {
       propertyGroup: async () => reading("group"),
       channels: async (property) =>
         reading(held.filter((channel) => channel.property === property)),
       testBookingCom: async () => reading(allowed),
-      bookingComRooms: async () => reading(ROOMS),
+      bookingComRooms: async () => reading(rooms),
+      airbnbListings: async () => reading(rooms),
+      airbnbSignInUrl: async (input) => {
+        links.push(input);
+        return reading("https://www.airbnb.com/oauth2/auth");
+      },
       createBookingCom: async ({ externalPropertyId, hotelId }) => {
         creates++;
         // Wide enough that a second press would overlap it.
@@ -280,5 +290,136 @@ describe.skipIf(!url)("VAY-2657 self-serve connect, Booking.com", () => {
       body: { channel: { phase: "connecting", problem: "channel_create_failed" } },
     });
     expect([creates, held.length]).toEqual([0, 1]);
+  });
+
+  // Channex creates the channel when the owner signs in on Airbnb.
+  const signedIn = (property: string, active = false) => {
+    const id = randomUUID();
+    held.push({ id, ota: "airbnb", otaPropertyId: null, active, property });
+    return id;
+  };
+  const airbnbOf = (id: string) => readSelfServeChannel(db, id, "airbnb");
+  const signIn = async (owner: Awaited<ReturnType<typeof hotel>>) => {
+    const answer = await connect.airbnbSignIn(owner.context, owner.id);
+    if (answer.status !== 200) throw new Error(JSON.stringify(answer.body));
+    return answer.body;
+  };
+
+  it("connects Airbnb when the owner comes back signed in, and again on a reload", async () => {
+    const owner = await hotel();
+    const { url: page, expiresAt, attemptId } = await signIn(owner);
+    expect(page).toBe("https://www.airbnb.com/oauth2/auth");
+    expect(Date.parse(expiresAt) - Date.now()).toBeGreaterThan(119 * 60_000);
+    expect(links[0]).toMatchObject({
+      channelId: null,
+      returnUrl: `https://pms.test/channel-manager/airbnb-return/${attemptId}`,
+    });
+    // The first tab waits meanwhile.
+    expect((await airbnbOf(owner.id)).phase).toBe("connecting");
+    const channelId = signedIn(owner.external);
+    const complete = () => connect.airbnbComplete(owner.context, owner.id, attemptId);
+    for (const answer of [await complete(), await complete()])
+      expect(answer).toMatchObject({
+        status: 202,
+        body: { channel: { phase: "matching", selling: false, rooms: { onChannel: 1 } } },
+      });
+    expect(await readSelfServeChannelRooms(db, owner.id, "airbnb")).toEqual(ROOMS);
+    expect(await connect.airbnbSignIn(owner.context, owner.id)).toEqual({
+      status: 409,
+      body: { code: "channel_exists" },
+    });
+    // Only a hash of the token is kept, and neither it nor the sign-in page is audited.
+    const stored = JSON.stringify([
+      await audits(owner.id),
+      (
+        await db.query(
+          "SELECT * FROM pms.channex_self_serve_airbnb_sign_ins WHERE property_id = $1",
+          [owner.id],
+        )
+      ).rows,
+    ]);
+    expect(stored).toContain(channelId);
+    expect(stored).not.toContain(links[0]!.token);
+    expect(stored).not.toContain("oauth2");
+  });
+
+  it("answers a return that isn't a sign-in: another hotel's, failed, expired, without listings", async () => {
+    const owner = await hotel();
+    const other = await hotel();
+    const { attemptId } = await signIn(owner);
+    signedIn(other.external);
+    const complete = (who = owner, attempt = attemptId) =>
+      connect.airbnbComplete(who.context, who.id, attempt);
+    const missing = { status: 404, body: { code: "sign_in_not_found" } };
+    expect(await complete(other)).toEqual(missing);
+    expect(await complete(owner, randomUUID())).toEqual(missing);
+    // The owner pressed Cancel on Airbnb: no channel on this hotel (another hotel's is never taken).
+    expect(await complete()).toEqual({ status: 409, body: { code: "sign_in_failed" } });
+    expect((await airbnbOf(other.id)).phase).toBe("not_connected");
+    readsDown = true;
+    expect(await complete()).toEqual({ status: 503, body: { code: "channex_unavailable" } });
+    readsDown = false;
+    await db.query(
+      "UPDATE pms.channex_self_serve_airbnb_sign_ins SET expires_at = now() WHERE id = $1",
+      [attemptId],
+    );
+    expect(await complete()).toEqual({ status: 409, body: { code: "sign_in_expired" } });
+    // Signed in after all, on an account without listings. Nothing connects; signing in again renews it.
+    const channelId = signedIn(owner.external);
+    rooms = [];
+    expect(await complete()).toEqual({ status: 409, body: { code: "no_listings" } });
+    expect((await airbnbOf(owner.id)).phase).toBe("connecting");
+    await signIn(owner);
+    expect(links.at(-1)!.channelId).toBe(channelId);
+  });
+
+  it("shows Airbnb as not connected again once every sign-in ran out", async () => {
+    const owner = await hotel();
+    await signIn(owner);
+    expect(await connect.advance(owner.id, "airbnb")).toBe("waiting");
+    expect(await connect.running()).toContain(owner.id);
+    expect(await connect.advance(owner.id, "airbnb", later(121))).toBe("gone");
+    expect((await airbnbOf(owner.id)).phase).toBe("not_connected");
+    // The owner did sign in, just very late: the return still connects it.
+    const late = await signIn(owner);
+    await connect.advance(owner.id, "airbnb", later(121));
+    signedIn(owner.external);
+    expect(await connect.airbnbComplete(owner.context, owner.id, late.attemptId)).toMatchObject({
+      status: 202,
+      body: { channel: { phase: "matching" } },
+    });
+  });
+
+  it("reads the rooms again, and leaves everything as it was when it can't", async () => {
+    const { id, context } = await hotel();
+    const refresh = () => connect.refreshRooms(context, id, "booking_com");
+    expect(await refresh()).toEqual({ status: 409, body: { code: "not_connected" } });
+    await connect.bookingComConnect(context, id, hotelNumber());
+    rooms = [
+      { ...ROOMS[0]!, rates: [{ ...ROOMS[0]!.rates[0]!, name: "Standard with breakfast" }] },
+    ];
+    const before = (await channelOf(id)).updatedAt;
+    expect(await refresh()).toEqual({ status: 200 });
+    expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(rooms);
+    expect((await channelOf(id)).updatedAt > before).toBe(true);
+    const kept = rooms;
+    readsDown = true;
+    expect(await refresh()).toEqual({ status: 503, body: { code: "channex_unavailable" } });
+    readsDown = false;
+    rooms = [];
+    expect(await refresh()).toEqual({ status: 503, body: { code: "channex_unavailable" } });
+    expect(await readSelfServeChannelRooms(db, id, "booking_com")).toEqual(kept);
+    // A passed check no longer holds; a running one isn't disturbed.
+    rooms = ROOMS;
+    const phase = (value: string) =>
+      db.query("UPDATE pms.channex_self_serve_channels SET phase = $2 WHERE property_id = $1", [
+        id,
+        value,
+      ]);
+    await phase("ready_to_go_live");
+    expect(await refresh()).toEqual({ status: 200 });
+    expect((await channelOf(id)).phase).toBe("matching");
+    await phase("checking");
+    expect(await refresh()).toEqual({ status: 409, body: { code: "channel_busy" } });
   });
 });
