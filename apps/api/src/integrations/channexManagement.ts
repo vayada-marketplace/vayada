@@ -392,6 +392,10 @@ export function createChannexManagementProvider(config: {
         sends: 0,
         sentAt: 0,
         lastSent: null as RoomSend | null,
+        // The hotel's nights can't be judged right now (a calendar being saved isn't prepared yet).
+        notReady: false,
+        // Channex refused a batch, or keeps showing a night otherwise: the job ends on it.
+        refused: false,
       };
       // VAY-2565: a batch has its own progress code: the worker store reads the batch tables only for
       // it, so a worker without their grant never does.
@@ -447,6 +451,7 @@ export function createChannexManagementProvider(config: {
                 reason === "availability_batch_refused" ||
                 reason === "availability_batch_mismatch_repeated";
               if (sent && !batchStop) return roomsContinued(sent);
+              roomTurn.refused = batchStop;
               // VAY-2565: the hotel's batch Channex answered 429 waits until its Retry-After. The
               // wait is the sending job's, so this job gets its try back (as VAY-2622 does).
               if (
@@ -567,6 +572,9 @@ export function createChannexManagementProvider(config: {
               );
             } else {
               if (sent) return roomsContinued(sent);
+              roomTurn.notReady =
+                "reason" in prepared &&
+                prepared.reason === "room_availability_coverage_unavailable";
               return failure(
                 "invalid_state",
                 new Error("Current Channex availability is unavailable."),
@@ -617,8 +625,10 @@ export function createChannexManagementProvider(config: {
             // Read before the pass, so a room taken during it counts as a change.
             const seen = await counts();
             const current = await pass();
-            if (!("kind" in current)) return current;
-            roomsFirst = { counts, seen, current, pass };
+            if ("kind" in current) roomsFirst = { counts, seen, current, pass };
+            // While a calendar is being saved the turn goes on in the old order, so that a save never
+            // ends a long first upload; the pass before activation names a problem that stays.
+            else if (!roomTurn.notReady) return current;
           }
         } catch (error) {
           return roomsUnavailable(error);
@@ -833,7 +843,9 @@ export function createChannexManagementProvider(config: {
             try {
               // VAY-2684: a room taken meanwhile reaches Channex before the next closed night.
               const rooms = await freeRoomsAgain();
-              if (rooms) return "attemptId" in rooms ? rooms : retained(sentAttemptId);
+              if (rooms)
+                return "attemptId" in rooms || roomTurn.refused ? rooms : retained(sentAttemptId);
+              if (uploadPacing.stopping()) return retained(sentAttemptId);
               next = await config.dispatchClosedUpload(lease, ports);
             } catch {
               return retained(sentAttemptId);
@@ -1000,7 +1012,9 @@ export function createChannexManagementProvider(config: {
               }
               if (activated.kind !== "no_targets")
                 return failure(
-                  activated.reason === "target_activation_pending"
+                  // VAY-2684: a room taken after the pass: the next turn sends it, then activates.
+                  activated.reason === "target_activation_pending" ||
+                    (roomsFirst && activated.reason === "room_availability_coverage_unavailable")
                     ? "provider_unavailable"
                     : "invalid_state",
                   new Error("Verified Channex offer activation is unavailable."),

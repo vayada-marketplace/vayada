@@ -6016,6 +6016,33 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         }
       }
 
+      it("the small read before a closed night stays quick on the worker login (VAY-2684)", async () => {
+        const hotel = await ownedHotel(undefined, { extraRooms: 4, nights: 366 });
+        const restricted = await restrictedChannexLogin(hotel.f.propertyId);
+        try {
+          const counts = (await channexFreeRoomsFirst(restricted.pool, hotel.f.propertyId, {
+            mode: "all",
+            listedPropertyIds: [hotel.f.propertyId],
+          }))!;
+          const took: number[] = [];
+          for (let read = 0; read < 7; read += 1) {
+            const started = performance.now();
+            await counts();
+            took.push(Math.round(performance.now() - started));
+          }
+          const rows = await admin.query(
+            "SELECT count(*)::int AS n FROM pms.inventory_days WHERE property_id=$1",
+            [hotel.f.propertyId],
+          );
+          console.info(`VAY-2684 small read: ${rows.rows[0].n} nights, ${took.join(", ")} ms`);
+          expect(rows.rows[0].n).toBe(5 * 366);
+          expect(took.sort((a, b) => a - b)[3]).toBeLessThan(1_000);
+        } finally {
+          await hotel.close();
+          await restricted.close();
+        }
+      }, 60_000);
+
       it.each(["test", "restricted Channex"] as const)(
         "sends a listed hotel's nights in one POST and checks each night, on the %s login",
         async (loginKind) => {
@@ -7411,6 +7438,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     // VAY-2684: a guest books while the new rate's closed nights are going out, or right before it opens.
     ["a booking during the upload", { total: 2, adults: 2, children: 0 }, 0, true, "upload"],
     ["a booking before the rate opens", { total: 2, adults: 2, children: 0 }, 0, true, "opening"],
+    ["a booking in the last second", { total: 2, adults: 2, children: 0 }, 0, true, "activation"],
   ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
     async (_room, capacity, childPlaces, batchSelfServe, booking) => {
@@ -7446,7 +7474,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       // The guest takes a room for the third night at the named moment, once.
       let booked = booking === null;
       await publishBookingPage(pool, propertyId);
-      const bookAfter = async (moment: "upload" | "opening", closedNights: number) => {
+      const bookAfter = async (
+        moment: "upload" | "opening" | "activation",
+        closedNights: number,
+      ) => {
         if (booked || booking !== moment) return;
         if (sends().filter((sent) => sent.startsWith("prices")).length !== closedNights) return;
         booked = true;
@@ -7570,8 +7601,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             prepareNextChannexRoomAvailabilityDispatch(worker, inventory, lease, get, undefined, {
               batchSelfServe,
             }),
-          activatePublishedOffers: (lease, options) =>
-            activatePublishedChannexOffers(worker, lease, options),
+          // The fresh free-room pass is done: a room taken now is one Channex doesn't have yet.
+          activatePublishedOffers: async (lease, options) => {
+            await bookAfter("activation", days.length);
+            return activatePublishedChannexOffers(worker, lease, options);
+          },
           reconcileOfferDeliveries: (lease, get) =>
             reconcilePendingChannexOfferAriDeliveries(worker, lease, get),
           prepareOfferDelivery: (lease) => prepareNextChannexOfferAriDelivery(worker, lease),
@@ -7618,7 +7652,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           step: "ready",
           status: "done",
           failureCode: null,
-          failures: [],
+          // The room taken in the last second costs one try; the next one sends it and opens the rate.
+          failures:
+            booking === "activation"
+              ? [{ error: "Verified Channex offer activation is unavailable." }]
+              : [],
         });
         // The set-up takes two steps of its own in the same call: convert_claim and open_sales.
         expect(steps).toEqual([

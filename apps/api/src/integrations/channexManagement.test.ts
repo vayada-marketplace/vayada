@@ -1247,7 +1247,7 @@ describe("closed upload worker completion", () => {
     );
   });
   describe("free rooms before a new rate (VAY-2684)", () => {
-    type Room = "send" | "current" | "fails";
+    type Room = "send" | "current" | "fails" | "not ready";
     /** One sync turn; `log` is every step in order, `sent` only what goes to Channex. */
     function turn(options: {
       first: boolean;
@@ -1262,18 +1262,25 @@ describe("closed upload worker completion", () => {
       creates?: "refused";
       uploads?: "stuck";
       onNight?: (night: number) => void;
+      /** How the settling of sent free rooms ends, once (then: settled). */
+      settles?: string[];
+      activation?: "a room was taken" | "throws";
+      stopping?: () => boolean;
+      spacingMs?: number;
+      turnBudgetMs?: number;
     }) {
       let clock = 0,
         night = 0;
       const rooms = [...(options.rooms ?? [])],
         counts = [...(options.counts ?? ["same"])];
-      const log: string[] = [];
+      const log: string[] = [],
+        times: number[] = [];
       const pacing = {
         settleMs: 0,
-        spacingMs: 0,
+        spacingMs: options.spacingMs ?? 0,
         maxSends: 15,
-        turnBudgetMs: 120_000,
-        stopping: () => false,
+        turnBudgetMs: options.turnBudgetMs ?? 120_000,
+        stopping: options.stopping ?? (() => false),
         now: () => clock,
         sleep: async (ms: number) => void (clock += ms),
       };
@@ -1312,14 +1319,21 @@ describe("closed upload worker completion", () => {
           options.onNight?.(night);
           return { kind: "retained" as const, attemptId: `night-${night}` };
         }) as never,
-        reconcileRoomAvailability: async () => ({
-          kind: "pending_availability_reconciled" as const,
-          count: 0,
-        }),
+        reconcileRoomAvailability: (async () => {
+          const reason = log.at(-1) === "SEND free rooms" ? options.settles?.shift() : undefined;
+          return reason
+            ? { kind: "unavailable" as const, reason }
+            : { kind: "pending_availability_reconciled" as const, count: 0 };
+        }) as never,
         prepareRoomAvailability: (async () => {
           log.push("scan rooms");
           const found = rooms.shift() ?? "current";
           if (found === "fails")
+            return {
+              kind: "unavailable" as const,
+              reason: "room_availability_mapping_unavailable",
+            };
+          if (found === "not ready")
             return {
               kind: "unavailable" as const,
               reason: "room_availability_coverage_unavailable",
@@ -1330,19 +1344,24 @@ describe("closed upload worker completion", () => {
             kind: "prepared" as const,
             dispatch: async () => {
               log.push("SEND free rooms");
+              times.push(clock);
               return { kind: "retained" as const, attemptId: "rooms" };
             },
           };
         }) as never,
         activatePublishedOffers: (async () => {
           log.push("activate");
-          return { kind: "no_targets" as const };
+          if (options.activation === "throws") throw new Error("connection lost");
+          return options.activation
+            ? { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" }
+            : { kind: "no_targets" as const };
         }) as never,
       });
       return {
         log,
         rooms,
         counts,
+        times,
         sent: () => log.filter((step) => step.startsWith("SEND")),
         run: () => provider.execute(job("sync_ari"), { workerId: "worker" }),
       };
@@ -1450,6 +1469,89 @@ describe("closed upload worker completion", () => {
         "scan rooms",
         "activate",
       ]);
+    });
+
+    it("goes on with the new rate while a calendar being saved isn't prepared yet", async () => {
+      const sync = turn({ first: true, rooms: ["not ready"], nights: 2 });
+      expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+      expect(sync.sent()).toEqual(["SEND closed night 1", "SEND closed night 2"]);
+      // Without anything to upload a hotel that stays unprepared ends as before.
+      const stays = { rooms: ["not ready", "not ready"] as const };
+      expect(await turn({ first: true, ...stays }).run()).toEqual(
+        await turn({ first: false, ...stays }).run(),
+      );
+    });
+
+    it("tries again when a room is taken between the fresh pass and activation", async () => {
+      const on = turn({ first: true, waiting: 1, activation: "a room was taken" }),
+        off = turn({ first: false, waiting: 1, activation: "a room was taken" });
+      expect(await on.run()).toMatchObject({ ok: false, code: "provider_unavailable" });
+      expect(await off.run()).toMatchObject({ ok: false, code: "invalid_state" });
+    });
+
+    it.each([true, false])(
+      "ends as a continuation when activation fails after free rooms went out (first: %s)",
+      async (first) => {
+        const sync = turn({ first, rooms: ["send"], activation: "throws" });
+        expect(await sync.run()).toEqual({
+          ok: false,
+          code: "availability_upload_retained",
+          attemptId: "rooms",
+        });
+      },
+    );
+
+    it("ends on a batch Channex refuses in the middle of an upload, without sending it again", async () => {
+      const sync = turn({
+        first: true,
+        nights: 3,
+        settles: ["availability_batch_refused"],
+        onNight: () => {
+          sync.counts.splice(0, 1, "changed");
+          sync.rooms.push("send", "send");
+        },
+      });
+      expect(await sync.run()).toMatchObject({ ok: false, code: "provider_rejected" });
+      expect(sync.sent()).toEqual(["SEND closed night 1", "SEND free rooms"]);
+    });
+
+    it("claims no closed night when the process starts stopping during a free-room pass", async () => {
+      let stopping = false;
+      const sync = turn({
+        first: true,
+        nights: 3,
+        stopping: () => stopping,
+        onNight: () => {
+          sync.counts.splice(0, 1, "changed");
+          Object.defineProperty(sync.rooms, "shift", {
+            value: () => {
+              stopping = true;
+              return "current";
+            },
+          });
+        },
+      });
+      expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+      expect(sync.sent()).toEqual(["SEND closed night 1"]);
+    });
+
+    it("keeps Channex's spacing and one time budget across passes and uploads", async () => {
+      const sync = turn({
+        first: true,
+        rooms: ["send"],
+        nights: 9,
+        spacingMs: 8_000,
+        turnBudgetMs: 30_000,
+        onNight: (night) => {
+          if (night !== 1) return;
+          sync.counts.splice(0, 1, "changed");
+          sync.rooms.push("send");
+        },
+      });
+      expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+      expect(sync.times[1]! - sync.times[0]!).toBeGreaterThanOrEqual(8_000);
+      // 30 seconds for all of it: the two free-room sends and at most four closed nights.
+      expect(sync.sent().length).toBeLessThanOrEqual(6);
     });
 
     it("sends nothing first for a provisioning job", async () => {

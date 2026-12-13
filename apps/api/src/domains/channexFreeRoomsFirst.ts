@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, QueryConfig } from "pg";
 import { PMS_INVENTORY_HORIZON_MAX_DAYS } from "@vayada/domain-pms";
 import { isChannexSelfServeHotel } from "./channexSelfServeClaim.js";
 
@@ -39,12 +39,14 @@ export async function channexFreeRoomsFirst(
   if (!from) return null;
   return async () =>
     (
-      await pool.query<{ counts: string }>(
-        `SELECT md5(COALESCE(string_agg(room_type_id::text||stay_date::text||':'||available_count::text,
+      await pool.query<{ counts: string }>({
+        text: `SELECT md5(COALESCE(string_agg(room_type_id::text||stay_date::text||':'||available_count::text,
            ',' ORDER BY room_type_id,stay_date),'')) AS counts
          FROM pms.inventory_days
          WHERE property_id=$1::uuid AND stay_date BETWEEN $2::date AND $2::date+$3::int`,
-        [propertyId, from, PMS_INVENTORY_HORIZON_MAX_DAYS - 1],
-      )
+        values: [propertyId, from, PMS_INVENTORY_HORIZON_MAX_DAYS - 1],
+        // A read that hangs ends the turn, not the job's lease.
+        query_timeout: 5_000,
+      } as QueryConfig)
     ).rows[0]!.counts;
 }
