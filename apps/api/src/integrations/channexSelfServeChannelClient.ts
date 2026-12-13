@@ -43,6 +43,8 @@ export type ChannexChannel = Readonly<{
   /** Booking.com's hotel ID; null for Airbnb. */
   otaPropertyId: string | null;
   active: boolean;
+  /** It serves other Channex properties too (one Airbnb account, several hotels). */
+  shared: boolean;
 }>;
 
 export type ChannexSelfServeChannelClient = ReturnType<typeof createChannexSelfServeChannelClient>;
@@ -67,7 +69,7 @@ export function createChannexSelfServeChannelClient(config: {
       response = await request(new URL(path, config.apiBaseUrl), {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(config.timeoutMs ?? 20_000),
+        signal: AbortSignal.timeout(config.timeoutMs ?? 15_000),
         headers: {
           "user-api-key": config.apiKey,
           accept: "application/json",
@@ -143,6 +145,7 @@ export function createChannexSelfServeChannelClient(config: {
             otaPropertyId:
               ota === "booking_com" ? code(record(attributes.settings).hotel_id) : null,
             active: attributes.is_active === true,
+            shared: attributes.properties.length > 1,
           });
         }
         seen += body.data.length;
@@ -153,8 +156,9 @@ export function createChannexSelfServeChannelClient(config: {
       throw new ChannexChannelError("unavailable", "channels_read");
     },
 
-    /** Whether Booking.com lets Channex read this hotel. It gives no reason when it doesn't: a wrong hotel
-     * ID and a hotel that hasn't chosen Channex as its connectivity provider look the same. */
+    /** Whether this hotel can be connected. Channex gives no reason when it can't: a wrong hotel ID, a hotel
+     * that hasn't chosen Channex as its connectivity provider, and one that already has a channel in Channex
+     * (ours included) look the same. */
     async testBookingCom(hotelId: string): Promise<boolean> {
       const body = await send("test_connection", "POST", "/api/v1/channels/test_connection", {
         body: bookingCom(hotelId),

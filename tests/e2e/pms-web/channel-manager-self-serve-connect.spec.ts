@@ -86,7 +86,13 @@ test("connects Booking.com by hotel ID after checking it, on a phone", async ({
   await page.route(`${selfServe}/channels/booking_com/check`, (route) => {
     posts.push(["check", route.request().postDataJSON()]);
     return route.fulfill({
-      json: { hotelId: "7742783", hotelName: "Hotel Sunbird Ubud", rooms: 3, rates: 5 },
+      json: {
+        hotelId: "7742783",
+        hotelName: null,
+        roomNames: ["Deluxe Double Room", "Garden Villa"],
+        rooms: 3,
+        rates: 5,
+      },
     });
   });
   await page.route(`${selfServe}/channels/booking_com/connect`, (route) => {
@@ -115,7 +121,13 @@ test("connects Booking.com by hotel ID after checking it, on a phone", async ({
   await booking.getByLabel("Hotel ID").fill("7742783");
   await booking.getByRole("button", { name: "Check connection" }).click();
   await expect(
-    booking.getByText("Found “Hotel Sunbird Ubud” on Booking.com. It sells 3 rooms with 5 rates."),
+    booking.getByText("Found “7742783” on Booking.com. It sells 3 rooms with 5 rates."),
+  ).toBeVisible();
+  // Booking.com gives no hotel name: its rooms tell the owner whose hotel it is.
+  await expect(
+    booking.getByText(
+      "Its rooms there include: Deluxe Double Room, Garden Villa. Is that your hotel?",
+    ),
   ).toBeVisible();
   await booking.getByRole("button", { name: "Connect Booking.com" }).click();
   await expect(booking.getByText("Connecting…")).toBeVisible();
@@ -216,6 +228,8 @@ test("finishes the Airbnb sign-in where Airbnb sends the owner back", async ({
   const completes: string[] = [];
   await page.route(`${selfServe}/channels/airbnb/sign-in/*/complete`, (route) => {
     completes.push(new URL(route.request().url()).pathname.split("/").slice(-2, -1)[0]);
+    // Only a finished sign-in comes back with the token; the channel id beside it is never passed on.
+    expect(route.request().postDataJSON()).toEqual({ token: "state" });
     now = [
       channel(),
       airbnb({ phase: "matching", rooms: { onChannel: 2, matched: 0, notSold: 0 } }),
@@ -223,7 +237,7 @@ test("finishes the Airbnb sign-in where Airbnb sends the owner back", async ({
     return route.fulfill({ status: 202, json: { channel: now[1] } });
   });
 
-  await page.goto("/channel-manager/airbnb-return/a1");
+  await page.goto("/channel-manager/airbnb-return/a1?success=true&channel_id=x&token=state");
   await page.waitForURL("**/channel-manager");
   await expect(page.getByRole("region", { name: "Airbnb" }).getByText("2 listings")).toBeVisible();
   expect(completes).toEqual(["a1"]);

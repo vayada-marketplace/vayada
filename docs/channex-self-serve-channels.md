@@ -48,10 +48,14 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 - **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
-  - `provider_not_selected` covers two cases that Booking.com doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, or the hotel ID is wrong. The screen names both.
+  - `provider_not_selected` covers three cases that Channex doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, the hotel ID is wrong, or the hotel is already connected to Channex elsewhere. The screen names them.
+  - The check answers no hotel name, because Booking.com gives none. It answers the first rooms' names, so the owner sees whether it's their hotel. A hotel without rooms is refused (`no_rooms`).
+  - Connect never creates a second channel. It reads Channex before a create, notes every create before it goes out, and reads Channex again after a lost or refused answer.
 - **Airbnb sign-in** comes back to pms-web at `/channel-manager/airbnb-return/:attemptId`, in the tab that opened it. That page calls `complete`, then shows the Channel manager page.
   - An attempt belongs to the hotel that started it. An unknown attempt, or one started for another hotel, answers 404 `sign_in_not_found`.
   - Completing the same attempt again after it succeeded answers 202 with the channel, so a reload of the return page is harmless.
+  - `complete` sends the `token` from the return address. Only a finished sign-in has it, so a cancelled one answers `sign_in_failed`.
+  - Channex allows one connection per Airbnb account. An account another hotel already uses is refused (`account_in_use`).
   - The API looks for the new channel on the hotel's own Channex property. It never uses the channel id in Airbnb's return address, because that came through a browser.
   - While a sign-in is open the channel is `connecting`. It's `not_connected` again when every sign-in has run out.
 - **Matching** (screen 4):
@@ -91,6 +95,8 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Audit:** every action is audited, with the owner as the actor.
 
 ## Storage (migration 0584)
+
+Migration 0585 adds what connect needs on the channel's row: a short lease for the step that talks to Channex, when a create was sent, and one row per Channex channel.
 
 The API runtime login owns all of it. No Channex worker login reads or writes these tables.
 

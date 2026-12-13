@@ -480,6 +480,37 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       409,
       { code: "confirmation_required" },
     ]);
+    // Airbnb's return hands over the token from its address, or says there was none.
+    const airbnbComplete = vi
+      .fn()
+      .mockResolvedValue({ status: 409, body: { code: "sign_in_failed" } });
+    await app.close();
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      { ...channels, airbnbComplete },
+    );
+    app = harness.app;
+    for (const [payload, status] of [
+      [{ token: "state" }, 409],
+      [{ token: null }, 409],
+      [{}, 400],
+      [{ token: "state", channel_id: "x" }, 400],
+    ] as const) {
+      response = await app.inject({
+        method: "POST",
+        url: channelsUrl(`/airbnb/sign-in/${otherPropertyId}/complete`),
+        headers,
+        payload,
+      });
+      expect(response.statusCode).toBe(status);
+    }
+    expect(airbnbComplete.mock.calls.map((call) => call.slice(1))).toEqual([
+      [propertyId, otherPropertyId, "state"],
+      [propertyId, otherPropertyId, null],
+    ]);
     // An Airbnb attempt id is a UUID; anything else is no attempt of this hotel.
     response = await app.inject({
       method: "POST",

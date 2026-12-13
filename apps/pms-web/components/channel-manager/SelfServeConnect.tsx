@@ -569,6 +569,11 @@ function BookingComCard({
                   }),
                 })}
               </p>
+              {found.roomNames.length > 0 && (
+                <p className="text-[13px] leading-5 text-green-800">
+                  {t(`${K}.bookingCom.foundRooms`, { names: found.roomNames.join(", ") })}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => void connect()}
