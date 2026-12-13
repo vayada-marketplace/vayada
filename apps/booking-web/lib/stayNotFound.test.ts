@@ -29,6 +29,6 @@ describe("stayNotFoundPage", () => {
     const html = await response.text();
     expect(html).toContain('<html lang="fr">');
     expect(html).toContain("Cette page de réservation n&#39;est pas en ligne pour le moment");
-    expect(await stayNotFoundPage("nl").text()).toContain('<html lang="en">');
+    expect(await stayNotFoundPage("xx").text()).toContain('<html lang="en">');
   });
 });

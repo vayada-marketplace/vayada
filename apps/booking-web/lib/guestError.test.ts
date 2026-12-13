@@ -8,6 +8,7 @@ import en from "@/messages/en.json";
 import es from "@/messages/es.json";
 import fr from "@/messages/fr.json";
 import id from "@/messages/id.json";
+import nl from "@/messages/nl.json";
 import { ApiError, bookingWebPublic } from "@/services/api/client";
 import { guestError, isLastingRefusal, useGuestErrorText } from "./guestError";
 
@@ -123,7 +124,7 @@ describe("isLastingRefusal", () => {
 it("every locale has every guest error text and the contact button", () => {
   const keys = Object.keys(en.guestErrors).sort();
   expect(keys).toContain("somethingWentWrong");
-  for (const messages of [de, en, es, fr, id]) {
+  for (const messages of [de, en, es, fr, id, nl]) {
     expect(Object.keys(messages.guestErrors).sort()).toEqual(keys);
     for (const text of Object.values(messages.guestErrors)) expect(text.trim()).not.toBe("");
     expect(messages.myBooking.contactHotel.trim()).not.toBe("");

@@ -9,34 +9,79 @@ const propertyB = "b9fccec2-eb4c-4c35-bfd3-02a748c2e118";
 
 describe("target Booking public audit regressions", () => {
   it.each([
-    [{ validUntil: "2026-07-19" }, { code: "SUMMER20" }, "This promo code has expired."],
+    [{ isActive: false }, {}, { reason: "not_active", message: "This promo code is not active." }],
+    [
+      { validUntil: "2026-07-19" },
+      {},
+      { reason: "expired", message: "This promo code has expired." },
+    ],
+    [
+      { validFrom: "2099-01-01" },
+      {},
+      {
+        reason: "not_for_dates",
+        message: "This promo code is not valid for your selected dates.",
+      },
+    ],
     [
       { stayDateFrom: "2026-09-13" },
-      { code: "SUMMER20", checkIn: "2026-09-12" },
-      "This promo code is not valid for your selected dates.",
+      { checkIn: "2026-09-12" },
+      {
+        reason: "not_for_dates",
+        message: "This promo code is not valid for your selected dates.",
+      },
     ],
     [
       { applicableRoomIds: ["room-suite"] },
-      { code: "SUMMER20", roomTypeId: "room-deluxe" },
-      "This promo code is not available for the selected room.",
+      { roomTypeId: "room-deluxe" },
+      {
+        reason: "not_for_room",
+        message: "This promo code is not available for the selected room.",
+      },
     ],
     [
       { minBookingValue: "500.00" },
-      { code: "SUMMER20", bookingTotal: 270 },
-      "Your booking must be at least EUR 500 to use this code.",
+      { bookingTotal: 270 },
+      {
+        reason: "below_minimum",
+        message: "Your booking must be at least EUR 500 to use this code.",
+        minimumAmount: 500,
+        currency: "EUR",
+      },
     ],
     [
       { currentUses: 10, maxUses: 10 },
-      { code: "SUMMER20" },
-      "This promo code has reached its maximum number of uses.",
+      {},
+      { reason: "used_up", message: "This promo code has reached its maximum number of uses." },
     ],
-  ])("returns the specific promo rule failure message", async (promo, request, message) => {
+  ])("returns the specific promo rule failure (%j)", async (promo, request, refusal) => {
     const target = quoteHarness({ propertyId: propertyA, promo });
 
-    await expect(target.adapter.validatePromo("hotel-a", request)).resolves.toMatchObject({
+    await expect(
+      target.adapter.validatePromo("hotel-a", { code: "SUMMER20", ...request }),
+    ).resolves.toEqual({ valid: false, code: "SUMMER20", ...refusal });
+  });
+
+  it("says why a code that was never looked at, or isn't there, is refused", async () => {
+    const none = quoteHarness({ propertyId: propertyA });
+    await expect(none.adapter.validatePromo("hotel-a", { code: " " })).resolves.toEqual({
+      valid: false,
+      code: "",
+      reason: "required",
+      message: "Promo code is required",
+    });
+    await expect(none.adapter.validatePromo("hotel-a", { code: "nope" })).resolves.toEqual({
+      valid: false,
+      code: "NOPE",
+      reason: "invalid",
+      message: "Invalid promo code.",
+    });
+    const off = quoteHarness({ propertyId: propertyA, promo: {}, promoCodesOff: true });
+    await expect(off.adapter.validatePromo("hotel-a", { code: "summer20" })).resolves.toEqual({
       valid: false,
       code: "SUMMER20",
-      message,
+      reason: "not_offered",
+      message: "Promo codes aren't available at this hotel.",
     });
   });
 });
@@ -48,7 +93,11 @@ function quoteHarness(options: {
   sameDayBookingCutoffTime?: string | null;
   referenceCollision?: boolean;
   promotionSettings?: unknown;
+  /** The hotel's Promos switch is off. */
+  promoCodesOff?: boolean;
   promo?: Partial<{
+    isActive: boolean;
+    validFrom: string | null;
     validUntil: string | null;
     stayDateFrom: string | null;
     applicableRoomIds: string[] | null;
@@ -116,6 +165,9 @@ function quoteHarness(options: {
             },
           ],
         };
+      }
+      if (text.includes('promo_codes_enabled AS "promoCodes"')) {
+        return { rows: options.promoCodesOff ? [{ addOns: true, promoCodes: false }] : [] };
       }
       if (text.includes("FROM booking.promo_definitions promo")) {
         return {

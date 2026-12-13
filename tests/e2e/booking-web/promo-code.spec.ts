@@ -21,7 +21,8 @@ test.describe("booking-web promo validation", () => {
         json: {
           valid: false,
           code: "SUMMER20",
-          message: "This promo code is not available for the selected room.",
+          reason: "not_for_room",
+          message: "Words this page doesn't read.",
         },
       }),
     );

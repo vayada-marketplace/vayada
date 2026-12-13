@@ -175,11 +175,8 @@ export function toLegacyHotel(data: BookingWebPublicHotelResponse): Hotel {
   // A hotel can publish before it has photos (VAY-2247): no Vayada logo as a stand-in, the pages draw a placeholder.
   const heroImage = hotel.branding?.heroImage || images[0] || null;
   const contacts = publicContactValues(hotel.publicContacts);
-  const address = uniqueNonEmpty([
-    hotel.location.city,
-    hotel.location.region,
-    hotel.location.country,
-  ]).join(", ");
+  // Without the country: the API sends its code ("LK"), which the footer names in the page's language.
+  const address = uniqueNonEmpty([hotel.location.city, hotel.location.region]).join(", ");
 
   return {
     id: hotel.propertyId,
