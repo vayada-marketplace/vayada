@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { mockBookingApis, SEEDED_BOOKING_SLUG } from "../support/bookingMocks";
 import { englishWords } from "../support/englishScan";
 
-// The booking pages besides the checkout: nothing English is left in German and Indonesian, in
+// The booking pages besides the checkout: nothing English is left in German, Indonesian and Dutch, in
 // the page, its menus, its tab title or a refused promo code.
 const hotelApi = `**/api/booking-web/hotels/${SEEDED_BOOKING_SLUG}`;
 const words = {
@@ -27,6 +27,17 @@ const words = {
     franc: "CHF Franc Swiss",
     mine: "Pemesanan Saya",
     missing: "Halaman ini tidak ditemukan",
+  },
+  nl: {
+    code: "NL",
+    stay: "Uw verblijf",
+    promo: "Promotiecode toevoegen",
+    enterCode: "Code invoeren",
+    apply: "Toepassen",
+    refused: "Deze promotiecode is verlopen.",
+    franc: "CHF Zwitserse frank",
+    mine: "Mijn boeking",
+    missing: "We kunnen deze pagina niet vinden",
   },
 };
 

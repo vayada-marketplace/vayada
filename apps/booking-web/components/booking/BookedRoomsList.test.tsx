@@ -8,6 +8,7 @@ import en from "@/messages/en.json";
 import es from "@/messages/es.json";
 import fr from "@/messages/fr.json";
 import id from "@/messages/id.json";
+import nl from "@/messages/nl.json";
 import type { BookedRoom } from "@/lib/types";
 import BookedRoomsList from "./BookedRoomsList";
 
@@ -62,6 +63,7 @@ it.each([
   ["fr", fr],
   ["es", es],
   ["id", id],
+  ["nl", nl],
 ])(
   "says a partial refund past its last refund day refunds nothing any more (%s)",
   (locale, messages) => {
