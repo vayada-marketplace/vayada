@@ -34,7 +34,7 @@ const ready: AvailableReadiness = {
   ready: true,
   checks: {
     rooms: { ok: true, roomTypes: 4, rooms: 11, withoutRooms: [] },
-    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [], unsupportedRooms: [] },
     calendar: { ok: true, through: "2027-12-12", problem: null },
     timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
   },

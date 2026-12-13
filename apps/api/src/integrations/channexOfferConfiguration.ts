@@ -5,6 +5,7 @@ import {
   type PricingConfiguration,
   type PricingOffer,
 } from "@vayada/domain-pms";
+import type { SelfServePriceUnsupportedReason } from "@vayada/domain-pms-channex";
 import { ChannexMealSyncError, verifyChannexMealReadback } from "./channexMealSync.js";
 
 const zero = (amount: string) => BigInt(amount) === 0n;
@@ -16,14 +17,24 @@ export function channexChildrenPriceNeutral(
   configuration: PricingConfiguration,
   offer?: PricingOffer,
 ): boolean {
-  if (configuration.capacity.children === 0) return true;
-  return (
-    configuration.children.adultFromAge === 18 &&
-    configuration.children.bands.every((band) => zero(band.nightlyMinor)) &&
-    (!offer ||
-      offer.meal.charge.kind === "room" ||
-      offer.meal.charge.childBandAmountsMinor.every(zero))
+  return channexChildrenPriceProblems(configuration, offer ? [offer] : []).length === 0;
+}
+
+/** What makes children change the price of these offers (the ready check tells the hotel, VAY-2670). */
+export function channexChildrenPriceProblems(
+  configuration: PricingConfiguration,
+  offers: readonly PricingOffer[],
+): SelfServePriceUnsupportedReason[] {
+  if (configuration.capacity.children === 0) return [];
+  const nights = configuration.children.bands.every((band) => zero(band.nightlyMinor));
+  const meals = offers.every(
+    ({ meal }) => meal.charge.kind === "room" || meal.charge.childBandAmountsMinor.every(zero),
   );
+  return [
+    ...(configuration.children.adultFromAge === 18 ? [] : (["adult_age_under_18"] as const)),
+    ...(nights ? [] : (["priced_children"] as const)),
+    ...(meals ? [] : (["priced_child_meals"] as const)),
+  ];
 }
 
 /** Closed configuration fragment, not an HTTP request or a capability/send permit.

@@ -9,6 +9,8 @@ import {
 } from "@heroicons/react/24/outline";
 import Link from "next/link";
 
+import type { SelfServePriceUnsupportedReason } from "@vayada/domain-pms-channex";
+
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import {
@@ -125,6 +127,48 @@ export function SelfServeScreens({
 }
 
 type CheckState = "ok" | "todo" | "info";
+/** A line under a check: words, or words that open the page where the owner fixes it. */
+type Detail = string | Readonly<{ text: string; href: string }>;
+
+// VAY-2670: in the order the lines show (typed against the contract).
+const PRICE_REASONS = Object.keys({
+  adult_age_under_18: true,
+  priced_children: true,
+  priced_child_meals: true,
+} satisfies Record<SelfServePriceUnsupportedReason, true>) as SelfServePriceUnsupportedReason[];
+
+/** One line per room and thing to change in its prices, each opening them, then what that does to direct
+ * bookings (the prices are the same); the rooms refused for something else share one sentence. */
+export function unsupportedPriceDetails(
+  rooms: AvailableReadiness["checks"]["prices"]["unsupportedRooms"],
+  t: (key: string, params?: Record<string, string | number>) => string,
+  names: (list: readonly string[]) => string,
+): Detail[] {
+  const others = rooms
+    .filter((room) => !PRICE_REASONS.some((reason) => room.reasons.includes(reason)))
+    .map((room) => room.name);
+  const reasons = new Set(rooms.flatMap((room) => room.reasons));
+  // Channex needs both, so either way children up to 17 end up staying free.
+  const free = reasons.has("adult_age_under_18") || reasons.has("priced_children");
+  return [
+    ...rooms.flatMap((room) =>
+      PRICE_REASONS.filter((reason) => room.reasons.includes(reason)).map((reason) => ({
+        text: t(`${K}.checks.unsupportedReason.${reason}`, { room: room.name }),
+        href: `/rooms/${encodeURIComponent(room.roomTypeId)}?tab=prices`,
+      })),
+    ),
+    ...(free || reasons.has("priced_child_meals")
+      ? [t(`${K}.checks.unsupportedReason.${free ? "directFree" : "direct"}`)]
+      : []),
+    ...(others.length
+      ? [
+          t(`${K}.checks.unsupported.${others.length === 1 ? "one" : "other"}`, {
+            rooms: names(others),
+          }),
+        ]
+      : []),
+  ];
+}
 
 function CheckRow({
   state,
@@ -134,7 +178,7 @@ function CheckRow({
 }: {
   state: CheckState;
   label: string;
-  details: readonly string[];
+  details: readonly Detail[];
   link?: { href: string; label: string } | null;
 }) {
   const { t } = useTranslation();
@@ -165,14 +209,24 @@ function CheckRow({
           {label}
           <span className="sr-only">: {t(`${K}.checks.state.${state}`)}</span>
         </p>
-        {details.map((detail) => (
-          <p
-            key={detail}
-            className={`text-[13px] leading-5 ${state === "todo" ? "text-amber-800" : "text-gray-600"}`}
-          >
-            {detail}
-          </p>
-        ))}
+        {details.map((detail) =>
+          typeof detail === "string" ? (
+            <p
+              key={detail}
+              className={`text-[13px] leading-5 ${state === "todo" ? "text-amber-800" : "text-gray-600"}`}
+            >
+              {detail}
+            </p>
+          ) : (
+            <Link
+              key={detail.text}
+              href={detail.href}
+              className="w-fit text-[13px] leading-5 text-amber-800 underline decoration-amber-300 underline-offset-2 hover:text-amber-900 [overflow-wrap:anywhere]"
+            >
+              {detail.text}
+            </Link>
+          ),
+        )}
         {link && (
           <Link
             href={link.href}
@@ -229,7 +283,7 @@ function ReadyCheck({
     );
 
   const notPublished = prices.gaps.includes("not_published");
-  const priceDetails = prices.ok
+  const priceDetails: Detail[] = prices.ok
     ? [t(`${K}.checks.pricesOk`)]
     : [
         ...prices.gaps.map((gap) => t(`${K}.checks.gap.${gap}`)),
@@ -241,13 +295,13 @@ function ReadyCheck({
               }),
             ]
           : []),
-        ...(prices.unsupported.length > 0
-          ? [
-              t(`${K}.checks.unsupported.${plural(prices.unsupported)}`, {
-                rooms: names(prices.unsupported),
-              }),
-            ]
-          : []),
+        // While a release rolls out, the API may still answer without the rooms: their names alone.
+        ...unsupportedPriceDetails(
+          prices.unsupportedRooms ??
+            prices.unsupported.map((name) => ({ roomTypeId: name, name, reasons: [] })),
+          t,
+          names,
+        ),
       ];
   const onlyUnreadable = prices.gaps.length === 1 && prices.gaps[0] === "unavailable";
   const pricesFixable =

@@ -22,7 +22,7 @@ const ready = {
   ready: true,
   checks: {
     rooms: { ok: true, roomTypes: 2, rooms: 5, withoutRooms: [] },
-    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [], unsupportedRooms: [] },
     calendar: { ok: true, through: "2027-12-12", problem: null },
     timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
   },

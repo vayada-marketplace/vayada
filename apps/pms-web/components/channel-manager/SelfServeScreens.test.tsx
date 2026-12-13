@@ -41,7 +41,7 @@ const ready: AvailableReadiness = {
   ready: true,
   checks: {
     rooms: { ok: true, roomTypes: 4, rooms: 11, withoutRooms: [] },
-    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [] },
+    prices: { ok: true, gaps: [], withoutPrice: [], unsupported: [], unsupportedRooms: [] },
     calendar: { ok: true, through: "2027-12-12", problem: null },
     timeZoneAndCurrency: { ok: true, timeZone: "Asia/Makassar", currency: "IDR", problem: null },
   },
@@ -54,7 +54,13 @@ const notReady: AvailableReadiness = {
   checks: {
     ...ready.checks,
     rooms: { ok: true, roomTypes: 1, rooms: 1, withoutRooms: ["Staff Room"] },
-    prices: { ok: false, gaps: [], withoutPrice: ["Garden Suite"], unsupported: [] },
+    prices: {
+      ok: false,
+      gaps: [],
+      withoutPrice: ["Garden Suite"],
+      unsupported: [],
+      unsupportedRooms: [],
+    },
     calendar: { ok: false, through: "2027-12-12", problem: "not_open" },
   },
 };
@@ -135,6 +141,7 @@ describe("Self-serve screen 1: the ready check (VAY-2659)", () => {
             gaps: ["placeholder", "rooms_changed", "terms_changed", "payments_changed"],
             withoutPrice: ["Garden Suite", "Villa"],
             unsupported: ["Family Room"],
+            unsupportedRooms: [{ roomTypeId: "family", name: "Family Room", reasons: [] }],
           },
           calendar: { ok: false, through: null, problem: "auto_open_off" },
           timeZoneAndCurrency: {
@@ -169,13 +176,128 @@ describe("Self-serve screen 1: the ready check (VAY-2659)", () => {
     ]);
   });
 
+  // VAY-2670: the pilot's Prices row said "a price for children" while the real cause was the adult age.
+  const refusedPrices = (reasons: Record<string, readonly string[]>) => {
+    const prices = {
+      ok: false,
+      gaps: [] as never[],
+      withoutPrice: [] as string[],
+      unsupported: Object.keys(reasons),
+      unsupportedRooms: Object.entries(reasons).map(([name, list], index) => ({
+        roomTypeId: `room-type-${index + 1}`,
+        name,
+        reasons: list,
+      })),
+    };
+    return { ...notReady, checks: { ...notReady.checks, prices } } as AvailableReadiness;
+  };
+
+  it("names the fix for each refused price, room by room, each opening that room's prices", () => {
+    const root = render({
+      readiness: refusedPrices({
+        // Given in the other order: the adult age comes first.
+        "Test Room": ["priced_children", "adult_age_under_18"],
+        Villa: ["priced_children"],
+        Loft: ["priced_child_meals"],
+      }),
+      setup: null,
+    });
+    expect(links(root)).toEqual(
+      expect.arrayContaining([
+        [
+          "Test Room: set “Children under” to 18 so Channex can sell it.",
+          "/rooms/room-type-1?tab=prices",
+        ],
+        ["Test Room: make child prices 0 so Channex can sell it.", "/rooms/room-type-1?tab=prices"],
+        ["Villa: make child prices 0 so Channex can sell it.", "/rooms/room-type-2?tab=prices"],
+        [
+          "Loft: make the meal price for children 0 so Channex can sell it.",
+          "/rooms/room-type-3?tab=prices",
+        ],
+      ]),
+    );
+    const page = text(root);
+    expect(page.indexOf("Test Room: set")).toBeLessThan(page.indexOf("Test Room: make"));
+    expect(page).not.toContain("a price Channex can't take");
+  });
+
+  it("keeps today's sentence for a reason it doesn't know, and when the API sends no reasons", () => {
+    const root = render({
+      readiness: refusedPrices({ "Test Room": ["adult_age_under_18"], Villa: ["a_new_reason"] }),
+      setup: null,
+    });
+    const page = text(root);
+    expect(page).toContain("Test Room: set “Children under” to 18 so Channex can sell it.");
+    expect(page).toContain("Villa has a price Channex can't take, such as a price for children.");
+    expect(page).not.toContain("Test Room has a price");
+    // An API without the field yet: names only, as before.
+    const before = render({
+      readiness: {
+        ...notReady,
+        checks: {
+          ...notReady.checks,
+          // Only while a release rolls out, so the type doesn't have it.
+          prices: {
+            ok: false,
+            gaps: [],
+            withoutPrice: [],
+            unsupported: ["Test Room"],
+          } as unknown as AvailableReadiness["checks"]["prices"],
+        },
+      },
+      setup: null,
+    });
+    expect(text(before)).toContain(
+      "Test Room has a price Channex can't take, such as a price for children.",
+    );
+  });
+
+  it("says once what the change does to direct bookings", () => {
+    const note = "This also applies to direct bookings";
+    const page = (reasons: Record<string, readonly string[]>) =>
+      text(render({ readiness: refusedPrices(reasons), setup: null }));
+    const both = page({ Villa: ["adult_age_under_18"], Loft: ["priced_children"] });
+    expect(both.split(note)).toHaveLength(2);
+    expect(both).toContain(`${note}: guests up to 17 then stay free there too.`);
+    // Only a child's meal becomes free.
+    const meals = page({ Villa: ["priced_child_meals"] });
+    expect(meals).toContain(`${note}.`);
+    expect(meals).not.toContain("stay free");
+    expect(page({ Villa: ["a_new_reason"] })).not.toContain(note);
+  });
+
+  it("names the fix in German", () => {
+    i18n.lang = "de";
+    const page = text(
+      render({
+        readiness: refusedPrices({ "Test Room": ["adult_age_under_18", "priced_children"] }),
+        setup: null,
+      }),
+    );
+    expect(page).toContain(
+      "Test Room: Stellen Sie „Kinder unter“ auf 18, damit Channex es verkaufen kann.",
+    );
+    expect(page).toContain(
+      "Test Room: Setzen Sie die Kinderpreise auf 0, damit Channex es verkaufen kann.",
+    );
+    expect(page).toContain(
+      "Das gilt auch für Direktbuchungen: Gäste bis 17 Jahre übernachten dann auch dort kostenlos.",
+    );
+  });
+
   it("asks to reload, without a link, when prices or the calendar couldn't be read", () => {
     const root = render({
       readiness: {
         ...notReady,
         checks: {
           ...ready.checks,
-          prices: { ok: false, gaps: ["unavailable"], withoutPrice: [], unsupported: [] },
+          prices: {
+            ok: false,
+            gaps: ["unavailable"],
+            withoutPrice: [],
+            unsupported: [],
+            unsupportedRooms: [],
+          },
           calendar: { ok: false, through: null, problem: "unavailable" },
         },
       },
@@ -192,7 +314,13 @@ describe("Self-serve screen 1: the ready check (VAY-2659)", () => {
         ...notReady,
         checks: {
           ...ready.checks,
-          prices: { ok: false, gaps: ["not_published"], withoutPrice: ["A", "B"], unsupported: [] },
+          prices: {
+            ok: false,
+            gaps: ["not_published"],
+            withoutPrice: ["A", "B"],
+            unsupported: [],
+            unsupportedRooms: [],
+          },
         },
       },
       setup: null,
@@ -473,6 +601,7 @@ describe("self-serve wording (VAY-2659)", () => {
             ],
             withoutPrice: [],
             unsupported: ["B"],
+            unsupportedRooms: [{ roomTypeId: "b", name: "B", reasons: [] }],
           },
           calendar: { ok: false, through: null, problem: "auto_open_off" },
           timeZoneAndCurrency: {
