@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { ApiError, GENERIC_ERROR_MESSAGE } from "@/services/api/client";
 
 /** API codes guests read in their own language; the API's English message covers the rest. */
@@ -40,15 +40,20 @@ export function isLastingRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && errorCode(error) !== "busy_try_again";
 }
 
-/** `(error, fallback?) => text` in the page's language; the fallback defaults to "Something went wrong". */
+/** `(error, fallback?) => text` in the page's language; the fallback defaults to "Something went wrong".
+ * An answer without a known code is in the API's English: other languages get the fallback, or for a
+ * 409 that the booking can't be changed any more. */
 export function useGuestErrorText() {
   const t = useTranslations("guestErrors");
+  const locale = useLocale();
   return useCallback(
     (error: unknown, fallback?: string): string => {
       const shown = guestError(error);
-      if (!shown) return fallback ?? t("somethingWentWrong");
-      return "key" in shown ? t(shown.key) : shown.message;
+      if (shown && "key" in shown) return t(shown.key);
+      if (shown && locale === "en") return shown.message;
+      if (shown && (error as ApiError).status === 409) return t("bookingNotChangeable");
+      return fallback ?? t("somethingWentWrong");
     },
-    [t],
+    [t, locale],
   );
 }

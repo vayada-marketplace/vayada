@@ -241,6 +241,18 @@
     "previousMonth": "Bulan sebelumnya",
     "nextMonth": "Bulan berikutnya"
   },
+  "promo": {
+    "required": "Masukkan kode promo.",
+    "notOffered": "Kode promo tidak tersedia di hotel ini.",
+    "invalid": "Kode promo tidak valid.",
+    "notActive": "Kode promo ini tidak aktif.",
+    "expired": "Kode promo ini sudah kedaluwarsa.",
+    "notForDates": "Kode promo ini tidak berlaku untuk tanggal Anda.",
+    "usedUp": "Kode promo ini sudah mencapai batas penggunaan.",
+    "notForRoom": "Kode promo ini tidak tersedia untuk kamar yang dipilih.",
+    "minimum": "Pemesanan Anda harus minimal {amount} untuk memakai kode ini.",
+    "failed": "Kami tidak bisa memeriksa kode promo. Silakan coba lagi."
+  },
   "rooms": {
     "title": "Kamar Kami",
     "subtitle": "Temukan tempat peristirahatan pegunungan yang sempurna"
@@ -767,8 +779,7 @@
     "notOnline": "Konfirmasi online tidak tersedia untuk cara pembayaran ini.",
     "continueToAuthorisation": "Lanjut ke otorisasi kartu",
     "continueToPayment": "Lanjut ke pembayaran kartu",
-    "pageTitle": "Pesan masa menginap Anda",
-    "pageDescription": "Ekstra, data, dan pembayaran untuk kamar yang Anda pilih."
+    "pageTitle": "Pesan masa menginap Anda"
   },
   "notFound": {
     "title": "Halaman ini tidak ditemukan",

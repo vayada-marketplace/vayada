@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
+import { usePromoErrorText } from "@/lib/promoMessage";
 import StayHero from "@/components/booking/StayHero";
 import StaySearchCard, { type SearchPanel } from "@/components/booking/StaySearchCard";
 import PromoField from "@/components/booking/PromoField";
@@ -32,6 +33,7 @@ function HomePageContent() {
   const stayPath = useStayPath();
   const locale = useLocale();
   const t = useTranslations("home");
+  const promoErrorText = usePromoErrorText();
   const tc = useTranslations("common");
   const { hotel } = useHotel();
   const { slug } = useSlug();
@@ -251,10 +253,10 @@ function HomePageContent() {
                     });
                     setPanel(null);
                   } else {
-                    setPromoError(result.message);
+                    setPromoError(promoErrorText(result.message));
                   }
                 } catch {
-                  setPromoError("Failed to validate promo code");
+                  setPromoError(promoErrorText());
                 } finally {
                   setPromoLoading(false);
                 }

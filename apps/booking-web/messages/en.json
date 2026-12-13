@@ -241,6 +241,18 @@
     "previousMonth": "Previous month",
     "nextMonth": "Next month"
   },
+  "promo": {
+    "required": "Promo code is required",
+    "notOffered": "Promo codes aren't available at this hotel.",
+    "invalid": "Invalid promo code.",
+    "notActive": "This promo code is not active.",
+    "expired": "This promo code has expired.",
+    "notForDates": "This promo code is not valid for your selected dates.",
+    "usedUp": "This promo code has reached its maximum number of uses.",
+    "notForRoom": "This promo code is not available for the selected room.",
+    "minimum": "Your booking must be at least {amount} to use this code.",
+    "failed": "Failed to validate promo code"
+  },
   "rooms": {
     "title": "Our Rooms",
     "subtitle": "Find your perfect alpine retreat"
@@ -768,8 +780,7 @@
     "notOnline": "Online confirmation is not available for this payment option.",
     "continueToAuthorisation": "Continue to card authorisation",
     "continueToPayment": "Continue to card payment",
-    "pageTitle": "Book Your Stay",
-    "pageDescription": "Your extras, details and payment for the rooms you chose."
+    "pageTitle": "Book Your Stay"
   },
   "notFound": {
     "title": "We can't find this page",
