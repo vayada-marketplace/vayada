@@ -436,6 +436,10 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     "channel_connection",
     "self-serve go live, replaces the channel's own prices (VAY-2658)",
   ),
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/remove": askLater(
+    "channel_connection",
+    "self-serve: remove a connection that never went live, deletes it in Channex (VAY-2657)",
+  ),
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/pause": askLater(
     "channel_connection",
     "self-serve pause (VAY-2658)",

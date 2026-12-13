@@ -47,6 +47,8 @@ export type ChannexChannel = Readonly<{
   active: boolean;
   /** It serves other Channex properties too (one Airbnb account, several hotels). */
   shared: boolean;
+  /** Ours carry our own id in it (`selfServeChannelTitle`). */
+  title: string;
 }>;
 
 export type ChannexSelfServeChannelClient = ReturnType<typeof createChannexSelfServeChannelClient>;
@@ -61,7 +63,7 @@ export function createChannexSelfServeChannelClient(config: {
 
   const send = async (
     call: string,
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     options: { body?: unknown; writes?: boolean } = {},
   ): Promise<Record<string, unknown>> => {
@@ -155,6 +157,7 @@ export function createChannexSelfServeChannelClient(config: {
               ota === "booking_com" ? code(record(attributes.settings).hotel_id) : null,
             active: attributes.is_active === true,
             shared: attributes.properties.length > 1,
+            title: typeof attributes.title === "string" ? attributes.title : "",
           });
         }
         seen += body.data.length;
@@ -241,6 +244,25 @@ export function createChannexSelfServeChannelClient(config: {
       const id = record(body.data).id;
       if (typeof id !== "string" || !id) throw new ChannexChannelError("unknown", "channel_create");
       return id;
+    },
+
+    /**
+     * Deletes a channel and its mappings for good. Channex refuses one that's switched on. Safe to repeat:
+     * one that's already gone counts as deleted.
+     */
+    async deleteChannel(channelId: string): Promise<void> {
+      try {
+        await send(
+          "channel_delete",
+          "DELETE",
+          `/api/v1/channels/${encodeURIComponent(channelId)}`,
+          {
+            writes: true,
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof ChannexChannelError && error.status === 404)) throw error;
+      }
     },
 
     /**

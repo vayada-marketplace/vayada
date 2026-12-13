@@ -517,6 +517,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check",
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/matching/refresh",
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/pause",
+  "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/remove",
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/retry",
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/airbnb/sign-in",
   "POST /api/pms/properties/:propertyId/channel-manager/self-serve/channels/airbnb/sign-in/:attemptId/complete",

@@ -36,6 +36,7 @@ All routes are under `/api/pms/properties/:propertyId/channel-manager/self-serve
 | 4      | `GET /channels/:ota/matching`                                     | `SelfServeMatching`                                                                                                                   |
 | 4      | `PUT /channels/:ota/matching` `SelfServeMatchingUpdate`           | `SelfServeMatching`, or 409 `SelfServeMatchingRefusal`                                                                                |
 | 4      | `POST /channels/:ota/matching/refresh`                            | `SelfServeMatching` with the channel's rooms read again, or 409 `SelfServeRoomsRefreshRefusal`                                        |
+| 3, 4   | `POST /channels/:ota/remove` `SelfServeRemove`                    | 200 `SelfServeChannelResponse`, or 409 `SelfServeRemoveRefusal`                                                                       |
 | 5      | `POST /channels/:ota/go-live-check`                               | 202 `{ check }`, or 409 `SelfServeGoLiveCheckRefusal`                                                                                 |
 | 5      | `GET /channels/:ota/go-live-check`                                | `SelfServeGoLiveCheckResponse`                                                                                                        |
 | 5      | `POST /channels/:ota/go-live` `{ checkId, confirmReplace: true }` | 202 `SelfServeChannelResponse`, or 409 `SelfServeGoLiveRefusal`                                                                       |
@@ -46,7 +47,7 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 
 ## Rules the API enforces
 
-- **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex.
+- **Channel switched off until go live.** A channel exists in Channex from `matching` on and stays switched off until go live. Pause switches it off again. Nothing ever deletes the hotel or a channel in Channex, with one exception: the owner removes a connection that never went live (below).
 - **The Booking.com check only reads.** Connect creates the channel. A hotel ID already connected to another Channex hotel is refused (`hotel_id_in_use`).
   - `provider_not_selected` covers three cases that Channex doesn't tell apart: the hotel hasn't chosen Channex as its connectivity provider, the hotel ID is wrong, or the hotel is already connected to Channex elsewhere. The screen names them.
   - The check answers no hotel name, because Booking.com gives none. It answers the first rooms' names, so the owner sees whether it's their hotel. A hotel without rooms is refused (`no_rooms`).
@@ -86,6 +87,11 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
   - Saving matches or markup takes the phase back from `ready_to_go_live`. A price or room change elsewhere in the PMS may not, so `check_outdated` can still answer a channel that reads `ready_to_go_live`. That refusal takes the phase back too, so the screens read the channels again after it.
 - **Selling:** `selling` says whether the channel is switched on in Channex, as Channex last confirmed it. It stays true while a live channel's changes are checked and go live, and until a pause is confirmed.
 - **Pause** works whenever the channel is `selling`, also during a check, which it ends. It's refused (`channel_busy`) only while the channel is `going_live` or `pausing`. It runs as a job: the phase is `pausing` until Channex confirms the channel is off.
+- **Removing a wrong connection:** the owner can remove a channel that never went live, for example after connecting the wrong hotel. This is the only thing self-serve deletes in Channex.
+  - The owner confirms which channel and which Booking.com hotel ID. Anything else is refused (`confirmation_required`).
+  - Right before the delete, Channex has to show the channel on our row, on this hotel's property only, switched off, and with our own id in its title. Otherwise it stays, and the owner is sent to support (`contact_support`).
+  - A channel that was ever live is never removed (`was_live`).
+  - After a delete without a clear answer, Channex is read again. Until it's really gone, the answer is `channex_unavailable`.
 - **No Resume:** a paused channel goes live again through the screen 5 check.
 - **Opening offers for sale (part 4):** an offer starts closed for sale in Channex, and closes again when it gets a new version there.
   - Go live opens exactly the offers it maps.

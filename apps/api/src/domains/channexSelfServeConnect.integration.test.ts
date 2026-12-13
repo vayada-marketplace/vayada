@@ -6,9 +6,11 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
   ChannexChannelError,
   type ChannexChannel,
+  type ChannexSelfServeChannelClient,
 } from "../integrations/channexSelfServeChannelClient.js";
 import { readSelfServeChannel, readSelfServeChannelRooms } from "./channexSelfServeChannels.js";
 import { createChannexSelfServeConnect } from "./channexSelfServeConnect.js";
+import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
 
 const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
@@ -64,53 +66,74 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
   };
   const inUse = (hotelId: string) => held.some((channel) => channel.otaPropertyId === hotelId);
   const pilot: string[] = [];
+  let onDelete: "ok" | "lost_after" | "lost_before" | "refused" = "ok";
+  let deletes: string[] = [];
+  beforeEach(() => {
+    onDelete = "ok";
+    deletes = [];
+  });
+  const channex = {
+    propertyGroup: async () => reading("group"),
+    channels: async (property: string) =>
+      reading(held.filter((channel) => channel.property === property && !channel.hidden)),
+    // As on staging: the test passes for an ID that another Channex account holds.
+    testBookingCom: async (hotelId: string) =>
+      reading(
+        allowed && !held.some((channel) => channel.otaPropertyId === hotelId && !channel.elsewhere),
+      ),
+    bookingComRooms: readRooms,
+    airbnbListings: readRooms,
+    airbnbSignInUrl: async (
+      input: Parameters<ChannexSelfServeChannelClient["airbnbSignInUrl"]>[0],
+    ) => {
+      links.push(input);
+      return reading("https://www.airbnb.com/oauth2/auth");
+    },
+    createBookingCom: async ({
+      externalPropertyId,
+      hotelId,
+      title,
+    }: Parameters<ChannexSelfServeChannelClient["createBookingCom"]>[0]) => {
+      creates++;
+      titles.push(title);
+      // Wide enough that a second press would overlap it.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (inUse(hotelId)) throw new ChannexChannelError("refused", "channel_create", 422, true);
+      if (onCreate === "refused") throw new ChannexChannelError("refused", "channel_create", 422);
+      if (onCreate === "unavailable")
+        throw new ChannexChannelError("unavailable", "channel_create", 403);
+      if (onCreate === "lost_before") throw new ChannexChannelError("unknown", "channel_create");
+      const id = randomUUID();
+      held.push({
+        id,
+        ota: "booking_com",
+        otaPropertyId: hotelId,
+        active: false,
+        shared: false,
+        title,
+        property: externalPropertyId,
+        hidden: hideNew,
+      });
+      if (onCreate === "lost_after") throw new ChannexChannelError("unknown", "channel_create");
+      // The process dies between Channex's answer and our commit.
+      if (onCreate === "crash") throw new Error("process died");
+      return id;
+    },
+    deleteChannel: async (id: string) => {
+      deletes.push(id);
+      if (onDelete === "refused") throw new ChannexChannelError("refused", "channel_delete", 422);
+      if (onDelete === "lost_before") throw new ChannexChannelError("unknown", "channel_delete");
+      held = held.filter((channel) => channel.id !== id);
+      if (onDelete === "lost_after") throw new ChannexChannelError("unknown", "channel_delete");
+    },
+  } satisfies Partial<ChannexSelfServeChannelClient>;
   const connect = createChannexSelfServeConnect({
     pool: db,
     pilotIds: () => pilot,
     pmsWebOrigin: "https://pms.test",
-    channex: {
-      propertyGroup: async () => reading("group"),
-      channels: async (property) =>
-        reading(held.filter((channel) => channel.property === property && !channel.hidden)),
-      // As on staging: the test passes for an ID that another Channex account holds.
-      testBookingCom: async (hotelId) =>
-        reading(
-          allowed &&
-            !held.some((channel) => channel.otaPropertyId === hotelId && !channel.elsewhere),
-        ),
-      bookingComRooms: readRooms,
-      airbnbListings: readRooms,
-      airbnbSignInUrl: async (input) => {
-        links.push(input);
-        return reading("https://www.airbnb.com/oauth2/auth");
-      },
-      createBookingCom: async ({ externalPropertyId, hotelId, title }) => {
-        creates++;
-        titles.push(title);
-        // Wide enough that a second press would overlap it.
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        if (inUse(hotelId)) throw new ChannexChannelError("refused", "channel_create", 422, true);
-        if (onCreate === "refused") throw new ChannexChannelError("refused", "channel_create", 422);
-        if (onCreate === "unavailable")
-          throw new ChannexChannelError("unavailable", "channel_create", 403);
-        if (onCreate === "lost_before") throw new ChannexChannelError("unknown", "channel_create");
-        const id = randomUUID();
-        held.push({
-          id,
-          ota: "booking_com",
-          otaPropertyId: hotelId,
-          active: false,
-          shared: false,
-          property: externalPropertyId,
-          hidden: hideNew,
-        });
-        if (onCreate === "lost_after") throw new ChannexChannelError("unknown", "channel_create");
-        // The process dies between Channex's answer and our commit.
-        if (onCreate === "crash") throw new Error("process died");
-        return id;
-      },
-    },
+    channex,
   });
+  const remove = createChannexSelfServeRemove({ pool: db, channex });
 
   /** A hotel whose set-up is done, on its own Channex property. */
   const hotel = async (status: "done" | "running" = "done") => {
@@ -315,6 +338,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       otaPropertyId: hotelId,
       active: true,
       shared: false,
+      title: "Another provider",
       property: "another-account",
       elsewhere: true,
     });
@@ -337,6 +361,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
         otaPropertyId: hotelId,
         active: true,
         shared: false,
+        title: "By hand",
         property: "another-hotel",
       });
     };
@@ -394,6 +419,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       otaPropertyId: hotelId,
       active: false,
       shared: false,
+      title: "By hand",
       property: external,
     });
     // Booking.com's test fails for an ID in use, our own channel's too.
@@ -510,6 +536,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
         otaPropertyId: hotelId,
         active: false,
         shared: false,
+        title: "By hand",
         property: external,
         ...byHand,
       };
@@ -538,6 +565,7 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
     const id = randomUUID();
     held.push({
       id,
+      title: links.at(-1)?.title ?? "By hand",
       ota: "airbnb",
       otaPropertyId: null,
       active: false,
@@ -734,5 +762,159 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       [id],
     );
     expect(await refresh()).toEqual({ status: 409, body: { code: "not_connected" } });
+  });
+
+  describe("removing a connection before the first go live", () => {
+    const connected = async () => {
+      const owner = await hotel();
+      const hotelId = hotelNumber();
+      await connect.bookingComConnect(owner.context, owner.id, hotelId);
+      const channel = held.find((item) => item.otaPropertyId === hotelId)!;
+      const confirm = { ota: "booking_com" as const, otaPropertyId: hotelId };
+      return {
+        ...owner,
+        hotelId,
+        channel,
+        confirm,
+        remove: (confirmed: Parameters<typeof remove>[3] = confirm) =>
+          remove(owner.context, owner.id, "booking_com", confirmed),
+      };
+    };
+    const set = (id: string, values: string) =>
+      db.query(`UPDATE pms.channex_self_serve_channels SET ${values} WHERE property_id = $1`, [id]);
+
+    it("deletes the channel it created and the matches, and the right hotel can be connected", async () => {
+      const wrong = await connected();
+      await db.query(
+        `INSERT INTO pms.channex_self_serve_room_matches(property_id, ota, external_room_id, saved_by)
+         VALUES ($1, 'booking_com', 'r1', $2)`,
+        [wrong.id, wrong.user],
+      );
+      expect(await wrong.remove()).toMatchObject({
+        status: 200,
+        body: { channel: { phase: "not_connected", otaPropertyId: null } },
+      });
+      expect([deletes, held]).toEqual([[wrong.channel.id], []]);
+      for (const table of ["channels", "channel_rooms", "room_matches"])
+        expect(
+          (
+            await db.query(`SELECT 1 FROM pms.channex_self_serve_${table} WHERE property_id = $1`, [
+              wrong.id,
+            ])
+          ).rowCount,
+        ).toBe(0);
+      const trail = (await audits(wrong.id)).slice(-2);
+      expect(trail.map((row) => [row.action.split(".").pop(), row.actor, row.payload])).toEqual([
+        [
+          "channel_remove_sent",
+          "user",
+          { ota: "booking_com", channelId: wrong.channel.id, otaPropertyId: wrong.hotelId },
+        ],
+        [
+          "channel_removed",
+          "user",
+          { ota: "booking_com", channelId: wrong.channel.id, otaPropertyId: wrong.hotelId },
+        ],
+      ]);
+      expect(await wrong.remove()).toEqual(refused("not_connected"));
+      expect(await connect.bookingComConnect(wrong.context, wrong.id, hotelNumber())).toMatchObject(
+        { status: 202, body: { channel: { phase: "matching" } } },
+      );
+    });
+
+    it("removes only what the owner confirmed, and nothing that ever sold", async () => {
+      const owner = await connected();
+      for (const other of [
+        { ota: "booking_com" as const, otaPropertyId: hotelNumber() },
+        { ota: "booking_com" as const, otaPropertyId: null },
+        { ota: "airbnb" as const, otaPropertyId: owner.hotelId },
+      ])
+        expect(await owner.remove(other)).toEqual(refused("confirmation_required"));
+      await set(owner.id, "phase = 'checking'");
+      expect(await owner.remove()).toEqual(refused("channel_busy"));
+      for (const live of [
+        "phase = 'live', selling = true, live_since = now()",
+        "phase = 'paused', selling = false, live_since = now()",
+        "phase = 'ready_to_go_live', selling = false, live_since = now()",
+      ]) {
+        await set(owner.id, live);
+        expect(await owner.remove()).toEqual(refused("was_live"));
+      }
+      expect([deletes, held.length]).toEqual([[], 1]);
+    });
+
+    it("never deletes a channel that isn't ours, shared, switched on or another hotel's", async () => {
+      for (const changed of [
+        { title: "Hotel Sunbird" },
+        { title: `Hotel Sunbird (vayada ${randomUUID()})` },
+        { title: "(vayada x)" },
+        { active: true },
+        { shared: true },
+        { otaPropertyId: "1" },
+      ]) {
+        const owner = await connected();
+        held = held.map((item) => (item.id === owner.channel.id ? { ...item, ...changed } : item));
+        expect(await owner.remove()).toEqual(refused("contact_support"));
+        expect((await channelOf(owner.id)).phase).toBe("matching");
+      }
+      expect(deletes).toEqual([]);
+    });
+
+    it("tells the owner only what Channex confirms after a lost or refused delete", async () => {
+      const notYet = { status: 503, body: { code: "channex_unavailable" } };
+      const owner = await connected();
+      for (const outcome of ["lost_before", "refused"] as const) {
+        onDelete = outcome;
+        expect(await owner.remove()).toEqual(notYet);
+        expect((await channelOf(owner.id)).phase).toBe("matching");
+      }
+      readsDown = true;
+      expect(await owner.remove()).toEqual(notYet);
+      readsDown = false;
+      // Deleted, though the answer got lost: reading Channex again shows it's gone.
+      onDelete = "lost_after";
+      expect((await owner.remove()).status).toBe(200);
+      expect((await channelOf(owner.id)).phase).toBe("not_connected");
+      // Already gone in Channex (it removes switched-off channels after a month): our row goes too.
+      const gone = await connected();
+      held = [];
+      deletes = [];
+      expect((await gone.remove()).status).toBe(200);
+      expect(deletes).toEqual([]);
+    });
+
+    it("waits while a create without an answer may still show up, then removes that channel", async () => {
+      const owner = await hotel();
+      const hotelId = hotelNumber();
+      onCreate = "lost_after";
+      hideNew = true;
+      await connect.bookingComConnect(owner.context, owner.id, hotelId);
+      const take = () =>
+        remove(owner.context, owner.id, "booking_com", {
+          ota: "booking_com",
+          otaPropertyId: hotelId,
+        });
+      expect(await take()).toEqual({ status: 503, body: { code: "channex_unavailable" } });
+      held[0]!.hidden = false;
+      expect((await take()).status).toBe(200);
+      expect(held).toEqual([]);
+    });
+
+    it("removes an Airbnb account, also one a later sign-in renewed, and an open sign-in", async () => {
+      const owner = await hotel();
+      const take = () =>
+        remove(owner.context, owner.id, "airbnb", { ota: "airbnb", otaPropertyId: null });
+      // Nothing in Channex yet: only our row goes.
+      await signIn(owner);
+      expect((await take()).status).toBe(200);
+      // The first sign-in made the channel, a second one finished it: the title has the first one's id.
+      const first = await signIn(owner);
+      const channelId = signedIn(owner.external);
+      expect((await complete(owner, await signIn(owner))).status).toBe(202);
+      expect(held[0]!.title).toContain(first.attemptId);
+      expect((await take()).status).toBe(200);
+      expect([deletes, held]).toEqual([[channelId], []]);
+      expect((await airbnbOf(owner.id)).phase).toBe("not_connected");
+    });
   });
 });

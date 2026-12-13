@@ -527,6 +527,28 @@ export type SelfServeGoLiveRefusal =
   | "check_outdated"
   | "channel_busy";
 
+// Removing a connection before the first go live -------------------------------------------------
+
+/**
+ * Body of POST …/channels/:ota/remove (200 with the channel `not_connected` again): what the owner confirmed,
+ * the channel and its Booking.com hotel ID (null for Airbnb). For a wrong hotel or account, only while the
+ * channel never went live. It deletes the switched-off channel that self-serve created in Channex, and the
+ * matches; the one thing self-serve ever deletes there.
+ */
+export type SelfServeRemove = Readonly<{ ota: ChannelManagerOta; otaPropertyId: string | null }>;
+
+/** 409 codes of the remove. 503 `channex_unavailable`: it's not removed, try again. */
+export type SelfServeRemoveRefusal =
+  | "not_connected"
+  /** What was confirmed isn't what is connected. */
+  | "confirmation_required"
+  /** It has been live: pause it instead. */
+  | "was_live"
+  /** Someone made this channel in Channex by hand, or changed it there: vayada support looks at it. */
+  | "contact_support"
+  /** A check, or another step of this channel, runs right now. */
+  | "channel_busy";
+
 // Screen 6: live and pause ----------------------------------------------------------------------
 
 /** 409 codes of POST …/channels/:ota/pause (202 with the phase `pausing`; switches the channel off in
