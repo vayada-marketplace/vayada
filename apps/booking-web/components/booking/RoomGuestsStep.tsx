@@ -1,6 +1,7 @@
 "use client";
 
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 import { useLocale, useTranslations } from "next-intl";
 import type { PublicBookingQuote } from "@vayada/domain-booking/replacement-pricing";
 import { Link } from "@/i18n/navigation";

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 import { useTranslations } from "next-intl";
 import type { AccountBookingPageLayout } from "@vayada/domain-booking/account-booking-page";
 import GuestMap, { MapGate, type GuestMapPlace } from "@/components/booking/GuestMap";

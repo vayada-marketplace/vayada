@@ -5,6 +5,7 @@ import {
   toLegacyHotel,
   type BookingWebPublicHotelResponse,
 } from "./bookingWebPublic";
+import { forgetReadyPhotoSizes, readyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 function publicHotelResponse(
   publicContacts?: BookingWebPublicHotelResponse["hotel"]["publicContacts"],
@@ -250,6 +251,25 @@ describe("Booking Web public hotel adapter", () => {
 });
 
 // VAY-2462: which stays a live agency page at an address shows, for the server's 404.
+it("remembers the cover's and gallery's ready sizes the profile names (VAY-2666)", async () => {
+  const photo =
+    "https://images.vayada.com/media/0b6f6a52-5c1f-4a4e-9a4a-4f1d2c3b4a5e/original_safe/sha256-a.webp";
+  const sizes = { originalSafe: { url: photo, width: 1920, height: 1080 } };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ ...publicHotelResponse(), photoVariants: { [photo]: sizes } }),
+    ),
+  );
+  try {
+    await bookingWebPublicApi.getHotel("hotel-alpenrose");
+    expect(readyPhotoSizes(photo)).toEqual(sizes);
+  } finally {
+    vi.unstubAllGlobals();
+    forgetReadyPhotoSizes();
+  }
+});
+
 describe("agency page stays", () => {
   afterEach(() => vi.unstubAllGlobals());
   const answer = (status: number, body: unknown) =>

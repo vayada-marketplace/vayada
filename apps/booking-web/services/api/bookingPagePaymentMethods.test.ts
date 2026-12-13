@@ -9,6 +9,7 @@ import {
   getBookingPagePayment,
   noWayToPayReason,
 } from "./bookingPagePaymentMethods";
+import { forgetReadyPhotoSizes, readyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 beforeEach(() => mocks.get.mockReset());
 
@@ -181,4 +182,17 @@ it("says why no way to pay is left: the rates, these dates, or only these rooms 
   // Nothing is open for these dates, whatever the rates' ways (or when they're unknown).
   expect(noWayToPayReason(hotel, [], null, [undefined])).toBe("dates");
   expect(noWayToPayReason(hotel, [], ["bank_transfer"], [["pay_at_property"]])).toBe("dates");
+});
+
+it("remembers the extras photos' ready sizes the checkout config names (VAY-2666)", async () => {
+  const photo =
+    "https://images.vayada.com/media/0b6f6a52-5c1f-4a4e-9a4a-4f1d2c3b4a5e/original_safe/sha256-a.webp";
+  const sizes = { originalSafe: { url: photo, width: 1920, height: 1080 } };
+  mocks.get.mockResolvedValue({ photoVariants: { [photo]: sizes } });
+  try {
+    await getBookingPagePayment("hotel");
+    expect(readyPhotoSizes(photo)).toEqual(sizes);
+  } finally {
+    forgetReadyPhotoSizes();
+  }
 });

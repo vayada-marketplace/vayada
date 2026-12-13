@@ -160,6 +160,11 @@ import {
 } from "../platform/inventoryReservation.js";
 import type { PlatformMediaServingConfig } from "../platform/mediaServing.js";
 import {
+  collectPipelinePhotoAddresses,
+  readPublicPhotoVariants,
+  type PublicPhotoVariantsByUrl,
+} from "../platform/publicPhotoVariants.js";
+import {
   serializePublicHotelProfileProjection,
   type PublicHotelProfileRepository,
 } from "./aiHotels.js";
@@ -282,6 +287,8 @@ export type BookingWebCheckoutCommandContext = {
 };
 
 export type BookingWebCheckoutAdapter = {
+  /** VAY-2666: the media pipeline's ready sizes of these original-safe photo addresses. */
+  readPhotoVariants?(urls: readonly string[]): Promise<PublicPhotoVariantsByUrl>;
   getPricingOffers?(slug: string): Promise<unknown>;
   getPricingStayPrices?(slug: string, query: unknown): Promise<unknown>;
   /** VAY-2459: a live agency page with its stays' cards. */
@@ -494,6 +501,39 @@ export async function registerBookingWebPublicRoutes(
     limit: AGENCY_STAY_PRICES_LIMIT,
   });
   const checkoutAdapter = options.checkoutAdapter;
+  // VAY-2666: a response with photos also names each photo's ready sizes (`photoVariants`, keyed by the
+  // pipeline address it already carries), so the booking pages stop resizing them on their server.
+  // Nothing else in the response changes. The sizes never hold a response up: if they fail or take
+  // longer than PHOTO_SIZES_DEADLINE_MS, the response goes out as before and the page resizes.
+  const withPhotoVariants = async (
+    response: unknown,
+    request: FastifyRequest,
+  ): Promise<unknown> => {
+    const read = checkoutAdapter.readPhotoVariants;
+    if (!read || !response || typeof response !== "object" || Array.isArray(response))
+      return response;
+    const urls = collectPipelinePhotoAddresses(response);
+    if (urls.length === 0) return response;
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      const photoVariants = await Promise.race([
+        read(urls),
+        new Promise<null>((resolve) => {
+          deadline = setTimeout(() => resolve(null), PHOTO_SIZES_DEADLINE_MS);
+        }),
+      ]);
+      if (!photoVariants) {
+        request.log.warn("Booking page photo sizes too slow");
+        return response;
+      }
+      return Object.keys(photoVariants).length > 0 ? { ...response, photoVariants } : response;
+    } catch (error) {
+      request.log.warn({ err: error }, "Booking page photo sizes unavailable");
+      return response;
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
 
   app.addHook("onRequest", async (request, reply) => {
     writeBookingWebCorsHeaders(
@@ -553,7 +593,7 @@ export async function registerBookingWebPublicRoutes(
     assertPublicBookabilityPublicSafe(response);
     reply.header("Cache-Control", "no-store");
     reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-profile-read");
-    return response;
+    return withPhotoVariants(response, request);
   });
 
   app.get<{ Params: BookingWebHotelParams }>(
@@ -563,7 +603,10 @@ export async function registerBookingWebPublicRoutes(
       reply.header("X-Robots-Tag", "noindex");
       if (!checkoutAdapter.getPricingOffers)
         throw createHttpError(404, "Pricing offers unavailable.");
-      return checkoutAdapter.getPricingOffers(request.params.slug);
+      return withPhotoVariants(
+        await checkoutAdapter.getPricingOffers(request.params.slug),
+        request,
+      );
     },
   );
 
@@ -585,7 +628,7 @@ export async function registerBookingWebPublicRoutes(
     reply.header("Cache-Control", "no-store");
     reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-agency-page-read");
     if (!checkoutAdapter.getAgencyPage) throw createHttpError(404, "Agency page not found.");
-    return checkoutAdapter.getAgencyPage(request.params.slug);
+    return withPhotoVariants(await checkoutAdapter.getAgencyPage(request.params.slug), request);
   });
 
   // VAY-2458: availability and prices of every stay on an agency page. Guests' browsers call it
@@ -726,7 +769,7 @@ export async function registerBookingWebPublicRoutes(
       reply.header("Cache-Control", "no-store");
       reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-checkout-config");
       reply.header("X-Robots-Tag", "noindex");
-      return response;
+      return withPhotoVariants(response, request);
     },
   );
 
@@ -1129,6 +1172,8 @@ export const BOOKING_LOOKUP_PATH = /^\/api\/booking-web\/hotels\/([^/]+)\/bookin
  * searches per minute. */
 export const AGENCY_STAY_PRICES_PATH = /^\/api\/booking-web\/agency-pages\/[^/]+\/stay-prices\/?$/;
 const AGENCY_STAY_PRICES_LIMIT = 30;
+/** VAY-2666: how long a response waits for its photos' ready sizes before going out without them. */
+const PHOTO_SIZES_DEADLINE_MS = 500;
 const AGENCY_STAY_PRICES_BUSY = "AGENCY_STAY_PRICES_BUSY";
 
 /** A hotel's verified custom domain may read that hotel's lookups and Concierge offers, and no
@@ -2203,6 +2248,8 @@ export function createTargetBookingWebCheckoutAdapter(
       if (!prices) throw createHttpError(404, "Stay prices unavailable.");
       return prices;
     },
+    // Guests' browsing, so on the stay prices pool (it fails fast when busy), not the booking flow's.
+    readPhotoVariants: (urls) => readPublicPhotoVariants(stayPricesPool, urls),
     async getAgencyPage(slug) {
       let page;
       try {

@@ -1,4 +1,5 @@
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 
 /**
  * The hotel's hero photo, filling its (relative) parent. A hotel can go live before it has photos

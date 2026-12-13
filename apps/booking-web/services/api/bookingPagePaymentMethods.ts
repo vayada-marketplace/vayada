@@ -3,6 +3,7 @@ import {
   type PricingPaymentMethod,
 } from "@vayada/domain-booking/replacement-pricing";
 import { bookingWebPublic } from "./client";
+import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 /** Older APIs list no booking-page methods; this page then offered card and pay at property. */
 const DEFAULT_METHODS: readonly PricingPaymentMethod[] = ["card", "pay_at_property"];
@@ -116,6 +117,8 @@ export async function getBookingPagePayment(
   } catch (error) {
     if (signal?.aborted) throw error;
   }
+  // VAY-2666: the extras' photos' ready sizes, for ReadyImage.
+  rememberReadyPhotoSizes(config?.photoVariants);
   const terms = config?.termsText;
   const termsText = typeof terms === "string" && terms.trim() ? terms.trim() : null;
   const extras = extraDisplay(config?.addons);

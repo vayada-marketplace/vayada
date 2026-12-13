@@ -1,6 +1,7 @@
 "use client";
 
-import Image from "next/image";
+// Ready photo sizes when the booking API names them, else next/image as before (VAY-2666).
+import Image from "@/components/ReadyImage";
 import { useTranslations } from "next-intl";
 import { useCurrency } from "@/contexts/CurrencyContext";
 import { stayTypeName, type AgencyCard } from "@/lib/agencyOverview";

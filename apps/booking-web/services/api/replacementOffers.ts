@@ -8,6 +8,7 @@ import {
 } from "@vayada/domain-booking/replacement-pricing";
 import { catalogRoomSorting, type RoomSorting } from "@/lib/roomSorting";
 import { bookingWebPublic } from "./client";
+import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 export const mealLabels = {
   room_only: "Room only",
@@ -169,6 +170,8 @@ export async function getReplacementCatalog(
   signal?.throwIfAborted();
   if (!object(raw) || raw.version !== "public-pricing-offers.v1" || !Array.isArray(raw.rooms))
     throw new Error("Room options could not be verified.");
+  // VAY-2666: the room photos' ready sizes, for ReadyImage.
+  rememberReadyPhotoSizes(raw.photoVariants);
   const ids = new Set<string>(),
     keys = new Set<string>();
   const rooms = raw.rooms.map((room) => {

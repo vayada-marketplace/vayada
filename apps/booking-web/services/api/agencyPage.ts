@@ -7,6 +7,7 @@ import {
 } from "@vayada/domain-booking/account-booking-page";
 import { pricingCurrencyScale } from "@vayada/domain-booking/replacement-pricing";
 import { bookingWebDirect, bookingWebPublic } from "./client";
+import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
 
 /** One stay on an agency page (VAY-2459), in the page's "Recommended" order. */
 export type AgencyStay = {
@@ -119,7 +120,10 @@ export async function getAgencyPage(slug: string, signal?: AbortSignal): Promise
     `/api/booking-web/agency-pages/${encodeURIComponent(slug)}`,
     { signal, cache: "no-store" },
   );
-  return readAgencyPage(raw);
+  const page = readAgencyPage(raw);
+  // VAY-2666: the stays' photos' ready sizes, for ReadyImage.
+  rememberReadyPhotoSizes((raw as Record<string, unknown>).photoVariants);
+  return page;
 }
 
 export function readAgencyPage(raw: unknown): AgencyPage {
