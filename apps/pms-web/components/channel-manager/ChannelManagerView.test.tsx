@@ -566,6 +566,54 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     );
   });
 
+  // VAY-2659: screen 6 puts the self-serve channel cards above the sections.
+  it("shows self-serve cards above the sections, in place of the channel list, and alone when asked", () => {
+    const renderOf = (props: Partial<React.ComponentProps<typeof ChannelManagerView>>) => {
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(
+          <ChannelManagerView
+            view={connected}
+            canMarkSeen
+            markingSeen={null}
+            markSeenFailed={false}
+            onMarkSeen={() => undefined}
+            now={now}
+            {...props}
+          />,
+        );
+      });
+      return renderer.root;
+    };
+    const cards = <section aria-label="Self-serve cards">cards</section>;
+    const page = renderOf({ top: cards, hideChannels: true });
+    expect(text(section(page, "Self-serve cards"))).toBe("cards");
+    expect(page.findAll((node) => node.props["aria-label"] === "Where your rooms sell")).toEqual(
+      [],
+    );
+    expect(text(section(page, "Sync"))).toContain("Up to date");
+    // A note above the page keeps the channel list.
+    expect(text(section(renderOf({ top: cards }), "Where your rooms sell"))).toContain(
+      "Booking.com",
+    );
+    // A screen opened from the cards takes the sections' place.
+    const alone = renderOf({ top: cards, topOnly: true, hideChannels: true });
+    expect(alone.findAll((node) => node.props["aria-label"] === "Sync")).toEqual([]);
+    // Not connected (yet): the cards, without "contact the vayada team".
+    const notYet = renderOf({
+      view: {
+        ...connected,
+        connection: { status: "disconnected" },
+        channels: { status: "unavailable" },
+        rooms: [],
+      },
+      top: cards,
+      hideChannels: true,
+    });
+    expect(text(notYet)).not.toContain("Booking.com and Airbnb aren't connected yet");
+    expect(text(section(notYet, "Self-serve cards"))).toBe("cards");
+  });
+
   it("still shows the rest of the page when Channex can't be read", () => {
     const root = render({ ...connected, channels: { status: "unavailable" } });
     expect(text(section(root, "Where your rooms sell"))).toContain(

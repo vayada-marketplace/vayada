@@ -4,6 +4,8 @@ import type {
   SelfServeBookingComCheckResponse,
   SelfServeChannelResponse,
   SelfServeChannelsResponse,
+  SelfServeGoLiveCheck,
+  SelfServeGoLiveCheckResponse,
   SelfServeMatching,
   SelfServeMatchingUpdate,
   SelfServeReadyCheckResponse,
@@ -28,6 +30,8 @@ export {
   type SelfServeChannelPhase,
   type SelfServeChannelProblem,
   type SelfServeChannelRoom,
+  type SelfServeGoLiveBlocker,
+  type SelfServeGoLiveCheck,
   type SelfServeMatching,
   type SelfServeMatchingUpdate,
   type SelfServeRoomMatch,
@@ -161,4 +165,57 @@ export function saveSelfServeMatching(
     update,
     pmsOperationsRequestOptions,
   );
+}
+
+// Screen 5: check and go live ----------------------------------------------------------------
+
+/** The last check, or null before the first one; read again while it is `running`. */
+export async function getSelfServeGoLiveCheck(
+  propertyId: string,
+  ota: ChannelManagerOta,
+  signal?: AbortSignal,
+) {
+  const answer = await pmsOperationsClient.get<SelfServeGoLiveCheckResponse>(
+    `${base(propertyId)}/channels/${ota}/go-live-check`,
+    read(signal),
+  );
+  return answer.check;
+}
+
+/** Starts the check: matches go to Channex (channel still off), bookings come in, free rooms are read back. */
+export async function startSelfServeGoLiveCheck(propertyId: string, ota: ChannelManagerOta) {
+  const answer = await pmsOperationsClient.post<{ check: SelfServeGoLiveCheck }>(
+    `${base(propertyId)}/channels/${ota}/go-live-check`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+  return answer.check;
+}
+
+/** One full send, then the channel is switched on. `checkId` is the check the owner saw; the owner ticked
+ * that the channel's own prices and open nights are replaced. */
+export async function goLiveSelfServeChannel(
+  propertyId: string,
+  ota: ChannelManagerOta,
+  checkId: string,
+) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/${ota}/go-live`,
+    { checkId, confirmReplace: true },
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
+}
+
+// Screen 6: pause ------------------------------------------------------------------------------
+
+/** Switches the channel off in Channex; nothing is deleted. There is no Resume: it goes live again through
+ * the check. */
+export async function pauseSelfServeChannel(propertyId: string, ota: ChannelManagerOta) {
+  const answer = await pmsOperationsClient.post<SelfServeChannelResponse>(
+    `${base(propertyId)}/channels/${ota}/pause`,
+    undefined,
+    pmsOperationsRequestOptions,
+  );
+  return answer.channel;
 }

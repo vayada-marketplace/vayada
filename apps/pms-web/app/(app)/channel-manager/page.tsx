@@ -1,13 +1,16 @@
 "use client";
 
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ChannelManagerView,
   type SyncNowState,
 } from "@/components/channel-manager/ChannelManagerView";
-import type { ChannelActions } from "@/components/channel-manager/SelfServeConnect";
+import {
+  ConnectChannels,
+  type ChannelActions,
+} from "@/components/channel-manager/SelfServeConnect";
 import {
   channelsMoving,
   mergeChannels,
@@ -36,13 +39,17 @@ import {
   checkBookingComHotel,
   connectBookingCom,
   getSelfServeChannels,
+  getSelfServeGoLiveCheck,
   getSelfServeMatching,
   getSelfServeReadiness,
   getSelfServeSetup,
+  goLiveSelfServeChannel,
+  pauseSelfServeChannel,
   retrySelfServeChannel,
   retrySelfServeSetup,
   saveSelfServeMatching,
   startAirbnbSignIn,
+  startSelfServeGoLiveCheck,
   startSelfServeSetup,
   type SelfServeChannel,
   type SelfServeSetup,
@@ -67,7 +74,14 @@ type State =
   | { kind: "loading" }
   | { kind: "forbidden" }
   | { kind: "error" }
-  | { kind: "ready"; propertyId: string; view: View; selfServe: SelfServe | null };
+  | {
+      kind: "ready";
+      propertyId: string;
+      view: View;
+      selfServe: SelfServe | null;
+      /** VAY-2659: a connected hotel's self-serve couldn't be read: its sections show, with Try again. */
+      selfServeFailed?: boolean;
+    };
 
 const notFound = (error: unknown) => error instanceof ApiErrorResponse && error.status === 404;
 
@@ -87,6 +101,13 @@ async function readChannels(
   }
 }
 
+/** VAY-2659: the set-up is done, but its channels couldn't be read (not a 404). */
+class ChannelsUnread extends Error {
+  constructor(readonly reason: unknown) {
+    super("self-serve channels couldn't be read");
+  }
+}
+
 /**
  * VAY-2659: self-serve as the page loads. Anything but a ready check that answers `available: true` (404
  * while switched off, `available: false` for every other hotel, an error) is null, and the page stays as it
@@ -98,11 +119,24 @@ async function loadSelfServe(propertyId: string, signal?: AbortSignal): Promise<
   if (readiness?.available !== true) return null;
   try {
     const setup = await getSelfServeSetup(propertyId, signal);
-    return { readiness, setup, channels: await readChannels(propertyId, setup, signal) };
+    const channels = await readChannels(propertyId, setup, signal).catch((error: unknown) => {
+      throw new ChannelsUnread(error);
+    });
+    return { readiness, setup, channels };
   } catch (error) {
     if (notFound(error)) return null;
     throw error;
   }
+}
+
+/** VAY-2659: screen 6, once a channel has sold: the channel cards above the page's other sections. */
+function selfServeLive(state: State) {
+  return Boolean(
+    state.kind === "ready" &&
+    state.selfServe?.channels?.channels.some(
+      (channel) => channel.selling || channel.liveSince !== null,
+    ),
+  );
 }
 
 /** VAY-2659: whether the self-serve screens take the page (else it's the page as before self-serve). */
@@ -134,15 +168,32 @@ export default function ChannelManagerPage() {
   const [startError, setStartError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  // VAY-2659: screen 6 opened screen 4 or 5 in place of the page's sections.
+  const [selfServeScreenOpen, setSelfServeScreenOpen] = useState(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const propertyId = await resolveSelectedPmsPropertyId("loading the Channel manager");
       const [view, selfServe] = await Promise.all([
         getChannelManagerView(propertyId, signal),
-        loadSelfServe(propertyId, signal),
+        loadSelfServe(propertyId, signal).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        ),
       ]);
-      if (!signal?.aborted) setState({ kind: "ready", propertyId, view, selfServe });
+      if (signal?.aborted) return;
+      if (selfServe.ok) {
+        setState({ kind: "ready", propertyId, view, selfServe: selfServe.value });
+        return;
+      }
+      // A hotel whose set-up is done and that Channex already connects keeps its sections (problems,
+      // Sync now) when its channels can't be read. Anything else, a set-up that can't be read included,
+      // fails the load (Try again) rather than show the wrong page in the middle of a set-up.
+      const connected =
+        view.connection.status === "connected" || view.connection.status === "degraded";
+      if (!(selfServe.error instanceof ChannelsUnread) || !connected)
+        throw selfServe.error instanceof ChannelsUnread ? selfServe.error.reason : selfServe.error;
+      setState({ kind: "ready", propertyId, view, selfServe: null, selfServeFailed: true });
     } catch (error) {
       if (signal?.aborted) return;
       setState(
@@ -197,11 +248,35 @@ export default function ChannelManagerPage() {
     state.kind === "ready" && (Boolean(state.view.sync.prices.run) || followingSync);
   const readyPropertyId = state.kind === "ready" ? state.propertyId : null;
   const selfServeShown = showsSelfServe(state);
+  // Screen 6 moves the cards above today's sections, into another tree: a screen open on the cards
+  // (unsaved matches, a check being followed) would be thrown away. The switch waits until it's closed.
+  const [liveLayout, setLiveLayout] = useState(false);
+  const liveShown = selfServeShown && selfServeLive(state) && (liveLayout || !selfServeScreenOpen);
+  if (liveShown !== liveLayout) setLiveLayout(liveShown);
+  // Screen 6 shows the page's sections as they are now: the view read before going live (or before the
+  // set-up) says nothing of the send. Read it again each time a channel starts or stops selling.
+  const sellingKey =
+    state.kind === "ready" && selfServeShown && state.selfServe?.channels
+      ? state.selfServe.channels.channels
+          .filter((channel) => channel.selling)
+          .map((channel) => channel.ota)
+          .join(",")
+      : null;
+  const shownSelling = useRef<string | null>(null);
   useEffect(() => {
-    if ((!importRunning && !priceSyncRunning) || !readyPropertyId || selfServeShown) return;
+    const before = shownSelling.current;
+    shownSelling.current = sellingKey;
+    // Not on a fresh look (the page load just read the view), only on a change seen after it.
+    if (before === null || sellingKey === null || before === sellingKey || !readyPropertyId) return;
+    void refresh(readyPropertyId);
+  }, [sellingKey, readyPropertyId, refresh]);
+  // The page's own sections show without self-serve, and below the cards on screen 6.
+  const sectionsShown = !selfServeShown || liveShown;
+  useEffect(() => {
+    if ((!importRunning && !priceSyncRunning) || !readyPropertyId || !sectionsShown) return;
     const timer = setInterval(() => void refresh(readyPropertyId), 10_000);
     return () => clearInterval(timer);
-  }, [importRunning, priceSyncRunning, readyPropertyId, selfServeShown, refresh]);
+  }, [importRunning, priceSyncRunning, readyPropertyId, sectionsShown, refresh]);
 
   // VAY-2625: the sync this page pressed (or joined) is followed by its own operation, as the bell's Retry sync
   // does: other syncs (scheduled, restrictions) change the page's status too, so the page alone can't tell how
@@ -355,7 +430,15 @@ export default function ChannelManagerPage() {
   // VAY-2659: a channel that is connecting (Booking.com being created, or Airbnb's sign-in not back yet) or
   // going live, with no stopped step, is read again every 4 s while the page is in view, and at once when
   // it comes back into view (the owner signs in to Airbnb in another tab).
-  const moving = state.kind === "ready" && channelsMoving(state.selfServe?.channels ?? null);
+  // A go-live check left running (screen 5 closed) is followed the same way, so its card moves on.
+  const moving =
+    state.kind === "ready" &&
+    (channelsMoving(state.selfServe?.channels ?? null) ||
+      Boolean(
+        state.selfServe?.channels?.channels.some(
+          (channel) => channel.phase === "checking" && !channel.problem,
+        ),
+      ));
   useEffect(() => {
     if (!moving || !readyPropertyId) return;
     const look = () => {
@@ -410,6 +493,27 @@ export default function ChannelManagerPage() {
           void rereadChannels(propertyId);
           return matching;
         }),
+      // Screen 5. A failed read may mean self-serve went away, like the matching read.
+      getCheck: async (ota, signal) => {
+        try {
+          return await getSelfServeGoLiveCheck(propertyId, ota, signal);
+        } catch (error) {
+          if (!signal?.aborted) await rereadChannels(propertyId);
+          throw error;
+        }
+      },
+      // The check moves the channel to `checking`.
+      startCheck: (ota) =>
+        orReread(async () => {
+          const check = await startSelfServeGoLiveCheck(propertyId, ota);
+          void rereadChannels(propertyId);
+          return check;
+        }),
+      goLive: (ota, checkId) =>
+        orReread(async () => put(await goLiveSelfServeChannel(propertyId, ota, checkId))),
+      refreshChannels: () => rereadChannels(propertyId),
+      // Screen 6.
+      pause: (ota) => orReread(async () => put(await pauseSelfServeChannel(propertyId, ota))),
     };
   }
 
@@ -516,7 +620,7 @@ export default function ChannelManagerPage() {
   // VAY-2659: the self-serve screens take the page only for a hotel self-serve is available to, once it has
   // started, or while it isn't connected yet; every other hotel sees the page as before.
   const { selfServe } = state;
-  if (selfServe && selfServeShown)
+  if (selfServe && selfServeShown && !(liveShown && selfServe.channels && channelActions))
     return (
       <SelfServeScreens
         readiness={selfServe.readiness}
@@ -529,11 +633,46 @@ export default function ChannelManagerPage() {
         onRetry={() => void pressRetry()}
         channels={selfServe.channels}
         channelActions={channelActions}
+        onScreenChange={setSelfServeScreenOpen}
       />
     );
 
+  const liveChannels =
+    liveShown && selfServe?.channels && channelActions ? selfServe.channels : null;
   return (
     <ChannelManagerView
+      top={
+        state.selfServeFailed ? (
+          <div
+            role="alert"
+            className="flex w-full max-w-[720px] flex-col gap-3 rounded-xl border border-amber-200 bg-white p-5"
+          >
+            <p className="text-sm leading-[22px] text-gray-700">
+              {t("channelManager.selfServe.live.loadError")}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setState({ kind: "loading" });
+                void load();
+              }}
+              className="inline-flex h-9 w-fit items-center rounded-lg border border-gray-300 bg-white px-3.5 text-[13px] font-semibold text-gray-900 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+            >
+              {t("channelManager.retry")}
+            </button>
+          </div>
+        ) : liveChannels && channelActions ? (
+          <ConnectChannels
+            live
+            channels={liveChannels.channels}
+            owner={liveChannels.owner}
+            actions={channelActions}
+            onScreenChange={setSelfServeScreenOpen}
+          />
+        ) : undefined
+      }
+      topOnly={Boolean(liveChannels) && selfServeScreenOpen}
+      hideChannels={Boolean(liveChannels)}
       view={state.view}
       canMarkSeen={canMarkSeen}
       markingSeen={markingSeen}

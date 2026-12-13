@@ -204,11 +204,11 @@ test("matches Booking.com's rooms and saves the whole set once, on a phone", asy
   await saveButton.click();
 
   await expect(
-    screen.getByText("Your matches are saved. Checking and going live opens here next."),
+    screen.getByText("Your matches are saved. Next, check everything and go live."),
   ).toBeVisible();
   // Save turned itself off: focus is on what the save says.
   await expect(
-    screen.getByText("Your matches are saved. Checking and going live opens here next."),
+    screen.getByText("Your matches are saved. Next, check everything and go live."),
   ).toBeFocused();
   expect(puts).toEqual([
     {
