@@ -143,6 +143,7 @@ export type SelfServeChannelRow = Readonly<{
   roomsReadAt: Date | null;
   stepJobId: string | null;
   phaseStartedAt: Date;
+  createdAt: Date;
   updatedAt: Date;
 }>;
 
@@ -223,7 +224,8 @@ const CHANNEL_COLUMNS = `c.property_id::text AS "propertyId", c.ota, c.phase, c.
   c.channex_channel_id::text AS "channexChannelId", c.markup_percent::text AS "markupPercent",
   c.applied, c.changes_pending AS "changesPending", c.live_since AS "liveSince",
   c.rooms_read_at AS "roomsReadAt", c.step_job_id::text AS "stepJobId",
-  c.phase_started_at AS "phaseStartedAt", c.updated_at AS "updatedAt"`;
+  c.phase_started_at AS "phaseStartedAt", c.created_at AS "createdAt",
+  c.updated_at AS "updatedAt"`;
 
 const ROOM_COUNTS = `(SELECT count(*)::int FROM pms.channex_self_serve_channel_rooms r
     WHERE r.property_id = c.property_id AND r.ota = c.ota) AS "onChannel",
@@ -498,6 +500,7 @@ export function selfServeChannelView(
     problem: row.problem,
     selling: row.selling,
     liveSince: row.liveSince?.toISOString() ?? null,
+    connectedAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -514,6 +517,7 @@ function notConnected(ota: ChannelManagerOta): SelfServeChannel {
     problem: null,
     selling: false,
     liveSince: null,
+    connectedAt: null,
     // Nothing has moved yet: the epoch, so any later answer is newer (the screens keep the newest).
     updatedAt: new Date(0).toISOString(),
   };

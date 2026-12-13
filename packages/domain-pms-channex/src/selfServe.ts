@@ -231,6 +231,9 @@ export type SelfServeChannel = Readonly<{
   /** When the channel was last switched on. Kept after a pause; going live with changes on a channel that
    * already sells doesn't move it. */
   liveSince: string | null;
+  /** When this connection was started; null while `not_connected`. It stays the same until the connection is
+   * removed, so it tells one connection of a channel from the next. */
+  connectedAt: string | null;
   /** Moves on every change of phase, problem, matches or markup: the screens keep the newest answer. */
   updatedAt: string;
 }>;
@@ -666,16 +669,21 @@ export type SelfServeGoLiveRefusal =
 
 /**
  * Body of POST …/channels/:ota/remove (200 with the channel `not_connected` again): what the owner confirmed,
- * the channel and its Booking.com hotel ID (null for Airbnb). For a wrong hotel or account, only while the
+ * the channel, its Booking.com hotel ID (null for Airbnb) and its `connectedAt`, so a confirmation left open in
+ * another tab never removes a newer connection. For a wrong hotel or account, only while the
  * channel never went live. It deletes the switched-off channel that self-serve created in Channex, and the
  * matches; the one thing self-serve ever deletes there.
  */
-export type SelfServeRemove = Readonly<{ ota: ChannelManagerOta; otaPropertyId: string | null }>;
+export type SelfServeRemove = Readonly<{
+  ota: ChannelManagerOta;
+  otaPropertyId: string | null;
+  connectedAt: string;
+}>;
 
 /** 409 codes of the remove. 503 `channex_unavailable`: it's not removed, try again. */
 export type SelfServeRemoveRefusal =
   | "not_connected"
-  /** What was confirmed isn't what is connected. */
+  /** What was confirmed isn't what is connected now: read the channels again and ask again. */
   | "confirmation_required"
   /** It has been live: pause it instead. */
   | "was_live"

@@ -51,8 +51,14 @@ export function createChannexSelfServeRemove(
     const current = await readSelfServeChannel(pool, propertyId, ota);
     if (current.phase === "not_connected") return no("not_connected");
     if (current.liveSince !== null || current.selling) return no("was_live");
-    // The owner confirms exactly what is removed: this channel, and this Booking.com hotel.
-    if (confirmed.ota !== ota || confirmed.otaPropertyId !== current.otaPropertyId)
+    // The owner confirms exactly what is removed: this channel, this Booking.com hotel and this connection of
+    // it, not one made since in another tab.
+    const connectedAt = Date.parse(confirmed.connectedAt);
+    if (
+      confirmed.ota !== ota ||
+      confirmed.otaPropertyId !== current.otaPropertyId ||
+      connectedAt !== Date.parse(current.connectedAt!)
+    )
       return no("confirmation_required");
     const lease = await take(
       propertyId,
@@ -61,6 +67,7 @@ export function createChannexSelfServeRemove(
         row.liveSince === null &&
         !row.selling &&
         row.otaPropertyId === confirmed.otaPropertyId &&
+        row.createdAt.getTime() === connectedAt &&
         ["connecting", "matching", "ready_to_go_live"].includes(row.phase),
       new Date(),
     );

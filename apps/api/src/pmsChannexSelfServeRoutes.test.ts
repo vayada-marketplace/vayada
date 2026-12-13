@@ -252,6 +252,7 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
     problem: null,
     selling: false,
     liveSince: null,
+    connectedAt: "2026-12-13T09:00:00.000Z",
     updatedAt: "2026-12-13T10:00:00.000Z",
   };
   const port = () => ({
@@ -314,7 +315,11 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       ["POST", "/booking_com/go-live-check", undefined],
       ["GET", "/booking_com/go-live-check", undefined],
       ["POST", "/booking_com/go-live", { checkId: otherPropertyId, confirmReplace: true }],
-      ["POST", "/booking_com/remove", { ota: "booking_com", otaPropertyId: "7742783" }],
+      [
+        "POST",
+        "/booking_com/remove",
+        { ota: "booking_com", otaPropertyId: "7742783", connectedAt: "2026-12-13T10:00:00.000Z" },
+      ],
       ["POST", "/booking_com/pause", undefined],
       ["POST", "/booking_com/retry", undefined],
     ] as const) {
@@ -385,12 +390,17 @@ describe("Self-serve channel routes (VAY-2657/2658)", () => {
       { ...port(), remove },
     );
     app = harness.app;
-    const confirmed = { ota: "booking_com", otaPropertyId: "7742783" };
+    const confirmed = {
+      ota: "booking_com",
+      otaPropertyId: "7742783",
+      connectedAt: "2026-12-13T10:00:00.000Z",
+    };
     for (const [payload, status] of [
       [undefined, 400],
       [{}, 400],
       [{ ota: "booking_com" }, 400],
       [{ ...confirmed, force: true }, 400],
+      [{ ...confirmed, connectedAt: "today" }, 400],
       [confirmed, 200],
     ] as const) {
       const response = await app.inject({

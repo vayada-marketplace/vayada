@@ -521,6 +521,7 @@ export async function registerPmsChannexManagementRoutes(
     .object({
       ota: z.enum(["booking_com", "airbnb"]),
       otaPropertyId: z.string().max(64).nullable(),
+      connectedAt: z.iso.datetime(),
     })
     .strict();
   app.post<{ Params: ChannelParams; Body: unknown }>(
