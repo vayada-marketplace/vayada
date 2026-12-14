@@ -16,6 +16,7 @@ import {
   resumeSelfServeCheck,
   saveSelfServeCheckStep,
   startSelfServeCheck,
+  type SelfServeCheckRun,
 } from "./channexSelfServeGoLiveCheck.js";
 import {
   createChannexSelfServeMatching,
@@ -822,6 +823,10 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         mismatchedNights: 0,
       },
       priceExample: null,
+      priceBelowMinimum: null,
+      lowestPriceUnchecked: null,
+      roomsWithoutPrice: [],
+      roomsWithChangedOffer: [],
     } as const;
     const made = async () => {
       const at = await hotel();
@@ -868,25 +873,30 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
           blockers: Parameters<typeof finishSelfServeCheck>[1]["blockers"],
           problem?: "bookings_import_failed",
         ) => {
-          const { checkId } = (await readSelfServeCheck(db, at.id, "booking_com"))!;
+          const { rows } = await db.query<{ checkId: string; run: string }>(
+            `SELECT id::text AS "checkId", started_at::text AS run
+               FROM pms.channex_self_serve_go_live_checks WHERE property_id = $1
+              ORDER BY started_at DESC LIMIT 1`,
+            [at.id],
+          );
           return inTransaction((client) =>
-            finishSelfServeCheck(client, { ...key, checkId, blockers, problem }),
+            finishSelfServeCheck(client, { ...key, ...rows[0]!, blockers, problem }),
           );
         },
         /** Every step finds nothing wrong, then the check ends. */
-        pass: async (checkId: string) => {
-          await saveSelfServeCheckStep(db, checkId, allFine);
+        pass: async (run: SelfServeCheckRun) => {
+          await saveSelfServeCheckStep(db, run, allFine);
           return inTransaction((client) =>
-            finishSelfServeCheck(client, { ...key, checkId, blockers: [] }),
+            finishSelfServeCheck(client, { ...key, ...run, blockers: [] }),
           );
         },
         resume: () => inTransaction((client) => resumeSelfServeCheck(client, at.id, "booking_com")),
-        rebase: (checkId: string) =>
+        rebase: (run: SelfServeCheckRun) =>
           inTransaction(async (client) =>
             rebaseSelfServeCheck(
               client,
               (await lockSelfServeChannel(client, at.id, "booking_com"))!,
-              checkId,
+              run,
             ),
           ),
         confirm: (checkId: string) =>
@@ -920,6 +930,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       const started = await at.start();
       if (!started.ok) throw new Error(started.code);
       const { checkId } = started.check;
+      const run = { checkId, run: started.run };
       expect(started.check).toMatchObject({
         status: "running",
         finishedAt: null,
@@ -936,12 +947,14 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       expect(await at.start()).toEqual({ ok: false, code: "channel_busy" });
       expect((await at.save()).body).toEqual({ code: "channel_busy" });
       // Each step adds its own part, and a check with a part missing can't pass.
-      const { rooms, bookings, availability, priceExample } = allFine;
-      expect(await saveSelfServeCheckStep(db, checkId, { rooms })).toBe(true);
-      expect(await saveSelfServeCheckStep(db, checkId, { bookings, priceExample })).toBe(true);
-      await expect(at.finish([])).rejects.toThrow("self_serve_check_incomplete");
-      expect((await at.channel()).phase).toBe("checking");
-      expect(await saveSelfServeCheckStep(db, checkId, { availability })).toBe(true);
+      const { rooms, bookings, availability, ...prices } = allFine;
+      const { roomsWithChangedOffer, ...mostPrices } = prices;
+      for (const found of [{ rooms }, { bookings }, { availability }, mostPrices]) {
+        expect(await saveSelfServeCheckStep(db, run, found)).toBe(true);
+        await expect(at.finish([])).rejects.toThrow("self_serve_check_incomplete");
+        expect((await at.channel()).phase).toBe("checking");
+      }
+      expect(await saveSelfServeCheckStep(db, run, { roomsWithChangedOffer })).toBe(true);
       expect(await at.finish([])).toBe(true);
       expect(await at.check()).toMatchObject({
         checkId,
@@ -954,7 +967,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       expect(await at.confirm(checkId)).toBe("ok");
       expect(await at.confirm(randomUUID())).toBe("check_required");
       // Nothing writes into a check that's done, and it ends once.
-      expect(await saveSelfServeCheckStep(db, checkId, { rooms })).toBe(false);
+      expect(await saveSelfServeCheckStep(db, run, { rooms })).toBe(false);
       expect(await at.finish([])).toBe(false);
     });
 
@@ -988,10 +1001,25 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       await at.finish(["check_stopped"]);
       const second = await at.start();
       if (!second.ok) throw new Error(second.code);
-      expect(await at.rebase(first.check.checkId)).toBe(false);
-      expect(await at.pass(first.check.checkId)).toBe(false);
-      expect(await at.check()).toMatchObject({ checkId: second.check.checkId, status: "running" });
+      const late = { checkId: first.check.checkId, run: first.run };
+      expect(await at.rebase(late)).toBe(false);
+      expect(await at.pass(late)).toBe(false);
+      expect(await at.check()).toMatchObject({
+        checkId: second.check.checkId,
+        status: "running",
+        rooms: { onChannel: 0 },
+      });
       expect((await at.channel()).phase).toBe("checking");
+      // Retry runs the same check again: what its first run still sends is over too.
+      await at.finish([], "bookings_import_failed");
+      const again = await at.resume();
+      if (!again.ok) throw new Error(again.code);
+      expect(again.check.checkId).toBe(second.check.checkId);
+      const firstRun = { checkId: second.check.checkId, run: second.run };
+      expect(await at.rebase(firstRun)).toBe(false);
+      expect(await at.pass(firstRun)).toBe(false);
+      expect(await at.check()).toMatchObject({ status: "running", rooms: { onChannel: 0 } });
+      expect(await at.pass({ checkId: again.check.checkId, run: again.run })).toBe(true);
     });
 
     it("doesn't start when every room is on Don't sell", async () => {
@@ -1003,6 +1031,19 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       });
       expect((await read(at.id)).complete).toBe(true);
       expect(await at.start()).toEqual({ ok: false, code: "nothing_to_sell" });
+      // Retry asks again, and lets the owner match.
+      await at.save();
+      expect((await at.start()).ok).toBe(true);
+      await at.finish([], "bookings_import_failed");
+      await db.query("DELETE FROM pms.channex_self_serve_rate_matches WHERE property_id = $1", [
+        at.id,
+      ]);
+      await db.query(
+        "UPDATE pms.channex_self_serve_room_matches SET room_type_id = NULL WHERE property_id = $1",
+        [at.id],
+      );
+      expect(await at.resume()).toEqual({ ok: false, code: "nothing_to_sell" });
+      expect(await at.channel()).toEqual({ phase: "matching", problem: null });
     });
 
     it("keeps a failed step for Retry, which runs the same check again", async () => {
@@ -1011,7 +1052,11 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       const started = await at.start();
       if (!started.ok) throw new Error(started.code);
       expect(await at.resume()).toEqual({ ok: false, code: "nothing_to_retry" });
-      await saveSelfServeCheckStep(db, started.check.checkId, { rooms: allFine.rooms });
+      await saveSelfServeCheckStep(
+        db,
+        { checkId: started.check.checkId, run: started.run },
+        { rooms: allFine.rooms },
+      );
       await at.finish([], "bookings_import_failed");
       expect(await at.channel()).toEqual({
         phase: "checking",
@@ -1057,7 +1102,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       const ready = async () => {
         const started = await at.start();
         if (!started.ok) throw new Error(started.code);
-        await at.pass(started.check.checkId);
+        await at.pass({ checkId: started.check.checkId, run: started.run });
         return started.check.checkId;
       };
       const same = [
@@ -1089,13 +1134,22 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       const started = await at.start();
       if (!started.ok) throw new Error(started.code);
       await replaceSelfServeChannelRooms(db, at.id, "booking_com", channelRooms);
-      expect(await at.rebase(randomUUID())).toBe(false);
-      expect(await at.rebase(started.check.checkId)).toBe(true);
-      await at.pass(started.check.checkId);
+      const run = { checkId: started.check.checkId, run: started.run };
+      expect(await at.rebase(run)).toBe(true);
+      await at.pass(run);
       expect(await at.confirm(started.check.checkId)).toBe("ok");
+      // A Retry is about what the hotel has at that moment: prices published since the first run don't outdate it.
+      const failed = await at.start();
+      if (!failed.ok) throw new Error(failed.code);
+      await at.finish([], "bookings_import_failed");
+      await publish(at, same, 3);
+      const retried = await at.resume();
+      if (!retried.ok) throw new Error(retried.code);
+      await at.pass({ checkId: retried.check.checkId, run: retried.run });
+      expect(await at.confirm(retried.check.checkId)).toBe("ok");
       // Read again later, by the owner: it does.
       await replaceSelfServeChannelRooms(db, at.id, "booking_com", channelRooms);
-      expect(await at.confirm(started.check.checkId)).toBe("check_outdated");
+      expect(await at.confirm(retried.check.checkId)).toBe("check_outdated");
     });
   });
 

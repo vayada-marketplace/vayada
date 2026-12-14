@@ -65,7 +65,11 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
             status,
             id,
             booking,
-            { propertyId: id, ...(revision ? { rawPayload: { payload: revision } } : {}) },
+            {
+              propertyId: id,
+              providerPropertyId: external,
+              ...(revision ? { revision: revision["id"], rawPayload: { payload: revision } } : {}),
+            },
             metadata,
             createdAt,
           ],
@@ -97,6 +101,7 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
       ).rows[0]!.id;
     return {
       id,
+      connectionId: connection.id,
       job,
       alert,
       read: (ota: "booking_com" | "airbnb" = "booking_com") =>
@@ -134,6 +139,8 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     // The feed moves up while its bookings are acknowledged, so this pull may have skipped one.
     const twice = randomUUID();
     const during = await at.job("ingest-booking", "running", minute(1), {}, twice);
+    // Queued while Channex was still fetching the rest: it's part of the import too.
+    await at.job("ingest-booking", "succeeded", minute(1));
     await at.job("pull-booking-feed", "succeeded", minute(3), whole);
     expect(await at.read()).toEqual({ kind: "waiting", for: "booking_jobs" });
     await db.query(
@@ -148,7 +155,7 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     expect(await at.read()).toEqual({ kind: "waiting", for: "feed_pull" });
     // Nothing on its way any more: what this one saw is all there is. Two revisions are one booking.
     await at.job("pull-booking-feed", "succeeded", minute(13), whole);
-    expect(await at.read()).toEqual({ kind: "done", imported: 2, notPlaced: [] });
+    expect(await at.read()).toEqual({ kind: "done", imported: 3, notPlaced: [] });
     // Another hotel's jobs don't hold this one up.
     const other = await hotel();
     await other.job("ingest-booking", "pending", minute(14));
@@ -164,6 +171,7 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
         ota_reservation_code: reference,
         arrival_date: "2026-12-23",
         departure_date: departure,
+        inserted_at: "2026-12-20T09:00:00.000000",
         customer: { name: "Never read" },
       },
     });
@@ -176,6 +184,29 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     const later = randomUUID();
     await fail(later, revision("4722", "BookingCom", "2026-12-26"));
     await at.job("ingest-booking", "succeeded", minute(2), {}, later);
+    // In the PMS at this revision or a later one. Held only at an older one, its change is missing.
+    const held = async (value: ReturnType<typeof revision>, insertedAt: string) => {
+      const booking = randomUUID();
+      await fail(booking, value);
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        // The guest booking it belongs to doesn't matter here.
+        await client.query("SET LOCAL session_replication_role = replica");
+        await client.query(
+          `INSERT INTO pms.channel_booking_mappings(property_id,connection_id,guest_booking_id,
+             external_booking_id,external_revision_id,mapping_metadata)
+           VALUES($1,$2,gen_random_uuid(),$3,'another-revision',
+             jsonb_build_object('providerInsertedAt',$4::text))`,
+          [at.id, at.connectionId, booking, insertedAt],
+        );
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+    };
+    await held(revision("4724", "BookingCom", "2026-12-26"), "2026-12-20T09:30:00.000Z");
+    await held(revision("4725", "BookingCom", "2026-12-28"), "2026-12-19T08:00:00.000Z");
     // One with a card is named by the card.
     const carded = randomUUID();
     await fail(carded, revision("4723", "BookingCom", "2026-12-26"));
@@ -191,6 +222,7 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
         checkOut: "2026-12-26",
         reason: "room_not_matched",
       },
+      expect.objectContaining({ alertId: null, reference: "4725", checkOut: "2026-12-28" }),
       expect.objectContaining({ alertId: card, reference: "4723" }),
     ]);
   });

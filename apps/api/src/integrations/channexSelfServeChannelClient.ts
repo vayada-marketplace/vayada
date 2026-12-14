@@ -397,7 +397,10 @@ export function createChannexSelfServeChannelClient(config: {
       const rules = Object.entries(record(channel.settings.derived_option));
       if (
         !code(channel.settings.hotel_id) ||
-        rules.some(([name, list]) => !OUR_RULES.has(name) && Array.isArray(list) && list.length > 0)
+        rules.some(
+          ([name, rule]) =>
+            !OUR_RULES.has(name) && rule !== null && !(Array.isArray(rule) && rule.length === 0),
+        )
       )
         throw new ChannexChannelError(
           "refused",

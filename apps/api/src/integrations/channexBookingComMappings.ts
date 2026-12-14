@@ -180,15 +180,17 @@ export function holdsChannexDerivedOption(
 function rulesKey(derivedOption: unknown): string {
   return JSON.stringify(
     Object.entries(record(derivedOption))
-      .filter(([, rules]) => Array.isArray(rules) && rules.length > 0)
+      .filter(([, rules]) => rules !== null && !(Array.isArray(rules) && rules.length === 0))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([name, rules]) => [
         name,
-        (rules as unknown[]).map((rule) =>
-          Array.isArray(rule)
-            ? [rule[0], typeof rule[1] === "boolean" ? rule[1] : Number(rule[1])]
-            : rule,
-        ),
+        Array.isArray(rules)
+          ? rules.map((rule) =>
+              Array.isArray(rule)
+                ? [rule[0], typeof rule[1] === "boolean" ? rule[1] : Number(rule[1])]
+                : rule,
+            )
+          : rules,
       ]),
   );
 }

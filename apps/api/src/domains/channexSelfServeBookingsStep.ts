@@ -62,7 +62,9 @@ export async function readSelfServeBookings(
              AND pull.job_metadata->'truncated' = 'false'::jsonb
              AND NOT EXISTS (SELECT 1 FROM booking
                WHERE booking.created_at >= pull.created_at
-                  OR COALESCE(booking.finished_at, 'infinity') >= pull.created_at)) AS pulled,
+                  -- A job's end comes from the app's clock, the rest from the database's: half a minute in between.
+                  OR COALESCE(booking.finished_at, 'infinity')
+                       >= pull.created_at - interval '30 seconds')) AS pulled,
          (SELECT count(DISTINCT resource_id)::int FROM booking
            WHERE status = 'succeeded' AND created_at > $3) AS imported`,
       [propertyId, QUEUE, askedAt, loadedAt],
@@ -73,7 +75,7 @@ export async function readSelfServeBookings(
   const missing = (
     await db.query<NotImported>(
       `WITH hotel AS (
-         SELECT id, binding_generation FROM pms.channel_connections
+         SELECT id, binding_generation, external_property_id FROM pms.channel_connections
           WHERE property_id = $1::uuid AND provider = 'channex'),
        alert AS (
          SELECT alert.id, alert.impact FROM pms.channel_operational_alerts alert
@@ -82,22 +84,35 @@ export async function readSelfServeBookings(
           WHERE alert.event_type = 'booking_not_imported' AND alert.resolved_at IS NULL),
        failed AS (
          SELECT DISTINCT ON (job.resource_id) job.resource_id,
-                job.job_metadata->>'lastErrorCode' AS error,
-                COALESCE(NULLIF(job.payload#>'{rawPayload,payload,attributes}', 'null'::jsonb),
-                  job.payload#>'{rawPayload,payload}') AS booking
+                job.job_metadata->>'lastErrorCode' AS error, revision.booking
            FROM platform.jobs job
+           CROSS JOIN LATERAL (SELECT
+             COALESCE(NULLIF(job.payload#>'{rawPayload,payload,attributes}', 'null'::jsonb),
+               job.payload#>'{rawPayload,payload}') AS booking,
+             COALESCE(job.payload#>>'{rawPayload,payload,id}', job.payload->>'revision') AS id) revision
           WHERE job.queue_name = $2 AND job.job_type = 'channex.ingest-booking'
             AND (job.property_id = $1::uuid OR job.payload->>'propertyId' = $1::text)
+            AND job.payload->>'providerPropertyId' = (SELECT external_property_id FROM hotel)
             AND job.status IN ('failed', 'dead_lettered')
             AND NOT EXISTS (SELECT 1 FROM platform.jobs later
               WHERE later.queue_name = job.queue_name AND later.job_type = job.job_type
                 AND later.resource_id = job.resource_id AND later.status = 'succeeded'
                 AND later.created_at > job.created_at)
             AND NOT EXISTS (SELECT 1 FROM alert WHERE alert.impact->>'bookingId' = job.resource_id)
-            AND NOT EXISTS (SELECT 1 FROM hotel JOIN pms.channel_booking_mappings mapping
-              ON mapping.connection_id = hotel.id WHERE mapping.external_booking_id = job.resource_id)
+            -- Only a booking we hold at this revision or a later one is in: an older one is a change that's missing
+            -- (raiseChannexBookingAlert's rule).
+            AND NOT EXISTS (SELECT 1 FROM hotel JOIN pms.channel_booking_mappings held
+              ON held.connection_id = hotel.id
+             WHERE held.external_booking_id = job.resource_id
+               AND (held.external_revision_id = revision.id
+                 OR held.mapping_metadata->>'providerInsertedAt' >= revision.booking->>'inserted_at'))
             AND NOT EXISTS (SELECT 1 FROM hotel JOIN pms.channel_booking_revision_tombstones gone
-              ON gone.connection_id = hotel.id WHERE gone.external_booking_id = job.resource_id)
+              ON gone.connection_id = hotel.id AND gone.binding_generation = hotel.binding_generation
+             WHERE gone.external_booking_id = job.resource_id
+               AND (gone.authoritative_revision_id = revision.id
+                 -- As text: a revision can fail on a date that isn't one.
+                 OR to_char(gone.inserted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
+                      >= revision.booking->>'inserted_at'))
           ORDER BY job.resource_id, job.created_at DESC)
        SELECT id::text AS "alertId", impact->>'channel' AS channel,
               COALESCE(impact->>'reference', impact->>'bookingId') AS reference,
