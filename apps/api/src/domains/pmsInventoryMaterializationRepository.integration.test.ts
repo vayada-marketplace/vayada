@@ -7535,6 +7535,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     ["a lost answer to a batch", { total: 2, adults: 2, children: 0 }, 0, true, "lost"],
     ["a batch answered 429", { total: 2, adults: 2, children: 0 }, 0, true, "429"],
     ["a rate half sent night by night", { total: 2, adults: 2, children: 0 }, 0, true, "half"],
+    [
+      "midnight passing while a batch is open",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "midnight",
+    ],
   ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
     async (_room, capacity, childPlaces, batchSelfServe, booking) => {
@@ -7573,7 +7580,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         booking === "refused" ||
         booking === "lost" ||
         booking === "429" ||
-        booking === "half"
+        booking === "half" ||
+        booking === "midnight"
           ? booking
           : null;
       const guest = booking === "upload" || booking === "opening" || booking === "activation";
@@ -7617,6 +7625,33 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       login.username = role;
       login.password = "fixture";
       const worker = new pg.Pool({ connectionString: login.toString(), max: 4 });
+      // VAY-2679: the price steps' clock; after midnight it runs a day ahead of the hotel's.
+      let pastMidnight = false;
+      const prices = new Proxy(worker, {
+        get: (target, key) => {
+          if (key !== "connect") {
+            const value = Reflect.get(target, key, target) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+          }
+          return async () => {
+            const client = await target.connect();
+            return new Proxy(client, {
+              get: (inner, field) => {
+                const value = Reflect.get(inner, field, inner) as unknown;
+                if (field !== "query")
+                  return typeof value === "function" ? value.bind(inner) : value;
+                return async (text: string, values?: unknown[]) => {
+                  const result = await inner.query(text, values);
+                  if (pastMidnight && text === "SELECT clock_timestamp() AS now")
+                    for (const row of result.rows as { now: Date }[])
+                      row.now = new Date(row.now.getTime() + 86_400_000);
+                  return result;
+                };
+              },
+            });
+          };
+        },
+      });
       const inventory = f.workerRepository(login.toString());
       const plans = createPgChannexManagementPlanPort({
         connectionString: login.toString(),
@@ -7692,6 +7727,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             await bookAfter("upload", 2);
             await stopSelling?.();
             if (
+              trouble === "midnight" &&
+              sends().filter((sent) => sent.startsWith("prices")).length === 1
+            )
+              pastMidnight = true;
+            if (
               trouble === "half" &&
               sends().filter((sent) => sent.startsWith("prices")).length === 2
             )
@@ -7704,18 +7744,18 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0, ...walkClock },
           plans,
           dispatchClosedUpload: (lease, ports) =>
-            dispatchNextChannexClosedUpload(worker, lease, ports, {
+            dispatchNextChannexClosedUpload(prices, lease, ports, {
               batchSelfServe: batchClosed,
             }),
           // Free rooms went out before this step; every closed night is done when the rate opens.
           advancePublishedOffers: async (lease, ports) => {
             await bookAfter("opening", days.length);
-            return advancePublishedChannexOfferCreates(worker, lease, ports);
+            return advancePublishedChannexOfferCreates(prices, lease, ports);
           },
           freeRoomsFirst: (id) =>
             channexFreeRoomsFirst(worker, id, { mode: "self_serve", listedPropertyIds: [] }),
           reconcileClosedUploads: (lease, get) =>
-            reconcilePendingChannexUploads(worker, lease, get),
+            reconcilePendingChannexUploads(prices, lease, get),
           reconcileRoomAvailability: async (lease, get) => {
             const batch = await reconcilePendingChannexRoomAvailabilityBatch(worker, lease, get);
             return batch.kind === "pending_availability_reconciled"
@@ -7729,7 +7769,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           // The fresh free-room pass is done: a room taken now is one Channex doesn't have yet.
           activatePublishedOffers: async (lease, options) => {
             await bookAfter("activation", days.length);
-            return activatePublishedChannexOffers(worker, lease, options);
+            return activatePublishedChannexOffers(prices, lease, options);
           },
           reconcileOfferDeliveries: (lease, get) =>
             reconcilePendingChannexOfferAriDeliveries(worker, lease, get),
@@ -7782,6 +7822,45 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
               await workerTurn();
             }
           };
+          if (trouble === "midnight") {
+            // The batch goes out before midnight and is read back after it. Its first night has passed:
+            // it proves nothing, is never sent again, and doesn't hold the rate back.
+            const target = async () =>
+              (
+                await pool.query(
+                  `SELECT t.active_version IS NOT NULL AS active,
+                     v.readback_evidence->'initialAri' AS ari,a.state,
+                     a.reconciliation_evidence->'passed' AS passed,
+                     a.reconciliation_evidence->'unconfirmed' AS unconfirmed
+                   FROM pms.channex_offer_targets t
+                   JOIN pms.channex_offer_ari_attempts a ON a.target_id=t.id
+                   LEFT JOIN pms.channex_offer_target_versions v
+                     ON v.target_id=t.id AND v.version=t.active_version
+                   WHERE t.property_id=$1`,
+                  [propertyId],
+                )
+              ).rows;
+            for (let turn = 0; turn < 60 && !(await target())[0]?.active; turn += 1) {
+              await setup.advance(propertyId);
+              await workerTurn();
+            }
+            expect(await target()).toEqual([
+              {
+                active: true,
+                state: "reconciled",
+                passed: [days[0]],
+                unconfirmed: [],
+                ari: {
+                  from: days[1],
+                  through: days.at(-1),
+                  dayCount: days.length - 1,
+                  completionBasis: "verified_closed_readback",
+                },
+              },
+            ]);
+            expect(await failures()).toEqual([]);
+            return;
+          }
           await walk();
           if (trouble === "refused") {
             // Three batches of this job sent the night and Channex never took it: the job stops and
