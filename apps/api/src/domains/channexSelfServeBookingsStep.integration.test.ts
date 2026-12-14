@@ -17,9 +17,9 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     await db.end();
   });
 
-  const loadedAt = new Date("2026-12-20T10:00:00.000Z");
-  const before = new Date("2026-12-20T09:59:59.000Z");
-  const after = new Date("2026-12-20T10:01:00.000Z");
+  /** Minutes around the import: asked at 0, answered at 2. */
+  const at0 = Date.parse("2026-12-20T10:00:00.000Z");
+  const minute = (minutes: number) => new Date(at0 + minutes * 60_000);
   const hotel = async () => {
     const id = randomUUID();
     const external = randomUUID();
@@ -46,7 +46,8 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
       status: string,
       createdAt: Date,
       metadata: Record<string, unknown> = {},
-      booking = randomUUID(),
+      booking: string = randomUUID(),
+      revision: Record<string, unknown> | null = null,
     ) =>
       (
         await db.query<{ id: string }>(
@@ -55,7 +56,8 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
              locked_at,locked_by,finished_at)
            VALUES($1,$2,$3,$4,'property',$5,'pms','channel_booking',$6,$7,$8,$9,'infinity',
              CASE WHEN $4='running' THEN now() END,CASE WHEN $4='running' THEN 'test' END,
-             CASE WHEN $4 NOT IN ('pending','running') THEN now() END) RETURNING id::text`,
+             CASE WHEN $4 NOT IN ('pending','running') THEN $9::timestamptz + interval '20 seconds' END)
+           RETURNING id::text`,
           [
             randomUUID(),
             QUEUE,
@@ -63,7 +65,7 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
             status,
             id,
             booking,
-            { propertyId: id },
+            { propertyId: id, ...(revision ? { rawPayload: { payload: revision } } : {}) },
             metadata,
             createdAt,
           ],
@@ -98,7 +100,13 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
       job,
       alert,
       read: (ota: "booking_com" | "airbnb" = "booking_com") =>
-        readSelfServeBookings(db, { propertyId: id, ota, loadedAt, today: "2026-12-20" }),
+        readSelfServeBookings(db, {
+          propertyId: id,
+          ota,
+          askedAt: minute(0),
+          loadedAt: minute(2),
+          today: "2026-12-20",
+        }),
     };
   };
   const whole = { truncated: false, revisions: 2 };
@@ -107,47 +115,89 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     const at = await hotel();
     const waiting = { kind: "waiting", for: "feed_pull" };
     expect(await at.read()).toEqual(waiting);
-    // Queued before Channex had them all, failed, still running, cut short, or from before it was recorded.
-    await at.job("pull-booking-feed", "succeeded", before, whole);
-    await at.job("pull-booking-feed", "failed", after, whole);
-    await at.job("pull-booking-feed", "running", after);
-    await at.job("pull-booking-feed", "succeeded", after, { truncated: true, revisions: 2_000 });
-    await at.job("pull-booking-feed", "succeeded", after, { revisions: 2 });
+    // Queued before Channex had them all, failed, still running, cut short, or from before that was recorded.
+    await at.job("pull-booking-feed", "succeeded", minute(1), whole);
+    await at.job("pull-booking-feed", "failed", minute(3), whole);
+    await at.job("pull-booking-feed", "running", minute(3));
+    await at.job("pull-booking-feed", "succeeded", minute(3), {
+      truncated: true,
+      revisions: 2_000,
+    });
+    await at.job("pull-booking-feed", "succeeded", minute(3), { revisions: 2 });
     expect(await at.read()).toEqual(waiting);
-    await at.job("pull-booking-feed", "succeeded", after, whole);
+    await at.job("pull-booking-feed", "succeeded", minute(3), whole);
     expect(await at.read()).toEqual({ kind: "done", imported: 0, notPlaced: [] });
   });
 
-  it("waits for every booking job of the hotel, then counts the bookings that came in", async () => {
+  it("asks for one more pull when bookings were on their way during the last one", async () => {
     const at = await hotel();
-    await at.job("pull-booking-feed", "succeeded", after, whole);
-    const open = [
-      await at.job("ingest-booking", "running", after),
-      // Also one from before the import: its booking isn't here yet either.
-      await at.job("ingest-booking", "pending", before),
-    ];
-    for (const id of open) {
-      expect(await at.read()).toEqual({ kind: "waiting", for: "booking_jobs" });
-      await db.query(
-        "UPDATE platform.jobs SET status='succeeded',finished_at=now(),locked_at=NULL,locked_by=NULL WHERE id=$1",
-        [id],
-      );
-    }
-    // Two revisions of one booking are one booking; one that failed isn't in.
+    // The feed moves up while its bookings are acknowledged, so this pull may have skipped one.
     const twice = randomUUID();
-    await at.job("ingest-booking", "succeeded", after, {}, twice);
-    await at.job("ingest-booking", "succeeded", after, {}, twice);
-    await at.job("ingest-booking", "dead_lettered", after);
+    const during = await at.job("ingest-booking", "running", minute(1), {}, twice);
+    await at.job("pull-booking-feed", "succeeded", minute(3), whole);
+    expect(await at.read()).toEqual({ kind: "waiting", for: "booking_jobs" });
+    await db.query(
+      "UPDATE platform.jobs SET status='succeeded',finished_at=$2,locked_at=NULL,locked_by=NULL WHERE id=$1",
+      [during, minute(4)],
+    );
+    expect(await at.read()).toEqual({ kind: "waiting", for: "feed_pull" });
+    // The next one finds bookings of its own, so it isn't the last word either.
+    await at.job("pull-booking-feed", "succeeded", minute(8), whole);
+    await at.job("ingest-booking", "succeeded", minute(8), {}, twice);
+    await at.job("ingest-booking", "succeeded", minute(8));
+    expect(await at.read()).toEqual({ kind: "waiting", for: "feed_pull" });
+    // Nothing on its way any more: what this one saw is all there is. Two revisions are one booking.
+    await at.job("pull-booking-feed", "succeeded", minute(13), whole);
     expect(await at.read()).toEqual({ kind: "done", imported: 2, notPlaced: [] });
     // Another hotel's jobs don't hold this one up.
     const other = await hotel();
-    await other.job("ingest-booking", "pending", after);
+    await other.job("ingest-booking", "pending", minute(14));
     expect((await at.read()).kind).toBe("done");
+  });
+
+  it("names a booking that failed without a card of its own", async () => {
+    const at = await hotel();
+    const revision = (reference: string, channel: string, departure: string) => ({
+      id: randomUUID(),
+      attributes: {
+        ota_name: channel,
+        ota_reservation_code: reference,
+        arrival_date: "2026-12-23",
+        departure_date: departure,
+        customer: { name: "Never read" },
+      },
+    });
+    const fail = (booking: string, value: Record<string, unknown>, code = "invalid_revision") =>
+      at.job("ingest-booking", "dead_lettered", minute(1), { lastErrorCode: code }, booking, value);
+    await fail(randomUUID(), revision("4720", "BookingCom", "2026-12-26"), "mapping_missing");
+    // Over already, another channel's, or taken after all by a later try.
+    await fail(randomUUID(), revision("4721", "BookingCom", "2026-12-20"));
+    await fail(randomUUID(), revision("HM2", "Airbnb", "2026-12-26"));
+    const later = randomUUID();
+    await fail(later, revision("4722", "BookingCom", "2026-12-26"));
+    await at.job("ingest-booking", "succeeded", minute(2), {}, later);
+    // One with a card is named by the card.
+    const carded = randomUUID();
+    await fail(carded, revision("4723", "BookingCom", "2026-12-26"));
+    const card = await at.alert({ bookingId: carded, reference: "4723" });
+    await at.job("pull-booking-feed", "succeeded", minute(5), whole);
+    const found = await at.read();
+    if (found.kind !== "done") throw new Error(found.for);
+    expect(found.notPlaced).toEqual([
+      {
+        alertId: null,
+        reference: "4720",
+        checkIn: "2026-12-23",
+        checkOut: "2026-12-26",
+        reason: "room_not_matched",
+      },
+      expect.objectContaining({ alertId: card, reference: "4723" }),
+    ]);
   });
 
   it("names every upcoming booking that isn't placed, with its card and why", async () => {
     const at = await hotel();
-    await at.job("pull-booking-feed", "succeeded", after, whole);
+    await at.job("pull-booking-feed", "succeeded", minute(3), whole);
     const full = await at.alert({});
     const unmatched = await at.alert({
       errorType: "invalid_room_revision",

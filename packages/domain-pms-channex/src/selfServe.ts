@@ -649,7 +649,8 @@ export type SelfServeBookingNotPlaced = Readonly<{
  * that the last one couldn't place.
  *
  * When a step fails, the channel stays `checking` with its `problem`, and the check reads `done` with the
- * blocker `check_failed`; steps it never reached stay `pending`. Retry continues the same `checkId`.
+ * blocker `check_failed`; steps it never reached stay `pending`. Retry runs every step of the same `checkId`
+ * again, so prices or matches that changed meanwhile are seen.
  * A pause during the check ends it: `done` with the blocker `check_stopped`.
  */
 export type SelfServeGoLiveCheck = Readonly<{
@@ -712,7 +713,12 @@ export type SelfServeLowestPrice = Readonly<{
 }>;
 
 /** 409 codes of POST …/channels/:ota/go-live-check. */
-export type SelfServeGoLiveCheckRefusal = "not_connected" | "matches_incomplete" | "channel_busy";
+export type SelfServeGoLiveCheckRefusal =
+  | "not_connected"
+  | "matches_incomplete"
+  /** Every room on the channel is on "Don't sell": there is nothing to go live with. */
+  | "nothing_to_sell"
+  | "channel_busy";
 
 /** GET …/channels/:ota/go-live-check: `check` is null before the first one. */
 export type SelfServeGoLiveCheckResponse = Readonly<{ check: SelfServeGoLiveCheck | null }>;

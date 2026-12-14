@@ -54,6 +54,7 @@ const CHANNEL_REFUSALS: Record<
   nothing_to_retry: true,
   not_connected: true,
   matches_incomplete: true,
+  nothing_to_sell: true,
   confirmation_required: true,
   check_required: true,
   check_outdated: true,

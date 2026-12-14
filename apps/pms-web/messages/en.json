@@ -4246,6 +4246,7 @@
   "channelManager.selfServe.match.back": "Back to your channels",
   "channelManager.selfServe.channel.refusal.not_connected": "This channel isn't connected yet.",
   "channelManager.selfServe.channel.refusal.matches_incomplete": "Some rooms aren't matched yet. Match every room, or choose “Don't sell this room”, then check again.",
+  "channelManager.selfServe.channel.refusal.nothing_to_sell": "Every room is set to “Don't sell this room”, so there's nothing to go live with. Match at least one room, then check again.",
   "channelManager.selfServe.channel.refusal.confirmation_required": "Tick the box first: going live replaces the channel's prices and open nights.",
   "channelManager.selfServe.channel.refusal.check_required": "Run the check first. You can go live once everything in it is fine.",
   "channelManager.selfServe.channel.refusal.check_outdated": "Rooms, prices or matches changed since this check. Check again before you go live.",

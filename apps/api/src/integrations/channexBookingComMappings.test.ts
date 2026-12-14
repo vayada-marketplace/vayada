@@ -4,6 +4,7 @@ import {
   bookingComMappings,
   channexDerivedOption,
   holdsBookingComMappings,
+  holdsChannexDerivedOption,
   type BookingComRateDetails,
   type ChannexOfferRate,
 } from "./channexBookingComMappings.js";
@@ -117,6 +118,30 @@ describe("VAY-2658 Booking.com mappings", () => {
       externalRateId: "16385046",
     });
     expect(build(rate(), { offers: [] })).toMatchObject({ reason: "offer_rate_missing" });
+    // Prices per guest count, but not for which: as one price, only one count of it would sell.
+    expect(build(rate({ occupancies: [] }))).toMatchObject({ reason: "channel_guests_unknown" });
+  });
+
+  it("sees a rule on the channel itself that no mapping shows", () => {
+    const holds = (derived_option: unknown) =>
+      holdsChannexDerivedOption(channexDerivedOption({ markupPercent: "15", stopSell: false }), {
+        hotel_id: "1",
+        derived_option,
+      });
+    expect(holds({ rate: [["increase_by_percent", 15]], stop_sell: [] })).toBe(true);
+    for (const other of [
+      undefined,
+      {},
+      { rate: [["increase_by_percent", "12"]] },
+      { rate: [["increase_by_percent", "15"]], stop_sell: [["set", true]] },
+      { rate: [["increase_by_percent", "15"]], min_stay_through: [["set", "2"]] },
+    ])
+      expect(holds(other)).toBe(false);
+    const none = channexDerivedOption({ markupPercent: "0", stopSell: false });
+    expect(holdsChannexDerivedOption(none, { hotel_id: "1" })).toBe(true);
+    expect(
+      holdsChannexDerivedOption(none, { derived_option: { stop_sell: [["set", true]] } }),
+    ).toBe(false);
   });
 
   it("recognizes its mappings in Channex's answer, and any difference", () => {

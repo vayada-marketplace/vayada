@@ -2,11 +2,13 @@
  * VAY-2658 (self-serve part 4): whether every upcoming booking of a channel is in the PMS. Reads only.
  *
  * Channex answers the import (`load_future_reservations`, Booking.com) once it has fetched them all, so from then
- * on they are in the hotel's booking feed. They are all here when
- * 1. a pull of the feed that was queued after that answer has read the whole feed, and
- * 2. none of the hotel's booking jobs is open any more.
- * A booking that didn't make it has an open alert, the same card the Channel manager shows. It may be older than
- * this import: its room could be sold again all the same.
+ * on they are in the hotel's booking feed until we acknowledge them. A pull reads the feed page by page, and a
+ * booking acknowledged meanwhile moves the later ones up a place, so a pull can miss one even when it read every page.
+ * So they are all here when a pull that was queued after that answer read the whole feed while nothing of the hotel
+ * was on its way: every booking job was finished before it, and none came after it.
+ *
+ * A booking that didn't make it has an open alert, the same card the Channel manager shows; one whose alert couldn't
+ * be written is named from its job. It may be older than this import: its room could be sold again all the same.
  */
 import type { ChannelManagerOta, SelfServeBookingNotPlaced } from "@vayada/domain-pms-channex";
 import type pg from "pg";
@@ -24,79 +26,110 @@ export type SelfServeBookingsFound =
   | Readonly<{ kind: "waiting"; for: "feed_pull" | "booking_jobs" }>
   | Readonly<{ kind: "done"; imported: number; notPlaced: readonly SelfServeBookingNotPlaced[] }>;
 
+type NotImported = Readonly<{
+  alertId: string | null;
+  channel: string | null;
+  reference: string | null;
+  checkIn: string | null;
+  checkOut: string | null;
+  error: string | null;
+}>;
+
 export async function readSelfServeBookings(
   db: Db,
   input: Readonly<{
     propertyId: string;
     ota: ChannelManagerOta;
-    /** When Channex answered the import. */
+    /** When we asked Channex for the import, and when it answered. */
+    askedAt: Date;
     loadedAt: Date;
     /** The hotel's date: a stay that's over blocks nothing. */
     today: string;
   }>,
 ): Promise<SelfServeBookingsFound> {
-  const { propertyId, ota, loadedAt, today } = input;
+  const { propertyId, ota, askedAt, loadedAt, today } = input;
   const jobs = (
-    await db.query<{ pulled: boolean; open: boolean; imported: number }>(
-      `SELECT
-         EXISTS (SELECT 1 FROM platform.jobs
-           WHERE queue_name = $2 AND job_type = 'channex.pull-booking-feed'
-             AND property_id = $1::uuid AND status = 'succeeded' AND created_at > $3
-             AND job_metadata->'truncated' = 'false'::jsonb) AS pulled,
-         EXISTS (SELECT 1 FROM platform.jobs
-           WHERE queue_name = $2 AND job_type IN ('channex.ingest-booking', 'channex.resync-bookings')
-             AND (property_id = $1::uuid OR payload->>'propertyId' = $1::text)
-             AND status IN ('pending', 'running')) AS open,
-         (SELECT count(DISTINCT resource_id)::int FROM platform.jobs
-           WHERE queue_name = $2 AND job_type = 'channex.ingest-booking'
-             AND (property_id = $1::uuid OR payload->>'propertyId' = $1::text)
-             AND status = 'succeeded' AND created_at > $3) AS imported`,
-      [propertyId, QUEUE, loadedAt],
+    await db.query<{ open: boolean; pulled: boolean; imported: number }>(
+      `WITH booking AS (
+         SELECT status, resource_id, created_at, finished_at FROM platform.jobs
+          WHERE queue_name = $2 AND job_type IN ('channex.ingest-booking', 'channex.resync-bookings')
+            AND (property_id = $1::uuid OR payload->>'propertyId' = $1::text))
+       SELECT
+         EXISTS (SELECT 1 FROM booking WHERE status IN ('pending', 'running')) AS open,
+         EXISTS (SELECT 1 FROM platform.jobs pull
+           WHERE pull.queue_name = $2 AND pull.job_type = 'channex.pull-booking-feed'
+             AND pull.property_id = $1::uuid AND pull.status = 'succeeded' AND pull.created_at > $4
+             AND pull.job_metadata->'truncated' = 'false'::jsonb
+             AND NOT EXISTS (SELECT 1 FROM booking
+               WHERE booking.created_at >= pull.created_at
+                  OR COALESCE(booking.finished_at, 'infinity') >= pull.created_at)) AS pulled,
+         (SELECT count(DISTINCT resource_id)::int FROM booking
+           WHERE status = 'succeeded' AND created_at > $3) AS imported`,
+      [propertyId, QUEUE, askedAt, loadedAt],
     )
   ).rows[0]!;
-  if (!jobs.pulled) return { kind: "waiting", for: "feed_pull" };
   if (jobs.open) return { kind: "waiting", for: "booking_jobs" };
-  const alerts = (
-    await db.query<{
-      id: string;
-      channel: string | null;
-      reference: string | null;
-      checkIn: string | null;
-      checkOut: string | null;
-      error: string | null;
-    }>(
-      `SELECT alert.id::text AS id, alert.impact->>'channel' AS channel,
-              COALESCE(alert.impact->>'reference', alert.impact->>'bookingId') AS reference,
-              alert.impact->>'dateFrom' AS "checkIn", alert.impact->>'dateTo' AS "checkOut",
-              alert.impact->>'errorType' AS error
-         FROM pms.channel_operational_alerts alert
-         JOIN pms.channel_connections connection ON connection.id = alert.connection_id
-           AND connection.binding_generation = alert.binding_generation
-        WHERE connection.property_id = $1::uuid AND connection.provider = 'channex'
-          AND alert.event_type = 'booking_not_imported' AND alert.resolved_at IS NULL
-        ORDER BY alert.impact->>'dateFrom' NULLS FIRST, alert.id`,
-      [propertyId],
+  if (!jobs.pulled) return { kind: "waiting", for: "feed_pull" };
+  const missing = (
+    await db.query<NotImported>(
+      `WITH hotel AS (
+         SELECT id, binding_generation FROM pms.channel_connections
+          WHERE property_id = $1::uuid AND provider = 'channex'),
+       alert AS (
+         SELECT alert.id, alert.impact FROM pms.channel_operational_alerts alert
+           JOIN hotel ON hotel.id = alert.connection_id
+             AND hotel.binding_generation = alert.binding_generation
+          WHERE alert.event_type = 'booking_not_imported' AND alert.resolved_at IS NULL),
+       failed AS (
+         SELECT DISTINCT ON (job.resource_id) job.resource_id,
+                job.job_metadata->>'lastErrorCode' AS error,
+                COALESCE(NULLIF(job.payload#>'{rawPayload,payload,attributes}', 'null'::jsonb),
+                  job.payload#>'{rawPayload,payload}') AS booking
+           FROM platform.jobs job
+          WHERE job.queue_name = $2 AND job.job_type = 'channex.ingest-booking'
+            AND (job.property_id = $1::uuid OR job.payload->>'propertyId' = $1::text)
+            AND job.status IN ('failed', 'dead_lettered')
+            AND NOT EXISTS (SELECT 1 FROM platform.jobs later
+              WHERE later.queue_name = job.queue_name AND later.job_type = job.job_type
+                AND later.resource_id = job.resource_id AND later.status = 'succeeded'
+                AND later.created_at > job.created_at)
+            AND NOT EXISTS (SELECT 1 FROM alert WHERE alert.impact->>'bookingId' = job.resource_id)
+            AND NOT EXISTS (SELECT 1 FROM hotel JOIN pms.channel_booking_mappings mapping
+              ON mapping.connection_id = hotel.id WHERE mapping.external_booking_id = job.resource_id)
+            AND NOT EXISTS (SELECT 1 FROM hotel JOIN pms.channel_booking_revision_tombstones gone
+              ON gone.connection_id = hotel.id WHERE gone.external_booking_id = job.resource_id)
+          ORDER BY job.resource_id, job.created_at DESC)
+       SELECT id::text AS "alertId", impact->>'channel' AS channel,
+              COALESCE(impact->>'reference', impact->>'bookingId') AS reference,
+              impact->>'dateFrom' AS "checkIn", impact->>'dateTo' AS "checkOut",
+              impact->>'errorType' AS error
+         FROM alert
+       UNION ALL
+       SELECT NULL, booking->>'ota_name', COALESCE(booking->>'ota_reservation_code', resource_id),
+              booking->>'arrival_date', booking->>'departure_date', error
+         FROM failed
+        ORDER BY 4 NULLS FIRST, 3`,
+      [propertyId, QUEUE],
     )
   ).rows;
   return {
     kind: "done",
     imported: jobs.imported,
-    notPlaced: alerts
+    notPlaced: missing
       // Without a departure or a channel name it may concern this channel, so it counts.
-      .filter((alert) => alert.checkOut === null || alert.checkOut > today)
-      .filter((alert) => {
-        const name = (alert.channel ?? "").toLowerCase().replaceAll(/[^a-z]/g, "");
+      .filter((booking) => booking.checkOut === null || booking.checkOut > today)
+      .filter((booking) => {
+        const name = (booking.channel ?? "").toLowerCase().replaceAll(/[^a-z]/g, "");
         return !Object.values(OTA_NAMES).some(
           (other) => other === name && other !== OTA_NAMES[ota],
         );
       })
-      .map((alert) => ({
-        alertId: alert.id,
-        reference: alert.reference ?? "",
-        // A booking read from the feed always has its dates.
-        checkIn: alert.checkIn ?? "",
-        checkOut: alert.checkOut ?? "",
-        reason: reasonOf(alert.error),
+      .map((booking) => ({
+        alertId: booking.alertId,
+        reference: booking.reference ?? "",
+        checkIn: booking.checkIn ?? "",
+        checkOut: booking.checkOut ?? "",
+        reason: reasonOf(booking.error),
       })),
   };
 }

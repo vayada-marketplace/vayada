@@ -23,7 +23,7 @@ import {
   selfServeMatchesDocument,
   type SelfServeChannelRow,
 } from "./channexSelfServeChannels.js";
-import { selfServeMatchingComplete } from "./channexSelfServeMatching.js";
+import { selfServeMatchesReady } from "./channexSelfServeMatching.js";
 
 type Db = Pick<pg.Pool | pg.PoolClient, "query">;
 /** What the steps fill in, each its own part. */
@@ -72,6 +72,16 @@ async function lastCheck(db: Db, propertyId: string, ota: ChannelManagerOta) {
   return rows[0] ?? null;
 }
 
+/** Whether every step has said what it found. A check can't pass on a part of them. */
+function everyStepDone(result: SelfServeCheckResult): boolean {
+  return (
+    result.rooms !== undefined &&
+    (result.bookings?.status === "ok" || result.bookings?.status === "skipped") &&
+    result.availability?.status === "ok" &&
+    result.priceExample !== undefined
+  );
+}
+
 function view({ checkId, status, result, blockers, startedAt, finishedAt }: CheckRow) {
   return {
     checkId,
@@ -91,7 +101,7 @@ function view({ checkId, status, result, blockers, startedAt, finishedAt }: Chec
     lowestPriceUnchecked: result.lowestPriceUnchecked ?? null,
     roomsWithoutPrice: result.roomsWithoutPrice ?? [],
     roomsWithChangedOffer: result.roomsWithChangedOffer ?? [],
-    canGoLive: status === "done" && blockers.length === 0,
+    canGoLive: status === "done" && blockers.length === 0 && everyStepDone(result),
     blockers,
   } satisfies SelfServeGoLiveCheck;
 }
@@ -149,8 +159,8 @@ export async function startSelfServeCheck(
   if (!channel || channel.phase === "connecting") return { ok: false, code: "not_connected" };
   if (["checking", "going_live", "pausing"].includes(channel.phase))
     return { ok: false, code: "channel_busy" };
-  if (!(await selfServeMatchingComplete(client, propertyId, ota)))
-    return { ok: false, code: "matches_incomplete" };
+  const matches = await selfServeMatchesReady(client, propertyId, ota);
+  if (matches !== "ready") return { ok: false, code: matches };
   const { rows } = await client.query<CheckRow>(
     `INSERT INTO pms.channex_self_serve_go_live_checks(id, property_id, ota, status, started_by, basis, started_at)
      VALUES ($1::uuid, $2::uuid, $3, 'running', $4::uuid, $5, clock_timestamp())
@@ -162,8 +172,9 @@ export async function startSelfServeCheck(
 }
 
 /**
- * Owner's Retry of a check whose step failed: the same check runs again. Its matches have to be whole still; if
- * not, the channel goes back to where it stood, so the owner can match again. In the caller's transaction.
+ * Owner's Retry of a check whose step failed: the same check runs again from its first step. What it found before
+ * is dropped, since prices or matches may have changed since. Its matches have to be whole still; if not, the
+ * channel goes back to where it stood, so the owner can match again. In the caller's transaction.
  */
 export async function resumeSelfServeCheck(
   client: Db,
@@ -174,31 +185,35 @@ export async function resumeSelfServeCheck(
   const check = channel && (await lastCheck(client, propertyId, ota));
   if (channel?.phase !== "checking" || !channel.problem || check?.status !== "done")
     return { ok: false, code: "nothing_to_retry" };
-  if (!(await selfServeMatchingComplete(client, propertyId, ota))) {
+  const matches = await selfServeMatchesReady(client, propertyId, ota);
+  if (matches !== "ready") {
     await movePhase(client, propertyId, ota, selfServePhaseBefore(channel), null);
-    return { ok: false, code: "matches_incomplete" };
+    return { ok: false, code: matches };
   }
   const { rows } = await client.query<CheckRow>(
     `UPDATE pms.channex_self_serve_go_live_checks
-        SET status = 'running', blockers = '{}', finished_at = NULL, updated_at = clock_timestamp()
+        SET status = 'running', result = '{}', blockers = '{}', basis = $2, finished_at = NULL,
+            updated_at = clock_timestamp()
       WHERE id = $1::uuid RETURNING ${CHECK_COLUMNS}`,
-    [check.checkId],
+    [check.checkId, await selfServeCheckBasis(client, channel)],
   );
   await movePhase(client, propertyId, ota, "checking", null);
   return { ok: true, check: view(rows[0]!) };
 }
 
 /** What the running check is about from here on: taken again once its first step has read the channel's rooms. In
- * the caller's transaction, with the channel's row locked. */
+ * the caller's transaction, with the channel's row locked. False: this check isn't running any more. */
 export async function rebaseSelfServeCheck(
   client: Db,
   channel: SelfServeChannelRow,
-): Promise<void> {
-  await client.query(
-    `UPDATE pms.channex_self_serve_go_live_checks SET basis = $3, updated_at = clock_timestamp()
-      WHERE property_id = $1::uuid AND ota = $2 AND status = 'running'`,
-    [channel.propertyId, channel.ota, await selfServeCheckBasis(client, channel)],
+  checkId: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE pms.channex_self_serve_go_live_checks SET basis = $2, updated_at = clock_timestamp()
+      WHERE id = $1::uuid AND status = 'running'`,
+    [checkId, await selfServeCheckBasis(client, channel)],
   );
+  return rowCount === 1;
 }
 
 /** Writes what one step found. False: the check isn't running any more (a pause ended it), and nothing is
@@ -218,31 +233,37 @@ export async function saveSelfServeCheckStep(
 }
 
 /**
- * Ends the running check, in the caller's transaction. Without blockers the channel is ready to go live. With
- * them it goes back to where it stood. A step that failed (`problem`) leaves it `checking` for Retry. False: no
- * check runs.
+ * Ends this check, in the caller's transaction. Without blockers the channel is ready to go live, if every step has
+ * said what it found. With them it goes back to where it stood. A step that failed (`problem`) leaves it `checking`
+ * for Retry. False: this check isn't running any more (a pause ended it, and another one may have started).
  */
 export async function finishSelfServeCheck(
   client: Db,
   input: Readonly<{
     propertyId: string;
     ota: ChannelManagerOta;
+    checkId: string;
     blockers: readonly SelfServeGoLiveBlocker[];
     problem?: SelfServeChannelProblem;
   }>,
 ): Promise<boolean> {
-  const { propertyId, ota, problem } = input;
+  const { propertyId, ota, checkId, problem } = input;
   const channel = await lockSelfServeChannel(client, propertyId, ota);
   if (channel?.phase !== "checking") return false;
   const blockers = problem ? [...new Set([...input.blockers, "check_failed"])] : input.blockers;
-  const done = await client.query(
-    `UPDATE pms.channex_self_serve_go_live_checks
-        SET status = 'done', blockers = $3::text[], finished_at = clock_timestamp(),
-            updated_at = clock_timestamp()
-      WHERE property_id = $1::uuid AND ota = $2 AND status = 'running'`,
-    [propertyId, ota, blockers],
-  );
-  if (!done.rowCount) return false;
+  const done = (
+    await client.query<{ result: SelfServeCheckResult }>(
+      `UPDATE pms.channex_self_serve_go_live_checks
+          SET status = 'done', blockers = $4::text[], finished_at = clock_timestamp(),
+              updated_at = clock_timestamp()
+        WHERE id = $1::uuid AND property_id = $2::uuid AND ota = $3 AND status = 'running'
+        RETURNING result`,
+      [checkId, propertyId, ota, blockers],
+    )
+  ).rows[0];
+  if (!done) return false;
+  if (!blockers.length && !everyStepDone(done.result))
+    throw new Error("self_serve_check_incomplete");
   await movePhase(
     client,
     propertyId,

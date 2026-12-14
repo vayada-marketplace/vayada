@@ -8,6 +8,9 @@
  * guest count that both sides have. The pricing model and the read-only flag are sent back as Booking.com gave them.
  */
 
+/** The pricing model with one price per night, whatever the number of guests. */
+const ONE_PRICE = "Standard";
+
 /** A Booking.com rate as `mapping_details` has it. */
 export type BookingComRateDetails = Readonly<{
   externalRoomId: string;
@@ -56,11 +59,16 @@ export function channexDerivedOption(
 
 export type BookingComMappings =
   | Readonly<{ kind: "mappings"; ratePlans: readonly BookingComMapping[] }>
-  /** A match that can't be sent: the channel no longer has the rate, we have no rate for the offer, or no guest
-   * count is on both sides. Nothing is mapped then, rather than a part of what the owner matched. */
+  /** A match that can't be sent: the channel no longer has the rate, or doesn't say which guest counts its prices are
+   * for; we have no rate for the offer; or no guest count is on both sides. Nothing is mapped then, rather than a
+   * part of what the owner matched. */
   | Readonly<{
       kind: "unusable";
-      reason: "channel_rate_missing" | "offer_rate_missing" | "no_common_guests";
+      reason:
+        | "channel_rate_missing"
+        | "channel_guests_unknown"
+        | "offer_rate_missing"
+        | "no_common_guests";
       externalRoomId: string;
       externalRateId: string;
     }>;
@@ -90,6 +98,9 @@ export function bookingComMappings(
         (rate) => rate.externalRoomId === externalRoomId && rate.externalRateId === externalRateId,
       );
       if (!channel) return unusable("channel_rate_missing");
+      // Sent as one price, only one guest count of it would ever sell.
+      if (channel.pricingType !== ONE_PRICE && !channel.occupancies.length)
+        return unusable("channel_guests_unknown");
       const offer = input.offerRates.find((rate) => rate.offerId === offerId);
       if (!offer?.options.length) return unusable("offer_rate_missing");
       const sold = soldOccupancies(channel, offer);
@@ -154,18 +165,37 @@ export function holdsBookingComMappings(
   );
 }
 
-function mappingKey(value: unknown): string {
-  const mapping = record(value);
-  const settings = record(mapping.settings);
-  const derived = record(settings.derived_option);
-  const rules = (key: string) =>
-    Array.isArray(derived[key])
-      ? (derived[key] as unknown[]).map((rule) =>
+/**
+ * Whether the channel itself carries exactly these rules. Channex applies a rule of the channel wherever a mapping
+ * doesn't name it, so one left there (no sales, another markup) would go on without any mapping showing it.
+ */
+export function holdsChannexDerivedOption(
+  expected: ChannexDerivedOption,
+  channelSettings: unknown,
+): boolean {
+  return rulesKey(expected) === rulesKey(record(channelSettings).derived_option);
+}
+
+/** Every rule that is there, by name: one we didn't send counts too. "15" and 15 are the same markup. */
+function rulesKey(derivedOption: unknown): string {
+  return JSON.stringify(
+    Object.entries(record(derivedOption))
+      .filter(([, rules]) => Array.isArray(rules) && rules.length > 0)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, rules]) => [
+        name,
+        (rules as unknown[]).map((rule) =>
           Array.isArray(rule)
             ? [rule[0], typeof rule[1] === "boolean" ? rule[1] : Number(rule[1])]
             : rule,
-        )
-      : [];
+        ),
+      ]),
+  );
+}
+
+function mappingKey(value: unknown): string {
+  const mapping = record(value);
+  const settings = record(mapping.settings);
   return JSON.stringify([
     mapping.rate_plan_id,
     String(settings.room_type_code),
@@ -174,10 +204,7 @@ function mappingKey(value: unknown): string {
     settings.pricing_type,
     settings.primary_occ === true,
     settings.readonly === true,
-    rules("rate"),
-    rules("stop_sell"),
-    rules("min_stay_arrival"),
-    rules("min_stay_through"),
+    rulesKey(settings.derived_option),
   ]);
 }
 

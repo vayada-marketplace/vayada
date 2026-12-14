@@ -298,6 +298,11 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
       expect(
         (await failure(client(full({ [missing]: undefined })).channex.channel(CHANNEL))).kind,
       ).toBe("unavailable");
+    // Its settings go back as a whole with the next update: without the hotel ID that would wipe it.
+    for (const settings of [undefined, {}, { derived_option: {} }])
+      expect((await failure(client(full({ settings })).channex.channel(CHANNEL))).kind).toBe(
+        "unavailable",
+      );
   });
 
   it("reads what a mapping needs of Booking.com's rates and of ours", async () => {
@@ -383,6 +388,18 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         rate_plans: [mapping],
       },
     });
+    // Nothing leaves when the update would drop something we didn't write, or the hotel ID is missing.
+    const untouched = client();
+    for (const other of [
+      { vcc: true },
+      { ...settings, derived_option: { min_stay_through: [["set", "2"]] } },
+    ])
+      expect(
+        await failure(
+          untouched.channex.updateBookingCom({ id: CHANNEL, settings: other }, [mapping], rule),
+        ),
+      ).toMatchObject({ kind: "refused", code: "settings_not_ours" });
+    expect(untouched.request).not.toHaveBeenCalled();
   });
 
   it("asks what's missing, switches on and asks for the bookings, each by its own call", async () => {

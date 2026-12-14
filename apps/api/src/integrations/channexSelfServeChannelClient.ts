@@ -23,6 +23,8 @@ import type {
 } from "./channexBookingComMappings.js";
 
 const ADAPTER = { booking_com: "BookingCom" } as const;
+/** The rules we set on a channel: the markup, and no sales before it's live or while it's paused. */
+const OUR_RULES: ReadonlySet<string> = new Set(["rate", "stop_sell"]);
 const PAGE_SIZE = 100;
 const PAGE_LIMIT = 5;
 /** Channex reads a hotel's bookings from Booking.com while we wait. */
@@ -298,6 +300,9 @@ export function createChannexSelfServeChannelClient(config: {
       )
         throw new ChannexChannelError("unavailable", "channel_read");
       const settings = record(attributes.settings);
+      // An update sends the settings back as a whole: without the hotel ID in them it would wipe it.
+      if (ota === "booking_com" && !code(settings.hotel_id))
+        throw new ChannexChannelError("unavailable", "channel_read");
       return {
         id: channelId,
         ota,
@@ -387,6 +392,20 @@ export function createChannexSelfServeChannelClient(config: {
       ratePlans: readonly BookingComMapping[],
       derivedOption: ChannexDerivedOption,
     ): Promise<void> {
+      // Both replace what the channel has. A rule we never write (a minimum stay on the channel itself) is somebody
+      // else's: stop before the call instead of dropping it unseen.
+      const rules = Object.entries(record(channel.settings.derived_option));
+      if (
+        !code(channel.settings.hotel_id) ||
+        rules.some(([name, list]) => !OUR_RULES.has(name) && Array.isArray(list) && list.length > 0)
+      )
+        throw new ChannexChannelError(
+          "refused",
+          "channel_update",
+          null,
+          false,
+          "settings_not_ours",
+        );
       await send("channel_update", "PUT", `/api/v1/channels/${encodeURIComponent(channel.id)}`, {
         writes: true,
         body: {
