@@ -189,6 +189,9 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(dated?.update).toMatchObject({ status: "asking", statusReason: null });
 
+    const nights = await responder.respond({ conversation: asked, event: message("3 nights") });
+    expect(nights?.update).toMatchObject({ status: "asking", statusReason: null });
+
     // An arrival day alone names no stay: a guest who has booked writes this too.
     const arriving = await responder.respond({
       conversation: conversation(),

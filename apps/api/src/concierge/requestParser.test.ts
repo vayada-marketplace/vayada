@@ -318,6 +318,9 @@ const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
     "is bungalow 3 available in june?",
     // An earlier stay, a booking elsewhere or none yet, and new dates or guests: a request.
     "We booked with you last year! 12-15 January, 2 adults please",
+    "We booked with you in 2023, now 12-15 January with 2 kids please",
+    "My booking on Airbnb was cancelled, 12-15 January for 2 adults please",
+    "Do I get a booking confirmation by email? We want 12-15 January",
     "Airbnb cancelled our booking, do you have a villa for 4 people from 2 to 6 January?",
     "We already booked our flights, need a villa 12-15 January, 2 adults",
     "I haven't booked yet, is 12-15 January still free for 2?",
@@ -345,7 +348,13 @@ const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
     "We loved the 3 nights at your villa",
     // Dates the reader names no stay from are dates too: never straight to the team for "villa 2".
     "Villa 2 from the 10th to the 14th of February please",
-    "Villa 3, arriving 20 December please",
+    "Villa 3, arriving 20/12 please",
+    "Villa 3 on 24 December please",
+    "Is room 3 quiet? We'd come Friday to Sunday",
+    // Not a guest who is staying: somebody else's villa, the way there, the website.
+    "We're in the villa next door and love your place",
+    "We just arrived in Bali and love your villa",
+    "Your website isn't working, we'd love to see the villa",
     // Wants to come back: answered, and marked, because a goodbye can say it too.
     "We booked with you before and would like to come again in August",
     "We loved our stay! Can we come back in June?",
@@ -363,6 +372,8 @@ const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
     "Which room has the key?",
     "We enjoyed our stay in the villa",
     "We've been here 2 nights and the shower in our room is broken",
+    "We're here for 3 nights and the key doesn't work",
+    "Thank you for our lovely stay, we hope to come back soon!",
     "We left my phone in the villa, can we come back to get it?",
     "The air con in our room isn't working",
     "Room 4 here, no hot water",
@@ -372,6 +383,8 @@ const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
     "I booked a villa on Airbnb, can you confirm?",
     "My booking number is 4471",
     "I have a reservation under Smith",
+    "I have a confirmed booking for 12-15 January, can I pay by card?",
+    "Booking.com reservation 12-15 January, 2 adults, can we arrive late?",
     "Booked on Agoda, can you confirm the villa?",
     "Thank you for our stay!",
     "We loved our stay!",
