@@ -106,6 +106,7 @@ type Fixture = Readonly<{
     stale: boolean;
     readCount: number;
     staleOnRead: number | null;
+    addedRoomTypeId: string | null;
   };
   capacityState: { revision: number; count: number };
   profileState: { available: boolean; revision: number; timeZone: string | null };
@@ -5983,6 +5984,43 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         30_000,
       );
 
+      it.each([
+        ["in batches", true],
+        ["night by night", false],
+      ])(
+        "keeps sending free rooms %s after a room type was added that the calendar doesn't hold yet (VAY-2686)",
+        async (_mode, batch) => {
+          const hotel = await ownedHotel(undefined, { batch });
+          const { f, channex, worker, schedule } = hotel;
+          const [d0, d1, d2, d3] = f.days;
+          try {
+            await (batch ? switchOnBatch(hotel) : switchOn(hotel));
+            await hold(channelPool, f, d1, d2);
+            // No rooms, no prices and no nights yet: the calendar stays behind until it has rooms.
+            const added = randomUUID();
+            await admin.query(
+              "INSERT INTO pms.room_types(id,property_id,name) VALUES($1,$2,'Added later')",
+              [added, f.propertyId],
+            );
+            f.calendarState.addedRoomTypeId = added;
+            expect(await schedule.enqueue()).toBe(1);
+            expect(new Set(await worker.drain())).toEqual(new Set(["continued", "succeeded"]));
+            expect(channex.foreign).toEqual([]);
+            expect(channex.sent()).toEqual([{ date: d1, availability: 1 }]);
+            expect(channex.nights()).toEqual({ [d0]: 2, [d1]: 1, [d2]: 2, [d3]: 2 });
+            expect(await unresolvedSends(f.propertyId)).toBe(0);
+            // A change of the connected room type's own rooms still stops the sync, as before.
+            await hold(channelPool, f, d2, d3);
+            f.calendarState.stale = true;
+            expect(await schedule.enqueue()).toBe(1);
+            expect(new Set(await worker.drain())).toEqual(new Set(["dead_lettered"]));
+            expect(channex.sent()).toEqual([]);
+          } finally {
+            await hotel.close();
+          }
+        },
+      );
+
       it("sends a changed night in the next batch, and again when Channex kept the old value", async () => {
         const hotel = await ownedHotel(undefined, { batch: true });
         const { f, channex, worker, schedule } = hotel;
@@ -7626,6 +7664,8 @@ async function createFixture(
     stale: false,
     readCount: 0,
     staleOnRead: null as number | null,
+    /** VAY-2686: a room type added since, without rooms, as the real read reports it. */
+    addedRoomTypeId: null as string | null,
   };
   const capacityState = { revision: 1, count: 2 };
   const profileState = { available: true, revision: 1, timeZone: null as string | null };
@@ -7641,6 +7681,19 @@ async function createFixture(
       if (calendarState.readCount === calendarState.staleOnRead) calendarState.stale = true;
       const configuration = configurations.get(calendarState.currentRevision);
       if (!configuration) return null;
+      const { addedRoomTypeId } = calendarState;
+      if (addedRoomTypeId && !calendarState.stale)
+        return {
+          configuration,
+          sourceStatus: "stale",
+          sourceConflicts: [
+            { code: "room_capacity_unavailable", roomTypeId: addedRoomTypeId },
+            {
+              code: "room_type_set_conflict",
+              currentRoomTypeIds: [roomTypeId, ...additionalRoomTypes, addedRoomTypeId].sort(),
+            },
+          ],
+        };
       return calendarState.stale
         ? {
             configuration,

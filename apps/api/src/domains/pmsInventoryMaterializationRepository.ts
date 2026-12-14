@@ -22,6 +22,7 @@ import {
   type PmsInventoryRequiredCoverage,
   type PmsInventorySellableLimitEvidence,
   type PmsOperatingCalendarConfigurationSnapshot,
+  type PmsOperatingCalendarCurrentReadResult,
   type PmsOperatingCalendarPropertyProfileEvidencePort,
   type PmsOperatingCalendarReadPort,
   type PmsRoomChangeFollowUpAccess,
@@ -39,7 +40,10 @@ import {
   type PmsLinkedInventoryDirtyRange,
 } from "./pmsLinkedInventoryReconciler.js";
 import { enqueuePmsLinkedInventorySideEffects } from "./pmsLinkedInventorySideEffects.js";
-import { loadPmsOperatingCalendarConfigurationByRevision } from "./pmsOperatingCalendarReadModel.js";
+import {
+  loadPmsOperatingCalendarConfigurationByRevision,
+  pmsOperatingCalendarFitsRoomType,
+} from "./pmsOperatingCalendarReadModel.js";
 import { lockPmsPhysicalRoomUnitMutationScope } from "./pmsPhysicalRoomUnitMutationLock.js";
 import {
   lockPmsRoomFactsMutationScope,
@@ -106,6 +110,11 @@ type InventoryDayGuard = (
 
 export type PmsInventoryMaterializationRepository = PmsInventoryMaterializationPort &
   PmsInventoryLaunchReadinessReadPort & {
+    /** VAY-2686: with `onlyRoomTypeIds`, the calendar has to fit these room types; the hotel's others don't count. */
+    getInventoryLaunchReadiness(
+      request: Parameters<PmsInventoryLaunchReadinessReadPort["getInventoryLaunchReadiness"]>[0] &
+        Readonly<{ onlyRoomTypeIds?: readonly string[] }>,
+    ): ReturnType<PmsInventoryLaunchReadinessReadPort["getInventoryLaunchReadiness"]>;
     getCurrentInventoryDay(
       request: Readonly<{
         propertyId: string;
@@ -219,13 +228,20 @@ export function createPgPmsInventoryMaterializationRepository(
     getCurrentInventoryDay: (request, guard) =>
       readCurrentInventoryDay(pool, config, request, guard),
 
-    async getInventoryLaunchReadiness(request) {
+    async getInventoryLaunchReadiness(
+      request: Parameters<PmsInventoryLaunchReadinessReadPort["getInventoryLaunchReadiness"]>[0] &
+        Readonly<{ onlyRoomTypeIds?: readonly string[] }>,
+    ) {
       const requiredCoverage = normalizeRequiredCoverage(request.requiredCoverage);
       const propertyId = normalizeUuid(request.propertyId);
       if (!propertyId || !requiredCoverage) return null;
+      const only = request.onlyRoomTypeIds ?? [];
+      const fits = (read: PmsOperatingCalendarCurrentReadResult) =>
+        read.sourceStatus === "current" ||
+        (only.length > 0 && only.every((id) => pmsOperatingCalendarFitsRoomType(read, id)));
       const current =
         await config.operatingCalendar.getCurrentOperatingCalendarConfiguration(propertyId);
-      if (!current || current.sourceStatus !== "current") return null;
+      if (!current || !fits(current)) return null;
       const expectedProfileRevision = propertyProfileRevision(current.configuration);
       if (expectedProfileRevision === null) return null;
       return config.propertyProfileEvidence.runWithPropertyProfileEvidence(
@@ -248,7 +264,7 @@ export function createPgPmsInventoryMaterializationRepository(
           const confirmed =
             await config.operatingCalendar.getCurrentOperatingCalendarConfiguration(propertyId);
           return confirmed &&
-            confirmed.sourceStatus === "current" &&
+            fits(confirmed) &&
             sameConfigurationIdentity(current.configuration, confirmed.configuration)
             ? readiness
             : null;
@@ -283,13 +299,18 @@ async function readCurrentInventoryDay(
     await config.operatingCalendar.getCurrentOperatingCalendarConfiguration(propertyId);
   if (
     !current ||
-    current.sourceStatus !== "current" ||
+    !(
+      current.sourceStatus === "current" || pmsOperatingCalendarFitsRoomType(current, roomTypeId)
+    ) ||
     current.configuration.propertyId !== propertyId
   )
     return unavailable("configuration_not_current");
   const expectedProfileRevision = propertyProfileRevision(current.configuration);
   if (expectedProfileRevision === null) return unavailable("configuration_not_current");
   const roomScoped = request.materializationScope === "room";
+  // VAY-2686: the calendar is behind for another room type, so the hotel's whole set can't match.
+  const onlyThisRoomType =
+    roomScoped || current.sourceStatus !== "current" ? roomTypeId : undefined;
   const client = await pool.connect();
   let committed = false,
     sessionLocked = false,
@@ -348,12 +369,8 @@ async function readCurrentInventoryDay(
         if (
           !exact ||
           !sameConfigurationIdentity(current.configuration, exact) ||
-          !(await roomSetStillMatches(client, exact, roomScoped ? roomTypeId : undefined)) ||
-          !(await capacitiesStillMatch(
-            config.roomCapacity,
-            exact,
-            roomScoped ? roomTypeId : undefined,
-          ))
+          !(await roomSetStillMatches(client, exact, onlyThisRoomType)) ||
+          !(await capacitiesStillMatch(config.roomCapacity, exact, onlyThisRoomType))
         )
           return unavailable("configuration_not_current");
         const binding = exact.sourceInputs.roomBindings.find(

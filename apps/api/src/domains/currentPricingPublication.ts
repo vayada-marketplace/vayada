@@ -6,9 +6,8 @@ import {
 } from "./bookingPricingOfferTerms.js";
 import { lockFinanceReplacementPricingReadiness } from "./financeReplacementPricingReadiness.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
-import { lockPmsPricingRoomScope } from "./pmsPricingRoomScope.js";
-import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
+import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import { lockCurrentPmsPricingEntitlement } from "./replacementPricingAuthorization.js";
 import { lockReplacementChargeCoverage } from "./replacementChargeCoverage.js";
 import { readCurrentPricingSnapshot } from "./replacementPricingSnapshot.js";
@@ -34,17 +33,8 @@ export async function lockCurrentPricingPublication(
     !["finance", "charges"].every((key) => typeof stored.ownerReferences[key] === "string")
   )
     return null;
-  const room = await lockPmsReplacementPricingRoomSource(client, propertyId, {
-    revision: stored.revision,
-    roomTypeIds: stored.rooms.map((configuration) => configuration.roomTypeId),
-  });
-  if (!room || stored.sources.room !== room) return null;
-  // An inactive room keeps its saved prices but sells nothing; the others stay bookable (VAY-2129).
-  const activeRooms = [];
-  for (const configuration of stored.rooms)
-    if (await lockPmsPricingRoomScope(client, propertyId, configuration.roomTypeId))
-      activeRooms.push(configuration);
-  if (!activeRooms.length) return null;
+  const selling = await lockPublishedPricingRooms(client, propertyId, stored);
+  if (!selling?.rooms.length) return null;
   const references = stored.rooms.flatMap((r) =>
     r.offers.map((o) => ({
       roomTypeId: r.roomTypeId,
@@ -89,7 +79,7 @@ export async function lockCurrentPricingPublication(
           propertyId,
           organizationId: scope.organizationId,
           pricingRevision: stored.revision,
-          room,
+          room: selling.source,
           terms: termsSource,
           finance: financeSource,
         }),
@@ -97,7 +87,7 @@ export async function lockCurrentPricingPublication(
       .digest("hex");
   return {
     scope,
-    publication: { ...stored, rooms: activeRooms },
+    publication: { ...stored, rooms: selling.rooms },
     terms,
     finance,
     charges,

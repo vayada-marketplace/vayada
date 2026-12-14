@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createPmsOperatingCalendarSourceRevision } from "@vayada/domain-pms";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -8,7 +9,10 @@ import { lockPmsRoomFactsMutationScope } from "./pmsRoomFactsMutationLock.js";
 import { lockPmsPhysicalRoomUnitMutationScope } from "./pmsPhysicalRoomUnitMutationLock.js";
 
 import { createPgHotelCatalogOperatingCalendarPropertyProfileEvidencePort } from "./hotelCatalogOperatingCalendarPropertyProfileEvidence.js";
-import { createPgPmsOperatingCalendarReadModel } from "./pmsOperatingCalendarReadModel.js";
+import {
+  createPgPmsOperatingCalendarReadModel,
+  pmsOperatingCalendarFitsRoomType,
+} from "./pmsOperatingCalendarReadModel.js";
 import { createPgPmsRoomFactsReadModel } from "./pmsRoomFactsReadModel.js";
 
 const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"];
@@ -128,6 +132,47 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS operating-calendar read mode
       ],
     });
     expect(JSON.stringify(result)).not.toContain("Asia/Kolkata");
+  });
+
+  it("still fits the rooms it holds after another room type was added or changed (VAY-2686)", async () => {
+    const read = async () => {
+      const result = await readModel.getCurrentOperatingCalendarConfiguration(propertyId);
+      if (!result) throw new Error("calendar required");
+      return {
+        conflicts: result.sourceConflicts.map(({ code }) => code),
+        fits: [roomTypeA, roomTypeB, added].map((id) =>
+          pmsOperatingCalendarFitsRoomType(result, id),
+        ),
+      };
+    };
+    const added = randomUUID();
+    expect(await read()).toEqual({ conflicts: [], fits: [true, true, false] });
+    // Added without rooms: the calendar can't take it in until it has some.
+    await admin.query(
+      `INSERT INTO pms.room_types(id,property_id,name,description,category,occupancy_limits,room_attributes)
+       SELECT $2::uuid,property_id,'Added later',description,category,occupancy_limits,room_attributes
+         FROM pms.room_types WHERE id=$1::uuid`,
+      [roomTypeA, added],
+    );
+    expect(await read()).toEqual({
+      conflicts: ["room_capacity_unavailable", "room_type_set_conflict"],
+      fits: [true, true, false],
+    });
+    // Another room type's rooms changed too: it no longer fits that one, and still this one.
+    await admin.query(
+      "UPDATE pms.room_types SET room_units_revision=room_units_revision+1 WHERE id=$1",
+      [roomTypeB],
+    );
+    expect((await read()).fits).toEqual([true, false, false]);
+    // A switched-off room type is out, the other one stays.
+    await admin.query("UPDATE pms.room_types SET active=false WHERE id=$1", [roomTypeB]);
+    expect((await read()).fits).toEqual([true, false, false]);
+    // What concerns the whole hotel counts for every room type.
+    await admin.query(
+      "UPDATE hotel_catalog.property_locations SET timezone='Asia/Kolkata' WHERE property_id=$1",
+      [propertyId],
+    );
+    expect((await read()).fits).toEqual([false, false, false]);
   });
 
   it("keeps the calendar current after hotel profile and room detail edits (VAY-2150)", async () => {
