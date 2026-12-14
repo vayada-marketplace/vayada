@@ -6980,7 +6980,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       tasks = new Map<string, unknown>(),
       availability = new Map<string, Map<string, number>>(),
       nights = new Map<string, Map<string, Row>>(),
-      posts: { path: string; body: Row }[] = [];
+      posts: { path: string; body: Row }[] = [],
+      restrictionReads: string[] = [];
     const nextNight = (date: string) =>
       new Date(Date.parse(`${date}T00:00:00.000Z`) + 86_400_000).toISOString().slice(0, 10);
     const eachNight = (value: Row, set: (night: string) => void) => {
@@ -7203,29 +7204,33 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         });
       }
       if (kind === "restrictions") {
-        const date = url.searchParams.get("filter[date]")!,
+        const one = url.searchParams.get("filter[date]"),
+          from = one ?? url.searchParams.get("filter[date][gte]")!,
+          through = one ?? url.searchParams.get("filter[date][lte]")!,
           fields = url.searchParams.get("filter[restrictions]")!.split(","),
           only = url.searchParams.get("filter[rate_plan_id]");
+        restrictionReads.push(one ? "night" : "range");
+        const shown = (dates: Map<string, Row>) => {
+          const out: Record<string, unknown> = {};
+          // VAY-2679: a range read lists every night Channex has (here: every night set).
+          for (let night = from; night <= through; night = nextNight(night))
+            if (one || dates.has(night))
+              out[night] = Object.fromEntries(
+                Object.entries(dates.get(night) ?? {}).filter(([field]) => fields.includes(field)),
+              );
+          return out;
+        };
         return Response.json({
           data: Object.fromEntries(
             [...nights]
               .filter(([key]) => !only || key === only)
-              .map(([key, dates]) => [
-                key,
-                {
-                  [date]: Object.fromEntries(
-                    Object.entries(dates.get(date) ?? {}).filter(([field]) =>
-                      fields.includes(field),
-                    ),
-                  ),
-                },
-              ]),
+              .map(([key, dates]) => [key, shown(dates)]),
           ),
         });
       }
       throw new Error(`Unexpected Channex GET ${url.pathname}`);
     };
-    return { send, posts, rooms, rates, nights, availability };
+    return { send, posts, rooms, rates, nights, availability, restrictionReads };
   }
 
   /** Published prices, as the PMS publishes them: one flexible offer, taxes included, paid at the
@@ -7638,7 +7643,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0, ...walkClock },
           plans,
           dispatchClosedUpload: (lease, ports) =>
-            dispatchNextChannexClosedUpload(worker, lease, ports),
+            dispatchNextChannexClosedUpload(worker, lease, ports, { batchSelfServe }),
           // Free rooms went out before this step; every closed night is done when the rate opens.
           advancePublishedOffers: async (lease, ports) => {
             await bookAfter("opening", days.length);
@@ -7795,6 +7800,21 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             .filter(({ path }) => path === "/api/v1/availability")
             .map(({ body }) => (body.values as unknown as Record<string, unknown>[]).length),
         ).toEqual(batchSelfServe ? (booking ? [1, 1] : [1]) : days.map(() => 1));
+        // VAY-2679: the new rate's closed prices too: one request with one date range, read back
+        // in ranges; with the switch off, one request per night as before.
+        const closedPrices = channex.posts.filter(
+          ({ path, body }) =>
+            path === "/api/v1/restrictions" &&
+            (body.values as unknown as Record<string, unknown>[])[0]!.stop_sell === true,
+        );
+        if (!booking)
+          expect(
+            closedPrices.map(({ body }) =>
+              (body.values as unknown as Record<string, unknown>[]).map(
+                (value) => value.date ?? `${value.date_from}..${value.date_to}`,
+              ),
+            ),
+          ).toEqual(batchSelfServe ? [[`${days[0]}..${days.at(-1)}`]] : days.map((day) => [day]));
         // VAY-2684: free rooms go first, also in the middle of the new rate's closed nights.
         const [d0, d1, d2, d3] = days as [string, string, string, string];
         if (booking && days.length === 4)
