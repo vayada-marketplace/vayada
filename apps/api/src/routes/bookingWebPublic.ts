@@ -85,6 +85,7 @@ import {
   type BookedCancellationOutcome,
   type ManualPricingPaymentMethod,
 } from "@vayada/domain-booking";
+import { isBookingPageLanguage } from "@vayada/locale-constants";
 import { pricingCurrencyScale } from "@vayada/domain-booking/replacement-pricing";
 import {
   assertPublicBookabilityPublicSafe,
@@ -311,6 +312,8 @@ export type BookingWebCheckoutAdapter = {
       /** VAY-2545: the Concierge offer link's secret the guest booked from
        * (X-Vayada-Concierge-Offer). */
       conciergeOffer?: unknown;
+      /** VAY-2680: the language of the page the guest booked on (X-Vayada-Page-Language). */
+      pageLanguage?: unknown;
     },
   ): Promise<unknown>;
   completePricingCardPayment?(slug: string, quoteId: string, requestId: string): Promise<unknown>;
@@ -716,6 +719,7 @@ export async function registerBookingWebPublicRoutes(
           log: request.log,
           agencyPage: request.headers["x-vayada-agency-page"],
           conciergeOffer: request.headers["x-vayada-concierge-offer"],
+          pageLanguage: request.headers["x-vayada-page-language"],
         });
       } catch (error) {
         // The default error body has no room for which rooms sold out (VAY-2320).
@@ -1224,7 +1228,7 @@ function writeBookingWebCorsHeaders(
   reply.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   reply.header(
     "Access-Control-Allow-Headers",
-    "content-type,idempotency-key,x-vayada-session-id,x-vayada-request-id,x-vayada-agency-page,x-vayada-concierge-offer",
+    "content-type,idempotency-key,x-vayada-session-id,x-vayada-request-id,x-vayada-agency-page,x-vayada-concierge-offer,x-vayada-page-language",
   );
   reply.header("Access-Control-Max-Age", "600");
   reply.header("Vary", "Origin");
@@ -2108,6 +2112,9 @@ export function createTargetBookingWebCheckoutAdapter(
         // VAY-2545: from a Concierge offer, the offer link's secret; the writer checks it in the
         // booking's transaction.
         const conciergeOffer = context?.conciergeOffer;
+        // VAY-2680: outside the command too. One the booking pages don't have, or none (an older
+        // page), never stops a booking: its language stays unknown.
+        const pageLanguage = context?.pageLanguage;
         const result = await writePricingAcceptance(
           pool,
           // A hotel's own page names neither: its call is exactly as before.
@@ -2116,6 +2123,7 @@ export function createTargetBookingWebCheckoutAdapter(
             command: request,
             ...(agencySlug ? { agencyPage: shownOn } : {}),
             ...(conciergeOffer ? { conciergeOffer } : {}),
+            ...(isBookingPageLanguage(pageLanguage) ? { pageLanguage } : {}),
           },
           cardPayments,
           config.replacementPricingRequestAcceptanceEnabled === true,

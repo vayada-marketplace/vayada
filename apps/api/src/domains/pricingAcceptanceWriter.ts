@@ -1,3 +1,4 @@
+import type { BookingPageLanguage } from "@vayada/locale-constants";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { finishPricingAcceptance } from "./finishPricingAcceptance.js";
@@ -74,6 +75,8 @@ export async function writePricingAcceptance(
      * offer for this stay marks the booking and takes it (one offer, one booking); anything else
      * books as usual. */
     conciergeOffer?: unknown;
+    /** VAY-2680: the language of the booking page the guest booked on; absent when unknown. */
+    pageLanguage?: BookingPageLanguage;
   },
   /** Card quotes are accepted only with a payment provider (REPLACEMENT_PRICING_CARD_ACCEPTANCE_ENABLED);
    * those leaving the rest to pay at the property also need `deposits`
@@ -197,6 +200,7 @@ export async function writePricingAcceptance(
           ? { slug: page.slug }
           : null,
       conciergeOffer,
+      pageLanguage: input.pageLanguage,
     });
     const lifecycle = await stagePricingBookingLifecycle(
       client,

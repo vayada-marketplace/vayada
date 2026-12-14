@@ -208,6 +208,8 @@ it("books with the guest's details and shows the public confirmation reference",
     // A hotel's own page: no agency page to name, and not from a Concierge offer.
     undefined,
     null,
+    // VAY-2680: the page's language.
+    "en",
   );
   expect(document.body.textContent).toContain("Booking confirmed");
   expect(document.body.textContent).toContain(result.bookingReference);
@@ -249,6 +251,14 @@ it("retires a rejected quote", async () => {
     "booking_error",
     { step: "payment", reason: "price_expired", code: undefined },
   ]);
+});
+
+// VAY-2680: the language of the page the guest is on, for the emails.
+it("sends the page's own language with the booking", async () => {
+  locale = "de";
+  render();
+  await submit();
+  expect(vi.mocked(acceptPricingQuote).mock.calls[0]![8]).toBe("de");
 });
 
 // VAY-2164: in the steps' amber box, in the page's language, with a way to a new price.
@@ -377,6 +387,7 @@ it("keeps an uncertain attempt retryable", async () => {
     "uncertain-retry",
     undefined,
     null,
+    "en",
   ]);
   expect(document.body.textContent).toContain(result.bookingReference);
   // The retry is the same click; the booking is still counted once it is made.
@@ -441,6 +452,7 @@ it("sends a pay-at-property request and says the hotel still has to accept it", 
     "fresh",
     undefined,
     null,
+    "en",
   );
   expect(document.body.textContent).toContain("Booking request sent");
   expect(document.body.textContent).toContain("Nothing has been charged");

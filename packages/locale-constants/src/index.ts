@@ -63,6 +63,10 @@ export function paymentMethodLabel(value: string | null | undefined): string {
 
 /** The languages the booking pages have texts in (booking-web's messages); no others reach guests. */
 export const BOOKING_GUEST_LANGUAGE_CODES = ["en", "de", "fr", "es", "id", "nl"] as const;
+export type BookingPageLanguage = (typeof BOOKING_GUEST_LANGUAGE_CODES)[number];
+
+export const isBookingPageLanguage = (value: unknown): value is BookingPageLanguage =>
+  (BOOKING_GUEST_LANGUAGE_CODES as readonly unknown[]).includes(value);
 
 /** The languages a hotel can choose for its booking page, in every app: the ones above and no more.
  * A new one is added here once booking-web has its texts. */

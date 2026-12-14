@@ -288,7 +288,7 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
   });
 
   // VAY-2462: booked on the account's agency page, which the route found showing this stay.
-  it("records the agency page the guest booked on, keeping the stay's own direct booking", async () => {
+  it("records the agency page and language the guest booked in, keeping the stay's own direct booking", async () => {
     const fixture = await setupFixture();
     mockOwners(fixture);
     vi.mocked(finishCurrentQuoteAcceptanceTime).mockImplementation(async (client) => {
@@ -302,6 +302,8 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
     const input = {
       ...fixture.input,
       agencyPage: { slug: "the-travel-ubud", propertyIds: [fixture.propertyId] },
+      // VAY-2680: and in German.
+      pageLanguage: "de" as const,
     };
     const accepted = (await writePricingAcceptance(fixture.pool, input)) as {
       kind: string;
@@ -311,6 +313,7 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
     const booking = await fixture.observer.query(
       `SELECT property_id::text AS "propertyId", booking_channel AS channel,
               direct_booking_source AS source, booking_metadata->'agencyPage' AS "agencyPage",
+              booking_metadata->>'pageLanguage' AS language,
               booking_metadata->>'requestFingerprint' AS fingerprint
        FROM booking.guest_bookings WHERE id=$1`,
       [accepted.bookingId],
@@ -321,6 +324,7 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
         channel: "direct",
         source: "booking_engine",
         agencyPage: { organizationId: fixture.organizationId, slug: "the-travel-ubud" },
+        language: "de",
         // The command and its fingerprint are the hotel page's own.
         fingerprint: fixture.f.command.fingerprint,
       },
@@ -335,6 +339,15 @@ describe.skipIf(!url)("pricing acceptance writer transaction (PostgreSQL)", () =
       kind: "replayed",
       bookingId: accepted.bookingId,
     });
+    // From a page in another language too, and the booking keeps its first one.
+    await expect(
+      writePricingAcceptance(fixture.pool, { ...input, pageLanguage: "fr" }),
+    ).resolves.toMatchObject({ kind: "replayed", bookingId: accepted.bookingId });
+    const kept = await fixture.observer.query(
+      "SELECT booking_metadata->>'pageLanguage' AS language FROM booking.guest_bookings WHERE id=$1",
+      [accepted.bookingId],
+    );
+    expect(kept.rows).toEqual([{ language: "de" }]);
     await fixture.close();
   });
 
@@ -2971,7 +2984,6 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
     stripeTestTimeout,
   );
 
-
   it.skipIf(!stripeTestMode)(
     "Stripe test mode: an AI change's Accept charges only the held deposit it named, once (VAY-2532 D1)",
     async () => {
@@ -3011,7 +3023,11 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
             expectedAmount,
             expectedCurrency: read!.cardHold!.currency,
             audit: {
-              actor: { kind: "user", userId: hotelUser, organizationId: stay.fixture.organizationId },
+              actor: {
+                kind: "user",
+                userId: hotelUser,
+                organizationId: stay.fixture.organizationId,
+              },
               requestId: randomUUID(),
               reason: "Accept booking",
               requestedAt: new Date().toISOString(),

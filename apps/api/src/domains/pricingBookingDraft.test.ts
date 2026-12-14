@@ -217,3 +217,16 @@ it("names the agency page the guest booked on, with the stay's own account", asy
   for (const none of [undefined, null])
     expect(await metadata(none), String(none)).not.toHaveProperty("agencyPage");
 });
+
+// VAY-2680: for the guest's emails; a booking without one gets them in English.
+it("keeps the language of the page the guest booked on, when it is known", async () => {
+  const metadata = async (language: object) => {
+    query.mockClear();
+    await stagePricingBookingDraft(client, "hotel", { ...input, ...language });
+    const [, values] = query.mock.calls.find(([sql]) => sql.startsWith("WITH draft"))!;
+    return values?.[10] as Record<string, unknown>;
+  };
+  expect((await metadata({ pageLanguage: "de" })).pageLanguage).toBe("de");
+  expect((await metadata({ pageLanguage: "en" })).pageLanguage).toBe("en");
+  expect(await metadata({})).not.toHaveProperty("pageLanguage");
+});

@@ -153,3 +153,39 @@ it("hands the writer a Concierge offer's secret, and lets a browser send it", as
   });
   expect(preflight.headers["access-control-allow-headers"]).toContain("x-vayada-concierge-offer");
 });
+
+// VAY-2680: the booking page names its language in X-Vayada-Page-Language, for the guest's emails.
+it("hands the writer the page's language, and only one the booking pages have", async () => {
+  const book = async (language?: string) => {
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/booking-web/hotels/escape-villa/bookings/quotes/${id}/accept`,
+      headers: {
+        "idempotency-key": "accept-1",
+        ...(language === undefined ? {} : { "x-vayada-page-language": language }),
+      },
+      payload,
+    });
+    expect(response.statusCode, language).toBe(200);
+    return vi.mocked(writePricingAcceptance).mock.calls.at(-1)![1];
+  };
+  for (const language of ["en", "de", "fr", "es", "id", "nl"])
+    expect(await book(language)).toEqual({
+      slug: "escape-villa",
+      command: payload,
+      pageLanguage: language,
+    });
+  // Unknown, and the booking is made as always.
+  for (const none of [undefined, "", "ja", "DE", "de-DE", "de, de", "<b>"])
+    expect(await book(none), none).toEqual({ slug: "escape-villa", command: payload });
+  const preflight = await app.inject({
+    method: "OPTIONS",
+    url: `/api/booking-web/hotels/escape-villa/bookings/quotes/${id}/accept`,
+    headers: {
+      origin: "https://escape-villa.next-booking.vayada.com",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type,idempotency-key,x-vayada-page-language",
+    },
+  });
+  expect(preflight.headers["access-control-allow-headers"]).toContain("x-vayada-page-language");
+});

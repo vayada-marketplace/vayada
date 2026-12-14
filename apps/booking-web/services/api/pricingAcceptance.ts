@@ -243,7 +243,8 @@ const optional = (value: string | null | undefined) => value?.trim() || null;
  * every quote, policy and finance owner. VAY-2462: `agencyPage`, the agency page's address when
  * the guest books there, goes in a header beside the command (which stays exactly as it is); the
  * booking records it if that page shows this stay. VAY-2545: `conciergeOffer`, the Concierge offer
- * link's secret when the guest came from "Book this offer", likewise in a header. */
+ * link's secret when the guest came from "Book this offer", likewise in a header. VAY-2680:
+ * `pageLanguage`, the language of the page the guest books on, likewise, for the guest's emails. */
 export async function acceptPricingQuote(
   slug: string,
   quote: PublicBookingQuote,
@@ -253,6 +254,7 @@ export async function acceptPricingQuote(
   mode: "fresh" | "uncertain-retry" = "fresh",
   agencyPage?: string,
   conciergeOffer?: string | null,
+  pageLanguage?: string,
 ): Promise<PricingAcceptanceResult | PricingCardPaymentRequired | PricingManualPaymentPending> {
   const verifiedDisclosure = parsePublicQuoteGuestDisclosure(disclosure, quote);
   if (
@@ -296,6 +298,7 @@ export async function acceptPricingQuote(
           "Idempotency-Key": requestId,
           ...(agencyPage ? { "X-Vayada-Agency-Page": agencyPage } : {}),
           ...(conciergeOffer ? { "X-Vayada-Concierge-Offer": conciergeOffer } : {}),
+          ...(pageLanguage ? { "X-Vayada-Page-Language": pageLanguage } : {}),
         },
         signal,
         cache: "no-store",
