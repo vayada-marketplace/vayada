@@ -144,6 +144,24 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     );
     expect(await sources.bookingPage(ownDomain)).toBe(`https://${domain}`);
 
+    // A changed address whose page isn't republished yet: live at the former one (VAY-2295).
+    const moved = await property("Asia/Makassar");
+    await publish(moved, null);
+    await admin.query(
+      `UPDATE hotel_catalog.property_slugs SET status = 'retired' WHERE property_id = $1::uuid`,
+      [moved],
+    );
+    await admin.query(
+      `WITH next AS (
+         INSERT INTO hotel_catalog.property_slugs (property_id, slug, purpose, status)
+         VALUES ($1::uuid, $2, 'canonical', 'active') RETURNING id)
+       UPDATE hotel_catalog.property_slugs former
+          SET purpose = 'redirect', status = 'redirected', redirects_to_id = next.id
+         FROM next WHERE former.property_id = $1::uuid`,
+      [moved, `moved-${moved}`],
+    );
+    expect(await sources.bookingPage(moved)).toBe(`https://${address(moved)}.next-booking.example`);
+
     // Not live: an address without a page, and a page taken offline.
     const unpublished = await property("Asia/Makassar");
     await addSlug(unpublished);

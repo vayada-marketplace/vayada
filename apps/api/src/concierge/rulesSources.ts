@@ -1,5 +1,6 @@
 import type pg from "pg";
 
+import { hotelAddressSql } from "../domains/activeBookingPublicationGate.js";
 import type { PublicHotelProfileRepository } from "../routes/aiHotels.js";
 
 /**
@@ -31,14 +32,18 @@ export function createPgRulesSources(
      * a public one. */
     async bookingPage(propertyId: string): Promise<string | null> {
       const { rows } = await pool.query<{ slug: string }>(
-        `SELECT slug FROM hotel_catalog.property_slugs
-          WHERE property_id = $1 AND locale IS NULL
-            AND purpose = 'canonical' AND status = 'active'`,
+        `SELECT s.slug FROM hotel_catalog.property_slugs s
+          WHERE s.property_id = $1 AND s.locale IS NULL AND ${hotelAddressSql("s")}
+          ORDER BY s.purpose = 'canonical' DESC, s.slug`,
         [propertyId],
       );
-      const hotel = rows[0] && (await publicSite.findProfileBySlug(rows[0].slug))?.hotel;
-      if (hotel?.propertyId !== propertyId) return null;
-      return httpsOrigin(hotel.customDomainUrl) ?? httpsOrigin(hotel.bookingBaseUrl);
+      // Between an address change and its republish the page is still live at a former address.
+      for (const { slug } of rows) {
+        const hotel = (await publicSite.findProfileBySlug(slug))?.hotel;
+        if (hotel?.propertyId === propertyId)
+          return httpsOrigin(hotel.customDomainUrl) ?? httpsOrigin(hotel.bookingBaseUrl);
+      }
+      return null;
     },
 
     async guestName(conversationId: string): Promise<string | null> {
