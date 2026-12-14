@@ -92,9 +92,25 @@ export async function observeChannexAvailabilityBatchTaskEnd(
   expected: Readonly<{ taskId: string; externalPropertyId: string; request: unknown }>,
   get: (method: "GET", path: string) => Promise<unknown>,
 ) {
+  return observeBatchTaskEnd(expected, "Property.UpdateAvailability", get);
+}
+
+/** VAY-2679: the same for a batch of a new rate's first closed prices. */
+export async function observeChannexInitialAriBatchTaskEnd(
+  expected: Readonly<{ taskId: string; externalPropertyId: string; request: unknown }>,
+  get: (method: "GET", path: string) => Promise<unknown>,
+) {
+  return observeBatchTaskEnd(expected, "Property.UpdateRestrictions", get);
+}
+
+function observeBatchTaskEnd(
+  expected: Readonly<{ taskId: string; externalPropertyId: string; request: unknown }>,
+  task: "Property.UpdateRestrictions" | "Property.UpdateAvailability",
+  get: (method: "GET", path: string) => Promise<unknown>,
+) {
   const request = structuredClone(expected.request);
   const values = pricingObject(request) && Array.isArray(request.values) ? request.values : [];
-  return verifyTaskFinish(expected, "Property.UpdateAvailability", get, true, (payload) => {
+  return verifyTaskFinish(expected, task, get, true, (payload) => {
     if (!pricingObject(payload) || Object.keys(payload).join() !== "values") return false;
     const sent = payload.values;
     return (

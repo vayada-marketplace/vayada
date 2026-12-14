@@ -10,6 +10,11 @@ import {
   ChannexReadUnavailableError,
   channexRetryAfterMs,
 } from "./channexAriTaskReadback.js";
+import {
+  CHANNEX_INITIAL_ARI_PRICE_FIELDS,
+  CHANNEX_INITIAL_ARI_READ_NIGHTS,
+  CHANNEX_INITIAL_ARI_RULE_FIELDS,
+} from "./channexInitialAriBatchReadback.js";
 import type { reconcilePendingChannexUploads } from "../domains/channexPendingUploadReconciliation.js";
 import {
   ChannexMealSyncError,
@@ -966,6 +971,8 @@ export function createChannexManagementProvider(config: {
           attemptNumber: job.attemptNumber,
           workerId: input.workerId,
         };
+        // VAY-2679: how long Channex asks to wait after answering a send with 429.
+        const rateLimit: { waitMs: number | null } = { waitMs: null };
         const ports: Parameters<NonNullable<typeof config.dispatchClosedUpload>>[1] = {
           get: readClosedUpload,
           post: async (request, signal) => {
@@ -973,13 +980,16 @@ export function createChannexManagementProvider(config: {
               throw new Error("Invalid Channex upload scope.");
             signal.throwIfAborted();
             countPriceSend(job.propertyId, uploadPacing.now(), true);
-            return fetcher(new URL(request.path, apiBaseUrl), {
+            const response = await fetcher(new URL(request.path, apiBaseUrl), {
               method: "POST",
               headers: { "user-api-key": apiKey, "content-type": "application/json" },
               body: JSON.stringify(request.body),
               signal,
               redirect: "error",
             });
+            if (response.status === 429)
+              rateLimit.waitMs = channexRateLimitWaitMs(response.headers.get("retry-after"));
+            return response;
           },
         };
         const retained = (attemptId: string) => ({
@@ -987,6 +997,21 @@ export function createChannexManagementProvider(config: {
           code: "initial_upload_retained" as const,
           attemptId,
         });
+        /** VAY-2679: a batch answered 429 ends the turn; the job waits as long as Channex asks, and
+         * the batch goes out again after it (as VAY-2565 does for free rooms). */
+        const rateLimited = (sent: { attemptId: string; batch?: boolean }) => {
+          if (!sent.batch || rateLimit.waitMs === null) return null;
+          console.warn(
+            "Channex rate limit answered a batch of first closed prices; the sync waits.",
+            {
+              jobId: job.jobId,
+              attemptNumber: job.attemptNumber,
+              propertyId: job.propertyId,
+              retryAfterMs: rateLimit.waitMs,
+            },
+          );
+          return { ...retained(sent.attemptId), retryAfterMs: rateLimit.waitMs };
+        };
         let result: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
         try {
           await leaveRoomForLivePrices(true);
@@ -997,6 +1022,8 @@ export function createChannexManagementProvider(config: {
           return failure("provider_unavailable", new Error("Initial Channex upload unavailable."));
         }
         if (result.kind === "retained") {
+          const waits = rateLimited(result);
+          if (waits) return waits;
           // Unpaced (the default): one upload per turn, reconciled by the next attempt.
           if (uploadPacing.maxSends <= 1) return retained(result.attemptId);
           // VAY-2108: send more plan nights in this turn, each reconciled before the next, as the
@@ -1061,6 +1088,8 @@ export function createChannexManagementProvider(config: {
               return retained(sentAttemptId);
             }
             if (next.kind !== "retained") return retained(sentAttemptId);
+            const nextWaits = rateLimited(next);
+            if (nextWaits) return nextWaits;
             sends++;
             sentAttemptId = next.attemptId;
             sentAt = uploadPacing.now();
@@ -1956,22 +1985,42 @@ function allowedChannexReconciliationRead(url: URL, apiBaseUrl: string): boolean
     date = (key: string) => validChannexDate(params.get(key));
   if (url.pathname === "/api/v1/rate_plans/options")
     return exactKeys(["filter[property_id]"]) && uuid("filter[property_id]");
-  if (url.pathname === "/api/v1/availability") {
-    // One night, or (VAY-2565) one read over a batch's nights, within the sync's 366-night window.
+  const range = (maxNights: number) => {
     const from = params.get("filter[date][gte]") ?? "",
       through = params.get("filter[date][lte]") ?? "";
     return (
-      exactKeys(["filter[property_id]", "filter[date][gte]", "filter[date][lte]"]) &&
-      uuid("filter[property_id]") &&
       date("filter[date][gte]") &&
       date("filter[date][lte]") &&
       from <= through &&
       Date.parse(`${through}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) <=
-        (AVAILABILITY_READ_MAX_NIGHTS - 1) * 86_400_000
+        (maxNights - 1) * 86_400_000
     );
-  }
+  };
+  if (url.pathname === "/api/v1/availability")
+    // One night, or (VAY-2565) one read over a batch's nights, within the sync's 366-night window.
+    return (
+      exactKeys(["filter[property_id]", "filter[date][gte]", "filter[date][lte]"]) &&
+      uuid("filter[property_id]") &&
+      range(AVAILABILITY_READ_MAX_NIGHTS)
+    );
   if (url.pathname !== "/api/v1/restrictions") return false;
   const restrictions = params.get("filter[restrictions]");
+  // VAY-2679: one rate option over a batch's nights.
+  if (params.has("filter[date][gte]"))
+    return (
+      exactKeys([
+        "filter[property_id]",
+        "filter[rate_plan_id]",
+        "filter[date][gte]",
+        "filter[date][lte]",
+        "filter[restrictions]",
+      ]) &&
+      uuid("filter[property_id]") &&
+      uuid("filter[rate_plan_id]") &&
+      (restrictions === CHANNEX_INITIAL_ARI_PRICE_FIELDS ||
+        restrictions === CHANNEX_INITIAL_ARI_RULE_FIELDS) &&
+      range(CHANNEX_INITIAL_ARI_READ_NIGHTS)
+    );
   if (restrictions === "rate,stop_sell")
     return (
       exactKeys([

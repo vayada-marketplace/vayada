@@ -10982,27 +10982,48 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
                 }),
               ),
           );
+          // VAY-2679: a hotel that didn't connect itself (here an enable claim; Tiga and Aether have
+          // handover) sends one night per request, also with self-serve batches on.
           expect(
-            await dispatchNextChannexClosedUpload(worker, f.input, {
-              post,
-              get: async (path: string) =>
-                path.includes("properties/")
-                  ? {
-                      data: {
-                        type: "property",
-                        id: f.scope.propertyId,
-                        attributes: { settings: { min_stay_type: "both" } },
-                      },
-                    }
-                  : await get(path),
-            }),
-          ).toMatchObject({ kind: "retained" });
+            await dispatchNextChannexClosedUpload(
+              worker,
+              f.input,
+              {
+                post,
+                get: async (path: string) =>
+                  path.includes("properties/")
+                    ? {
+                        data: {
+                          type: "property",
+                          id: f.scope.propertyId,
+                          attributes: { settings: { min_stay_type: "both" } },
+                        },
+                      }
+                    : await get(path),
+              },
+              { batchSelfServe: true },
+            ),
+          ).toMatchObject({ kind: "retained", batch: false });
           expect(post).toHaveBeenCalledOnce();
           // Closed, and only for the plans this login created: every value stops sales.
           const sent = (post.mock.calls[0] as unknown[])[0] as {
             body: { values: { stop_sell?: boolean; rate_plan_id?: string }[] };
           };
-          expect(sent.body.values.length).toBeGreaterThan(0);
+          expect(sent.body.values).toHaveLength(1);
+          expect(Object.keys(sent.body.values[0]!).sort()).toEqual(
+            [
+              "closed_to_arrival",
+              "closed_to_departure",
+              "date",
+              "max_stay",
+              "min_stay_arrival",
+              "min_stay_through",
+              "property_id",
+              "rate_plan_id",
+              "rates",
+              "stop_sell",
+            ].sort(),
+          );
           expect(sent.body.values.every((value) => value.stop_sell === true)).toBe(true);
           expect(sent.body.values.every((value) => created.has(String(value.rate_plan_id)))).toBe(
             true,
