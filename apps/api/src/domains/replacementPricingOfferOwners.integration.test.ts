@@ -11545,6 +11545,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     // Nothing left to sell stops the send, as it takes the booking page down.
     await switchTo(other, false);
     expect(await selling()).toBe("owner_unavailable");
+  });
   it("skips a live rate whose rebuild is still being closed only before the upload (VAY-2685)", async () => {
     const f = await deliveryFixture();
     const [rebuilt] = (
