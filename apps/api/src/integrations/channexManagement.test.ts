@@ -1265,16 +1265,23 @@ describe("closed upload worker completion", () => {
       /** How the settling of sent free rooms ends, once (then: settled). */
       settles?: string[];
       activation?: "a room was taken" | "throws";
+      /** VAY-2685: the hotel has live rates; what each look at their prices finds (then: current). */
+      prices?: Array<"send" | "task pending" | "refused" | "rate limited">;
+      /** The hotel has no published prices (and so no live rates). */
+      unpublished?: boolean;
+      published?: () => string;
       stopping?: () => boolean;
       spacingMs?: number;
       turnBudgetMs?: number;
     }) {
       let clock = 0,
-        night = 0;
+        night = 0,
+        limited = false;
       const rooms = [...(options.rooms ?? [])],
         counts = [...(options.counts ?? ["same"])];
       const log: string[] = [],
-        times: number[] = [];
+        times: number[] = [],
+        nightTimes: number[] = [];
       const pacing = {
         settleMs: 0,
         spacingMs: options.spacingMs ?? 0,
@@ -1289,14 +1296,21 @@ describe("closed upload worker completion", () => {
         apiKey: "synthetic",
         plans: { plan: async () => ({ requests: [] }) },
         canSyncAri: true,
-        fetch: vi.fn<typeof fetch>(),
+        fetch: vi.fn<typeof fetch>(async () =>
+          limited
+            ? new Response("{}", { status: 429, headers: { "retry-after": "90" } })
+            : Response.json({}),
+        ),
         availabilityPacing: pacing,
         uploadPacing: pacing,
         freeRoomsFirst: async () =>
           options.first
-            ? async () => {
-                log.push("check");
-                return counts.length > 1 ? counts.shift()! : counts[0]!;
+            ? {
+                rooms: async () => {
+                  log.push("check");
+                  return counts.length > 1 ? counts.shift()! : counts[0]!;
+                },
+                prices: async () => options.published?.() ?? "revision 1",
               }
             : null,
         advancePublishedOffers: (async () => {
@@ -1311,11 +1325,19 @@ describe("closed upload worker completion", () => {
             ? { kind: "unavailable" as const, reason: "ari_release_limit" }
             : { kind: "pending_uploads_reconciled" as const, count: 0 };
         }) as never,
-        dispatchClosedUpload: (async () => {
+        dispatchClosedUpload: (async (
+          _lease: unknown,
+          ports: { post(request: unknown, signal: AbortSignal): Promise<Response> },
+        ) => {
           if (night >= (options.nights ?? 0))
             return { kind: "no_closed_upload" as const, waiting: options.waiting ?? 0 };
           night += 1;
           log.push(`SEND closed night ${night}`);
+          nightTimes.push(clock);
+          await ports.post(
+            { method: "POST", path: "/api/v1/restrictions", body: {} },
+            new AbortController().signal,
+          );
           options.onNight?.(night);
           return { kind: "retained" as const, attemptId: `night-${night}` };
         }) as never,
@@ -1349,8 +1371,65 @@ describe("closed upload worker completion", () => {
             },
           };
         }) as never,
+        ...(options.prices
+          ? {
+              reconcileOfferDeliveries: (async () => {
+                if (options.prices![0] !== "task pending")
+                  return { kind: "pending_deliveries_reconciled" as const, count: 0 };
+                options.prices!.shift();
+                return {
+                  kind: "unavailable" as const,
+                  reason: "delivery_task_pending",
+                  receivedAt: new Date().toISOString().replace("Z", "000"),
+                };
+              }) as never,
+              prepareOfferDelivery: (async (
+                _lease: unknown,
+                how?: { whileUploading?: boolean },
+              ) => {
+                log.push(
+                  how?.whileUploading ? "look at live prices" : "look at live prices (strict)",
+                );
+                if (options.unpublished)
+                  return { kind: "unavailable" as const, reason: "publication_missing" };
+                const found = options.prices!.shift();
+                if (found === "refused")
+                  return { kind: "unavailable" as const, reason: "owner_unavailable" };
+                if (!found)
+                  return {
+                    kind: "offer_ari_current" as const,
+                    targetCount: 1,
+                    skipped: [{ targetId: "old", reason: "active_offer_configuration_changed" }],
+                  };
+                return {
+                  kind: "prepared" as const,
+                  deliveryId: "prices",
+                  targetId: "live",
+                  dispatch: async (
+                    post: (request: unknown, signal: AbortSignal) => Promise<Response>,
+                  ) => {
+                    log.push("SEND live prices");
+                    limited = found === "rate limited";
+                    await post(
+                      { method: "POST", path: "/api/v1/restrictions", body: {} },
+                      new AbortController().signal,
+                    );
+                    return limited
+                      ? {
+                          kind: "delivery_failed" as const,
+                          deliveryId: "prices",
+                          reason: "provider_unavailable",
+                        }
+                      : { kind: "retained" as const, deliveryId: "prices" };
+                  },
+                };
+              }) as never,
+            }
+          : {}),
         activatePublishedOffers: (async () => {
           log.push("activate");
+          if (options.prices && !options.activation && !options.unpublished)
+            return { kind: "all_targets_active" as const, count: 1 };
           if (options.activation === "throws") throw new Error("connection lost");
           return options.activation
             ? { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" }
@@ -1362,6 +1441,8 @@ describe("closed upload worker completion", () => {
         rooms,
         counts,
         times,
+        nightTimes,
+        elapsed: () => clock,
         sent: () => log.filter((step) => step.startsWith("SEND")),
         run: () => provider.execute(job("sync_ari"), { workerId: "worker" }),
       };
@@ -1582,8 +1663,184 @@ describe("closed upload worker completion", () => {
       expect(sync.sent().length).toBeLessThanOrEqual(6);
     });
 
+    describe("and prices and stop-sells of live rates (VAY-2685)", () => {
+      it("sends the same in a sync without a new rate, with one look, switched on or off", async () => {
+        const ends = [];
+        for (const first of [false, true]) {
+          const sync = turn({ first, rooms: ["send"], prices: ["send"] });
+          const turns = [await sync.run(), await sync.run()];
+          ends.push({
+            turns,
+            sent: sync.sent(),
+            looks: sync.log.filter((step) => step.startsWith("look at live prices")).length,
+          });
+        }
+        expect(ends[1]).toEqual(ends[0]);
+        expect(ends[0]).toMatchObject({
+          turns: [
+            { code: "offer_delivery_retained" },
+            { ok: true, skippedOfferTargets: [{ targetId: "old" }] },
+          ],
+          sent: ["SEND free rooms", "SEND live prices"],
+          looks: 2,
+        });
+      });
+
+      it("sends what changed on live rates before it creates or closes anything of a new rate", async () => {
+        const sync = turn({ first: true, rooms: ["send"], prices: ["send"], nights: 1 });
+        expect(await sync.run()).toMatchObject({ code: "offer_delivery_retained" });
+        expect(sync.sent()).toEqual(["SEND free rooms", "SEND live prices"]);
+        expect(sync.log).not.toContain("create rates");
+        expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+        expect(sync.sent()).toHaveLength(3);
+      });
+
+      it.each([
+        ["a rate that can't be created", { creates: "refused" as const }],
+        ["a closed night that is stuck", { uploads: "stuck" as const }],
+      ])("live prices go out despite %s", async (_, stuck) => {
+        const sync = turn({ first: true, prices: ["send"], ...stuck });
+        expect(await sync.run()).toMatchObject({ code: "offer_delivery_retained" });
+        expect(await sync.run()).toMatchObject({ ok: false });
+        expect(sync.sent()).toEqual(["SEND live prices"]);
+      });
+
+      it("sends a stop-sell made during the upload before the next closed night", async () => {
+        let published = "revision 1";
+        const prices: Array<"send"> = [];
+        const sync = turn({
+          first: true,
+          nights: 3,
+          prices,
+          published: () => published,
+          onNight: (night) => {
+            if (night !== 2) return;
+            published = "revision 2";
+            prices.push("send");
+          },
+        });
+        expect(await sync.run()).toMatchObject({ code: "offer_delivery_retained" });
+        expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+        expect(sync.sent()).toEqual([
+          "SEND closed night 1",
+          "SEND closed night 2",
+          "SEND live prices",
+          "SEND closed night 3",
+        ]);
+      });
+
+      it("names a refused batch although a calendar was being saved earlier in the turn", async () => {
+        const sync = turn({
+          first: true,
+          waiting: 1,
+          prices: [],
+          rooms: ["not ready", "send", "send"],
+          settles: ["availability_batch_refused"],
+        });
+        expect(await sync.run()).toMatchObject({ ok: false, code: "provider_rejected" });
+      });
+
+      it("is lenient about a live rate being rebuilt only before the upload, strict after activation", async () => {
+        const sync = turn({ first: true, prices: [], waiting: 1 });
+        expect(await sync.run()).toMatchObject({ ok: true });
+        expect(sync.log.filter((step) => step.startsWith("look at live prices"))).toEqual([
+          "look at live prices",
+          "look at live prices (strict)",
+        ]);
+      });
+
+      it("waits out a 429 on a live price and gives the try back", async () => {
+        const sync = turn({ first: true, prices: ["rate limited"], nights: 1 });
+        expect(await sync.run()).toMatchObject({
+          ok: false,
+          code: "provider_unavailable",
+          retryAfterMs: 90_000,
+          inProgress: true,
+        });
+        // A hotel that isn't switched on keeps today's quick retries.
+        const off = turn({ first: false, prices: ["rate limited"] });
+        const ended = await off.run();
+        expect(ended).toMatchObject({ ok: false, code: "provider_unavailable" });
+        expect(ended).not.toHaveProperty("inProgress");
+      });
+
+      it("never reports a sync as done while a rate is still being closed", async () => {
+        const sync = turn({ first: true, prices: [], nights: 1 });
+        expect(await sync.run()).toEqual({
+          ok: false,
+          code: "initial_upload_retained",
+          attemptId: "night-1",
+        });
+      });
+
+      it("gives the try back while Channex still works on an earlier price", async () => {
+        const sync = turn({ first: true, prices: ["task pending"], nights: 1 });
+        expect(await sync.run()).toMatchObject({
+          ok: false,
+          code: "provider_unavailable",
+          inProgress: true,
+        });
+      });
+
+      it("keeps a 429's wait also in the middle of an upload", async () => {
+        let published = "revision 1";
+        const prices: Array<"rate limited"> = [];
+        const sync = turn({
+          first: true,
+          nights: 3,
+          prices,
+          published: () => published,
+          onNight: () => {
+            published = "revision 2";
+            prices.push("rate limited");
+          },
+        });
+        expect(await sync.run()).toMatchObject({
+          ok: false,
+          inProgress: true,
+          retryAfterMs: 90_000,
+        });
+        expect(sync.sent()).toEqual(["SEND closed night 1", "SEND live prices"]);
+      });
+
+      it("doesn't wait for Channex's limit when no closed night is due", async () => {
+        const sync = turn({ first: true, prices: Array(8).fill("send"), nights: 0 });
+        for (let send = 0; send < 8; send += 1)
+          expect(await sync.run()).toMatchObject({ code: "offer_delivery_retained" });
+        expect(await sync.run()).toMatchObject({ ok: true });
+        expect(sync.elapsed()).toBe(0);
+      });
+
+      it("goes on as before for a hotel without published prices", async () => {
+        const on = turn({ first: true, prices: [], unpublished: true });
+        const off = turn({ first: false, prices: [], unpublished: true });
+        expect(await on.run()).toEqual(await off.run());
+      });
+
+      it("looks afresh when a rate was just activated", async () => {
+        const sync = turn({ first: true, prices: [], waiting: 1 });
+        expect(await sync.run()).toMatchObject({ ok: true });
+        expect(sync.log.filter((step) => step.startsWith("look at live prices"))).toHaveLength(2);
+      });
+
+      it("lets closed nights wait for Channex's limit, so that a live price finds room", async () => {
+        const sync = turn({ first: true, prices: [], nights: 12, spacingMs: 1_000 });
+        await sync.run();
+        const sentAt = sync.nightTimes;
+        expect(sentAt.length).toBeGreaterThan(8);
+        for (const at of sentAt)
+          expect(
+            sentAt.filter((other) => other > at - 60_000 && other <= at).length,
+          ).toBeLessThanOrEqual(8);
+        // A hotel that isn't switched on keeps its pace.
+        const off = turn({ first: false, prices: [], nights: 12, spacingMs: 1_000 });
+        await off.run();
+        expect(off.nightTimes[8]! - off.nightTimes[0]!).toBe(8_000);
+      });
+    });
+
     it("sends nothing first for a provisioning job", async () => {
-      const first = vi.fn(async () => async () => "same");
+      const first = vi.fn(async () => null);
       const provider = createChannexManagementProvider({
         apiBaseUrl: "https://staging.channex.io",
         apiKey: "synthetic",
