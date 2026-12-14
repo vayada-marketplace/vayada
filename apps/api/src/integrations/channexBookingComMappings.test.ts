@@ -1,0 +1,185 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  bookingComMappings,
+  channexDerivedOption,
+  holdsBookingComMappings,
+  holdsChannexDerivedOption,
+  type BookingComRateDetails,
+  type ChannexOfferRate,
+} from "./channexBookingComMappings.js";
+
+const flex: ChannexOfferRate = {
+  offerId: "flex",
+  primaryOccupancy: 2,
+  options: [
+    { occupancy: 2, ratePlanId: "rate-2" },
+    { occupancy: 1, ratePlanId: "rate-1" },
+  ],
+};
+const rate = (values: Partial<BookingComRateDetails> = {}): BookingComRateDetails => ({
+  externalRoomId: "586818903",
+  externalRateId: "16385046",
+  pricingType: "OBP",
+  maxPersons: 2,
+  occupancies: [1, 2],
+  readonly: false,
+  ...values,
+});
+const matches = [
+  {
+    externalRoomId: "586818903",
+    rates: [
+      { externalRateId: "16385046", offerId: "flex" },
+      { externalRateId: "16385047", offerId: null },
+    ],
+  },
+];
+const build = (
+  channelRate: BookingComRateDetails = rate(),
+  options: { markupPercent?: string; stopSell?: boolean; offers?: ChannexOfferRate[] } = {},
+) =>
+  bookingComMappings({
+    matches,
+    channelRates: [channelRate],
+    offerRates: options.offers ?? [flex],
+    markupPercent: options.markupPercent ?? "0",
+    stopSell: options.stopSell ?? false,
+  });
+const mapped = (result: ReturnType<typeof build>) => {
+  if (result.kind !== "mappings") throw new Error(result.reason);
+  return result.ratePlans;
+};
+const sold = (result: ReturnType<typeof build>) =>
+  mapped(result).map(({ rate_plan_id, settings }) => [
+    rate_plan_id,
+    settings.occupancy,
+    settings.primary_occ,
+  ]);
+
+describe("VAY-2658 Booking.com mappings", () => {
+  it("maps each guest count to its own rate, one of them primary, as Channex's example does", () => {
+    const settings = {
+      room_type_code: 586818903,
+      rate_plan_code: 16385046,
+      pricing_type: "OBP",
+      readonly: false,
+      derived_option: {},
+    };
+    // The rate that's placed on no offer isn't sold, so it isn't mapped.
+    expect(mapped(build())).toEqual([
+      { rate_plan_id: "rate-1", settings: { ...settings, occupancy: 1, primary_occ: false } },
+      { rate_plan_id: "rate-2", settings: { ...settings, occupancy: 2, primary_occ: true } },
+    ]);
+  });
+
+  it("sells only the guest counts both sides have, always with exactly one primary", () => {
+    expect(sold(build(rate({ occupancies: [1, 2, 3, 4], maxPersons: 4 })))).toEqual([
+      ["rate-1", 1, false],
+      ["rate-2", 2, true],
+    ]);
+    // Our primary count isn't there: the highest one that is takes its place.
+    expect(sold(build(rate({ occupancies: [1], maxPersons: 1 })))).toEqual([["rate-1", 1, true]]);
+    expect(build(rate({ occupancies: [3, 4] }))).toMatchObject({
+      kind: "unusable",
+      reason: "no_common_guests",
+    });
+  });
+
+  it("maps a rate with one price once, for the guests it takes", () => {
+    const standard = (maxPersons: number | null) =>
+      rate({ pricingType: "Standard", occupancies: [], maxPersons });
+    expect(sold(build(standard(2)))).toEqual([["rate-2", 2, true]]);
+    expect(sold(build(standard(1)))).toEqual([["rate-1", 1, true]]);
+    // It takes more guests than we price, or doesn't say: our price for the most.
+    expect(sold(build(standard(3)))).toEqual([["rate-2", 2, true]]);
+    expect(sold(build(standard(null)))).toEqual([["rate-2", 2, true]]);
+  });
+
+  it("passes on the pricing model and the read-only flag as they came", () => {
+    for (const { settings } of mapped(build(rate({ pricingType: "RLO", readonly: true }))))
+      expect(settings).toMatchObject({ pricing_type: "RLO", readonly: true });
+  });
+
+  it("adds the markup and stops sales on every mapping", () => {
+    for (const { settings } of mapped(build(rate(), { markupPercent: "12.5", stopSell: true })))
+      expect(settings.derived_option).toEqual({
+        rate: [["increase_by_percent", "12.5"]],
+        stop_sell: [["set", true]],
+      });
+    expect(channexDerivedOption({ markupPercent: "0", stopSell: false })).toEqual({});
+  });
+
+  it("maps nothing when a match can't be sent whole", () => {
+    expect(build(rate({ externalRateId: "999" }))).toEqual({
+      kind: "unusable",
+      reason: "channel_rate_missing",
+      externalRoomId: "586818903",
+      externalRateId: "16385046",
+    });
+    expect(build(rate(), { offers: [] })).toMatchObject({ reason: "offer_rate_missing" });
+    // Prices per guest count, but not for which: as one price, only one count of it would sell.
+    expect(build(rate({ occupancies: [] }))).toMatchObject({ reason: "channel_guests_unknown" });
+  });
+
+  it("sees a rule on the channel itself that no mapping shows", () => {
+    const holds = (derived_option: unknown) =>
+      holdsChannexDerivedOption(channexDerivedOption({ markupPercent: "15", stopSell: false }), {
+        hotel_id: "1",
+        derived_option,
+      });
+    expect(holds({ rate: [["increase_by_percent", 15]], stop_sell: [] })).toBe(true);
+    for (const other of [
+      undefined,
+      {},
+      { rate: [["increase_by_percent", "12"]] },
+      { rate: [["increase_by_percent", "15"]], stop_sell: [["set", true]] },
+      { rate: [["increase_by_percent", "15"]], min_stay_through: [["set", "2"]] },
+    ])
+      expect(holds(other)).toBe(false);
+    const none = channexDerivedOption({ markupPercent: "0", stopSell: false });
+    expect(holdsChannexDerivedOption(none, { hotel_id: "1" })).toBe(true);
+    expect(
+      holdsChannexDerivedOption(none, { derived_option: { stop_sell: [["set", true]] } }),
+    ).toBe(false);
+  });
+
+  it("recognizes its mappings in Channex's answer, and any difference", () => {
+    const expected = mapped(build(rate(), { markupPercent: "15", stopSell: true }));
+    // Channex adds its own settings, may answer in another order, and numbers as text.
+    const held = [...expected].reverse().map((mapping) => ({
+      id: "channex-id",
+      ...mapping,
+      settings: {
+        ...mapping.settings,
+        room_type_code: String(mapping.settings.room_type_code),
+        derived_option: {
+          ...mapping.settings.derived_option,
+          rate: [["increase_by_percent", "15.00"]],
+        },
+        something_new: 1,
+      },
+    }));
+    expect(holdsBookingComMappings(expected, held)).toBe(true);
+    const first = held[0]!;
+    const change = (settings: Record<string, unknown>) => [
+      { ...first, settings: { ...first.settings, ...settings } },
+      held[1]!,
+    ];
+    for (const different of [
+      held.slice(1),
+      [...held, held[0]!],
+      [held[0]!, held[0]!],
+      [{ ...first, rate_plan_id: "other" }, held[1]!],
+      change({ occupancy: 3 }),
+      change({ primary_occ: false }),
+      change({ derived_option: {} }),
+      change({ derived_option: { ...first.settings.derived_option, stop_sell: [] } }),
+      change({
+        derived_option: { ...first.settings.derived_option, min_stay_arrival: [["set", 3]] },
+      }),
+      null,
+    ])
+      expect(holdsBookingComMappings(expected, different)).toBe(false);
+  });
+});

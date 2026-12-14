@@ -203,6 +203,8 @@ export type SelfServeChannelProblem =
   | "matches_write_failed"
   | "bookings_import_failed"
   | "availability_check_failed"
+  /** The prices couldn't be worked out or read, for a reason that publishing them doesn't fix. */
+  | "prices_check_failed"
   | "send_failed"
   | "activation_failed"
   | "pause_failed"
@@ -617,6 +619,11 @@ export type SelfServeGoLiveBlocker =
   /** Channex doesn't hold the PMS's free rooms for every night of the next 12 months. */
   | "availability_mismatch"
   | "prices_not_published"
+  /** A matched offer changed since its rate was made (its meals, guests or currency), so Channex would keep
+   * selling it at the old price. */
+  | "offer_changed"
+  /** A price that would go out is below what Booking.com accepts (about 5 EUR). */
+  | "price_below_minimum"
   | "check_failed"
   /** The owner paused the channel before the check finished. */
   | "check_stopped";
@@ -642,7 +649,8 @@ export type SelfServeBookingNotPlaced = Readonly<{
  * that the last one couldn't place.
  *
  * When a step fails, the channel stays `checking` with its `problem`, and the check reads `done` with the
- * blocker `check_failed`; steps it never reached stay `pending`. Retry continues the same `checkId`.
+ * blocker `check_failed`; steps it never reached stay `pending`. Retry runs every step of the same `checkId`
+ * again, so prices or matches that changed meanwhile are seen.
  * A pause during the check ends it: `done` with the blocker `check_stopped`.
  */
 export type SelfServeGoLiveCheck = Readonly<{
@@ -668,17 +676,49 @@ export type SelfServeGoLiveCheck = Readonly<{
   priceExample: Readonly<{
     roomTypeName: string;
     date: string;
+    /** The guests the price is for: 2 adults, or the room's most when that's fewer. */
+    adults: number;
     currency: string;
     price: string;
     channelPrice: string;
+    /** False when the markup doesn't come out even: Channex adds it, and doesn't say how it rounds, so the last
+     * digit may differ. The screen says "about". It says nothing about `channelCurrency`. */
+    channelPriceExact: boolean;
+    /** The currency the hotel trades in on the channel; null when Channex doesn't say. When it isn't
+     * `currency`, Channex converts `channelPrice` on its way out, and guests see the converted one. */
+    channelCurrency: string | null;
     markupPercent: string;
   }> | null;
+  /** With `price_below_minimum`: the lowest price that would go out, markup included. */
+  priceBelowMinimum: SelfServeLowestPrice | null;
+  /** The lowest price that would go out, when there was no exchange rate to compare it with Booking.com's
+   * minimum. It doesn't block going live: the screen asks the owner to check it. Null when it was compared. */
+  lowestPriceUnchecked: SelfServeLowestPrice | null;
+  /** With `prices_not_published`: the vayada rooms with a matched offer that has no price to send. Empty when
+   * the hotel has no published prices at all. */
+  roomsWithoutPrice: readonly string[];
+  /** With `offer_changed`: the vayada rooms with a matched offer that changed. */
+  roomsWithChangedOffer: readonly string[];
   canGoLive: boolean;
   blockers: readonly SelfServeGoLiveBlocker[];
 }>;
 
+/** One night's price as it would go out, in the hotel's pricing currency, the markup included. */
+export type SelfServeLowestPrice = Readonly<{
+  roomTypeName: string;
+  date: string;
+  adults: number;
+  price: string;
+  currency: string;
+}>;
+
 /** 409 codes of POST …/channels/:ota/go-live-check. */
-export type SelfServeGoLiveCheckRefusal = "not_connected" | "matches_incomplete" | "channel_busy";
+export type SelfServeGoLiveCheckRefusal =
+  | "not_connected"
+  | "matches_incomplete"
+  /** Every room on the channel is on "Don't sell": there is nothing to go live with. */
+  | "nothing_to_sell"
+  | "channel_busy";
 
 /** GET …/channels/:ota/go-live-check: `check` is null before the first one. */
 export type SelfServeGoLiveCheckResponse = Readonly<{ check: SelfServeGoLiveCheck | null }>;

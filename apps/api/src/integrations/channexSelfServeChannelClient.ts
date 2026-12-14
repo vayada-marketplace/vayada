@@ -16,10 +16,19 @@
 import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
 
 import type { SelfServeStoredChannelRoom } from "../domains/channexSelfServeChannels.js";
+import type {
+  BookingComMapping,
+  BookingComRateDetails,
+  ChannexDerivedOption,
+} from "./channexBookingComMappings.js";
 
 const ADAPTER = { booking_com: "BookingCom" } as const;
+/** The rules we set on a channel: the markup, and no sales before it's live or while it's paused. */
+const OUR_RULES: ReadonlySet<string> = new Set(["rate", "stop_sell"]);
 const PAGE_SIZE = 100;
 const PAGE_LIMIT = 5;
+/** Channex reads a hotel's bookings from Booking.com while we wait. */
+const BOOKINGS_TIMEOUT_MS = 120_000;
 
 export class ChannexChannelError extends Error {
   constructor(
@@ -53,6 +62,18 @@ export type ChannexChannel = Readonly<{
   title: string;
 }>;
 
+/** One channel with what it sends: everything go live and pause compare or change. */
+export type ChannexChannelDetails = ChannexChannel &
+  Readonly<{
+    /** The currency the hotel trades in on the channel; Channex converts our prices to it. */
+    currency: string | null;
+    /** The connection settings as Channex has them. An update replaces them as a whole. */
+    settings: Readonly<Record<string, unknown>>;
+    ratePlans: unknown;
+    /** When Channex will delete the channel for being switched off; null when it won't. */
+    removalDate: string | null;
+  }>;
+
 export type ChannexSelfServeChannelClient = ReturnType<typeof createChannexSelfServeChannelClient>;
 
 export function createChannexSelfServeChannelClient(config: {
@@ -65,9 +86,9 @@ export function createChannexSelfServeChannelClient(config: {
 
   const send = async (
     call: string,
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
-    options: { body?: unknown; writes?: boolean } = {},
+    options: { body?: unknown; writes?: boolean; timeoutMs?: number } = {},
   ): Promise<Record<string, unknown>> => {
     const lost = options.writes ? "unknown" : "unavailable";
     let response: Response;
@@ -75,7 +96,7 @@ export function createChannexSelfServeChannelClient(config: {
       response = await request(new URL(path, config.apiBaseUrl), {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(config.timeoutMs ?? 15_000),
+        signal: AbortSignal.timeout(options.timeoutMs ?? config.timeoutMs ?? 15_000),
         headers: {
           "user-api-key": config.apiKey,
           accept: "application/json",
@@ -251,6 +272,195 @@ export function createChannexSelfServeChannelClient(config: {
       const id = record(body.data).id;
       if (typeof id !== "string" || !id) throw new ChannexChannelError("unknown", "channel_create");
       return id;
+    },
+
+    /** One channel with its settings and mappings. Null when Channex doesn't have it any more. */
+    async channel(channelId: string): Promise<ChannexChannelDetails | null> {
+      let body: Record<string, unknown>;
+      try {
+        body = await send(
+          "channel_read",
+          "GET",
+          `/api/v1/channels/${encodeURIComponent(channelId)}`,
+        );
+      } catch (error) {
+        if (error instanceof ChannexChannelError && error.status === 404) return null;
+        throw error;
+      }
+      const data = record(body.data);
+      const attributes = record(data.attributes);
+      const ota = otaOf(attributes.channel);
+      // An answer without its properties, its state or its mappings can't be compared with anything.
+      if (
+        data.id !== channelId ||
+        !ota ||
+        !Array.isArray(attributes.properties) ||
+        typeof attributes.is_active !== "boolean" ||
+        !Array.isArray(attributes.rate_plans)
+      )
+        throw new ChannexChannelError("unavailable", "channel_read");
+      const settings = record(attributes.settings);
+      // An update sends the settings back as a whole: without the hotel ID in them it would wipe it.
+      if (ota === "booking_com" && !code(settings.hotel_id))
+        throw new ChannexChannelError("unavailable", "channel_read");
+      return {
+        id: channelId,
+        ota,
+        otaPropertyId: ota === "booking_com" ? code(settings.hotel_id) : null,
+        active: attributes.is_active,
+        shared: attributes.properties.length > 1,
+        title: typeof attributes.title === "string" ? attributes.title : "",
+        currency:
+          typeof attributes.currency === "string" && /^[A-Z]{3}$/.test(attributes.currency)
+            ? attributes.currency
+            : null,
+        settings,
+        ratePlans: attributes.rate_plans,
+        removalDate:
+          typeof attributes.expected_removal_date === "string" &&
+          /^\d{4}-\d{2}-\d{2}$/.test(attributes.expected_removal_date)
+            ? attributes.expected_removal_date
+            : null,
+      };
+    },
+
+    /** The hotel's Booking.com rates with what a mapping needs of them. */
+    async bookingComRates(hotelId: string): Promise<BookingComRateDetails[]> {
+      const body = await send("mapping_details", "POST", "/api/v1/channels/mapping_details", {
+        body: bookingCom(hotelId),
+      });
+      const details = record(body.data);
+      const invalid = () => new ChannexChannelError("unavailable", "mapping_details");
+      if (!Array.isArray(details.rooms)) throw invalid();
+      return details.rooms.map(record).flatMap((room) => {
+        const externalRoomId = code(room.id);
+        if (!externalRoomId || !Array.isArray(room.rates)) throw invalid();
+        return room.rates.map(record).map((rate) => {
+          const externalRateId = code(rate.id);
+          const pricingType = rate.pricing ?? details.pricing_type;
+          if (!externalRateId || typeof pricingType !== "string" || !pricingType) throw invalid();
+          return {
+            externalRoomId,
+            externalRateId,
+            pricingType,
+            maxPersons: guests([rate.max_persons]),
+            occupancies: (Array.isArray(rate.occupancies) ? rate.occupancies : []).filter(
+              (value): value is number => Number.isInteger(value) && value > 0,
+            ),
+            readonly: rate.readonly === true,
+          };
+        });
+      });
+    },
+
+    /** The rate id per guest count of one of our rates: each count has its own. */
+    async rateOptions(
+      ratePlanId: string,
+    ): Promise<{ primaryOccupancy: number; options: { occupancy: number; ratePlanId: string }[] }> {
+      const body = await send(
+        "rate_read",
+        "GET",
+        `/api/v1/rate_plans/${encodeURIComponent(ratePlanId)}`,
+      );
+      const listed = record(record(body.data).attributes).options;
+      const options = (Array.isArray(listed) ? listed : []).map(record);
+      const primary = options.filter((option) => option.is_primary === true);
+      if (
+        primary.length !== 1 ||
+        options.some(
+          (option) => typeof option.id !== "string" || !Number.isInteger(option.occupancy),
+        )
+      )
+        throw new ChannexChannelError("unavailable", "rate_read");
+      return {
+        primaryOccupancy: primary[0]!.occupancy as number,
+        options: options.map((option) => ({
+          occupancy: option.occupancy as number,
+          ratePlanId: option.id as string,
+        })),
+      };
+    },
+
+    /**
+     * Replaces a Booking.com channel's mappings, and its rule for "no sales" and the markup, in one call: Channex
+     * applies the channel's rule only when the mappings come with it. Both replace what's there as a whole, so
+     * `settings` are the ones just read. While the channel is on, Channex sends everything to the channel again.
+     * Safe to repeat. After `unknown`, read the channel.
+     */
+    async updateBookingCom(
+      channel: Pick<ChannexChannelDetails, "id" | "settings">,
+      ratePlans: readonly BookingComMapping[],
+      derivedOption: ChannexDerivedOption,
+    ): Promise<void> {
+      // Both replace what the channel has. A rule we never write (a minimum stay on the channel itself) is somebody
+      // else's: stop before the call instead of dropping it unseen.
+      const rules = Object.entries(record(channel.settings.derived_option));
+      if (
+        !code(channel.settings.hotel_id) ||
+        rules.some(
+          ([name, rule]) =>
+            !OUR_RULES.has(name) && rule !== null && !(Array.isArray(rule) && rule.length === 0),
+        )
+      )
+        throw new ChannexChannelError(
+          "refused",
+          "channel_update",
+          null,
+          false,
+          "settings_not_ours",
+        );
+      await send("channel_update", "PUT", `/api/v1/channels/${encodeURIComponent(channel.id)}`, {
+        writes: true,
+        body: {
+          channel: {
+            settings: { ...channel.settings, derived_option: derivedOption },
+            rate_plans: ratePlans,
+          },
+        },
+      });
+    },
+
+    /** What keeps Channex from switching the channel on, as its own codes; empty when nothing does. */
+    async readiness(channelId: string): Promise<string[]> {
+      const body = await send(
+        "channel_readiness",
+        "POST",
+        `/api/v1/channels/${encodeURIComponent(channelId)}/check_readiness`,
+      );
+      if (!Array.isArray(body.data))
+        throw new ChannexChannelError("unavailable", "channel_readiness");
+      return body.data.map((issue) => {
+        const reason = record(issue).error_code;
+        return typeof reason === "string" && /^[a-zA-Z][a-zA-Z_]{0,63}$/.test(reason)
+          ? reason
+          : "unknown";
+      });
+    },
+
+    /** Switches the channel on: Channex sends prices, free rooms and rules, and bookings start to arrive. Safe to
+     * repeat: one that's on already stays on. */
+    async activate(channelId: string): Promise<void> {
+      await send(
+        "channel_activate",
+        "POST",
+        `/api/v1/channels/${encodeURIComponent(channelId)}/activate`,
+        { writes: true },
+      );
+    },
+
+    /**
+     * Has Channex fetch the channel's upcoming bookings. For Booking.com it answers once it's done, so a clear
+     * answer means that every one of them is in the hotel's booking feed. (For Airbnb it only starts.) Imported
+     * bookings come without the guest's contact, taxes and card, and change no free rooms in Channex. Safe to
+     * repeat: a booking we have already isn't taken twice.
+     */
+    async loadFutureReservations(channelId: string): Promise<void> {
+      await send(
+        "channel_load_bookings",
+        "POST",
+        `/api/v1/channels/${encodeURIComponent(channelId)}/execute/load_future_reservations`,
+        { writes: true, timeoutMs: BOOKINGS_TIMEOUT_MS },
+      );
     },
 
     /** Whether Channex still has this channel, whatever hotel it's on. Only its 404 says it's gone. */

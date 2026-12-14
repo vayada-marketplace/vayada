@@ -80,15 +80,17 @@ The screens poll `GET /channels` while a channel is `connecting`, `going_live` o
 - **Refusals that name rooms:** the matching update's 409 body is `SelfServeMatchingRefusalBody`; its room codes list the refused rooms in `externalRoomIds`.
 - **Markup:** one per channel, a percentage on vayada's published price, 0 by default, from 0 to 100 with at most two decimals.
 - **Matches reach Channex only at the go-live check**, never on save. The update always sends the whole set, because Channex replaces a channel's mappings as a whole. On a live channel, saved changes wait for the next go live; the channel shows `changesPending`.
-- **The go-live check:**
-  1. Before the first go live, it writes the matches to Channex while the channel is still off.
-  2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId`.
+- **The go-live check** starts only when the matches are whole (otherwise `matches_incomplete`) and at least one room sells (otherwise `nothing_to_sell`). It passes only when every step below has answered.
+  1. Before the first go live, it writes the matches to Channex while the channel is still off. If the channel in Channex carries a rule that isn't ours, nothing is written.
+  2. It imports the channel's upcoming bookings and places them in rooms. A booking that can't be placed blocks going live, and carries its problem card's `alertId` (null when no card could be made). The step ends only after one whole read of the hotel's booking feed during which no booking was still on its way.
   3. It reads back 12 months of free rooms.
-  4. It works out one night's price example from the same published price and markup that will go out.
-  5. Booking.com refuses prices below 5 EUR. Part 4 adds a blocker for a price that would go out below that.
+  4. It works out one night's price example, for 2 adults or the room's most, from the same published price and markup that will go out. Channex adds the markup and doesn't document how it rounds, so the example says whether its number is exact (`channelPriceExact`). When the hotel trades in another currency on the channel (`channelCurrency`), Channex converts the price on its way out.
+  5. Booking.com refuses prices below 5 EUR. A price that would go out below that blocks going live (`price_below_minimum`). The comparison uses the booking page's exchange rates. Without a rate nothing is blocked, but the check says so and names the lowest price (`lowestPriceUnchecked`).
+  6. A matched offer whose meals, guests or currency changed since its rate was made blocks going live (`offer_changed`), because Channex would keep selling it at the old price.
+  7. The published prices have to be up to date: a changed room, term or payment setting that isn't published yet blocks going live (`prices_not_published`), also for a room that isn't matched, because the send refuses the whole hotel then. Going live checks it once more.
   - While the channel sells, the bookings step is `skipped`: its bookings already arrive. A paused channel runs it like the first go live, because bookings made on the channel while it was off may not have reached the PMS.
   - "Check again" also retries the bookings the last check couldn't place. The owner doesn't need Retry import first.
-  - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry continues the same check.
+  - A check that finds blockers is finished: the channel has no `problem`, and goes back to `matching`, `live` or `paused`. A step that fails keeps the channel `checking` with its `problem`. The check then reads `done` with the blocker `check_failed`, and Retry runs every step of the same check again, because prices or matches may have changed meanwhile.
   - A pause during the check ends it: the check reads `done` with the blocker `check_stopped`.
 - **Go live** needs the last check's `checkId`, with `canGoLive` true and nothing changed since (otherwise `check_outdated`), plus `confirmReplace: true`. It runs one full send, then switches the channel on.
   - Saving matches or markup takes the phase back from `ready_to_go_live`. A price or room change elsewhere in the PMS may not, so `check_outdated` can still answer a channel that reads `ready_to_go_live`. That refusal takes the phase back too, so the screens read the channels again after it.

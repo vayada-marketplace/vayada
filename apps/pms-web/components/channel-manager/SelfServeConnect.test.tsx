@@ -359,6 +359,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       matches_write_failed: true,
       bookings_import_failed: true,
       availability_check_failed: true,
+      prices_check_failed: true,
       send_failed: true,
       activation_failed: true,
       pause_failed: true,

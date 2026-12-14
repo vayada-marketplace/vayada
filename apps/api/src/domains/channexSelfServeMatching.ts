@@ -305,15 +305,17 @@ async function readMatches(db: Db, propertyId: string, ota: ChannelManagerOta) {
 }
 
 /**
- * GET matching's `complete`, for the go-live check: what it writes to Channex are the saved placements, so
- * they have to be whole and up to date. In the caller's transaction.
+ * Whether the saved matches can go to Channex, for the go-live check: whole and up to date (GET matching's
+ * `complete`), and with at least one room that sells. In the caller's transaction.
  */
-export async function selfServeMatchingComplete(
+export async function selfServeMatchesReady(
   db: Db,
   propertyId: string,
   ota: ChannelManagerOta,
-): Promise<boolean> {
-  return (await readMatches(db, propertyId, ota)).complete;
+): Promise<"ready" | "matches_incomplete" | "nothing_to_sell"> {
+  const { complete, matches } = await readMatches(db, propertyId, ota);
+  if (!complete) return "matches_incomplete";
+  return matches.some((match) => match.roomTypeId !== null) ? "ready" : "nothing_to_sell";
 }
 
 async function matchingAnswer(
