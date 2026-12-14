@@ -7300,22 +7300,6 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       currency: "IDR",
       audit: { requestId: randomUUID(), source: "web", receivedAt: new Date().toISOString() },
     } as unknown as RequestContext;
-    const terms = {
-      roomTypeId,
-      offerId: "flex",
-      revision: randomUUID(),
-      cancellation: { kind: "non_refundable" },
-      payment: { kind: "full", acceptedMethods: ["pay_at_property", "bank_transfer"] },
-    } as ReplacementOfferTerms;
-    await pool.query(
-      `INSERT INTO booking.pricing_v2_offer_terms(property_id,room_type_id,offer_id,revision,terms,request_id,request_hash,actor_user_id)
-       VALUES($1,$2,'flex',$3,$4,$5,$6,$7)`,
-      [propertyId, roomTypeId, terms.revision, terms, randomUUID(), "0".repeat(64), actorUserId],
-    );
-    await pool.query(
-      "INSERT INTO booking.pricing_v2_offer_term_heads(property_id,room_type_id,offer_id,revision) VALUES($1,$2,'flex',$3)",
-      [propertyId, roomTypeId, terms.revision],
-    );
     await pool.query(
       `INSERT INTO finance.payment_settings(property_id,payments_enabled,accepted_methods,default_currency)
        VALUES($1,true,'{pay_at_property,bank_transfer}','IDR')`,
@@ -7326,6 +7310,53 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
        VALUES($1,1,$2,'key','3000')`,
       [propertyId, Buffer.alloc(40)],
     );
+    const flex = await saveTerms(f, "flex");
+    await publishRevision(f, context, capacity, 1, [{ terms: flex, nightlyMinor: "50000000" }]);
+    return { context, flex };
+  }
+
+  type Offer = { terms: ReplacementOfferTerms; nightlyMinor: string; stopSell?: boolean };
+
+  /** An offer's saved terms; its price comes with the next published revision. */
+  async function saveTerms(f: Fixture, offerId: string) {
+    const terms = {
+      roomTypeId: f.roomTypeId,
+      offerId,
+      revision: randomUUID(),
+      cancellation: { kind: "non_refundable" },
+      payment: { kind: "full", acceptedMethods: ["pay_at_property", "bank_transfer"] },
+    } as ReplacementOfferTerms;
+    await pool.query(
+      `INSERT INTO booking.pricing_v2_offer_terms(property_id,room_type_id,offer_id,revision,terms,request_id,request_hash,actor_user_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [
+        f.propertyId,
+        f.roomTypeId,
+        offerId,
+        terms.revision,
+        terms,
+        randomUUID(),
+        "0".repeat(64),
+        f.actorUserId,
+      ],
+    );
+    await pool.query(
+      "INSERT INTO booking.pricing_v2_offer_term_heads(property_id,room_type_id,offer_id,revision) VALUES($1,$2,$3,$4)",
+      [f.propertyId, f.roomTypeId, offerId, terms.revision],
+    );
+    return terms;
+  }
+
+  /** Publishes the room's offers as one new revision, as the PMS does on save. */
+  async function publishRevision(
+    f: Fixture,
+    context: RequestContext,
+    capacity: { total: number; adults: number; children: number },
+    revision: number,
+    offers: readonly Offer[],
+  ) {
+    const { propertyId, organizationId, roomTypeId, actorUserId } = f,
+      scope = { actorUserId, organizationId, propertyId };
     const client = await pool.connect();
     let sources, finance;
     try {
@@ -7338,8 +7369,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       finance = await lockFinanceReplacementPricingReadiness(client, {
         propertyId,
         currency: "IDR",
-        pricingRevision: 1,
-        terms: [terms],
+        pricingRevision: revision,
+        terms: offers.map(({ terms }) => terms),
       });
     } finally {
       await client.query("ROLLBACK");
@@ -7358,31 +7389,34 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       version: "pricing.v2",
       propertyId,
       roomTypeId,
-      revision: 1,
+      revision,
       currency: "IDR",
       capacity,
       children: {
         adultFromAge: 18,
         bands: [{ fromAge: 0, throughAge: 17, nightlyMinor: "0", countsTowardCapacity: true }],
       },
-      offers: [
-        {
-          id: "flex",
-          termsRevision: terms.revision,
-          meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
-          price: {
-            kind: "independent",
-            calendar: {
-              base: { mode: "flat", amountMinor: "50000000" },
-              months: [],
-              seasons: [],
-              weekdays: [],
-              dates: [],
-            },
+      offers: offers.map(({ terms, nightlyMinor, stopSell }) => ({
+        id: terms.offerId,
+        termsRevision: terms.revision,
+        meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
+        price: {
+          kind: "independent",
+          calendar: {
+            base: { mode: "flat", amountMinor: nightlyMinor },
+            months: [],
+            seasons: [],
+            weekdays: [],
+            dates: [],
           },
-          restrictions: { kind: "own", rules, seasons: [], dates: [] },
         },
-      ],
+        restrictions: {
+          kind: "own",
+          rules: { ...rules, stopSell: stopSell ?? false },
+          seasons: [],
+          dates: [],
+        },
+      })),
     };
     const snapshot = {
         currency: "IDR",
@@ -7390,11 +7424,12 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         rooms: [configuration],
       } as unknown as Parameters<typeof replacementChargeFingerprint>[1],
       draftId = randomUUID();
-    await pool.query("INSERT INTO pms.pricing_v2_heads(property_id) VALUES($1)", [propertyId]);
+    if (revision === 1)
+      await pool.query("INSERT INTO pms.pricing_v2_heads(property_id) VALUES($1)", [propertyId]);
     await pool.query(
       `INSERT INTO pms.pricing_v2_drafts(property_id,draft_id,draft_revision,base_revision,source_revisions,snapshot,actor_user_id)
-       VALUES($1,$2,1,0,$3,$4,$5)`,
-      [propertyId, draftId, sources, snapshot, actorUserId],
+       VALUES($1,$2,1,$6,$3,$4,$5)`,
+      [propertyId, draftId, sources, snapshot, actorUserId, revision - 1],
     );
     const charges = await createReplacementChargeDeclarationStore(pool).confirm(context, scope, {
       draftId,
@@ -7408,7 +7443,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       await publish.query("BEGIN");
       await publish.query(
         `INSERT INTO pms.pricing_v2_revisions(property_id,revision,currency,source_revisions,owner_references,request_id,request_hash,actor_user_id,room_count)
-         VALUES($1,1,'IDR',$2,$3,$4,$5,$6,1)`,
+         VALUES($1,$7,'IDR',$2,$3,$4,$5,$6,1)`,
         [
           propertyId,
           sources,
@@ -7416,21 +7451,22 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           randomUUID(),
           "a".repeat(64),
           actorUserId,
+          revision,
         ],
       );
       await publish.query(
-        "INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration) VALUES($1,1,$2,'IDR',$3)",
-        [propertyId, roomTypeId, configuration],
+        "INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration) VALUES($1,$4,$2,'IDR',$3)",
+        [propertyId, roomTypeId, configuration, revision],
       );
-      await publish.query("UPDATE pms.pricing_v2_heads SET revision=1 WHERE property_id=$1", [
+      await publish.query("UPDATE pms.pricing_v2_heads SET revision=$2 WHERE property_id=$1", [
         propertyId,
+        revision,
       ]);
       await publish.query("COMMIT");
     } finally {
       await publish.query("ROLLBACK");
       publish.release();
     }
-    return context;
   }
 
   it.each([
@@ -7443,6 +7479,14 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     ["a booking during the upload", { total: 2, adults: 2, children: 0 }, 0, true, "upload"],
     ["a booking before the rate opens", { total: 2, adults: 2, children: 0 }, 0, true, "opening"],
     ["a booking in the last second", { total: 2, adults: 2, children: 0 }, 0, true, "activation"],
+    // VAY-2685: the hotel stops selling its live rate while a second rate's closed nights go out.
+    [
+      "a stop-sell next to a second rate",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "a stop-sell",
+    ],
   ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
     async (_room, capacity, childPlaces, batchSelfServe, booking) => {
@@ -7454,7 +7498,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         admin.release();
       }
       const { propertyId, roomTypeId } = f;
-      const context = await publishPrices(f, capacity);
+      const { context, flex } = await publishPrices(f, capacity);
       const days = (
         await pool.query<{ day: string }>(
           `SELECT ((clock_timestamp() AT TIME ZONE 'Europe/Berlin')::date + n)::text AS day
@@ -7475,8 +7519,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
               ? `rooms ${value!.date_from}..${value!.date_to}: ${value!.availability}`
               : `prices ${value!.date ?? `${value!.date_from}..${value!.date_to}`}`;
           });
+      const secondRate = booking === "a stop-sell";
+      let stopSelling: (() => Promise<void>) | null = null;
       // The guest takes a room for the third night at the named moment, once.
-      let booked = booking === null;
+      let booked = booking === null || secondRate;
       await publishBookingPage(pool, propertyId);
       const bookAfter = async (
         moment: "upload" | "opening" | "activation",
@@ -7578,6 +7624,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           fetch: (async (url, init) => {
             const answer = await channex.send(url, init);
             await bookAfter("upload", 2);
+            await stopSelling?.();
             return answer;
           }) as typeof fetch,
           // As many nights per turn as production sends, without its waits.
@@ -7633,6 +7680,15 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
               [propertyId],
             )
           ).rows;
+        const workerTurn = async () => {
+          await schedule.enqueue();
+          await pool.query(
+            `UPDATE platform.jobs SET run_after=now()
+             WHERE property_id=$1 AND queue_name='pms.channex.management' AND status='pending'`,
+            [propertyId],
+          );
+          return runPmsChannexManagementWorkerOnce({ store, provider, workerId: "walk" });
+        };
         const steps: string[] = [];
         try {
           expect(await setup.start(context, propertyId)).toMatchObject({ ok: true });
@@ -7641,13 +7697,53 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             const now = await state();
             if (steps.at(-1) !== now.step) steps.push(now.step);
             if (now.status !== "running") break;
-            await schedule.enqueue();
-            await pool.query(
-              `UPDATE platform.jobs SET run_after=now()
-             WHERE property_id=$1 AND queue_name='pms.channex.management' AND status='pending'`,
-              [propertyId],
-            );
-            await runPmsChannexManagementWorkerOnce({ store, provider, workerId: "walk" });
+            await workerTurn();
+          }
+          if (secondRate) {
+            // VAY-2685: the hotel is live. It changes the live price and adds a rate; while that one's
+            // closed nights go out, it stops selling the live rate.
+            expect(await state()).toMatchObject({ status: "done" });
+            const early = await saveTerms(f, "early"),
+              before = channex.posts.length;
+            await publishRevision(f, context, capacity, 2, [
+              { terms: flex, nightlyMinor: "60000000" },
+              { terms: early, nightlyMinor: "40000000" },
+            ]);
+            const [liveRate] = channex.rates.keys();
+            const since = () =>
+              channex.posts
+                .slice(before)
+                .filter(({ path }) => path === "/api/v1/restrictions")
+                .map(({ body }) => {
+                  const values = body.values as unknown as Record<string, unknown>[];
+                  const live = values[0]!.rate_plan_id === liveRate;
+                  return `${live ? "live" : "new"} ${values[0]!.stop_sell ? "closed" : "open"}`;
+                });
+            stopSelling = async () => {
+              if (since().filter((sent) => sent === "new closed").length !== 2) return;
+              stopSelling = null;
+              await publishRevision(f, context, capacity, 3, [
+                { terms: flex, nightlyMinor: "60000000", stopSell: true },
+                { terms: early, nightlyMinor: "40000000" },
+              ]);
+            };
+            for (let turn = 0, idle = 0; turn < 120 && idle < 2; turn += 1)
+              idle = (await workerTurn()).outcome === "idle" ? idle + 1 : 0;
+            expect(channex.rates.size).toBe(2);
+            expect(since()).toEqual([
+              "live open",
+              "new closed",
+              "new closed",
+              "live closed",
+              ...days.slice(2).map(() => "new closed"),
+            ]);
+            for (const day of days)
+              expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                rate: "600000.00",
+                stop_sell: true,
+              });
+            expect(await failures()).toEqual([]);
+            return;
           }
         } finally {
           await schedule.close();
