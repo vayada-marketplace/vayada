@@ -6,6 +6,7 @@ import {
   BOOKING_GUEST_LANGUAGE_CODES,
   CURRENCY_OPTIONS,
   defaultCurrencyForCountry,
+  isBookingPageLanguage,
   LANGUAGE_OPTIONS,
   paymentMethodLabel,
   paymentMethodLabelKey,
@@ -95,6 +96,12 @@ describe("booking page languages", () => {
   it("offers a hotel exactly the languages the booking pages have", () => {
     expect([...codes].sort()).toEqual([...BOOKING_GUEST_LANGUAGE_CODES].sort());
     for (const code of POPULAR_LANGUAGE_CODES) expect(codes).toContain(code);
+  });
+
+  it("knows one of them from anything else (VAY-2680)", () => {
+    for (const code of BOOKING_GUEST_LANGUAGE_CODES) expect(isBookingPageLanguage(code)).toBe(true);
+    for (const other of ["ja", "DE", "de-DE", "", null, undefined, ["de"]])
+      expect(isBookingPageLanguage(other)).toBe(false);
   });
 
   // A picker with a list of its own offered Japanese, which no guest ever saw. The two files

@@ -206,6 +206,7 @@ export default function ReplacementBookingConfirmation({
         agency?.slug,
         // VAY-2545: the offer's own stay from "Book this offer": the booking is marked as Concierge's.
         conciergeOffer ?? null,
+        locale,
       );
       if (accepted.kind === "payment_required") setCardPayment(accepted);
       else if (accepted.kind === "payment_pending") setManualPayment(accepted);

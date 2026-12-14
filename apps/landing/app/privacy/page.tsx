@@ -15,7 +15,7 @@ export default function PrivacyPage() {
           <div className="mb-8">
             <h1 className="text-4xl md:text-5xl font-bold text-primary-800 mb-4">Privacy Policy</h1>
             <p className="text-gray-600">
-              <strong>Effective Date:</strong> December 9, 2026
+              <strong>Effective Date:</strong> December 14, 2026
             </p>
           </div>
 
@@ -605,10 +605,11 @@ export default function PrivacyPage() {
                 <ul className="list-disc list-inside ml-4 space-y-2">
                   <li>
                     <strong>Your booking:</strong> your name, email address, phone number, country,
-                    stay dates, rooms, guests, extras, price and payment method, and any arrival
-                    time or requests you add. The hotel uses this data to take and manage your
-                    booking and to contact you about it (Article 6(1) lit. b GDPR), and keeps it as
-                    long as it needs it for your stay and as tax and accounting rules require
+                    stay dates, rooms, guests, extras, price and payment method, any arrival time or
+                    requests you add, and the language of the page you booked on, so that emails
+                    about your booking can be in it. The hotel uses this data to take and manage
+                    your booking and to contact you about it (Article 6(1) lit. b GDPR), and keeps
+                    it as long as it needs it for your stay and as tax and accounting rules require
                     (Article 6(1) lit. c GDPR).
                   </li>
                   <li>

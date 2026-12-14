@@ -1,3 +1,4 @@
+import type { BookingPageLanguage } from "@vayada/locale-constants";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
@@ -28,6 +29,8 @@ type Input = {
   agencyPage?: { slug: string } | null;
   /** VAY-2545: the Concierge offer this booking came from, which the writer found and took. */
   conciergeOffer?: ConciergeBookingMark | null;
+  /** VAY-2680: the language of the booking page the guest booked on; absent when unknown. */
+  pageLanguage?: BookingPageLanguage;
 };
 const iso = (v: unknown): v is string =>
   typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
@@ -41,7 +44,7 @@ export async function stagePricingBookingDraft(client: PoolClient, slug: unknown
     throw new Error("Pricing booking draft is unavailable");
   };
   const { current, disclosure, command, finance, bookingId, publicReference, agencyPage } = input;
-  const { conciergeOffer } = input;
+  const { conciergeOffer, pageLanguage } = input;
   const scope = await lockPublicPricingAuthority(client, slug);
   if (
     !scope ||
@@ -176,6 +179,8 @@ export async function stagePricingBookingDraft(client: PoolClient, slug: unknown
         // VAY-2545: booked from a Concierge offer (which offer, and the chat it was sent in).
         // Attribution only, like the agency page: still the booking page's own direct booking.
         ...(conciergeOffer ? { conciergeOffer } : {}),
+        // VAY-2680: for the guest's emails. Without one they are in English.
+        ...(pageLanguage ? { pageLanguage } : {}),
       },
       finance.billingPlanSnapshot,
       terms,

@@ -136,6 +136,29 @@ it("names the agency page it is booked on in a header, leaving the command as it
   expect(sent(1).key).toBe(sent(0).key);
 });
 
+// VAY-2680: the page's language goes beside the command too, for the guest's emails.
+it("names the page's language in a header, leaving the command as it is", async () => {
+  const accept = (pageLanguage?: string) =>
+    acceptPricingQuote(
+      "hotel",
+      quote,
+      disclosure,
+      guest,
+      undefined,
+      "fresh",
+      undefined,
+      null,
+      pageLanguage,
+    );
+  await accept("de");
+  await accept();
+  const headers = (index: number) =>
+    fetcher.mock.calls[index]![1]!.headers as Record<string, string>;
+  expect(headers(0)["X-Vayada-Page-Language"]).toBe("de");
+  expect(headers(1)).not.toHaveProperty("X-Vayada-Page-Language");
+  expect(sent(1).body).toEqual(sent(0).body);
+});
+
 it("reuses uncertain retry keys and separates changed guest details", async () => {
   fetcher.mockRejectedValueOnce(new Error("network"));
   await expect(acceptPricingQuote("hotel", quote, disclosure, guest)).rejects.toThrow("network");

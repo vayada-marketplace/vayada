@@ -110,8 +110,10 @@ for (const [locale, width] of [
         },
       }),
     );
-    await page.route("**/bookings/quotes/*/accept", (route) =>
-      route.fulfill({
+    let sent: string | undefined;
+    await page.route("**/bookings/quotes/*/accept", (route) => {
+      sent = route.request().headers()["x-vayada-page-language"];
+      return route.fulfill({
         json: {
           kind: "payment_required",
           bookingId: "26760000-0000-4000-8000-000000000001",
@@ -125,8 +127,8 @@ for (const [locale, width] of [
             expiresAt: new Date(Date.now() + 900_000).toISOString(),
           },
         },
-      }),
-    );
+      });
+    });
     const shot = (step: string) =>
       page.screenshot({ path: testInfo.outputPath(`checkout-${locale}-${step}-${width}.png`) });
 
@@ -165,6 +167,8 @@ for (const [locale, width] of [
 
     const card = page.getByRole("region", { name: w.card });
     await expect(card).toContainText(w.held);
+    // VAY-2680: the booking keeps the page's language.
+    expect(sent).toBe(locale);
     await expect(card.getByRole("button", { name: w.pay })).toBeVisible();
     await card.scrollIntoViewIfNeeded();
     await shot("card");
