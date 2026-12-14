@@ -303,6 +303,14 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       statusReason: "no_booking_page",
     });
     expect(noPage?.prepare).toBeUndefined();
+    // Nor does the guest wait for nothing when the page can't be read.
+    deps.bookingPage.mockRejectedValueOnce(new Error("database down"));
+    const unread = await responder.respond({
+      conversation: conversation({ status: "asking" }),
+      event: message("12 to 15 December for 2 adults"),
+    });
+    expect(unread?.messages).toEqual([{ kind: "text", text: RULES_TEXTS.handover }]);
+    expect(unread?.update).toMatchObject({ status: "handed_over", statusReason: "search_failed" });
   });
 
   it("offers the nearest free dates with a button, and sends the offer on yes", async () => {

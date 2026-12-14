@@ -467,11 +467,13 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         offered.childAges.join() === childAges.join();
       if ("checkIn" in stay && sameParty(next.offered, stay))
         return handover(RULES_TEXTS.handover, "after_offer");
-      // Checked before the turn is claimed: without a booking page no offer link can be made.
-      const bookingPage = await deps.bookingPage(conversation.propertyId);
-      if (!bookingPage) return handover(RULES_TEXTS.handover, "no_booking_page");
+      // Checked before the turn is claimed: without a booking page no offer link can be made. When
+      // the page or the rooms can't be read, the team has the chat: no silence for the guest.
+      let page: string | null;
       let result: LiveStaySearchResult;
       try {
+        page = await deps.bookingPage(conversation.propertyId);
+        if (!page) return handover(RULES_TEXTS.handover, "no_booking_page");
         result = await deps.search({
           propertyId: conversation.propertyId,
           stay,
@@ -481,6 +483,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       } catch {
         return handover(RULES_TEXTS.handover, "search_failed");
       }
+      const bookingPage = page;
       if (result.status === "not_bookable" || result.status === "no_fit")
         return handover(RULES_TEXTS.handover, result.status);
       if (result.status === "past") return ask("dates", RULES_TEXTS.pastDates, withoutStay());

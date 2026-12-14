@@ -2221,6 +2221,7 @@ const conciergeRuntime = config.concierge
       allowedOrigins: config.authSession!.authAllowedOrigins,
       resolvePropertyId: (hotelId) =>
         bookingCustomDomainRepository.resolveCanonicalPropertyId(hotelId),
+      publicSite: publicHotelProfileRepository,
       payments: bookingPagePaymentSwitches(bookingWebCheckoutConfig),
       // `app` is made further down: read it when a message is logged.
       log: {
