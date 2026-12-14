@@ -51,5 +51,10 @@ export async function dispatchNextChannexClosedUpload(
     }
     return result;
   }
-  return { kind: "no_closed_upload" as const };
+  // Every rate left here has all its closed nights and waits for activation (VAY-2684).
+  const done: { kind: "no_closed_upload"; waiting?: number } = {
+    kind: "no_closed_upload",
+    waiting: candidates.rows.length,
+  };
+  return done;
 }

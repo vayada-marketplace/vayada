@@ -202,6 +202,16 @@ describe("api config", () => {
     expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_BATCH: "off" })).toThrow(
       "PMS_CHANNEX_SELF_SERVE_BATCH must be true or false",
     );
+    // VAY-2684: free rooms before a new rate, for self-serve hotels unless set otherwise.
+    expect(loadConfig(production).channexManagement.freeRoomsFirst).toBe("self_serve");
+    for (const mode of ["all", "off"])
+      expect(
+        loadConfig({ ...selfServeEnv, PMS_CHANNEX_FREE_ROOMS_FIRST: mode }).channexManagement
+          .freeRoomsFirst,
+      ).toBe(mode);
+    expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_FREE_ROOMS_FIRST: "true" })).toThrow(
+      "PMS_CHANNEX_FREE_ROOMS_FIRST must be self_serve, all or off",
+    );
     // The pilot list: only with self-serve on, never a listed owned hotel or a reserved test identity.
     const pilot = "26560000-0000-4000-8000-000000000001";
     expect(loadConfig(selfServeEnv).channexManagement.selfServePropertyIds).toEqual([]);
