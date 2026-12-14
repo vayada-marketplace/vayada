@@ -9,30 +9,10 @@ import {
   MapPinIcon,
 } from "@heroicons/react/24/outline";
 import { bookingSettingsService, type PropertySettings } from "@/services/booking";
+import { LANGUAGE_OPTIONS } from "@vayada/locale-constants";
 import { CURRENCY_OPTIONS } from "@/lib/constants/booking";
 
 type Tab = "property" | "notifications";
-
-const LANGUAGE_OPTIONS = [
-  { code: "en", label: "English" },
-  { code: "de", label: "German" },
-  { code: "fr", label: "French" },
-  { code: "es", label: "Spanish" },
-  { code: "id", label: "Indonesian" },
-  { code: "it", label: "Italian" },
-  { code: "pt", label: "Portuguese" },
-  { code: "nl", label: "Dutch" },
-  { code: "pl", label: "Polish" },
-  { code: "cs", label: "Czech" },
-  { code: "ro", label: "Romanian" },
-  { code: "hr", label: "Croatian" },
-  { code: "tr", label: "Turkish" },
-  { code: "ru", label: "Russian" },
-  { code: "ja", label: "Japanese" },
-  { code: "zh", label: "Chinese" },
-  { code: "ko", label: "Korean" },
-  { code: "ar", label: "Arabic" },
-];
 
 const DEFAULT_SETTINGS: PropertySettings = {
   slug: "",
@@ -363,7 +343,7 @@ export default function HotelSettingsSection({ hotelId }: { hotelId: string }) {
                             key={code}
                             className="inline-flex items-center gap-1 px-2 py-0.5 bg-primary-50 text-primary-700 text-[13px] rounded-full"
                           >
-                            {lang?.label || code}
+                            {lang?.name || code}
                             <button
                               onClick={() => removeLanguage(code)}
                               className="ml-0.5 text-primary-400 hover:text-primary-600"
@@ -390,7 +370,7 @@ export default function HotelSettingsSection({ hotelId }: { hotelId: string }) {
                                 onClick={() => addLanguage(lang.code)}
                                 className="block w-full text-left px-2.5 py-1.5 text-[13px] text-gray-700 hover:bg-gray-50"
                               >
-                                {lang.label}
+                                {lang.name}
                               </button>
                             ))}
                           </div>

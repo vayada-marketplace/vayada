@@ -802,7 +802,7 @@ test.describe("booking-admin settings no-legacy guard", () => {
 
     const assertHealthy = watchPageHealth(page, testInfo);
     await mockBookingAdminAuthenticatedSession(page);
-    // Japanese is configurable in the admin but the guest booking site cannot render it.
+    // Saved while Japanese could still be chosen; the guest booking site cannot render it.
     await mockBookingAdminShellRoutes(page, {
       propertySettings: { ...defaultBookingAdminPropertySettings, supported_languages: ["ja"] },
     });

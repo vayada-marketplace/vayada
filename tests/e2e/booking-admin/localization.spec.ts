@@ -313,4 +313,56 @@ test.describe("booking-admin guest display currency (VAY-2390)", () => {
     await page.screenshot({ path: testInfo.outputPath("localization-display-currency.png") });
     await assertHealthy();
   });
+
+  // Only languages the booking pages have are offered. One saved before that stays readable.
+  test("offers the booking page's languages, and keeps a saved one it no longer offers", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      !PROD,
+      "Requires a production booking-admin build so the authenticated shell hydrates.",
+    );
+
+    await mockBookingAdminBookingFlow(page);
+    await page.route(`**${BOOKING_ADMIN_LOCALIZATION_SETTINGS_PATH}*`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({
+        json: {
+          defaultCurrency: "EUR",
+          defaultLanguage: "ja",
+          supportedCurrencies: [],
+          supportedLanguages: ["ko", "nl"],
+          propertyCurrency: "EUR",
+        },
+      });
+    });
+    const assertHealthy = watchPageHealth(page, testInfo);
+
+    await page.goto("/settings/general#localization");
+    const language = page.getByRole("button", { name: "Japanese" });
+    await expect(language).toBeVisible();
+    await language.click();
+    const choices = language.locator("xpath=following-sibling::div").getByRole("button");
+    await expect(choices).toHaveText([
+      /English/,
+      /German/,
+      /French/,
+      /Spanish/,
+      /Indonesian/,
+      /Dutch/,
+      /Japanese/,
+    ]);
+    await page.getByRole("heading", { name: "Currency & Languages" }).click();
+
+    const more = page.locator("#booking-localization-additional-languages");
+    for (const name of ["Korean", "Chinese", "Russian", "Italian"]) {
+      await more.fill(name);
+      await expect(page.getByRole("option")).toHaveCount(0);
+    }
+    await more.fill("Dutch");
+    await expect(page.getByRole("option")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Remove ko" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("localization-languages.png") });
+    await assertHealthy();
+  });
 });
