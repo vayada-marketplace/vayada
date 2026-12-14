@@ -72,6 +72,7 @@ function service(
   options: {
     busy?: boolean;
     facts?: HotelFirstRunWriteFacts;
+    stateFacts?: HotelFirstRunPorts["stateFacts"];
     live?: boolean;
     plan?: object;
     activation?: Awaited<ReturnType<HotelFirstRunPorts["activation"]["activateWhenComplete"]>>;
@@ -94,6 +95,7 @@ function service(
       readSetupProgress: vi.fn(async () => ({ guestPayment: true, live: false })),
       isLive: vi.fn(async () => options.live ?? false),
     },
+    stateFacts: options.stateFacts,
     lock: {
       withPropertyLock: async (_id: string, work: () => Promise<unknown>) =>
         options.busy ? "busy" : work(),
@@ -105,7 +107,7 @@ function service(
       ]),
     },
   } as unknown as HotelFirstRunPorts;
-  return { first: createHotelFirstRunService(ports), plans, activation };
+  return { first: createHotelFirstRunService(ports), plans, activation, facts: ports.facts };
 }
 
 beforeEach(() => {
@@ -137,6 +139,17 @@ describe("hotel first run (VAY-2247, VAY-2451)", () => {
       hasCity: true,
       localityPublic: false,
     });
+  });
+
+  it("shows the state from the reads without locks; the run never uses them (VAY-2687)", async () => {
+    const stateFacts = { read: vi.fn(async () => facts) };
+    const { first, facts: locking } = service({ stateFacts });
+    await first.read(actor);
+    expect(stateFacts.read).toHaveBeenCalledTimes(1);
+    expect(locking.read).not.toHaveBeenCalled();
+    expect(await first.run(actor, request)).toMatchObject({ ok: true });
+    expect(stateFacts.read).toHaveBeenCalledTimes(1);
+    expect(locking.read).toHaveBeenCalled();
   });
 
   it("refuses a live hotel before any step writes (VAY-2582)", async () => {

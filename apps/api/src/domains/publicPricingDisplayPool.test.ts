@@ -1,7 +1,10 @@
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { installPostgresPoolRuntime } from "../platform/postgresRuntime.js";
+import {
+  installPostgresPoolRuntime,
+  isPostgresUnavailableError,
+} from "../platform/postgresRuntime.js";
 import {
   checkouts,
   displayPoolConfig,
@@ -134,9 +137,12 @@ describe("display prices pool (VAY-2458)", () => {
     expect(second).not.toBeNull();
     expect(released).toHaveBeenCalledOnce();
     // Nobody releases: the next one gives up.
-    const givenUp = expect(pool.connect()).rejects.toThrow("waited too long");
+    const givenUp = pool.connect().catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(50);
-    await givenUp;
+    const busy = await givenUp;
+    expect(busy).toMatchObject({ message: expect.stringContaining("waited too long") });
+    // The API's error handler answers 503 "database unavailable" for it (VAY-2687).
+    expect(isPostgresUnavailableError(busy)).toBe(true);
     second!.release();
     (await pool.connect()).release();
     expect(released).toHaveBeenCalledTimes(3);

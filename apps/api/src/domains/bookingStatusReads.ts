@@ -136,6 +136,19 @@ function snapshotQuery(client: PoolClient): { query: Query; close(): Promise<voi
   };
 }
 
+/** The hotel's calendar, read through one check's connection. */
+export function createBookingStatusOperatingCalendar(reads: Pool) {
+  const roomFacts = createPgPmsRoomFactsReadModel({ pool: reads });
+  return createPgPmsOperatingCalendarReadModel({
+    pool: reads,
+    propertyProfileEvidence: createPgHotelCatalogOperatingCalendarPropertyProfileEvidencePort({
+      pool: reads,
+      readOnly: true,
+    }),
+    roomEvidence: { roomFacts, roomCapacity: roomFacts },
+  });
+}
+
 /** What server.ts composes for publishing, reading through one check's connection instead. */
 export function createBookingStatusOwners(
   reads: Pool,
@@ -155,11 +168,7 @@ export function createBookingStatusOwners(
     readOnly: true,
   });
   const roomFacts = createPgPmsRoomFactsReadModel({ pool: reads });
-  const operatingCalendar = createPgPmsOperatingCalendarReadModel({
-    pool: reads,
-    propertyProfileEvidence,
-    roomEvidence: { roomFacts, roomCapacity: roomFacts },
-  });
+  const operatingCalendar = createBookingStatusOperatingCalendar(reads);
   const pricingCurrency = createPgPmsPricingReadModel(source);
   const finance = createPgFinancePaymentReadinessReadModel({
     ...source,
