@@ -83,6 +83,7 @@ function fakeFetch(respond: (call: Call) => Response | Promise<Response>) {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("createAiProvider", () => {
@@ -551,9 +552,13 @@ describe("createAiProvider", () => {
 
   it("gives up after the timeout and keeps the full reservation, since the call may have run", async () => {
     const ledger = fakeBudget();
+    // The time runs out once the request is sent. A real 20 ms can pass before that on a slow machine.
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
     const slowFetch = (async (_input: string | URL | Request, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+        deadline.abort(new DOMException("The call took too long", "TimeoutError"));
       })) as typeof globalThis.fetch;
     const provider = createAiProvider({
       enabledProviders: ["bedrock"],
@@ -567,6 +572,7 @@ describe("createAiProvider", () => {
       ok: false,
       reason: "failed",
     });
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(20);
     expect(ledger.reservations[0]!.holdMs).toBe(15_020);
     expect(ledger.settlements).toEqual([
       ["res-1", { status: "failed", costMicroUsd: ledger.reservations[0]!.reservedMicroUsd }],

@@ -7,6 +7,7 @@ import Image from "@/components/ReadyImage";
 import { useTranslations } from "next-intl";
 import { bookingImageSizes } from "@/components/booking/imageSizes";
 import { useHotel } from "@/contexts/HotelContext";
+import { useAmenityName } from "@/lib/roomAmenities";
 import type { PricingRoom } from "@/services/api/replacementOffers";
 import RoomPlace, { type GuestPlace } from "./RoomPlace";
 
@@ -58,6 +59,7 @@ export default function RoomDetailModal({
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const images = room.images ?? [];
   const amenities = room.amenities ?? [];
+  const amenityName = useAmenityName();
   const visibleAmenities = showAllAmenities
     ? amenities
     : amenities.slice(0, AMENITIES_PREVIEW_COUNT);
@@ -334,7 +336,7 @@ export default function RoomDetailModal({
                     <div id={amenitiesId} className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       {visibleAmenities.map((amenity, index) => (
                         <span
-                          key={`${amenity}-${index}`}
+                          key={`${amenity.name}-${index}`}
                           className="flex min-w-0 items-center gap-1.5 text-sm text-gray-600"
                         >
                           <svg
@@ -351,8 +353,8 @@ export default function RoomDetailModal({
                               d="M5 13l4 4L19 7"
                             />
                           </svg>
-                          <span className="truncate" title={amenity}>
-                            {amenity}
+                          <span className="truncate" title={amenityName(amenity)}>
+                            {amenityName(amenity)}
                           </span>
                         </span>
                       ))}

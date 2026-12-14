@@ -1,6 +1,6 @@
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   installPostgresPoolRuntime,
   isPostgresUnavailableError,
@@ -117,6 +117,8 @@ describe("display prices pool (VAY-2458)", () => {
   });
 
   it("checks out at most its size at once; the rest wait here, in turn and for a while", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const released = vi.fn();
     const pool = lockFreePool(
       {
@@ -127,7 +129,7 @@ describe("display prices pool (VAY-2458)", () => {
     const first = await pool.connect();
     let second: PoolClient | null = null;
     const waiting = pool.connect().then((client) => (second = client));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(49);
     expect(second).toBeNull();
     first.release();
     first.release(); // Once only.
@@ -135,7 +137,9 @@ describe("display prices pool (VAY-2458)", () => {
     expect(second).not.toBeNull();
     expect(released).toHaveBeenCalledOnce();
     // Nobody releases: the next one gives up.
-    const busy = await pool.connect().catch((error: Error) => error);
+    const givenUp = pool.connect().catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(50);
+    const busy = await givenUp;
     expect(busy).toMatchObject({ message: expect.stringContaining("waited too long") });
     // The API's error handler answers 503 "database unavailable" for it (VAY-2687).
     expect(isPostgresUnavailableError(busy)).toBe(true);

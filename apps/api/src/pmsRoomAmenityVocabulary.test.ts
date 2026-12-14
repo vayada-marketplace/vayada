@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   PMS_ROOM_AMENITY_KEYS_V1,
   createPmsRoomAmenityVocabularyValidationPort,
-  toPublicPmsRoomAmenityLabelsV1,
+  toPublicPmsRoomAmenitiesV1,
 } from "./domains/pmsRoomAmenityVocabulary.js";
 
 function key(value: string): PmsRoomAmenityKey {
@@ -12,6 +12,9 @@ function key(value: string): PmsRoomAmenityKey {
   if (!parsed) throw new Error(`Test key is syntactically invalid: ${value}`);
   return parsed;
 }
+
+const labels = (amenities: string[]) =>
+  toPublicPmsRoomAmenitiesV1(amenities).map(({ label }) => label);
 
 describe("PMS room amenity vocabulary", () => {
   const vocabulary = createPmsRoomAmenityVocabularyValidationPort();
@@ -70,7 +73,7 @@ describe("PMS room amenity vocabulary", () => {
   });
 
   it("publishes stable guest-facing labels instead of sorted internal keys", () => {
-    expect(toPublicPmsRoomAmenityLabelsV1(["balcony", "wifi", "air_conditioning"])).toEqual([
+    expect(labels(["balcony", "wifi", "air_conditioning"])).toEqual([
       "Wi-Fi",
       "Air conditioning",
       "Balcony",
@@ -79,7 +82,7 @@ describe("PMS room amenity vocabulary", () => {
 
   it("shows the host's own amenities as typed after the vocabulary, each name once", () => {
     expect(
-      toPublicPmsRoomAmenityLabelsV1([
+      labels([
         "Massage Service",
         "Reception",
         "Scooter Rental",
@@ -89,6 +92,17 @@ describe("PMS room amenity vocabulary", () => {
         "balcony",
       ]),
     ).toEqual(["Wi-Fi", "Balcony", "Massage Service", "Reception", "Scooter Rental"]);
+  });
+
+  it("names the key of our own amenities only, never of typed text that reads the same (VAY-2683)", () => {
+    expect(toPublicPmsRoomAmenitiesV1(["towels", "Air conditioning", "wi-fi"])).toEqual([
+      { label: "Towels", key: "towels" },
+      { label: "Air conditioning", key: null },
+      { label: "wi-fi", key: null },
+    ]);
+    expect(toPublicPmsRoomAmenitiesV1(["Wi-Fi", "wifi"])).toEqual([
+      { label: "Wi-Fi", key: "wifi" },
+    ]);
   });
 
   it.each([

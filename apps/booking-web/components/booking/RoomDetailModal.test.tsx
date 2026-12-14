@@ -24,7 +24,11 @@ const room = {
   roomTypeId: "villa-five",
   name: "Villa Five",
   description: "A quiet villa above the paddy fields.",
-  amenities: ["Private pool", "Air conditioning"],
+  amenities: [
+    { name: "Private pool" },
+    { name: "Air conditioning", key: "air_conditioning" },
+    { name: "Towels" },
+  ],
   images: [],
   offers: [],
 } as unknown as PricingRoom;
@@ -85,6 +89,18 @@ it("shows the hotel's check-in and check-out times under the description, above 
 it("says them in the guest's language", () => {
   render("de");
   expect(timesRow()).toBe("·Check-in ab 14:00·Check-out bis 11:00");
+});
+
+it("translates our own amenities, and leaves what the hotel typed (VAY-2683)", () => {
+  render();
+  for (const name of ["Private pool", "Air conditioning", "Towels"])
+    expect(details()).toContain(name);
+  render("de");
+  expect(details()).toContain("Klimaanlage");
+  expect(details()).not.toContain("Air conditioning");
+  // Typed by the hotel, though it reads like one of ours.
+  expect(details()).toContain("Towels");
+  expect(details()).toContain("Private pool");
 });
 
 it("shows only the time the hotel has, and no row without either", () => {
