@@ -7616,6 +7616,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           claimedEnableJobs: true,
           selfServeProvisioning: true,
         });
+        let walkNow = Date.now();
+        const walkClock = {
+          now: () => walkNow,
+          sleep: async (ms: number) => void (walkNow += ms),
+        };
         // As server.ts wires it under the claimed scope.
         const provider = createChannexManagementProvider({
           apiBaseUrl: "https://staging.channex.io",
@@ -7627,9 +7632,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             await stopSelling?.();
             return answer;
           }) as typeof fetch,
-          // As many nights per turn as production sends, without its waits.
-          uploadPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
-          availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0 },
+          // As many nights per turn as production sends, without its waits; waiting for Channex's
+          // limit of price requests (VAY-2685) passes on this clock only.
+          uploadPacing: { maxSends: 15, settleMs: 0, spacingMs: 0, ...walkClock },
+          availabilityPacing: { maxSends: 15, settleMs: 0, spacingMs: 0, ...walkClock },
           plans,
           dispatchClosedUpload: (lease, ports) =>
             dispatchNextChannexClosedUpload(worker, lease, ports),

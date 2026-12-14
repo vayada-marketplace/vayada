@@ -1267,6 +1267,8 @@ describe("closed upload worker completion", () => {
       activation?: "a room was taken" | "throws";
       /** VAY-2685: the hotel has live rates; what each look at their prices finds (then: current). */
       prices?: Array<"send" | "task pending" | "refused" | "rate limited">;
+      /** The hotel has no published prices (and so no live rates). */
+      unpublished?: boolean;
       published?: () => string;
       stopping?: () => boolean;
       spacingMs?: number;
@@ -1388,6 +1390,8 @@ describe("closed upload worker completion", () => {
                 log.push(
                   how?.whileUploading ? "look at live prices" : "look at live prices (strict)",
                 );
+                if (options.unpublished)
+                  return { kind: "unavailable" as const, reason: "publication_missing" };
                 const found = options.prices!.shift();
                 if (found === "refused")
                   return { kind: "unavailable" as const, reason: "owner_unavailable" };
@@ -1424,7 +1428,7 @@ describe("closed upload worker completion", () => {
           : {}),
         activatePublishedOffers: (async () => {
           log.push("activate");
-          if (options.prices && !options.activation)
+          if (options.prices && !options.activation && !options.unpublished)
             return { kind: "all_targets_active" as const, count: 1 };
           if (options.activation === "throws") throw new Error("connection lost");
           return options.activation
@@ -1438,6 +1442,7 @@ describe("closed upload worker completion", () => {
         counts,
         times,
         nightTimes,
+        elapsed: () => clock,
         sent: () => log.filter((step) => step.startsWith("SEND")),
         run: () => provider.execute(job("sync_ari"), { workerId: "worker" }),
       };
@@ -1775,6 +1780,41 @@ describe("closed upload worker completion", () => {
           code: "provider_unavailable",
           inProgress: true,
         });
+      });
+
+      it("keeps a 429's wait also in the middle of an upload", async () => {
+        let published = "revision 1";
+        const prices: Array<"rate limited"> = [];
+        const sync = turn({
+          first: true,
+          nights: 3,
+          prices,
+          published: () => published,
+          onNight: () => {
+            published = "revision 2";
+            prices.push("rate limited");
+          },
+        });
+        expect(await sync.run()).toMatchObject({
+          ok: false,
+          inProgress: true,
+          retryAfterMs: 90_000,
+        });
+        expect(sync.sent()).toEqual(["SEND closed night 1", "SEND live prices"]);
+      });
+
+      it("doesn't wait for Channex's limit when no closed night is due", async () => {
+        const sync = turn({ first: true, prices: Array(8).fill("send"), nights: 0 });
+        for (let send = 0; send < 8; send += 1)
+          expect(await sync.run()).toMatchObject({ code: "offer_delivery_retained" });
+        expect(await sync.run()).toMatchObject({ ok: true });
+        expect(sync.elapsed()).toBe(0);
+      });
+
+      it("goes on as before for a hotel without published prices", async () => {
+        const on = turn({ first: true, prices: [], unpublished: true });
+        const off = turn({ first: false, prices: [], unpublished: true });
+        expect(await on.run()).toEqual(await off.run());
       });
 
       it("looks afresh when a rate was just activated", async () => {

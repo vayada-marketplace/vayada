@@ -274,16 +274,16 @@ export function createChannexManagementProvider(config: {
   const fetcher = config.fetch ?? fetch;
   // VAY-2685: when each hotel's price requests of the last minute went out, whichever job sent them
   // (one worker runs them all; after a restart the count starts again).
-  const priceSends = new Map<string, number[]>();
+  const priceSends = new Map<string, Array<{ at: number; closed: boolean }>>();
   const recentPriceSends = (propertyId: string, now: number) =>
-    (priceSends.get(propertyId) ?? []).filter((at) => now - at < 60_000);
-  const countPriceSend = (propertyId: string, now: number) =>
-    void priceSends.set(propertyId, [...recentPriceSends(propertyId, now), now]);
+    (priceSends.get(propertyId) ?? []).filter(({ at }) => now - at < 60_000);
+  const countPriceSend = (propertyId: string, now: number, closed: boolean) =>
+    void priceSends.set(propertyId, [...recentPriceSends(propertyId, now), { at: now, closed }]);
   const priceSendWaitMs = (propertyId: string, now: number) => {
     const recent = recentPriceSends(propertyId, now);
     return recent.length < CLOSED_NIGHT_PRICE_SENDS
       ? 0
-      : recent.at(-CLOSED_NIGHT_PRICE_SENDS)! + 60_000 - now;
+      : recent.at(-CLOSED_NIGHT_PRICE_SENDS)!.at + 60_000 - now;
   };
   const readClosedUpload: Parameters<typeof dispatchNextChannexClosedUpload>[2]["get"] = async (
     path,
@@ -636,6 +636,9 @@ export function createChannexManagementProvider(config: {
       ): Promise<LivePricesCurrent | Awaited<ReturnType<ChannexManagementProvider["execute"]>>> => {
         let rateLimitedMs: number | null = null;
         const delivered = await deliveries.reconcile(lease, readClosedUpload);
+        // A hotel without published prices has no live rates: the sync goes on as before.
+        if (early && "reason" in delivered && delivered.reason === "publication_missing")
+          return { kind: "offer_ari_current", skipped: [] };
         if (delivered.kind !== "pending_deliveries_reconciled") {
           const stopped = failure(
             transientDeliveryReason(delivered.reason) ? "provider_unavailable" : "invalid_state",
@@ -677,6 +680,8 @@ export function createChannexManagementProvider(config: {
           ? await deliveries.prepare(lease, { whileUploading: true })
           : await deliveries.prepare(lease);
         if (delivery.kind === "offer_ari_current") return delivery;
+        if (early && delivery.kind === "unavailable" && delivery.reason === "publication_missing")
+          return { kind: "offer_ari_current", skipped: [] };
         if (delivery.kind !== "prepared")
           return failure(
             transientDeliveryReason(delivery.reason) ? "provider_unavailable" : "invalid_state",
@@ -686,7 +691,7 @@ export function createChannexManagementProvider(config: {
           if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
             throw new Error("Invalid Channex delivery scope.");
           signal.throwIfAborted();
-          countPriceSend(job.propertyId, uploadPacing.now());
+          countPriceSend(job.propertyId, uploadPacing.now(), false);
           const response = await fetcher(new URL(request.path, apiBaseUrl), {
             method: "POST",
             headers: { "user-api-key": apiKey, "content-type": "application/json" },
@@ -772,8 +777,15 @@ export function createChannexManagementProvider(config: {
         return rooms && !roomTurn.notReady ? rooms : livePricesAgain();
       };
       /** VAY-2685: both share Channex's limit of price requests; only the closed nights wait. */
-      const leaveRoomForLivePrices = async () => {
+      const leaveRoomForLivePrices = async (firstOfTurn: boolean) => {
         if (!liveFirst) return;
+        // Only while closed nights are going out: after a burst of live changes alone there may be
+        // none to send, and waiting would only hold back other hotels.
+        if (
+          firstOfTurn &&
+          !recentPriceSends(job.propertyId, uploadPacing.now()).some(({ closed }) => closed)
+        )
+          return;
         // In short pieces, so that a shutdown doesn't wait up to a minute.
         for (;;) {
           const wait = priceSendWaitMs(job.propertyId, uploadPacing.now());
@@ -960,7 +972,7 @@ export function createChannexManagementProvider(config: {
             if (request.method !== "POST" || request.path !== "/api/v1/restrictions")
               throw new Error("Invalid Channex upload scope.");
             signal.throwIfAborted();
-            countPriceSend(job.propertyId, uploadPacing.now());
+            countPriceSend(job.propertyId, uploadPacing.now(), true);
             return fetcher(new URL(request.path, apiBaseUrl), {
               method: "POST",
               headers: { "user-api-key": apiKey, "content-type": "application/json" },
@@ -977,7 +989,7 @@ export function createChannexManagementProvider(config: {
         });
         let result: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
         try {
-          await leaveRoomForLivePrices();
+          await leaveRoomForLivePrices(true);
           const live = await liveAgain();
           if (live) return live;
           result = await config.dispatchClosedUpload(lease, ports);
@@ -1034,10 +1046,15 @@ export function createChannexManagementProvider(config: {
             try {
               // VAY-2684, VAY-2685: a room taken, or a price or stop-sell changed meanwhile reaches
               // Channex before the next closed night.
-              await leaveRoomForLivePrices();
+              await leaveRoomForLivePrices(false);
               const live = await liveAgain();
               if (live)
-                return "attemptId" in live || roomTurn.refused ? live : retained(sentAttemptId);
+                // A wait Channex asked for (429) is kept; another failure the next turn names itself.
+                return "attemptId" in live ||
+                  roomTurn.refused ||
+                  ("inProgress" in live && live.inProgress)
+                  ? live
+                  : retained(sentAttemptId);
               if (uploadPacing.stopping()) return retained(sentAttemptId);
               next = await config.dispatchClosedUpload(lease, ports);
             } catch {
