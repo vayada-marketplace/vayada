@@ -42,6 +42,13 @@ export const RULES_TEXTS = {
 export const SEND_OFFER_PAYLOAD = "concierge:send-offer";
 
 /**
+ * VAY-2692 (decision 301): the PMS Inbox's "Check guest" mark, on a chat Concierge asks for dates
+ * although its first message may come from a guest who is already staying. It stays while Concierge
+ * keeps asking without dates or guests, and goes once the guest names them or an offer is sent.
+ */
+export const CHECK_GUEST = "check_guest";
+
+/**
  * What the Concierge page's guest preview (decision 257) shows: the reply to its sample message
  * ("Is the villa free from 12 to 15 Dec?"), board chat 1. Null without the hotel's name, as then
  * Concierge sends nothing.
@@ -389,6 +396,12 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         delete out.wanted;
         return out;
       };
+      // The "Check guest" mark: from a doubtful first message, until the guest names dates or guests.
+      const checkGuest =
+        (first ? parsed.doubtful : conversation.statusReason === CHECK_GUEST && !changed) &&
+        !next.stay &&
+        next.adults === undefined &&
+        next.total === undefined;
       // At most 3 questions per chat (the table's limit too), then the team has it.
       const ask = (kind: Asked, message?: string, request: RulesRequest = next): ConciergeTurn =>
         conversation.questionsAsked >= QUESTIONS_MAX
@@ -410,7 +423,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
                 }[kind],
               {
                 status: "asking",
-                statusReason: null,
+                statusReason: checkGuest ? CHECK_GUEST : null,
                 questionsAsked: conversation.questionsAsked + 1,
                 request: { ...request, asked: kind },
               },

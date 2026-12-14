@@ -90,12 +90,14 @@ export type InboxThread = {
 /**
  * `concierge`: Concierge answers. `team`: taken over; Concierge stays quiet until
  * `teamActiveUntil`. `off`: Concierge doesn't answer here. `guestUsername` needs guest-contact access.
+ * `checkGuest` (VAY-2692): Concierge asked for dates, but the guest may already be staying.
  */
 export type InboxConciergeState = {
   answering: "concierge" | "team" | "off";
   teamActiveUntil: string | null;
   guestUsername: string | null;
   accountUsername: string | null;
+  checkGuest?: boolean;
 };
 
 export type InboxAttachment =

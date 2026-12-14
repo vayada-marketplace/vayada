@@ -13,6 +13,7 @@ import {
   DocumentDuplicateIcon,
   EllipsisHorizontalIcon,
   EnvelopeIcon,
+  FlagIcon,
   FunnelIcon,
   LockClosedIcon,
   MagnifyingGlassIcon,
@@ -1695,6 +1696,7 @@ export default function InboxWorkspace() {
                 // Instagram (decision 257): no reply box; the team answers in the Instagram app.
                 <ConciergeBar
                   concierge={activeDetail.thread.concierge}
+                  done={activeDetail.thread.attentionState === "done"}
                   canTakeOver={canReply === true}
                   busy={mutationBusy === "take-over"}
                   error={composerError}
@@ -2231,6 +2233,9 @@ function RowChip({
       </Chip>
     );
   if (thread.attentionState === "done") return null;
+  // VAY-2692: Concierge asked for dates, but the guest may already be staying.
+  if (thread.concierge?.answering === "concierge" && thread.concierge.checkGuest)
+    return <Chip tone="warn">{t("inbox.conciergeCheckGuest")}</Chip>;
   if (thread.concierge && thread.concierge.answering !== "off")
     return (
       <Chip tone="grey">
@@ -2921,6 +2926,8 @@ function InternalNoteItem({
 /** VAY-2496 (decision 257): who answers an Instagram chat, instead of the reply box. */
 function ConciergeBar(props: {
   concierge: NonNullable<InboxThread["concierge"]>;
+  /** The chat is marked done: the "Check guest" line is answered. */
+  done: boolean;
   canTakeOver: boolean;
   busy: boolean;
   error: string | null;
@@ -2928,11 +2935,19 @@ function ConciergeBar(props: {
 }) {
   const { t, locale } = useTranslation();
   const { answering, teamActiveUntil, guestUsername } = props.concierge;
+  // VAY-2692 (decision 301): until the chat is clearly a booking, taken over or marked done.
+  const checkGuest = answering === "concierge" && props.concierge.checkGuest && !props.done;
   return (
     <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3">
       {props.error && (
         <p role="alert" className="mb-2 text-xs text-red-700">
           {props.error}
+        </p>
+      )}
+      {checkGuest && (
+        <p className="mb-2 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-sm leading-5 text-amber-800">
+          <FlagIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          {t("inbox.conciergeCheckGuestLine")}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

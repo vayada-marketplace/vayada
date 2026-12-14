@@ -130,13 +130,16 @@ export type PmsInboxThreadSummary = {
  * `concierge`: Concierge answers this chat. `team`: the hotel's team took it over (Take over, or a
  * reply in the Instagram app) and Concierge stays quiet until `teamActiveUntil`. `off`: Concierge
  * doesn't answer (switched off, disconnected, or the chat was made anonymous).
- * `guestUsername` is guest contact data: only for staff who may read guest contacts.
+ * `guestUsername` is guest contact data: only for staff who may read guest contacts. `checkGuest`
+ * (VAY-2692): Concierge asked for dates, and the guest's first message may come from a guest who is
+ * already staying, so the team should look.
  */
 export type PmsInboxConciergeState = {
   answering: "concierge" | "team" | "off";
   teamActiveUntil: string | null;
   guestUsername: string | null;
   accountUsername: string | null;
+  checkGuest: boolean;
 };
 
 /** VAY-2496: the Inbox's "Take over" on a Concierge chat (decision 257). */

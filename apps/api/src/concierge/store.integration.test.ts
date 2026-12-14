@@ -491,6 +491,17 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
       [fresh.id],
     );
     expect(rows[0]).toEqual({ reason: "send_failed", version: fresh.version + 2 });
+    // The "Check guest" mark stays through a failed send (VAY-2692).
+    await pool.query(
+      "UPDATE booking.concierge_conversations SET status_reason = 'check_guest' WHERE id = $1",
+      [fresh.id],
+    );
+    await store.noteSendFailed(fresh.id);
+    const marked = await pool.query<{ reason: string }>(
+      "SELECT status_reason AS reason FROM booking.concierge_conversations WHERE id = $1",
+      [fresh.id],
+    );
+    expect(marked.rows[0]).toEqual({ reason: "check_guest" });
   });
 
   it("counts Concierge's replies per day and its offers, per chat and for the hotel (VAY-2546)", async () => {

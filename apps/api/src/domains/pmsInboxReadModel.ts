@@ -84,6 +84,7 @@ type ThreadRow = {
   conciergeTeamActiveUntil: Date | string | null;
   conciergeGuestUsername: string | null;
   conciergeAccountUsername: string | null;
+  conciergeCheckGuest: boolean | null;
 };
 
 type TimelineRow = {
@@ -186,7 +187,8 @@ const THREAD_COLUMNS = `thread.id::text, thread.version::text, thread.attention_
           THEN COALESCE(concierge.guest_username,
             CASE WHEN thread.guest_display_name ~ '^@[A-Za-z0-9._]{1,30}$'
               THEN substr(thread.guest_display_name, 2) END) END AS "conciergeGuestUsername",
-        concierge.account_username AS "conciergeAccountUsername"`;
+        concierge.account_username AS "conciergeAccountUsername",
+        concierge.check_guest AS "conciergeCheckGuest"`;
 
 // VAY-2496: Concierge's Instagram chats show with OTA and email conversations (decision 257). The
 // team answers them in the Instagram app, so they never take a reply here.
@@ -248,7 +250,11 @@ const THREAD_FROM = `FROM pms.message_threads thread
     SELECT connection.username AS account_username,
            connection.status = 'active' AS connection_active,
            COALESCE(settings.live, FALSE) AS live,
-           conversation.team_active_until, conversation.guest_username
+           conversation.team_active_until, conversation.guest_username,
+           -- VAY-2692: Concierge asked for dates, and the first message may come from a staying guest.
+           -- Once the team has answered or taken over, the mark is done, also after their 7 days.
+           (conversation.status = 'asking' AND conversation.status_reason = 'check_guest'
+             AND conversation.team_active_until IS NULL) AS check_guest
     FROM booking.concierge_connections connection
     LEFT JOIN booking.concierge_conversations conversation
       ON conversation.connection_id = connection.id
@@ -806,6 +812,7 @@ function toSummary(
             teamActiveUntil: instant(row.conciergeTeamActiveUntil),
             guestUsername: row.conciergeGuestUsername,
             accountUsername: row.conciergeAccountUsername,
+            checkGuest: row.conciergeCheckGuest === true,
           }
         : null,
   };

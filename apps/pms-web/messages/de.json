@@ -1226,6 +1226,8 @@
   "inbox.senderTeamInInstagram": "Ihr Team · in Instagram",
   "inbox.instagramTo": "an @{account}",
   "inbox.conciergeAnswers": "Concierge beantwortet diesen Chat. Antworten Sie dem Gast in Instagram.",
+  "inbox.conciergeCheckGuest": "Gast prüfen",
+  "inbox.conciergeCheckGuestLine": "Concierge hat nach Daten gefragt. Prüfe, ob der Gast nicht schon bei euch wohnt.",
   "inbox.conciergeTeamHasChat": "Ihr Team hat diesen Chat übernommen. Concierge antwortet hier bis zum {date} nicht.",
   "inbox.conciergeReplyInInstagram": "Antworten Sie dem Gast in Instagram.",
   "inbox.takeOver": "Übernehmen",

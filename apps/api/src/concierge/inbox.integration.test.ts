@@ -317,6 +317,24 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
       attentionCounts: { needsAttention: 1, followUp: 0 },
     });
 
+    // "Check guest" (VAY-2692): only while Concierge is asking after a doubtful first message.
+    const mark = (status: string, reason: string | null) =>
+      admin.query(
+        "UPDATE booking.concierge_conversations SET status = $2, status_reason = $3 WHERE connection_id = $1",
+        [connectionId, status, reason],
+      );
+    const marked = async () => {
+      const listed = await list({});
+      return listed.ok && listed.value.items[0]!.thread.concierge?.checkGuest;
+    };
+    expect(await marked()).toBe(false);
+    await mark("asking", null);
+    expect(await marked()).toBe(false);
+    await mark("handed_over", "check_guest");
+    expect(await marked()).toBe(false);
+    await mark("asking", "check_guest");
+    expect(await marked()).toBe(true);
+
     // Take over: Concierge stays quiet for 7 days and a reply it is still preparing is cancelled.
     const takeOver = createPgPmsInboxConciergePort({ pool });
     const versionBefore = await conversationVersion(connectionId, guest);
@@ -328,6 +346,20 @@ describe.skipIf(!url)("Concierge Inbox writer (VAY-2540)", () => {
       ok: true,
       value: { items: [{ thread: { concierge: concierge("team", taken!.teamActiveUntil) } }] },
     });
+    // Their 7 days are over and nobody wrote: Concierge answers again, and the mark the team saw to
+    // doesn't come back.
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET team_active_until = now() - interval '1 minute' WHERE connection_id = $1",
+      [connectionId],
+    );
+    expect(await list({})).toMatchObject({
+      ok: true,
+      value: { items: [{ thread: { concierge: { answering: "concierge", checkGuest: false } } }] },
+    });
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET team_active_until = $2 WHERE connection_id = $1",
+      [connectionId, taken!.teamActiveUntil],
+    );
     // Only this property's Concierge chats.
     const elsewhere = await newProperty();
     await expect(takeOver.takeOver({ propertyId: elsewhere, threadId })).resolves.toBeNull();
