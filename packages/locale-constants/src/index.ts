@@ -560,3 +560,56 @@ function normalizedNationalityName(value: string): string {
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
+
+/** The room amenities a hotel can pick, by the key a room stores, with their English names (VAY-2683).
+ * The API checks and names amenities with this list, and the booking pages translate each key
+ * (booking-web `amenities` messages). An amenity a hotel typed itself is stored as text, not a key. */
+export const ROOM_AMENITY_NAMES = {
+  air_conditioning: "Air conditioning",
+  balcony: "Balcony",
+  bathrobe: "Bathrobe",
+  bathtub: "Bathtub",
+  bed_linen: "Bed linen",
+  blackout_curtains: "Blackout curtains",
+  clothes_rack: "Clothes rack",
+  dining_table: "Dining table",
+  dryer: "Dryer",
+  electric_kettle: "Electric kettle",
+  extra_pillows: "Extra pillows",
+  fan: "Fan",
+  fire_extinguisher: "Fire extinguisher",
+  fireplace: "Fireplace",
+  first_aid_kit: "First aid kit",
+  flat_screen_tv: "Flat-screen TV",
+  free_toiletries: "Free toiletries",
+  hairdryer: "Hairdryer",
+  heating: "Heating",
+  hot_tub: "Hot tub",
+  in_room_safe: "In-room safe",
+  iron_and_ironing_board: "Iron and ironing board",
+  kitchen: "Kitchen",
+  kitchenware: "Kitchenware",
+  laptop_friendly_workspace: "Laptop-friendly workspace",
+  microwave: "Microwave",
+  minibar: "Minibar",
+  non_smoking: "Non-smoking",
+  refrigerator: "Refrigerator",
+  shower: "Shower",
+  slippers: "Slippers",
+  smart_tv: "Smart TV",
+  smoke_detector: "Smoke detector",
+  stovetop: "Stovetop",
+  streaming_services: "Streaming services",
+  toilet: "Toilet",
+  toilet_paper: "Toilet paper",
+  towels: "Towels",
+  tv: "TV",
+  wardrobe: "Wardrobe",
+  washing_machine: "Washing machine",
+  wifi: "Wi-Fi",
+  work_desk: "Work desk",
+} as const;
+export type RoomAmenityKey = keyof typeof ROOM_AMENITY_NAMES;
+
+export const isRoomAmenityKey = (value: unknown): value is RoomAmenityKey =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(ROOM_AMENITY_NAMES, value);

@@ -11,6 +11,7 @@ const LOCALE_MAP: Record<string, string> = {
   fr: "fr-FR",
   es: "es-ES",
   id: "id-ID",
+  nl: "nl-NL",
 };
 
 export function resolveLocale(locale?: string): string {

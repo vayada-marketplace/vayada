@@ -14,6 +14,7 @@ it("reads the room cards' size, category and amenity labels (VAY-2190)", () => {
     bedrooms: 1,
     bathrooms: null,
     amenities: ["Wi-Fi", "Air conditioning", "Bathtub", "Rooftop terrace"],
+    amenityKeys: ["wifi", "air_conditioning", "bathtub", null],
   });
   // Legacy rooms saved the size as a plain number of square metres and a free-text category.
   expect(roomCardFacts({ category: " Double ", attributes: { size: 18 }, amenities: [] })).toEqual({
@@ -22,6 +23,7 @@ it("reads the room cards' size, category and amenity labels (VAY-2190)", () => {
     bedrooms: null,
     bathrooms: null,
     amenities: [],
+    amenityKeys: [],
   });
 });
 
@@ -75,12 +77,20 @@ it("leaves out what the card can't show", () => {
       attributes: { size: { value: 300, unit: "sqft" } },
       amenities: [3, "", "x".repeat(81)],
     }),
-  ).toEqual({ size: null, category: null, bedrooms: null, bathrooms: null, amenities: [] });
+  ).toEqual({
+    size: null,
+    category: null,
+    bedrooms: null,
+    bathrooms: null,
+    amenities: [],
+    amenityKeys: [],
+  });
   expect(roomCardFacts({ category: "", attributes: null, amenities: "wifi" })).toEqual({
     size: null,
     category: null,
     bedrooms: null,
     bathrooms: null,
     amenities: [],
+    amenityKeys: [],
   });
 });

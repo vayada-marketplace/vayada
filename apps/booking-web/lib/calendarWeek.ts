@@ -9,6 +9,7 @@ const WEEKS: Record<string, { first: number; names: readonly string[] }> = {
   es: { first: 1, names: ["DO", "LU", "MA", "MI", "JU", "VI", "SÁ"] },
   fr: { first: 1, names: ["DI", "LU", "MA", "ME", "JE", "VE", "SA"] },
   id: { first: 0, names: ["MIN", "SEN", "SEL", "RAB", "KAM", "JUM", "SAB"] },
+  nl: { first: 1, names: ["ZO", "MA", "DI", "WO", "DO", "VR", "ZA"] },
 };
 
 const week = (locale: string) => WEEKS[locale] ?? WEEKS.en!;

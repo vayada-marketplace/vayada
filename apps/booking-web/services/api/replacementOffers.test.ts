@@ -137,7 +137,9 @@ it("keeps the room cards' content and drops malformed parts without failing sele
             category: "Double",
             bedrooms: 2,
             bathrooms: 1.5,
-            amenities: ["Free WiFi", "", 3],
+            amenities: ["Towels", "", 3, "Towels", "Sauna", "Pool"],
+            // A key this page doesn't know (a newer API's) leaves the API's own words.
+            amenityKeys: ["towels", null, "wifi", null, "sauna"],
             offers: [
               {
                 ...rooms[0].offers[0],
@@ -182,7 +184,12 @@ it("keeps the room cards' content and drops malformed parts without failing sele
       category: "Double",
       bedrooms: 2,
       bathrooms: 1.5,
-      amenities: ["Free WiFi"],
+      amenities: [
+        { name: "Towels", key: "towels" },
+        { name: "Towels" },
+        { name: "Sauna" },
+        { name: "Pool" },
+      ],
       offers: [
         {
           ...rooms[0].offers[0],

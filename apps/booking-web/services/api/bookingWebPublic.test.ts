@@ -166,7 +166,7 @@ describe("Booking Web public hotel adapter", () => {
     );
 
     expect(hotel.contact).toEqual({
-      address: "Innsbruck, Tyrol, AT",
+      address: "Innsbruck, Tyrol",
       phone: "+43 512 555 0100",
       email: "stay@alpenrose.example",
       whatsapp: "+43 660 555 0100",
@@ -203,7 +203,7 @@ describe("Booking Web public hotel adapter", () => {
     );
 
     expect(empty.contact).toEqual({
-      address: "Innsbruck, Tyrol, AT",
+      address: "Innsbruck, Tyrol",
       phone: "",
       email: "",
       whatsapp: undefined,
