@@ -71,7 +71,21 @@ function memoryStore(live = true) {
       [...conversations.values()].reduce((sum, chat) => sum + chat.repliesToday, 0),
     recordGuestMessage: async (_connection, guest, at) => {
       const was = current(guest);
-      return save({ ...was, lastGuestMessageAt: latest(was.lastGuestMessageAt, at) });
+      const fresh =
+        was.status !== "booked" && was.teamActiveUntil !== null && at > was.teamActiveUntil;
+      return save({
+        ...was,
+        lastGuestMessageAt: latest(was.lastGuestMessageAt, at),
+        ...(fresh && {
+          status: "new",
+          statusReason: null,
+          questionsAsked: 0,
+          request: null,
+          offersSent: 0,
+          teamActiveUntil: null,
+          version: was.version + 1,
+        }),
+      });
     },
     recordTeamReply: async (_connection, guest, at) => {
       const was = current(guest);

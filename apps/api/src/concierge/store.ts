@@ -8,7 +8,8 @@ import type { SealedToken } from "./tokenCodec.js";
  * the messages live in the PMS Inbox (decision 243).
  */
 
-/** After a team member writes in a chat, Concierge stays quiet there this long (spec §9). */
+/** After a team member writes in a chat, Concierge stays quiet there this long (spec §9); the
+ * guest's next message after it starts the chat fresh (VAY-2690). */
 export const TEAM_TAKEOVER = "7 days";
 
 export type ConversationStatus =
@@ -148,16 +149,29 @@ const CLAIM_MESSAGE = `
   SELECT false, sent_by FROM booking.concierge_message_ids
    WHERE connection_id = $1 AND message_id = $2 AND NOT EXISTS (SELECT 1 FROM inserted)`;
 
+// The guest wrote after the team's quiet period (VAY-2690): the chat is Concierge's again and starts
+// fresh, with the greeting and without the old request, questions or offers. A booked chat stays.
+const STARTS_FRESH = `(chat.status <> 'booked'
+  AND EXCLUDED.last_guest_message_at > chat.team_active_until)`;
+
 // A message older than the last one seen (a late retry) never moves the time back. A guest
-// message alone doesn't change the version: only a claimed turn or a team reply does, so a
-// sticker sent while a reply is prepared doesn't cancel that reply.
+// message alone doesn't change the version: only a claimed turn, a team reply or a fresh start
+// does, so a sticker sent while a reply is prepared doesn't cancel that reply. The SET expressions
+// read the row before the update, so the quiet period's end counts for all of them, once.
 const RECORD_GUEST_MESSAGE = `
-  INSERT INTO booking.concierge_conversations
+  INSERT INTO booking.concierge_conversations AS chat
     (property_id, connection_id, guest_external_id, last_guest_message_at)
   VALUES ($1, $2, $3, $4)
   ON CONFLICT (connection_id, guest_external_id) DO UPDATE
      SET last_guest_message_at = GREATEST(
-           booking.concierge_conversations.last_guest_message_at, EXCLUDED.last_guest_message_at),
+           chat.last_guest_message_at, EXCLUDED.last_guest_message_at),
+         status = CASE WHEN ${STARTS_FRESH} THEN 'new' ELSE chat.status END,
+         status_reason = CASE WHEN ${STARTS_FRESH} THEN NULL ELSE chat.status_reason END,
+         questions_asked = CASE WHEN ${STARTS_FRESH} THEN 0 ELSE chat.questions_asked END,
+         request = CASE WHEN ${STARTS_FRESH} THEN NULL ELSE chat.request END,
+         offers_sent = CASE WHEN ${STARTS_FRESH} THEN 0 ELSE chat.offers_sent END,
+         team_active_until = CASE WHEN ${STARTS_FRESH} THEN NULL ELSE chat.team_active_until END,
+         version = chat.version + CASE WHEN ${STARTS_FRESH} THEN 1 ELSE 0 END,
          updated_at = now()
   RETURNING ${CONVERSATION_COLUMNS}`;
 

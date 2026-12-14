@@ -7,6 +7,9 @@ import {
   createHotelSetupOrdinaryLoginFixture,
   type HotelSetupOrdinaryLoginFixture,
 } from "../hotelSetupOrdinaryLogin.fixture.js";
+import { createConciergeCore } from "./core.js";
+import { createFakeChannel } from "./fakeChannel.fixture.js";
+import { createRulesResponder, RULES_TEXTS } from "./rulesResponder.js";
 import { createPgConciergeStore, readHotelName, type ActiveConnection } from "./store.js";
 
 /**
@@ -242,6 +245,142 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
     );
     expect(rows[0]).toMatchObject({ status: "handed_over", request: { adults: 8 } });
     expect(rows[0]!.until.getTime()).toBeGreaterThan(Date.now() + 6 * DAY);
+  });
+
+  it("starts a chat fresh with the guest's first message after the team's 7 days (VAY-2690)", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    await goLive(property);
+    const guest = "9000000000000021";
+    const at = (days: number) => new Date(Date.now() + days * DAY);
+    const handOver = async (id: string, version: number) =>
+      expect(
+        await store.updateConversation(
+          id,
+          version,
+          connection.tokenRevision,
+          {
+            status: "handed_over",
+            statusReason: "limit_offers",
+            questionsAsked: 3,
+            request: { adults: 2 },
+          },
+          { reply: true, offers: 3 },
+        ),
+      ).toBe(true);
+    const first = await store.recordGuestMessage(connection, guest, at(0));
+    await handOver(first.id, first.version);
+    const old = { status: "handed_over", questionsAsked: 3, offersSent: 3, request: { adults: 2 } };
+
+    // Within the 7 days nothing changes.
+    const during = await store.recordGuestMessage(connection, guest, at(6));
+    expect(during).toMatchObject(old);
+
+    // The hotel answered on day 5: the team has the chat for 7 days from then.
+    const answered = await store.recordTeamReply(connection, guest, at(5));
+    expect(await store.recordGuestMessage(connection, guest, at(11))).toMatchObject({
+      ...old,
+      version: answered.version,
+    });
+
+    const fresh = await store.recordGuestMessage(connection, guest, at(12.01));
+    expect(fresh).toMatchObject({
+      id: first.id,
+      status: "new",
+      statusReason: null,
+      questionsAsked: 0,
+      offersSent: 0,
+      request: null,
+      teamActiveUntil: null,
+      // A reply prepared for the old chat isn't sent.
+      version: answered.version + 1,
+    });
+
+    // Only once: the new chat goes on like any other.
+    expect(
+      await store.updateConversation(
+        fresh.id,
+        fresh.version,
+        connection.tokenRevision,
+        { status: "asking", statusReason: null, questionsAsked: 1, request: { adults: 3 } },
+        { reply: true, offers: 0 },
+      ),
+    ).toBe(true);
+    expect(await store.recordGuestMessage(connection, guest, at(13))).toMatchObject({
+      status: "asking",
+      questionsAsked: 1,
+      request: { adults: 3 },
+      version: fresh.version + 1,
+    });
+  });
+
+  it("keeps a booked chat booked after the team's 7 days", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    const guest = "9000000000000022";
+    const chat = await store.recordTeamReply(connection, guest, new Date(Date.now() - 8 * DAY));
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET status = 'booked' WHERE id = $1",
+      [chat.id],
+    );
+    expect(await store.recordGuestMessage(connection, guest, new Date())).toMatchObject({
+      status: "booked",
+      version: chat.version,
+    });
+  });
+
+  it("greets and answers again after the 7 days, and stays quiet before (VAY-2690)", async () => {
+    const property = await newProperty();
+    const { store, connection } = await connect(property);
+    await goLive(property);
+    const channel = createFakeChannel();
+    let now = new Date();
+    const core = createConciergeCore({
+      store,
+      channels: [channel],
+      openToken: async () => "page-token",
+      now: () => now,
+      responder: createRulesResponder({
+        hotelName: async () => "Test Villas",
+        today: async () => now.toISOString().slice(0, 10),
+        search: async () => {
+          throw new Error("not searched without dates");
+        },
+        offers: { create: async () => null },
+        bookingPage: async () => "https://test-villas.example",
+        guestName: async () => null,
+      }),
+    });
+    const write = async (days: number, text: string) => {
+      now = new Date(Date.now() + days * DAY);
+      const before = channel.sent.length;
+      const outcome = await core.handle({
+        channel: "instagram",
+        kind: "guest_message",
+        externalAccountId: connection.externalAccountId,
+        guestExternalId: "9000000000000023",
+        messageId: `vay-2690-${days}-${property}`,
+        occurredAt: now,
+        text,
+        hasAttachment: false,
+        quickReply: null,
+      });
+      const sent = channel.sent
+        .slice(before)
+        .flatMap(({ message }) => (message.kind === "text" ? [message.text] : []));
+      return { outcome: outcome.outcome, sent };
+    };
+    const greeting = RULES_TEXTS.greeting("Test Villas");
+
+    expect(await write(0, "Is breakfast included?")).toEqual({
+      outcome: "replied",
+      sent: [`${greeting}\n${RULES_TEXTS.holding}`],
+    });
+    expect(await write(6, "Do you have a room free?")).toEqual({ outcome: "silent", sent: [] });
+    expect(await write(8, "Do you have a room free?")).toEqual({
+      outcome: "replied",
+      sent: [`${greeting}\n${RULES_TEXTS.askBoth}`],
+    });
   });
 
   it("times each handover once, for the hotel's alert, and never the team's own take-over (VAY-2552)", async () => {
