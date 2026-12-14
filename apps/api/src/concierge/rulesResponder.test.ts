@@ -3,7 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { LiveStaySearchResult } from "../domains/liveStaySearch.js";
 import type { ChannelEvent } from "./channel.js";
 import type { ConciergeTurn } from "./core.js";
-import { createRulesResponder, money, RULES_TEXTS, SEND_OFFER_PAYLOAD } from "./rulesResponder.js";
+import {
+  CHECK_GUEST,
+  createRulesResponder,
+  money,
+  RULES_TEXTS,
+  SEND_OFFER_PAYLOAD,
+} from "./rulesResponder.js";
 import type { ConversationState } from "./store.js";
 
 // VAY-2544, rules first: the hotel's today is 9 December 2026.
@@ -152,6 +158,53 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     expect(middle?.update.request).not.toHaveProperty("asked");
     expect(deps.search).not.toHaveBeenCalled();
     expect(deps.offers.create).not.toHaveBeenCalled();
+  });
+
+  it("marks a doubtful first message for the team until the guest names dates or guests (VAY-2692)", async () => {
+    const { responder } = setup();
+    const first = await responder.respond({
+      conversation: conversation(),
+      event: message("Can we bring our dog to the villa?"),
+    });
+    expect(textOf(first)).toBe(`${GREETING}\n${RULES_TEXTS.askBoth}`);
+    expect(first?.update).toMatchObject({ status: "asking", statusReason: CHECK_GUEST });
+
+    // Still no dates or guests: the mark stays.
+    const asked = conversation({
+      status: "asking",
+      statusReason: CHECK_GUEST,
+      questionsAsked: 1,
+      request: { asked: "both" },
+    });
+    const vague = await responder.respond({
+      conversation: asked,
+      event: message("Is it allowed?"),
+    });
+    expect(vague?.update).toMatchObject({ status: "asking", statusReason: CHECK_GUEST });
+
+    // Dates: clearly a booking, the mark goes.
+    const dated = await responder.respond({
+      conversation: asked,
+      event: message("12 to 15 December please"),
+    });
+    expect(dated?.update).toMatchObject({ status: "asking", statusReason: null });
+
+    // A plain request never carries it.
+    const request = await responder.respond({
+      conversation: conversation(),
+      event: message("Is anything available?"),
+    });
+    expect(request?.update).toMatchObject({ status: "asking", statusReason: null });
+  });
+
+  it("sends a guest with a clear sign of a stay straight to the team (VAY-2692)", async () => {
+    const { responder } = setup();
+    const turn = await responder.respond({
+      conversation: conversation(),
+      event: message("We're at the villa, how do we get the key?"),
+    });
+    expect(textOf(turn)).toBe(`${GREETING}\n${RULES_TEXTS.holding}`);
+    expect(turn?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
   });
 
   it("asks for what's missing, one question per turn, and remembers the answers", async () => {

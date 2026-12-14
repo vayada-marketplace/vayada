@@ -295,3 +295,69 @@ describe("what else a message says (VAY-2544)", () => {
     expect(parse(`${"a".repeat(10_000)} 12 to 15 December`).stay).toBeNull();
   });
 });
+
+// VAY-2692 (decision 301): which way a chat's first message goes. "concierge": Concierge answers as
+// before. "check": it answers, and the PMS Inbox marks the chat "Check guest". "team": a clear sign of
+// a booking that exists or a guest who is staying, so the team has it, with the hotel's alert.
+const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
+  concierge: [
+    "Hi! Is a room free from 12 to 15 January for 2 people?",
+    "12-15 Jan, 2 adults",
+    "Is anything available?",
+    "How much is a villa?",
+    "What are your rates?",
+    "I'd like to book",
+    "Can we reserve a villa?",
+    "Do you have a villa with a pool?",
+    "How much is the villa with the pool?",
+    // A clear sign with a request is a request.
+    "I booked with you last year and want to come again, do you have a free villa?",
+    "We loved our stay in 2024 and want to come back, what are your rates now?",
+    "Airbnb cancelled our reservation last minute, do you have anything available??",
+    "I'd like to make my reservation directly with you",
+    "is bungalow 3 available in june?",
+    // Dates or guests stay a request, whatever else the message says.
+    "I booked for 12 to 15 January, can we bring a dog?",
+    "We are 2 adults in villa 3 and the shower is cold",
+  ],
+  check: [
+    "Can we bring our dog to the villa?",
+    "How was the villa built?",
+    "The villa looks amazing 😍",
+    "Is the villa close to the beach?",
+    "How much is breakfast?",
+    "Do you have room service?",
+  ],
+  team: [
+    "We're at the villa, how do we get the key?",
+    "We’re at the villa, how do we get the key?",
+    "What time is check-out?",
+    "Is late check-out possible?",
+    "Can we check in early?",
+    "The air con in our room isn't working",
+    "Room 4 here, no hot water",
+    "We left a charger in the room",
+    "Good night from villa 3",
+    "Can I change my booking?",
+    "I booked a villa on Airbnb, can you confirm?",
+    "My booking number is 4471",
+    "Thank you for our stay!",
+    "We loved our stay!",
+    "What's the wifi password?",
+    "Where can I park the car?",
+  ],
+};
+
+describe("which first messages Concierge answers, and which it marks (VAY-2692)", () => {
+  it.each(Object.entries(FIRST_MESSAGES))("%s", (way, messages) => {
+    for (const text of messages) {
+      const { bookingIntent, doubtful } = parse(text);
+      const got = !bookingIntent ? "team" : doubtful ? "check" : "concierge";
+      expect(got, text).toBe(way);
+    }
+  });
+
+  it("marks only a message Concierge answers", () => {
+    for (const text of FIRST_MESSAGES.team) expect(parse(text).doubtful, text).toBe(false);
+  });
+});

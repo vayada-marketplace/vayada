@@ -220,6 +220,7 @@ describe("PostgreSQL PMS Inbox list read model", () => {
       conciergeTeamActiveUntil: new Date("2026-12-12T10:00:00.000Z"),
       conciergeGuestUsername: "anna.weber",
       conciergeAccountUsername: "examplevillas",
+      conciergeCheckGuest: true,
     };
     const { pool, calls } = recordingPool(() => ({ rows: [instagram, row], rowCount: 2 }));
     const read = createPgPmsInboxReadPort({
@@ -254,6 +255,7 @@ describe("PostgreSQL PMS Inbox list read model", () => {
                 teamActiveUntil: "2026-12-12T10:00:00.000Z",
                 guestUsername: "anna.weber",
                 accountUsername: "examplevillas",
+                checkGuest: true,
               },
             },
           },
@@ -264,10 +266,18 @@ describe("PostgreSQL PMS Inbox list read model", () => {
     const [sql, values] = calls[0]!;
     expect(sql).toContain("thread.delivery_channel IN ('ota', 'email', 'instagram')");
     expect(sql).toContain("connection.property_id = thread.property_id");
+    expect(sql).toContain("conversation.status_reason = 'check_guest'");
     expect(values).toEqual(expect.arrayContaining(["instagram"]));
     // A chat whose Concierge state can't be found reads as Concierge not answering.
     const { pool: bare } = recordingPool(() => ({
-      rows: [{ ...instagram, conciergeAnswering: null, conciergeTeamActiveUntil: null }],
+      rows: [
+        {
+          ...instagram,
+          conciergeAnswering: null,
+          conciergeTeamActiveUntil: null,
+          conciergeCheckGuest: null,
+        },
+      ],
       rowCount: 1,
     }));
     const unmatched = await createPgPmsInboxReadPort({
@@ -278,7 +288,11 @@ describe("PostgreSQL PMS Inbox list read model", () => {
     }).listThreads(input());
     expect(unmatched).toMatchObject({
       ok: true,
-      value: { items: [{ thread: { concierge: { answering: "off", teamActiveUntil: null } } }] },
+      value: {
+        items: [
+          { thread: { concierge: { answering: "off", teamActiveUntil: null, checkGuest: false } } },
+        ],
+      },
     });
   });
 
