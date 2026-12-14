@@ -349,6 +349,7 @@ const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
     // Dates the reader names no stay from are dates too: never straight to the team for "villa 2".
     "Villa 2 from the 10th to the 14th of February please",
     "Villa 3, arriving 20/12 please",
+    "Villa 3 from tomorrow please",
     "Villa 3 on 24 December please",
     "Is room 3 quiet? We'd come Friday to Sunday",
     // Not a guest who is staying: somebody else's villa, the way there, the website.

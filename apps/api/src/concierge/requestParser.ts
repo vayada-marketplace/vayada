@@ -411,7 +411,7 @@ const AGAIN =
   /\b(?:(?<!\bhop(?:e|ing)\s+)to|(?:can|could|may)\s+(?:i|we))\s+(?:return|(?:come|be)\s+back|(?:come|stay|book|be)\s+(?:[\w']+\s+){0,3}again)\b(?!\s+(?:to\s+(?:get|pick|collect|take|find)|late|at\s+(?:night|midnight)|in\s+the\s+(?:morning|evening|afternoon)))/i;
 // Dates the reader names no stay from ("from the 10th to the 14th", "in June", "next weekend").
 const LOOSE_DATES = new RegExp(
-  String.raw`\b(?:(?:from|to|until|till)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:in|for|next|this|over|at|during|around|of)\s+(?:(?:early|mid|late|next|this|the)\s+)?(?:weekend|week|month|summer|winter|spring|autumn|season|easter|christmas|xmas|new\s+year|${MONTH})|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH}|${MONTH}\s+\d{1,2}(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+(?:to|until|till)\s+\w+day)\b`,
+  String.raw`\b(?:(?:from|to|until|till)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:in|for|next|this|over|at|during|around|of)\s+(?:(?:early|mid|late|next|this|the)\s+)?(?:weekend|week|month|summer|winter|spring|autumn|season|easter|christmas|xmas|new\s+year|${MONTH})|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH}|${MONTH}\s+\d{1,2}(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+(?:to|until|till)\s+\w+day|(?:from|starting)\s+(?:tomorrow|today|tonight|\w+day)|\d{1,2}/\d{1,2})\b`,
   "i",
 );
 const CLEAR_SIGN = new RegExp(
@@ -633,11 +633,7 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
   const pastYear = (plain.match(/\b20\d\d\b/g) ?? []).some((year) => year < today.slice(0, 4));
   // With dates or guests only a booking that exists is a clear sign, and not one of an earlier stay.
   const sign =
-    named ||
-    unclear ||
-    starts.length > 0 ||
-    (nightsFound.length > 0 && !pastNights) ||
-    LOOSE_DATES.test(plain)
+    named || unclear || (nightsFound.length > 0 && !pastNights) || LOOSE_DATES.test(plain)
       ? BOOKED_SIGN.test(plain) && !EARLIER.test(plain) && !pastYear
       : CLEAR_SIGN.test(plain);
   const parsed: ParsedRequest = {
