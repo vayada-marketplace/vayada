@@ -18,6 +18,7 @@ import type {
   RoomPublicationSnapshotPort,
 } from "@vayada/domain-pms";
 import type { FinancePaymentReadinessReadPort } from "@vayada/domain-finance";
+import type { Pool } from "pg";
 
 import { createBookingBookingPublicationSource } from "./bookingBookingPublicationSource.js";
 import { createPgBookingPublicationAttemptStatusRepository } from "./bookingPublicationAttemptStatusRepository.js";
@@ -32,15 +33,34 @@ import { createFinanceBookingLaunchEvidenceAdapter } from "./financeBookingLaunc
 import type { FinancePaymentReadinessScopePort } from "./financePaymentReadinessReadModel.js";
 import { createFinanceBookingPublicationSnapshotPort } from "./financeBookingPublicationSnapshot.js";
 import type { FinanceManualPaymentReadinessReadPort } from "./financeManualPaymentReadiness.js";
+import type { BookingStatusReads } from "./bookingStatusReads.js";
 import { createHotelCatalogBookingPublicationSource } from "./hotelCatalogBookingPublicationSource.js";
 import { createPmsBookingPublicationSource } from "./pmsBookingPublicationSource.js";
 
 type PmsPricingCurrencyReadPort = Pick<PmsPricingReadPort, "getPropertyPricingCurrency">;
 
+/** What a booking launch check asks, besides the sources this runtime reads itself. */
+export type BookingLaunchOwners = {
+  mediaResolver: HotelMediaResolutionPort;
+  design: BookingDesignReadinessPort;
+  guestRules: BookingGuestChoicePublicationReader;
+  rooms: RoomPublicationSnapshotPort;
+  pricing: ReplacementPricingPublicationReader;
+  pricingCurrency: PmsPricingCurrencyReadPort;
+  operatingCalendar: PmsOperatingCalendarReadPort;
+  inventory: PmsInventoryLaunchReadinessReadPort;
+  finance: FinancePaymentReadinessReadPort;
+  /** Bank transfer and PayPal, only while their acceptance is on (VAY-2139). */
+  manualPayments?: FinanceManualPaymentReadinessReadPort;
+  financeScope?: FinancePaymentReadinessScopePort;
+};
+
 export type BookingPublicationProductionRuntime = {
   routes: {
     repository: ReturnType<typeof createPgBookingPublicationCommandRepository>;
     readinessProvider: ReturnType<typeof createBookingLaunchReadinessProvider>;
+    /** For showing the status only; `readinessProvider` itself without `statusReads`. */
+    statusReadinessProvider: ReturnType<typeof createBookingLaunchReadinessProvider>;
   };
   projector: BookingPublicationProjector;
   refresh: BookingPublicationRefreshPort["refresh"];
@@ -238,63 +258,76 @@ export function startBookingPublicationWorker(config: {
   };
 }
 
-export function createBookingPublicationProductionRuntime(config: {
-  connectionString: string;
-  bookingHostBase?: string;
-  mediaResolver: HotelMediaResolutionPort;
-  design: BookingDesignReadinessPort;
-  guestRules: BookingGuestChoicePublicationReader;
-  rooms: RoomPublicationSnapshotPort;
-  pricing: ReplacementPricingPublicationReader;
-  pricingCurrency: PmsPricingCurrencyReadPort;
-  operatingCalendar: PmsOperatingCalendarReadPort;
-  inventory: PmsInventoryLaunchReadinessReadPort;
-  finance: FinancePaymentReadinessReadPort;
-  /** Bank transfer and PayPal, only while their acceptance is on (VAY-2139). */
-  manualPayments?: FinanceManualPaymentReadinessReadPort;
-  /** Which of the two the booking page takes now (replacementPricingManualPaymentMethods). */
-  manualMethods?: readonly ManualPricingPaymentMethod[];
-  financeScope?: FinancePaymentReadinessScopePort;
-  /** Receives one line per readiness check an owner could not answer (IDs and codes only). */
-  warn?: (fields: Record<string, unknown>, message: string) => void;
-}): BookingPublicationProductionRuntime {
-  const catalog = createHotelCatalogBookingPublicationSource({
-    connectionString: config.connectionString,
-    mediaResolver: config.mediaResolver,
-  });
-  const booking = createBookingBookingPublicationSource({
-    connectionString: config.connectionString,
-    design: config.design,
-    guestRules: config.guestRules,
-  });
-  const pms = createPmsBookingPublicationSource({
-    rooms: config.rooms,
-    pricing: config.pricing,
-    pricingCurrency: config.pricingCurrency,
-    operatingCalendar: config.operatingCalendar,
-    inventory: config.inventory,
-  });
-  const billingPlan = createTargetFinanceBillingConfigReadPort({
-    connectionString: config.connectionString,
-    max: 1,
-  });
-  const financeEvidence = createFinanceBookingLaunchEvidenceAdapter({
-    financeReadPort: config.finance,
-    billingPlan,
-    manualPayments: config.manualPayments,
-    ...(config.financeScope ? { scope: config.financeScope } : {}),
-  });
+export function createBookingPublicationProductionRuntime(
+  config: BookingLaunchOwners & {
+    connectionString: string;
+    bookingHostBase?: string;
+    /** Which manual methods the booking page takes now (replacementPricingManualPaymentMethods). */
+    manualMethods?: readonly ManualPricingPaymentMethod[];
+    /** VAY-2662: what the status reads, without locks and on connections of its own. Publishing,
+     * the projector and the live refresh always use the locking reads. */
+    statusReads?: Pick<BookingStatusReads, "check"> & {
+      owners(reads: Pool): BookingLaunchOwners;
+    };
+    /** Receives one line per readiness check an owner could not answer (IDs and codes, and what a
+     * failed PMS read said). */
+    warn?: (fields: Record<string, unknown>, message: string) => void;
+  },
+): BookingPublicationProductionRuntime {
+  const launchCheck = (owners: BookingLaunchOwners, reads?: Pool) => {
+    const source = { connectionString: config.connectionString, ...(reads && { pool: reads }) };
+    const catalog = createHotelCatalogBookingPublicationSource({
+      ...source,
+      mediaResolver: owners.mediaResolver,
+    });
+    const booking = createBookingBookingPublicationSource({
+      ...source,
+      design: owners.design,
+      guestRules: owners.guestRules,
+    });
+    const pms = createPmsBookingPublicationSource({
+      rooms: owners.rooms,
+      pricing: owners.pricing,
+      pricingCurrency: owners.pricingCurrency,
+      operatingCalendar: owners.operatingCalendar,
+      inventory: owners.inventory,
+      onReadError: (error, propertyId) =>
+        config.warn?.(
+          { ...readErrorFields(error), propertyId, port: "pms" },
+          "Booking launch readiness owner read failed",
+        ),
+    });
+    const billingPlan = createTargetFinanceBillingConfigReadPort({ ...source, max: 1 });
+    const readinessProvider = createBookingLaunchReadinessProvider({
+      catalog,
+      booking,
+      pms,
+      finance: createFinanceBookingLaunchEvidenceAdapter({
+        financeReadPort: owners.finance,
+        billingPlan,
+        manualPayments: owners.manualPayments,
+        ...(owners.financeScope ? { scope: owners.financeScope } : {}),
+      }),
+      onUnavailable: (event) =>
+        config.warn?.({ ...event }, "Booking launch readiness owner unavailable"),
+    });
+    return { catalog, booking, pms, billingPlan, readinessProvider };
+  };
+  const { catalog, booking, pms, billingPlan, readinessProvider } = launchCheck(config);
+  const { statusReads } = config;
+  const statusReadinessProvider: typeof readinessProvider = statusReads
+    ? {
+        getBookingReadiness: (request) =>
+          statusReads.check((reads) =>
+            launchCheck(statusReads.owners(reads), reads).readinessProvider.getBookingReadiness(
+              request,
+            ),
+          ),
+      }
+    : readinessProvider;
   const financeSnapshot = createFinanceBookingPublicationSnapshotPort({
     financeReadPort: config.finance,
     manualPayments: config.manualPayments,
-  });
-  const readinessProvider = createBookingLaunchReadinessProvider({
-    catalog,
-    booking,
-    pms,
-    finance: financeEvidence,
-    onUnavailable: (event) =>
-      config.warn?.({ ...event }, "Booking launch readiness owner unavailable"),
   });
   const builder = createBookingPublicationBuilder({
     catalog,
@@ -342,7 +375,7 @@ export function createBookingPublicationProductionRuntime(config: {
     projector,
   });
   return {
-    routes: { repository, readinessProvider },
+    routes: { repository, readinessProvider, statusReadinessProvider },
     projector,
     refresh,
     async close() {
@@ -356,6 +389,13 @@ export function createBookingPublicationProductionRuntime(config: {
       ]);
     },
   };
+}
+
+/** A socket or DNS error (the ones with a `syscall`) names the database's address in its message,
+ * so that one logs only its code. */
+function readErrorFields(error: unknown): Record<string, unknown> {
+  const { code, message, syscall } = (error ?? {}) as Record<string, unknown>;
+  return { errorCode: code ?? null, reason: syscall ? null : (message ?? null) };
 }
 
 function fallbackBookingBaseUrl(slug: string, input = "booking.vayada.com"): string {

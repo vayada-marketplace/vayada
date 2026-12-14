@@ -6,6 +6,8 @@ import {
   type PublicBookingQuoteRequest,
   type PublicOfferCancellation,
 } from "@vayada/domain-booking/replacement-pricing";
+import { isRoomAmenityKey } from "@vayada/locale-constants";
+import type { RoomAmenity } from "@/lib/roomAmenities";
 import { catalogRoomSorting, type RoomSorting } from "@/lib/roomSorting";
 import { bookingWebPublic } from "./client";
 import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
@@ -43,7 +45,7 @@ export type RoomContent = {
   /** VAY-2410: for the details' facts line; bathrooms may be fractional (1.5). */
   bedrooms?: number;
   bathrooms?: number;
-  amenities?: string[];
+  amenities?: RoomAmenity[];
   /** The room's own place (VAY-2126): its pin and address, or (VAY-2321) a pin rounded to its area with the
    * area's name, never its street. While the hotel's location map is off, only rooms that show their place in
    * their details send it (VAY-2445). */
@@ -73,7 +75,7 @@ const photoUrl = (v: unknown): v is string => {
   }
 };
 function roomContent(room: Record<string, unknown>): RoomContent {
-  const { occupancy: o, size, images, amenities, location: l } = room;
+  const { occupancy: o, size, images, amenities, amenityKeys, location: l } = room;
   return {
     ...(text(room.description) && { description: room.description }),
     ...(object(o) &&
@@ -96,7 +98,12 @@ function roomContent(room: Record<string, unknown>): RoomContent {
     ...(text(room.category) && { category: room.category }),
     ...(count(room.bedrooms, 1) && { bedrooms: room.bedrooms }),
     ...(typeof room.bathrooms === "number" && room.bathrooms > 0 && { bathrooms: room.bathrooms }),
-    ...(Array.isArray(amenities) && { amenities: amenities.filter(text) }),
+    ...(Array.isArray(amenities) && {
+      amenities: amenities.flatMap((name, index): RoomAmenity[] => {
+        const key = Array.isArray(amenityKeys) ? amenityKeys[index] : null;
+        return text(name) ? [{ name, ...(isRoomAmenityKey(key) && { key }) }] : [];
+      }),
+    }),
     ...(object(l) &&
       typeof l.latitude === "number" &&
       Math.abs(l.latitude) <= 90 &&

@@ -4,15 +4,85 @@ import { mockAnyPrice } from "../support/bookFlow";
 import { englishWords } from "../support/englishScan";
 import { mockStripe } from "../support/stripeFake";
 
-// VAY-2676: parts of the checkout stayed English on every page language. This goes through the
-// German one and looks for everyday English words in all a guest sees or a screen reader says.
-for (const width of [1440, 390]) {
-  test(`has no English left on the German checkout at ${width}px`, async ({ page }, testInfo) => {
+const words = {
+  de: {
+    extras: "Optionale Extras",
+    title: "Aufenthalt aufwerten",
+    tab: "Aufenthalt buchen",
+    details: "Details ansehen",
+    toDetails: "Weiter zu Ihren Angaben",
+    firstName: "Vorname",
+    lastName: "Nachname",
+    email: "E-Mail",
+    phone: "Telefon",
+    toReview: "Weiter zur Übersicht",
+    byCard: "Mit Karte bezahlen",
+    toCard: "Weiter zu den Kartendaten",
+    card: "Kartenzahlung",
+    pay: "Bezahlen und Buchung bestätigen",
+    add: "Alpenbad hinzufügen",
+    remove: "Alpenbad entfernen",
+    held: /Ihre Zimmer sind bis \d{2}:\d{2} für Sie reserviert\. Buchungsreferenz: VAY-2676/,
+  },
+  id: {
+    extras: "Ekstra opsional",
+    title: "Tingkatkan Masa Menginap Anda",
+    tab: "Pesan masa menginap Anda",
+    details: "Lihat detail",
+    toDetails: "Lanjut ke data Anda",
+    firstName: "Nama depan",
+    lastName: "Nama belakang",
+    email: "Email",
+    phone: "Telepon",
+    toReview: "Lanjut ke tinjauan",
+    byCard: "Bayar dengan kartu",
+    toCard: "Lanjut ke data kartu",
+    card: "Pembayaran kartu",
+    pay: "Bayar dan konfirmasi pemesanan",
+    add: "Tambahkan Alpenbad",
+    remove: "Hapus Alpenbad",
+    held: /Kamar Anda ditahan sampai pukul \d{2}[.:]\d{2}\. Referensi pemesanan: VAY-2676/,
+  },
+  nl: {
+    extras: "Optionele extra’s",
+    title: "Maak uw verblijf compleet",
+    tab: "Boek uw verblijf",
+    details: "Details bekijken",
+    toDetails: "Verder naar uw gegevens",
+    firstName: "Voornaam",
+    lastName: "Achternaam",
+    email: "E-mail",
+    phone: "Telefoon",
+    toReview: "Verder naar overzicht",
+    byCard: "Betalen met kaart",
+    toCard: "Verder naar kaartgegevens",
+    card: "Kaartbetaling",
+    pay: "Betalen en boeking bevestigen",
+    add: "Alpenbad toevoegen",
+    remove: "Alpenbad verwijderen",
+    held: /Uw kamers worden vastgehouden tot \d{2}:\d{2}\. Boekingsnummer VAY-2676/,
+  },
+};
+
+// VAY-2676: parts of the checkout stayed English on every page language, and Dutch had no texts at
+// all (VAY-2681). This goes through the checkout and looks for everyday English words in all a
+// guest sees or a screen reader says.
+for (const [locale, width] of [
+  ["de", 1440],
+  ["de", 390],
+  ["id", 1440],
+  ["nl", 1440],
+  ["nl", 390],
+] as const) {
+  test(`has no English left on the checkout in ${locale} at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const w = words[locale];
     await page.setViewportSize({ width, height: 900 });
     await mockBookingApis(page);
     await mockAnyPrice(page, { extraMinor: 2000 });
     await mockStripe(page);
-    const addons = ["Frühstück", "Flughafentransfer"].map((name, index) => ({
+    const addons = ["Alpenbad", "Alpentaxi"].map((name, index) => ({
       id: `33333333-3333-4333-8333-33333333333${index}`,
       name,
       currency: "EUR",
@@ -58,48 +128,44 @@ for (const width of [1440, 390]) {
       }),
     );
     const shot = (step: string) =>
-      page.screenshot({ path: testInfo.outputPath(`checkout-de-${step}-${width}.png`) });
+      page.screenshot({ path: testInfo.outputPath(`checkout-${locale}-${step}-${width}.png`) });
 
     await page.goto(
-      `/de/book?checkIn=2026-12-01&checkOut=2026-12-03&adults=2&offer=pricing-offer.v2:${"a".repeat(64)}`,
+      `/${locale}/book?checkIn=2026-12-01&checkOut=2026-12-03&adults=2&offer=pricing-offer.v2:${"a".repeat(64)}`,
     );
     await expect(page).toHaveURL(/[?&]step=extras/);
-    const extras = page.getByRole("region", { name: "Optionale Extras" });
-    await extras.getByRole("button", { name: "Frühstück hinzufügen" }).click();
-    await expect(extras.getByRole("button", { name: "Frühstück entfernen" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Aufenthalt aufwerten" })).toBeVisible();
-    await expect(page).toHaveTitle("Aufenthalt buchen");
+    const extras = page.getByRole("region", { name: w.extras });
+    await extras.getByRole("button", { name: w.add }).click();
+    await expect(extras.getByRole("button", { name: w.remove })).toBeVisible();
+    await expect(page.getByRole("heading", { name: w.title })).toBeVisible();
+    await expect(page).toHaveTitle(w.tab);
     await shot("extras");
     expect(await englishWords(page)).toEqual([]);
-    await extras.getByRole("button", { name: "Details ansehen" }).first().click();
+    await extras.getByRole("button", { name: w.details }).first().click();
     expect(await englishWords(page)).toEqual([]);
     await page.keyboard.press("Escape");
 
-    await page.getByRole("button", { name: "Weiter zu Ihren Angaben" }).click();
+    await page.getByRole("button", { name: w.toDetails }).click();
     await expect(page).toHaveURL(/[?&]step=details/);
     expect(await englishWords(page)).toEqual([]);
-    await page.getByLabel("Vorname").fill("Ada");
-    await page.getByLabel("Nachname").fill("Lovelace");
-    await page.getByLabel("E-Mail", { exact: true }).fill("ada@example.test");
-    await page.getByRole("textbox", { name: /^Telefon/ }).fill("+49 30 1234567");
-    await page.getByRole("button", { name: "Weiter zur Übersicht" }).click();
+    await page.getByLabel(w.firstName).fill("Ada");
+    await page.getByLabel(w.lastName).fill("Lovelace");
+    await page.getByLabel(w.email, { exact: true }).fill("ada@example.test");
+    await page.getByRole("textbox", { name: new RegExp(`^${w.phone}`) }).fill("+49 30 1234567");
+    await page.getByRole("button", { name: w.toReview }).click();
 
     await expect(page).toHaveURL(/[?&]step=payment/);
-    await page.getByRole("radio", { name: /^Mit Karte bezahlen/ }).click();
-    const toCard = page.getByRole("button", { name: "Weiter zu den Kartendaten" });
+    await page.getByRole("radio", { name: new RegExp(`^${w.byCard}`) }).click();
+    const toCard = page.getByRole("button", { name: w.toCard });
     await expect(toCard).toBeEnabled();
     await shot("review");
     expect(await englishWords(page)).toEqual([]);
     await page.locator("input[data-consent]").check();
     await toCard.click();
 
-    const card = page.getByRole("region", { name: "Kartenzahlung" });
-    await expect(card).toContainText(
-      /Ihre Zimmer sind bis \d{2}:\d{2} für Sie reserviert\. Buchungsreferenz: VAY-2676/,
-    );
-    await expect(
-      card.getByRole("button", { name: "Bezahlen und Buchung bestätigen" }),
-    ).toBeVisible();
+    const card = page.getByRole("region", { name: w.card });
+    await expect(card).toContainText(w.held);
+    await expect(card.getByRole("button", { name: w.pay })).toBeVisible();
     await card.scrollIntoViewIfNeeded();
     await shot("card");
     expect(await englishWords(page)).toEqual([]);

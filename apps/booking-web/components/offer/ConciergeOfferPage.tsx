@@ -37,6 +37,7 @@ import {
   roomWord,
   type OfferNotice,
 } from "@/lib/conciergeOffer";
+import { useAmenityName } from "@/lib/roomAmenities";
 import type { Hotel } from "@/lib/types";
 import {
   getConciergeOffer,
@@ -144,6 +145,7 @@ function OfferView({
   content: Content;
 }) {
   const t = useTranslations("offer");
+  const amenityName = useAmenityName();
   const locale = useLocale();
   const [chosen, setChosen] = useState<string | null>(null);
   // Ticks only while the perk's time runs on a bookable offer.
@@ -383,10 +385,10 @@ function OfferView({
             <ul className="mt-5 flex flex-wrap gap-2">
               {leadContent.amenities.map((amenity) => (
                 <li
-                  key={amenity}
+                  key={amenity.name}
                   className="rounded-full bg-gray-100 px-3 py-1.5 text-sm text-gray-700"
                 >
-                  {amenity}
+                  {amenityName(amenity)}
                 </li>
               ))}
             </ul>
@@ -907,10 +909,11 @@ function OtherRoom({
   onView: () => void;
 }) {
   const t = useTranslations("offer");
+  const amenityName = useAmenityName();
   const photo = content?.images?.[0];
   const facts = [
     content?.size && t("stats.sizeValue", { value: content.size.value }),
-    content?.amenities?.[0],
+    content?.amenities?.[0] && amenityName(content.amenities[0]),
     content?.occupancy && t("others.upTo", { count: content.occupancy.maxGuests }),
   ].filter(Boolean);
   return (

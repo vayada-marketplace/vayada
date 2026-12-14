@@ -29,6 +29,8 @@ export const hotelService = {
     discountValue?: number;
     currency?: string;
     message: string;
+    reason?: string;
+    minimumAmount?: number;
   }> {
     return bookingWebPublic.post(
       `/api/booking-web/hotels/${encodeURIComponent(slug)}/promo/validate`,

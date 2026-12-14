@@ -15,7 +15,7 @@ import { publicPricingOfferBindings } from "./publicPricingRoomStay.js";
 import type { PricingPaymentSwitches } from "./pricingRatePayability.js";
 import { readRatePaymentCoverage } from "./pricingRatePaymentCoverage.js";
 import { readPmsRoomOperatingEligibility } from "./pmsRoomOperatingEligibility.js";
-import { toPublicPmsRoomAmenityLabelsV1 } from "./pmsRoomAmenityVocabulary.js";
+import { toPublicPmsRoomAmenitiesV1 } from "./pmsRoomAmenityVocabulary.js";
 import { isSamePlace } from "@vayada/domain-hotels";
 import {
   guestRoomLocation,
@@ -291,7 +291,8 @@ async function noWayToPay(client: PoolClient, slug: string, payments: PricingPay
 
 /** What the booking page's room cards show besides name and photos (VAY-2190): size in square
  * metres, the room's category, its bedrooms and bathrooms (VAY-2410) and its amenities as public
- * labels. Each is empty when unusable. */
+ * labels, with our own ones' keys in the same places (null for what the host typed, VAY-2683). Each
+ * is empty when unusable. */
 export function roomCardFacts(row: Pick<RoomRow, "category" | "attributes" | "amenities">) {
   const attributes = (
     row.attributes && typeof row.attributes === "object" ? row.attributes : {}
@@ -317,6 +318,7 @@ export function roomCardFacts(row: Pick<RoomRow, "category" | "attributes" | "am
           typeof amenity === "string" && !!amenity.trim() && amenity.length <= 80,
       )
     : [];
+  const shown = toPublicPmsRoomAmenitiesV1(amenities).slice(0, 40);
   return {
     size:
       typeof sqm === "number" && Number.isFinite(sqm) && sqm > 0
@@ -327,7 +329,8 @@ export function roomCardFacts(row: Pick<RoomRow, "category" | "attributes" | "am
     // (1.5 for a shower room; none when shared).
     bedrooms: rooms(bedrooms) && Number.isInteger(bedrooms) ? bedrooms : null,
     bathrooms: rooms(bathrooms) ? bathrooms : null,
-    amenities: toPublicPmsRoomAmenityLabelsV1(amenities).slice(0, 40),
+    amenities: shown.map(({ label }) => label),
+    amenityKeys: shown.map(({ key }) => key),
   };
 }
 

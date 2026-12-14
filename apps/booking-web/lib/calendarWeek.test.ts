@@ -8,14 +8,14 @@ it.each([
   ["es", "LU MA MI JU VI SÁ DO", 0, 6],
   ["fr", "LU MA ME JE VE SA DI", 0, 6],
   ["id", "MIN SEN SEL RAB KAM JUM SAB", 1, 0],
+  ["nl", "MA DI WO DO VR ZA ZO", 0, 6],
 ])("orders the week as %s reads it (VAY-2678)", (locale, days, monday, sunday) => {
   expect(weekdayNames(locale).join(" ")).toBe(days);
   expect(daysBeforeMonth(locale, 2027, 2)).toBe(monday);
   expect(daysBeforeMonth(locale, 2027, 7)).toBe(sunday);
 });
 
-// Dutch pages show the English words for now.
 it("reads any other language's week as English", () => {
-  expect(weekdayNames("nl")).toEqual(weekdayNames("en"));
-  expect(daysBeforeMonth("nl", 2027, 2)).toBe(1);
+  expect(weekdayNames("xx")).toEqual(weekdayNames("en"));
+  expect(daysBeforeMonth("xx", 2027, 2)).toBe(1);
 });

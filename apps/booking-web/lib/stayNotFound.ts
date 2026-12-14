@@ -21,6 +21,10 @@ export const STAY_NOT_FOUND_WORDS: Record<string, { notOnline: string; checkBack
     notOnline: "Halaman pemesanan ini sedang tidak online",
     checkBackLater: "Silakan kembali lagi nanti.",
   },
+  nl: {
+    notOnline: "Deze boekingspagina is nu niet online",
+    checkBackLater: "Kom later nog eens terug.",
+  },
 };
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);

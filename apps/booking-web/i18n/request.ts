@@ -26,10 +26,5 @@ export default getRequestConfig(async ({ requestLocale }) => {
 });
 
 async function loadMessages(locale: string): Promise<Record<string, unknown>> {
-  try {
-    return (await import(`../messages/${locale}.json`)).default;
-  } catch (error) {
-    if (locale !== "nl") throw error;
-    return (await import("../messages/en.json")).default;
-  }
+  return (await import(`../messages/${locale}.json`)).default;
 }

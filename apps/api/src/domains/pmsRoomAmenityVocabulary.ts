@@ -3,66 +3,23 @@ import {
   type PmsRoomAmenityKey,
   type RoomAmenityVocabularyValidationPort,
 } from "@vayada/domain-pms";
-
-const PMS_ROOM_AMENITY_KEY_STRINGS_V1 = [
-  "air_conditioning",
-  "balcony",
-  "bathrobe",
-  "bathtub",
-  "bed_linen",
-  "blackout_curtains",
-  "clothes_rack",
-  "dining_table",
-  "dryer",
-  "electric_kettle",
-  "extra_pillows",
-  "fan",
-  "fire_extinguisher",
-  "fireplace",
-  "first_aid_kit",
-  "flat_screen_tv",
-  "free_toiletries",
-  "hairdryer",
-  "heating",
-  "hot_tub",
-  "in_room_safe",
-  "iron_and_ironing_board",
-  "kitchen",
-  "kitchenware",
-  "laptop_friendly_workspace",
-  "microwave",
-  "minibar",
-  "non_smoking",
-  "refrigerator",
-  "shower",
-  "slippers",
-  "smart_tv",
-  "smoke_detector",
-  "stovetop",
-  "streaming_services",
-  "toilet",
-  "toilet_paper",
-  "towels",
-  "tv",
-  "wardrobe",
-  "washing_machine",
-  "wifi",
-  "work_desk",
-] as const;
+import {
+  isRoomAmenityKey,
+  ROOM_AMENITY_NAMES,
+  type RoomAmenityKey,
+} from "@vayada/locale-constants";
 
 /**
  * PMS-owned V1 room choices, which guests see with the labels and order below. A room can
  * also hold the host's own amenities, saved as typed (VAY-2490).
  */
 export const PMS_ROOM_AMENITY_KEYS_V1: readonly PmsRoomAmenityKey[] = Object.freeze(
-  PMS_ROOM_AMENITY_KEY_STRINGS_V1.map((key) => {
+  Object.keys(ROOM_AMENITY_NAMES).map((key) => {
     const parsed = parsePmsRoomAmenityKey(key);
     if (!parsed) throw new Error(`Invalid PMS room amenity key: ${key}`);
     return parsed;
   }),
 );
-
-const PMS_ROOM_AMENITY_KEY_SET_V1 = new Set<string>(PMS_ROOM_AMENITY_KEYS_V1);
 
 const PMS_ROOM_AMENITY_PUBLIC_PRIORITY_V1 = [
   "wifi",
@@ -90,55 +47,37 @@ const PMS_ROOM_AMENITY_PUBLIC_PRIORITY_V1 = [
   "kitchenware",
   "work_desk",
   "laptop_friendly_workspace",
-] as const;
+] as const satisfies readonly RoomAmenityKey[];
 
-const PMS_ROOM_AMENITY_PUBLIC_PRIORITY_KEY_SET_V1 = new Set<string>(
-  PMS_ROOM_AMENITY_PUBLIC_PRIORITY_V1,
-);
-
-const PMS_ROOM_AMENITY_PUBLIC_ORDER_V1 = Object.freeze([
-  ...PMS_ROOM_AMENITY_PUBLIC_PRIORITY_V1,
-  ...PMS_ROOM_AMENITY_KEY_STRINGS_V1.filter(
-    (key) => !PMS_ROOM_AMENITY_PUBLIC_PRIORITY_KEY_SET_V1.has(key),
-  ),
+const PMS_ROOM_AMENITY_PUBLIC_ORDER_V1: readonly RoomAmenityKey[] = Object.freeze([
+  ...new Set([
+    ...PMS_ROOM_AMENITY_PUBLIC_PRIORITY_V1,
+    ...(Object.keys(ROOM_AMENITY_NAMES) as RoomAmenityKey[]),
+  ]),
 ]);
 
-const PMS_ROOM_AMENITY_PUBLIC_LABEL_OVERRIDES_V1: Readonly<Record<string, string>> = Object.freeze({
-  flat_screen_tv: "Flat-screen TV",
-  in_room_safe: "In-room safe",
-  laptop_friendly_workspace: "Laptop-friendly workspace",
-  non_smoking: "Non-smoking",
-  smart_tv: "Smart TV",
-  tv: "TV",
-  wifi: "Wi-Fi",
-});
+/** An amenity as guests read it; `key` names our own ones, for the booking page's languages (VAY-2683). */
+export type PublicRoomAmenity = { label: string; key: RoomAmenityKey | null };
 
-/** Vocabulary labels in guest order, then the host's own amenities as typed. A label shown
- * once is not repeated in another case ("Wi-Fi" and "wi-fi"). */
-export function toPublicPmsRoomAmenityLabelsV1(amenities: readonly string[]): string[] {
-  const uniqueAmenities = [...new Set(amenities)];
-  const selectedKeys = new Set(
-    uniqueAmenities.filter((key) => PMS_ROOM_AMENITY_KEY_SET_V1.has(key)),
-  );
+/** Vocabulary amenities in guest order, then the host's own as typed. A label shown once is not
+ * repeated in another case ("Wi-Fi" and "wi-fi"). */
+export function toPublicPmsRoomAmenitiesV1(amenities: readonly string[]): PublicRoomAmenity[] {
+  const chosen = new Set(amenities);
   const shown = new Set<string>();
   return [
-    ...PMS_ROOM_AMENITY_PUBLIC_ORDER_V1.filter((key) => selectedKeys.has(key)).map(
-      publicRoomAmenityLabel,
-    ),
-    ...uniqueAmenities.filter((amenity) => !PMS_ROOM_AMENITY_KEY_SET_V1.has(amenity)),
-  ].filter((label) => {
+    ...PMS_ROOM_AMENITY_PUBLIC_ORDER_V1.filter((key) => chosen.has(key)).map((key) => ({
+      label: ROOM_AMENITY_NAMES[key],
+      key,
+    })),
+    ...[...chosen]
+      .filter((amenity) => !isRoomAmenityKey(amenity))
+      .map((label) => ({ label, key: null })),
+  ].filter(({ label }) => {
     const folded = label.toLocaleLowerCase("en");
     if (shown.has(folded)) return false;
     shown.add(folded);
     return true;
   });
-}
-
-function publicRoomAmenityLabel(key: string): string {
-  return (
-    PMS_ROOM_AMENITY_PUBLIC_LABEL_OVERRIDES_V1[key] ??
-    `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("_", " ")}`
-  );
 }
 
 /**
