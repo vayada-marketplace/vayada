@@ -245,6 +245,10 @@ import {
 import { createPricingCardReadinessReader } from "./domains/pricingCardReadiness.js";
 import { createPricingGuestDisplayRateReader } from "./domains/pricingGuestDisplayRate.js";
 import { createFinanceManualPaymentReadinessReader } from "./domains/financeManualPaymentReadiness.js";
+import {
+  createBookingStatusOwners,
+  createBookingStatusReads,
+} from "./domains/bookingStatusReads.js";
 import { createTargetFinanceBillingConfigReadPort } from "./domains/financeBillingConfigReadModel.js";
 import { createFinanceSubscriptionService } from "./domains/financeSubscriptionService.js";
 import { createPgFinanceSubscriptionStore } from "./domains/financeSubscriptionStore.js";
@@ -1992,6 +1996,10 @@ const financeManualPaymentReadiness = config.replacementPricingManualPaymentAcce
       methods: manualPaymentMethods,
     })
   : undefined;
+// VAY-2662: the booking page status reads here, without locks and apart from guests' connections.
+const bookingStatusReads = config.bookingStatusLockFreeReadsEnabled
+  ? createBookingStatusReads(targetDatabaseUrl)
+  : undefined;
 const bookingPublicationRuntime = (() => {
   const dependenciesMissing =
     config.apiRuntime !== "next" ||
@@ -2006,6 +2014,7 @@ const bookingPublicationRuntime = (() => {
     );
   }
   if (dependenciesMissing) return undefined;
+  const mediaServing = config.platformMediaServing;
   return createBookingPublicationProductionRuntime({
     connectionString: targetDatabaseUrl,
     bookingHostBase: config.bookingHostBase,
@@ -2021,6 +2030,18 @@ const bookingPublicationRuntime = (() => {
     manualPayments: financeManualPaymentReadiness,
     manualMethods: manualPaymentMethods,
     financeScope: financePaymentReadinessReadModel,
+    ...(bookingStatusReads &&
+      mediaServing && {
+        statusReads: {
+          check: bookingStatusReads.check,
+          owners: (reads) =>
+            createBookingStatusOwners(reads, {
+              connectionString: targetDatabaseUrl,
+              mediaServing,
+              ...(financeManualPaymentReadiness && { manualMethods: manualPaymentMethods }),
+            }),
+        },
+      }),
     // Called per request, after `app` below exists.
     warn: (fields, message) => app.log.warn(fields, message),
   });
@@ -3388,6 +3409,7 @@ app.addHook("onClose", async () => {
     bookingSetupLifecycleStatusRepository.close(),
     bookingGuestPolicyRepository.close(),
     propertySetupOwnerPool.end(),
+    bookingStatusReads?.end(),
     hotelSetupOrdinaryPool?.end(),
     propertySetupDraftRepository.close(),
     ...propertySetupPmsRuntime.resources.map((resource) => resource.close?.()),

@@ -21,7 +21,15 @@ import { createBookingGuestChoicePublicationReader } from "./domains/bookingGues
 import { createBookingGuestChoiceStore } from "./domains/bookingGuestChoiceStore.js";
 import { createBookingGuestTermsStore } from "./domains/bookingGuestTermsStore.js";
 import { createPgBookingGuestPolicyScopeAuthorizationPort } from "./domains/bookingGuestPolicyScopeAuthorization.js";
+import { lockPmsInventoryMutationScope } from "./domains/pmsInventoryMutationLock.js";
+import { lockPmsRoomFactsMutationScope } from "./domains/pmsRoomFactsMutationLock.js";
 import { createBookingPublicationProductionRuntime } from "./domains/bookingPublicationProductionRuntime.js";
+import {
+  BOOKING_STATUS_CHECKS,
+  createBookingStatusOwners,
+  createBookingStatusReads,
+} from "./domains/bookingStatusReads.js";
+import { createBookingPublicationStatusRead } from "./routes/bookingPublication.js";
 import { createPgFinancePaymentReadinessCommandRepository } from "./domains/financePaymentReadinessCommandRepository.js";
 import { createPgFinancePaymentReadinessReadModel } from "./domains/financePaymentReadinessReadModel.js";
 import { createFinanceSubscriptionService } from "./domains/financeSubscriptionService.js";
@@ -41,7 +49,6 @@ import {
 import { createHotelSetupChecklistService } from "./domains/hotelSetupChecklistService.js";
 import { createPgHotelSetupTrackCommandRepository } from "./domains/hotelSetupTrackCommandRepository.js";
 import { createPgPmsCalendarAutoOpenSettingsRepository } from "./domains/pmsCalendarAutoOpenSettingsRepository.js";
-import { lockPmsInventoryMutationScope } from "./domains/pmsInventoryMutationLock.js";
 import { createPgPmsOperatingCalendarReadModel } from "./domains/pmsOperatingCalendarReadModel.js";
 import { createPmsOperatingCalendarProductionRuntime } from "./domains/pmsOperatingCalendarProductionRuntime.js";
 import { createPgPmsPhysicalRoomOperationalLabelRepository } from "./domains/pmsPhysicalRoomOperationalLabelRepository.js";
@@ -288,6 +295,11 @@ describe.skipIf(!url)(
           pricingReadPort: pricingRead,
         }),
       );
+      const statusReads = createBookingStatusReads(cs);
+      closers.push(() => statusReads.end());
+      // Runs inside a status check, before its connection goes back.
+      const hooks: { statusRead?: (reads: pg.Pool) => Promise<void> } = {};
+      const readErrors: Record<string, unknown>[] = [];
       const publication = createBookingPublicationProductionRuntime({
         connectionString: cs,
         bookingHostBase: "booking.example.test",
@@ -314,7 +326,19 @@ describe.skipIf(!url)(
         inventory: calendar.inventory,
         finance: financeRead,
         financeScope: financeRead,
-        warn: () => undefined,
+        statusReads: {
+          check: (run) =>
+            statusReads.check(async (reads) => {
+              const result = await run(reads);
+              await hooks.statusRead?.(reads);
+              return result;
+            }),
+          owners: (reads) =>
+            createBookingStatusOwners(reads, { connectionString: cs, mediaServing: serving }),
+        },
+        warn: (fields) => {
+          if ("errorCode" in fields) readErrors.push(fields);
+        },
       });
       closers.push(() => publication.close());
       closers.push(async () => publication.routes.repository.close?.());
@@ -491,6 +515,16 @@ describe.skipIf(!url)(
         publish: publication.refresh.bind(publication),
         readiness: () =>
           publication.routes.readinessProvider.getBookingReadiness({ organizationId, propertyId }),
+        /** What the dashboard's booking page status reads (VAY-2662). */
+        status: () =>
+          publication.routes.statusReadinessProvider.getBookingReadiness({
+            organizationId,
+            propertyId,
+          }),
+        repository: publication.routes.repository,
+        statusReadinessProvider: publication.routes.statusReadinessProvider,
+        readErrors,
+        hooks,
         close,
       };
     }
@@ -1087,7 +1121,12 @@ describe.skipIf(!url)(
       let h: Awaited<ReturnType<typeof hotel>> | undefined;
       try {
         h = await hotel();
-        const { actor, pool, readiness } = h;
+        const { actor, pool } = h;
+        const status = async () => {
+          const result = await h!.status();
+          // A check that ran out of connections answers this instead of failing.
+          if (result.outcome !== "evaluated") throw new Error(`status: ${result.outcome}`);
+        };
         expect((await h.service().run(actor, request)).ok).toBe(true);
         const checklist = createHotelSetupChecklistService({
           firstRun: h.service(),
@@ -1106,7 +1145,7 @@ describe.skipIf(!url)(
         // (the booking readiness) and the dashboard's other reads on the shared pool.
         const load = () => [
           checklist.readGoLive(actor),
-          readiness(),
+          status(),
           ...Array.from({ length: 8 }, () => pool.query("SELECT pg_sleep(0.02)")),
         ];
         const started = Date.now();
@@ -1206,6 +1245,205 @@ describe.skipIf(!url)(
       } finally {
         await h.close();
       }
+    });
+
+    describe("the booking page status without locks (VAY-2662)", () => {
+      type Readiness = Awaited<ReturnType<Awaited<ReturnType<typeof hotel>>["status"]>>;
+      /** Everything but when it was asked: the hashes publishing checks are part of it. */
+      const evidence = ({ evaluatedAt: _evaluatedAt, ...result }: Readiness) => result;
+      const ready = async (h: Awaited<ReturnType<typeof hotel>>) => {
+        expect(await h.setupRoom("Garden Suite", 3, 2)).toMatchObject({ ok: true, wrote: true });
+        expect((await h.service().run(h.actor, request)).ok).toBe(true);
+        await saveRealPrices(h);
+      };
+
+      it("says what the locking read says, hashes included", async () => {
+        const h = await hotel();
+        try {
+          const same = async () => {
+            const locked = evidence(await h.readiness());
+            expect(locked.outcome).toBe("evaluated");
+            expect(evidence(await h.status())).toEqual(locked);
+            return JSON.stringify(locked);
+          };
+          // Nothing set up, the placeholder price, the hotel's own prices, then outdated ones.
+          expect(await same()).toContain("pricing_not_published");
+          expect(await h.setupRoom("Garden Suite", 3, 2)).toMatchObject({ ok: true, wrote: true });
+          expect((await h.service().run(h.actor, request)).ok).toBe(true);
+          expect(await same()).toContain("pricing_rates_placeholder");
+          await saveRealPrices(h);
+          expect(await same()).toContain('"status":"ready"');
+          await h.admin.query(
+            "UPDATE finance.payment_settings SET payment_methods_revision = payment_methods_revision + 1 WHERE property_id=$1",
+            [h.propertyId],
+          );
+          expect(await same()).toContain("pricing_payments_changed");
+          expect(h.readErrors).toEqual([]);
+        } finally {
+          await h.close();
+        }
+      });
+
+      it("waits for no lock a booking, a price save or a room change holds, and takes none", async () => {
+        const h = await hotel();
+        const other = new pg.Client({ connectionString: url });
+        await other.connect();
+        try {
+          await ready(h);
+          const before = evidence(await h.status());
+          expect(before).toMatchObject({ outcome: "evaluated", status: "ready" });
+
+          await other.query("BEGIN");
+          await lockPmsInventoryMutationScope(other, h.propertyId);
+          await lockPmsRoomFactsMutationScope(other, h.propertyId);
+          await other.query(
+            "SELECT pg_advisory_xact_lock(hashtext('booking.guest_policy'), hashtext($1::uuid::text))",
+            [h.propertyId],
+          );
+          for (const [table, column, id] of [
+            ["identity.organizations", "id", h.organizationId],
+            ["hotel_catalog.properties", "id", h.propertyId],
+            ["pms.room_types", "property_id", h.propertyId],
+            ["finance.payment_settings", "property_id", h.propertyId],
+          ])
+            await other.query(`SELECT 1 FROM ${table} WHERE ${column}=$1 FOR UPDATE`, [id]);
+
+          // What the check's own transaction holds once it has read everything.
+          let held: unknown[] = [];
+          let second: Readiness | undefined;
+          h.hooks.statusRead = async () => {
+            h.hooks.statusRead = undefined;
+            held = (
+              await h.admin.query(
+                `SELECT DISTINCT lock.locktype, lock.mode
+                 FROM pg_locks lock JOIN pg_stat_activity activity USING (pid)
+                 WHERE activity.application_name = 'vayada-booking-status'
+                   AND activity.datname = current_database()
+                   AND lock.locktype <> 'virtualxid'`,
+              )
+            ).rows;
+            // Another check of the same hotel, start to end, while the first one is still open: the
+            // two that stopped each other in production.
+            second = await h.status();
+          };
+          const first = await h.status();
+          expect(evidence(first)).toEqual(before);
+          expect(evidence(second!)).toEqual(before);
+          // Plain reads only: no advisory lock, no FOR UPDATE or FOR SHARE (RowShareLock), no write.
+          expect(held).toEqual([{ locktype: "relation", mode: "AccessShareLock" }]);
+          expect(h.readErrors).toEqual([]);
+
+          // The same moment for the locking read: it waits until the other session is done.
+          const locking = h.readiness();
+          await vi.waitFor(
+            async () =>
+              expect(
+                (
+                  await h.admin.query(
+                    "SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+                  )
+                ).rows[0].n,
+              ).toBeGreaterThan(0),
+            4_000,
+          );
+          await other.query("COMMIT");
+          expect(await locking).toMatchObject({ propertyId: h.propertyId });
+        } finally {
+          await other.end();
+          await h.close();
+        }
+      });
+
+      it("never writes: the whole status read works on a login that can only read", async () => {
+        // As server.ts does: the pool runtime also survives the connections ended below.
+        const OriginalPool = pg.Pool;
+        const runtime = installPostgresPoolRuntime(pg);
+        let h: Awaited<ReturnType<typeof hotel>> | undefined;
+        try {
+          h = await hotel();
+          const { admin, propertyId, organizationId, actor } = h;
+          await ready(h);
+          const before = evidence(await h.status());
+
+          // Even where the login may write, a check's own connection refuses it.
+          h.hooks.statusRead = async (reads) => {
+            await expect(
+              reads.query("UPDATE hotel_catalog.properties SET id = id WHERE id=$1", [propertyId]),
+            ).rejects.toMatchObject({ code: "25006" });
+          };
+          expect(evidence(await h.status())).toEqual(before);
+          h.hooks.statusRead = undefined;
+
+          // From here every transaction of the API's login is read-only, on new connections.
+          const login = decodeURIComponent(new URL(h.connectionString).username);
+          await admin.query(`ALTER ROLE "${login}" SET default_transaction_read_only = on`);
+          await admin.query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1",
+            [login],
+          );
+          const write = () =>
+            h!.pool
+              .query("UPDATE hotel_catalog.properties SET id = id WHERE id=$1", [propertyId])
+              .then(
+                () => "written",
+                (error: { code?: string }) => error.code,
+              );
+          await vi.waitFor(async () => expect(await write()).toBe("25006"), 10_000);
+
+          const read = createBookingPublicationStatusRead({
+            repository: {
+              getPublicationReview: h.repository.getPublicationReview.bind(h.repository),
+            },
+            readinessProvider: h.statusReadinessProvider,
+          });
+          const answer = await read({ propertyId, organizationId, actorUserId: actor.userId });
+          expect(answer?.review).toMatchObject({ propertyId });
+          expect(evidence(answer!.readiness as Readiness)).toEqual(before);
+          expect(h.readErrors).toEqual([]);
+          // The locking read can't run there at all: PostgreSQL refuses its row locks. The log says why.
+          expect(await h.readiness()).toMatchObject({ outcome: "provider_failure" });
+          expect(h.readErrors).toEqual([
+            { port: "pms", propertyId, errorCode: "25006", reason: expect.any(String) },
+          ]);
+        } finally {
+          await h?.close();
+          await runtime.close();
+          Object.defineProperty(pg, "Pool", {
+            configurable: true,
+            writable: true,
+            value: OriginalPool,
+          });
+        }
+      });
+
+      it("uses one connection for a whole check", async () => {
+        const h = await hotel();
+        try {
+          await ready(h);
+          const before = evidence(await h.status());
+          let inside = 0;
+          let connections = 0;
+          let bothInside!: () => void;
+          const opened = new Promise<void>((resolve) => (bothInside = resolve));
+          // Both checks stay open until the second one has read everything too.
+          h.hooks.statusRead = async () => {
+            inside += 1;
+            if (inside === BOOKING_STATUS_CHECKS) {
+              const { rows } = await h.admin.query(
+                "SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'vayada-booking-status' AND datname = current_database()",
+              );
+              connections = rows[0].n;
+              bothInside();
+            }
+            await opened;
+          };
+          const together = await Promise.all([h.status(), h.status()]);
+          for (const result of together) expect(evidence(result)).toEqual(before);
+          expect(connections).toBe(BOOKING_STATUS_CHECKS);
+        } finally {
+          await h.close();
+        }
+      });
     });
 
     it("refuses a second run for the same hotel while one is running", async () => {
