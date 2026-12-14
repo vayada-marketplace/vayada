@@ -11295,7 +11295,8 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     };
     const reconcile = (lease = f.input) =>
       reconcilePendingChannexOfferAriDeliveries(pool, lease, taskRead);
-    const next = (lease = f.input) => prepareNextChannexOfferAriDelivery(pool, lease);
+    const next = (lease = f.input, options?: { whileUploading?: boolean }) =>
+      prepareNextChannexOfferAriDelivery(pool, lease, options);
     /** Claims the next delivery and answers it with the given response (or a thrown POST). */
     const send = async (response: Response | null, lease = f.input) => {
       const prepared = await next(lease);
@@ -11544,6 +11545,44 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     // Nothing left to sell stops the send, as it takes the booking page down.
     await switchTo(other, false);
     expect(await selling()).toBe("owner_unavailable");
+  it("skips a live rate whose rebuild is still being closed only before the upload (VAY-2685)", async () => {
+    const f = await deliveryFixture();
+    const [rebuilt] = (
+      await pool.query<{ id: string }>(
+        'SELECT id::text AS id FROM pms.channex_offer_targets WHERE property_id=$1 ORDER BY room_type_id::text COLLATE "C",offer_id',
+        [f.scope.propertyId],
+      )
+    ).rows;
+    // A new version of that live offer is being uploaded: one of its closed nights is still open.
+    await pool.query("BEGIN");
+    await pool.query("SET LOCAL session_replication_role=replica");
+    await pool.query(
+      `INSERT INTO pms.channex_offer_ari_attempts(creation_attempt_id,target_id,intent_id,version,
+         binding_generation,external_property_id,external_room_type_id,external_rate_plan_id,
+         job_attempt_id,worker_id,service_date,request_body)
+       SELECT creation_attempt_id,target_id,intent_id,version,binding_generation,
+         external_property_id,external_room_type_id,external_rate_plan_id||'-v2',
+         job_attempt_id,worker_id,service_date,request_body
+       FROM pms.channex_offer_ari_attempts WHERE target_id=$1 LIMIT 1`,
+      [rebuilt!.id],
+    );
+    await pool.query("COMMIT");
+    // After activation (today's step) it stops as before; before the upload the other rate goes on.
+    expect(await f.next()).toMatchObject({
+      kind: "unavailable",
+      reason: "ari_reconciliation_required",
+    });
+    const early = await f.next(f.input, { whileUploading: true });
+    expect(early).toMatchObject({ kind: "prepared" });
+    expect((early as { targetId: string }).targetId).not.toBe(rebuilt!.id);
+    const prepared = early as Extract<typeof early, { kind: "prepared" }>;
+    expect(await prepared.dispatch(async () => f.accepted())).toMatchObject({ kind: "retained" });
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(await f.next(f.input, { whileUploading: true })).toEqual({
+      kind: "offer_ari_current",
+      targetCount: 2,
+      skipped: [{ targetId: rebuilt!.id, reason: "initial_ari_uploading" }],
+    });
   });
   it("skips a target whose binding changed and closes a target whose offer vanished", async () => {
     const f = await deliveryFixture();

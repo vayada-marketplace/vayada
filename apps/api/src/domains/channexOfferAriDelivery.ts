@@ -287,6 +287,10 @@ async function settleDelivery(
 export async function prepareNextChannexOfferAriDelivery(
   pool: Pool,
   input: ChannexPricingJobLeaseInput,
+  /** VAY-2685: the step before a new rate's upload. A live target whose rebuilt rate is still being
+   * closed is skipped for now (the 0543 guard refuses its delivery anyway), so the other live rates
+   * still get theirs; after activation nothing is open and every target is strict again. */
+  options: Readonly<{ whileUploading?: boolean }> = {},
 ) {
   const lease = { ...input };
   const current = await readPublishedPricingForChannexJob(pool, lease);
@@ -303,6 +307,14 @@ export async function prepareNextChannexOfferAriDelivery(
   for (const target of targets) {
     const claimed = await claimDelivery(pool, lease, target.id);
     if (claimed.kind === "current") continue;
+    if (
+      options.whileUploading &&
+      claimed.kind === "unavailable" &&
+      claimed.reason === "ari_reconciliation_required"
+    ) {
+      skipped.push({ targetId: target.id, reason: "initial_ari_uploading" });
+      continue;
+    }
     if (claimed.kind === "skipped") {
       skipped.push({ targetId: target.id, reason: claimed.reason });
       continue;
