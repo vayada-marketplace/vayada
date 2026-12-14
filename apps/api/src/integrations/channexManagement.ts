@@ -153,6 +153,9 @@ export const CHANNEX_PRODUCTION_AVAILABILITY_PACING = { maxSends: 15 } as const;
 // about 6-9 s, and a 429 uses up one of a night's three unanswered replies.
 export const CHANNEX_PRODUCTION_UPLOAD_PACING = { maxSends: 15, spacingMs: 8_000 } as const;
 
+/** VAY-2684: a saved calendar's nights are prepared within seconds; a waiting rate tries again then. */
+const CALENDAR_SAVE_RETRY_MS = 30_000;
+
 type RoomsCurrent = Extract<
   Awaited<ReturnType<typeof prepareNextChannexRoomAvailabilityDispatch>>,
   { kind: "room_availability_current" }
@@ -586,6 +589,7 @@ export function createChannexManagementProvider(config: {
         }
       };
       /** VAY-2684: set when this hotel's free rooms go before anything of a new rate. */
+      let roomsGoFirst = false;
       let roomsFirst: {
         counts: () => Promise<string>;
         seen: string;
@@ -622,6 +626,7 @@ export function createChannexManagementProvider(config: {
         try {
           const counts = await config.freeRoomsFirst(job.propertyId);
           if (counts) {
+            roomsGoFirst = true;
             // Read before the pass, so a room taken during it counts as a change.
             const seen = await counts();
             const current = await pass();
@@ -788,7 +793,7 @@ export function createChannexManagementProvider(config: {
         let result: Awaited<ReturnType<NonNullable<typeof config.dispatchClosedUpload>>>;
         try {
           const rooms = await freeRoomsAgain();
-          if (rooms) return rooms;
+          if (rooms && !roomTurn.notReady) return rooms;
           result = await config.dispatchClosedUpload(lease, ports);
         } catch {
           return failure("provider_unavailable", new Error("Initial Channex upload unavailable."));
@@ -895,7 +900,17 @@ export function createChannexManagementProvider(config: {
                     config.reconcileRoomAvailability,
                     config.prepareRoomAvailability,
                   );
-            if (!("kind" in prepared)) return prepared;
+            if (!("kind" in prepared))
+              return roomsGoFirst && rateWaiting && roomTurn.notReady
+                ? {
+                    // VAY-2684: a whole upload doesn't end on a calendar saved in this moment.
+                    ...failure(
+                      "provider_unavailable",
+                      new Error("Channex availability waits for the hotel's calendar."),
+                    ),
+                    retryAfterMs: CALENDAR_SAVE_RETRY_MS,
+                  }
+                : prepared;
             // Activation and delivery keep their own outcomes.
             if (config.activatePublishedOffers) {
               // VAY-2108: activation rechecks the same nights, from after a Channex cut-off.
@@ -1014,7 +1029,7 @@ export function createChannexManagementProvider(config: {
                 return failure(
                   // VAY-2684: a room taken after the pass: the next turn sends it, then activates.
                   activated.reason === "target_activation_pending" ||
-                    (roomsFirst && activated.reason === "room_availability_coverage_unavailable")
+                    (roomsGoFirst && activated.reason === "room_availability_coverage_unavailable")
                     ? "provider_unavailable"
                     : "invalid_state",
                   new Error("Verified Channex offer activation is unavailable."),

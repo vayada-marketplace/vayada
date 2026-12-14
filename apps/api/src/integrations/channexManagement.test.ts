@@ -1482,6 +1482,34 @@ describe("closed upload worker completion", () => {
       );
     });
 
+    it("starts the closed nights while a calendar is saved right after the first pass", async () => {
+      const sync = turn({
+        first: true,
+        rooms: ["current", "not ready", "not ready"],
+        counts: ["two free", "one free"],
+        nights: 1,
+      });
+      expect(await sync.run()).toMatchObject({ code: "initial_upload_retained" });
+      expect(sync.sent()).toEqual(["SEND closed night 1"]);
+    });
+
+    it("tries again when a calendar is saved right before a waiting rate opens", async () => {
+      const saved = { waiting: 1, rooms: ["current", "not ready"] as const };
+      expect(await turn({ first: true, ...saved }).run()).toMatchObject({
+        ok: false,
+        code: "provider_unavailable",
+        retryAfterMs: 30_000,
+      });
+      // Also when the first pass already met it.
+      expect(
+        await turn({ first: true, waiting: 1, rooms: ["not ready", "not ready"] }).run(),
+      ).toMatchObject({ code: "provider_unavailable" });
+      // The old order keeps its own outcome.
+      expect(await turn({ first: false, waiting: 1, rooms: ["not ready"] }).run()).toMatchObject({
+        code: "invalid_state",
+      });
+    });
+
     it("tries again when a room is taken between the fresh pass and activation", async () => {
       const on = turn({ first: true, waiting: 1, activation: "a room was taken" }),
         off = turn({ first: false, waiting: 1, activation: "a room was taken" });
