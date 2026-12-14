@@ -117,6 +117,9 @@ describe("Channex worker startup", () => {
       { claimedScope: true },
     ],
     [{ ...claimedAri, offerAriDeliveryEnabled: true }, { claimedScope: true, connectionScope: true, offerDelivery: true }],
+    [{ ...claimedAri, availabilityBatchPropertyIds: ["listed"] }, { claimedScope: true, connectionScope: true, availabilityBatch: true }],
+    [{ ...claimedAri, availabilityBatchPropertyIds: [], selfServeBatch: true }, { claimedScope: true, connectionScope: true, availabilityBatch: true }],
+    [{ ...claimedAri, availabilityBatchPropertyIds: [], selfServeBatch: false }, { claimedScope: true, connectionScope: true }],
   ] as const)("asserts the claimed worker boundary for the claimed ARI scope (%#)", async (scope, expected) => {
     const connect = vi.spyOn(pg.Client.prototype, "connect").mockResolvedValue(undefined);
     vi.spyOn(pg.Client.prototype, "query").mockResolvedValue({

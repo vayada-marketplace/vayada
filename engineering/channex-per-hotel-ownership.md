@@ -255,5 +255,12 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    `pms.channex.self_serve.revoked`. Then revoke the worker's self-serve grant. Enable, migration,
    adoption and repair claims stay refused. The Channex property stays; starting over afterwards needs
    reviewed SQL (Start, enable and attach all refuse the released claim).
+7. Batched sends of a self-serve hotel (VAY-2679): its free rooms go to Channex in batches (up to 100
+   date ranges per POST, VAY-2565) because its active claim is `self_serve`; nobody maintains a list.
+   `PMS_CHANNEX_SELF_SERVE_BATCH=false` goes back to one night per POST without a release; an open
+   batch is settled first. It doesn't depend on `PMS_CHANNEX_SELF_SERVE`: with that off, connected
+   hotels keep syncing in batches. While it is on, the worker refuses to start without the batch
+   grants, so before revoking them set it to `false` and empty the hotel list. Taken-over hotels
+   follow only `PMS_CHANNEX_AVAILABILITY_BATCH_PROPERTY_IDS`.
 
 Kill switches: modes back to `observe_only` stop every hotel; `revoke` stops one.
