@@ -295,3 +295,187 @@ describe("what else a message says (VAY-2544)", () => {
     expect(parse(`${"a".repeat(10_000)} 12 to 15 December`).stay).toBeNull();
   });
 });
+
+// VAY-2692: which way a chat's first message goes. "concierge": it asks for what is missing, or sends
+// an offer. "team": the holding line, and the hotel's alert. Concierge reads English only, so other
+// languages go to the team unless the dates are written in numbers.
+const FIRST_MESSAGES: Record<"concierge" | "team", Record<string, string[]>> = {
+  concierge: {
+    en: [
+      "Hi! Is a room free from 12 to 15 January for 2 people?",
+      "12-15 Jan, 2 adults",
+      "Anything free for a week in March?",
+      "We'd like to come for 4 nights",
+      "2 adults and 2 kids aged 5 and 8",
+      "Something for 4 people?",
+      "Is anything available?",
+      "Any availability in February?",
+      "Do you have a room free?",
+      "Do you have any villas?",
+      "Is Villa Five free in December?",
+      "Are you fully booked over Christmas?",
+      "Looking for a quiet place to stay",
+      "Do you still have rooms with breakfast?",
+      "We need a villa with a pool",
+      "Is there a villa with a private pool available?",
+      "How much is a villa?",
+      "Price?",
+      "price pls 🙏",
+      "What are your rates?",
+      "How much per night?",
+      "How much is the villa with the pool?",
+      "Can you send me a quote?",
+      "I'd like to book",
+      "I’d like to book",
+      "Can we reserve a villa?",
+      "How can I book?",
+      "Can I make a reservation?",
+      "We want to stay with you in spring",
+      "Could we stay at your place?",
+      "Booking please",
+      "I want to rent a house",
+      "Do you have smoke-free rooms?",
+      "We'd like to come from 12 January",
+      "Hi, I'd like to book but I don't know the dates yet",
+      "What's the rate for a suite?",
+      "Your prices?",
+    ],
+    de: ["12.01.-15.01.2027 für 2 Personen"],
+    id: ["Ada kamar 12-15 April untuk 2 orang?"],
+    it: ["12/01/2027 - 15/01/2027, 2 persone"],
+    ru: ["12.01.-15.01.2027, двое"],
+  },
+  team: {
+    en: [
+      "arriving on the 20th of March",
+      "We're at the villa, how do we get the key?",
+      "What time is check-in?",
+      "Can we check in early?",
+      "Is late check-out possible?",
+      "The air con in our room isn't working",
+      "We left a charger in room 4",
+      "The villa was amazing, thank you!",
+      "How was the villa built?",
+      "We loved our stay!",
+      "Thanks, see you at check-in tomorrow!",
+      "Good night from villa 3",
+      "Can we stay longer?",
+      "Can we extend for 1 more night?",
+      "Is breakfast included?",
+      "Is breakfast included in the room price?",
+      "How much is breakfast?",
+      "How much is the airport transfer?",
+      "What does a massage cost?",
+      "Can we book a table for tonight?",
+      "Can I book a massage?",
+      "Can we book a surf lesson?",
+      "Is there free parking?",
+      "Is parking available at the villa?",
+      "Is the wifi free?",
+      "Is the pool free to use?",
+      "Do you have room service?",
+      "Is there a kids club?",
+      "Do you rent scooters?",
+      "Are dogs allowed in the rooms?",
+      "Feel free to call",
+      "Can I change my booking?",
+      "I need to cancel our reservation",
+      "I booked a villa on Airbnb, can you confirm?",
+      "We already booked, how do we pay the rest?",
+      "I have a reservation, what's the address?",
+      "My booking number is 4471",
+      "Can we leave our bags at the villa after check-out?",
+      "Hi!",
+      "Beautiful photos 😍",
+      "Where are you located?",
+      "We can boost your bookings, interested?",
+      "Are you hiring? I'm looking for a job",
+      "I'm a creator and would love to collaborate",
+      "I left my book in the room",
+      "We arrive on 12 January, can you pick us up?",
+      "We stayed 3 nights and loved it!",
+      "Can we have the villa key?",
+      "Where is the villa exactly?",
+      "Can we check out a bit later?",
+      "Do you have a room key for us?",
+    ],
+    de: [
+      "Ist vom 12. bis 15. Januar ein Zimmer frei für 2 Personen?",
+      "Ich möchte gerne eine Villa reservieren",
+      "Was kostet die Villa pro Nacht?",
+      "Wir sind an der Villa, wie kommen wir an den Schlüssel?",
+    ],
+    es: [
+      "¿Tienen una habitación libre del 12 al 15 de enero para 2 personas?",
+      "Quiero reservar una villa",
+      "¿Cuánto cuesta la villa por noche?",
+      "Estamos en la villa, ¿cómo conseguimos la llave?",
+    ],
+    fr: [
+      "Avez-vous une chambre libre du 12 au 15 janvier pour 2 personnes ?",
+      "Je voudrais réserver une villa",
+      "Une suite est-elle disponible ?",
+      "Nous sommes à la villa, comment avoir la clé ?",
+    ],
+    id: [
+      "Apakah ada kamar kosong 12-15 Januari untuk 2 orang?",
+      "Saya mau booking villa",
+      "Berapa harga villa per malam?",
+      "Kami sudah di villa, bagaimana ambil kuncinya?",
+    ],
+    it: [
+      "Avete una camera libera dal 12 al 15 gennaio per 2 persone?",
+      "Vorrei prenotare una villa",
+      "Siamo alla villa, come prendiamo la chiave?",
+    ],
+    ja: [
+      "1月12日から15日まで2名で部屋は空いていますか？",
+      "ヴィラを予約したいです",
+      "ヴィラに着きました。鍵はどこですか？",
+    ],
+    nl: [
+      "Is er een kamer vrij van 12 tot 15 januari voor 2 personen?",
+      "Ik wil graag een villa reserveren",
+      "We staan bij de villa, hoe krijgen we de sleutel?",
+    ],
+    ru: [
+      "Есть ли свободный номер с 12 по 15 января на двоих?",
+      "Хочу забронировать виллу",
+      "Мы у виллы, как получить ключ?",
+    ],
+    zh: ["1月12日到15日有空房吗？两个人", "我想预订别墅", "我们到别墅了，怎么拿钥匙？"],
+  },
+};
+
+describe("which first messages are a booking request (VAY-2692)", () => {
+  it.each([
+    ["concierge", true],
+    ["team", false],
+  ] as const)("sends these to the %s", (way, wanted) => {
+    for (const [language, messages] of Object.entries(FIRST_MESSAGES[way]))
+      for (const text of messages)
+        expect(parse(text).bookingIntent, `${language}: ${text}`).toBe(wanted);
+  });
+
+  it("covers every language of the apps, both ways for English", () => {
+    expect(Object.keys(FIRST_MESSAGES.team).sort()).toEqual(
+      ["de", "en", "es", "fr", "id", "it", "ja", "nl", "ru", "zh"], // apps/booking-admin/messages
+    );
+    expect(FIRST_MESSAGES.concierge).toHaveProperty("en");
+  });
+
+  it("takes dates or guests as a request even from a guest who has booked (known limit)", () => {
+    for (const text of [
+      "I booked for 12 to 15 January, can we bring a dog?",
+      "We are 2 adults in villa 3 and the shower is cold",
+    ])
+      expect(parse(text).bookingIntent, text).toBe(true);
+  });
+
+  it("reads a very long message in no time", () => {
+    const started = performance.now();
+    for (const part of ["do you have a big ", "villa with a ", "price of the ", "book ", "free "])
+      parse(part.repeat(400));
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});

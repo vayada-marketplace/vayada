@@ -28,7 +28,8 @@ export type ParsedRequest = {
   ages: number[];
   /** The party is named in words ("2 adults", "4 people", "2 kids"), not only a loose "for 2". */
   partyNamed: boolean;
-  /** The message looks like a booking request (dates, guests, or words like free or price). */
+  /** The message is a booking request: it names dates or guests, or asks (in English) for a free
+   * room, a price or a booking. A place word alone ("the villa", "check-in") is none. */
   bookingIntent: boolean;
   /** The whole message is a plain yes. */
   yes: boolean;
@@ -381,8 +382,51 @@ function findGuests(text: string) {
   };
 }
 
-const INTENT =
-  /\b(free|availab|vacanc|book|reserv|price|prices|cost|rate|rates|how\s+much|stay|room|rooms|villa|villas|night|nights|check-?in|check-?out)/i;
+// What makes a message without dates or guests a booking request (VAY-2692). A chat that starts
+// with anything else goes to the team, who also get an alert: a guest at the villa who asks for the
+// key must not be asked for dates. So a doubtful message counts as none. English only, as the
+// questions Concierge would ask: "Quiero reservar" goes to the team.
+const PLACE = String.raw`(?:rooms?|villas?|suites?|bungalows?|apartments?|cottages?|cabins?|studios?|houses?|units?|accommodations?|places?(?:\s+to\s+stay)?)\b(?!\s+(?:service|keys?|number|card)\b)`;
+// Other things a guest asks the price or the times of, or books: the team's.
+const OTHER = String.raw`\b(?:breakfasts?|brunch|lunch(?:es)?|dinners?|meals?|food|menus?|restaurants?|tables?|bar|drinks?|minibar|wi-?fi|internet|password|parking|park|pools?|spa|massages?|gym|sauna|yoga|class(?:es)?|lessons?|surf\w*|div(?:e|es|ing)|tours?|trips?|excursions?|boats?|bikes?|bicycles?|scooters?|motorbikes?|cars?|tax(?:i|is|es)|drivers?|transfers?|shuttles?|pick-?\s?ups?|airport|laundry|towels?|cots?|cribs?|umbrellas?|keys?|luggage|bags?|cleaning|housekeeping|air\s?-?con\w*|beach(?:es)?|deposits?|refunds?|invoices?|events?|weddings?|vouchers?|gifts?|jobs?|exchange|room\s+service|late\s+check-?\s?out|early\s+check-?\s?in)\b`;
+const AVAILABLE = String.raw`\b(?:free(?!\s+(?:of|to)\b)|availab(?:le|ility|ilities)|vacanc(?:y|ies)|vacant|fully\s+booked|sold\s+out)\b`;
+const PRICE = String.raw`\b(?:how\s+much|prices?|pricing|costs?|rates?(?!\s+(?:my|our|your|this|us|it)\b)|quote|per\s+night|charge)\b`;
+// "book" as a verb ("my book" is none), or a booking or reservation the guest wants to make.
+const BOOK_VERB = String.raw`(?:(?<!\b(?:a|the|my|our|your|his|her|this|that)\s+)\bbook|(?<!\bnature\s+)\breserve)\b`;
+const BOOK = String.raw`(?:${BOOK_VERB}|\b(?:make|making|place|want|need|like|for|about|in)\s+(?:a\s+|an?\s+new\s+)?(?:booking|reservation)\b|^\W*(?:a\s+)?(?:booking|reservation)\b)`;
+// "I'd like to stay with you", "can we stay at your place", not "stay longer" or "our stay".
+const STAY = String.raw`\b(?:(?:want(?:ing)?|like|love|hop(?:e|ing)|plan(?:ning)?|look(?:ing)?)\s+to\s+(?:come\s+(?:and\s+)?)?|(?:can|could|may)\s+(?:i|we)\s+(?:come\s+(?:and\s+)?)?)stay\b(?!\s+(?:longer|later|until|till|another|one|a\s+(?:bit|little)|for\s+(?:another|one\s+more))\b)`;
+// The words between an ask and its room: "a big", "your cheapest", never another thing.
+const WORDS = String.raw`(?:(?!${OTHER})[\w'-]+\s+){0,3}`;
+// An ask about the room itself, even when the message also names something else ("a villa with
+// a pool").
+const ROOM_ASK = new RegExp(
+  [
+    String.raw`(?:\b(?:do\s+you\s+(?:still\s+)?have|have\s+you\s+got|(?:is|are)\s+there|any|need|want|looking\s+for|searching\s+for|interested\s+in|rent)|${BOOK_VERB})\s+(?:(?:a|an|any|some|the|your|one|two|\d)\s+)?${WORDS}${PLACE}`,
+    String.raw`\b(?:how\s+much\s+(?:is|are|for|does|do|would)|(?:prices?|rates?|cost|quote)\s+(?:of|for|is|are))\s+${WORDS}${PLACE}`,
+    String.raw`\b${PLACE}\s+${WORDS}${AVAILABLE}`,
+    String.raw`${AVAILABLE}\s+${PLACE}`,
+  ].join("|"),
+  "i",
+);
+const ASK = new RegExp([AVAILABLE, PRICE, BOOK, STAY].join("|"), "i");
+// "free" that means no charge, or is part of a word: "free parking", "smoke-free", "feel free".
+const NOT_VACANT = new RegExp(
+  String.raw`\b(?:feel\s+free|free\s+(?:and\s+)?(?=${OTHER})|\w+-free)`,
+  "gi",
+);
+// The guest has a booking already: the team's, unless the message names dates or guests.
+const HAS_BOOKING =
+  /\b(?:(?:my|our|existing|current)\s+(?:\w+\s+)?(?:bookings?|reservations?)|(?:i|we)(?:'ve|\s+have|\s+had)?\s+(?:already\s+|just\s+)?(?:booked|reserved)|(?:have|had|made)\s+(?:already\s+)?(?:a|the)\s+(?:booking|reservation)|(?:booking|reservation)\s+(?:number|no|id|code|reference|confirmation))\b/i;
+
+/** Asks for a free room, a price or a booking, without naming dates or guests. */
+function asksToBook(text: string): boolean {
+  if (HAS_BOOKING.test(text)) return false;
+  const asked = text.replace(NOT_VACANT, " ");
+  if (ROOM_ASK.test(asked)) return true;
+  return ASK.test(asked) && !new RegExp(OTHER, "i").test(asked);
+}
+
 const YES =
   /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|sounds\s+good|go\s+ahead|send\s+it|send\s+the\s+offer)(?:[\s,]+(?:please|send\s+it|send\s+the\s+offer|thanks|thank\s+you))*[\s.!]*[\p{Extended_Pictographic}\u{FE0F}\s]*$/iu;
 
@@ -460,6 +504,7 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
   }
 
   const guests = findGuests(clean);
+  const plain = clean.replace(/[\u2018\u2019\u02BC\u00B4\u0060\uFF07]/g, "'");
   let adults: number | null = null;
   if (guests.adults.length === 1) adults = guests.adults[0]!;
   else if (guests.adults.length > 1) unclear = true;
@@ -505,9 +550,14 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
       adults !== null ||
       total !== null ||
       children !== null ||
-      INTENT.test(clean),
+      // An arrival day alone is mostly a guest who has booked ("We arrive on 12 January, can you
+      // pick us up?"), and nights can be past ones ("We loved our 3 nights").
+      (starts.length > 0 && !/\b(?:arriv|check-?in)/i.test(clean)) ||
+      (nightsFound.length > 0 && !/\b(?:stayed|spent|loved|enjoyed)\b/i.test(clean)) ||
+      unclear ||
+      asksToBook(plain),
     yes: YES.test(clean),
-    wantsPerson: PERSON.test(clean.replace(/[\u2018\u2019\u02BC\u00B4\u0060\uFF07]/g, "'")),
+    wantsPerson: PERSON.test(plain),
     unclear,
   };
 }
