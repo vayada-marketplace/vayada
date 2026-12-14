@@ -6,6 +6,7 @@ import Image from "@/components/ReadyImage";
 import { useLocale, useTranslations } from "next-intl";
 import { useCurrency } from "@/contexts/CurrencyContext";
 import { bookingImageSizes } from "@/components/booking/imageSizes";
+import { useAmenityName } from "@/lib/roomAmenities";
 import { choiceKeys, choiceSaving, choiceText, type SavingChoice } from "@/lib/roomChoices";
 import { combinable, type RoomGuests } from "@/lib/roomPicker";
 import { serverNow } from "@/lib/serverClock";
@@ -102,6 +103,7 @@ export default function RoomCard({
 }) {
   const t = useTranslations("home");
   const tc = useTranslations("common");
+  const amenityName = useAmenityName();
   const locale = useLocale();
   const { displayPrice } = useCurrency();
   const [imageIndex, setImageIndex] = useState(0);
@@ -778,7 +780,7 @@ export default function RoomCard({
             <div className="flex flex-wrap gap-2 mb-4">
               {room.amenities.slice(0, 4).map((amenity) => (
                 <span
-                  key={amenity}
+                  key={amenity.name}
                   className="inline-flex items-center gap-1.5 text-sm text-gray-700 border border-gray-200 px-3 py-1 rounded-full"
                 >
                   <svg
@@ -795,7 +797,7 @@ export default function RoomCard({
                       d="M5 13l4 4L19 7"
                     />
                   </svg>
-                  {amenity}
+                  {amenityName(amenity)}
                 </span>
               ))}
               {room.amenities.length > 4 && (

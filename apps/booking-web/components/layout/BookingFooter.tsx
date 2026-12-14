@@ -4,8 +4,9 @@ import { useState } from "react";
 import FindBookingModal from "@/components/booking/FindBookingModal";
 import { useCurrency } from "@/contexts/CurrencyContext";
 import { useHotel } from "@/contexts/HotelContext";
+import { hotelCountryName } from "@/lib/checkoutTerms";
 import { openAnalyticsChoices } from "@/services/api/analyticsConsent";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 /** `rateCredit`: the page shows prices converted with the exchange-rate provider's rates, whose
  * terms ask for its credit link on such pages (VAY-2588; it used to sit above the room list). */
@@ -24,6 +25,8 @@ export default function BookingFooter({
   const t = useTranslations("common");
   const tm = useTranslations("myBooking");
   const ta = useTranslations("analyticsConsent");
+  const country = hotelCountryName(hotel.country, useLocale());
+  const place = [hotel.contact.address, country].filter(Boolean).join(", ");
   const [findBookingOpen, setFindBookingOpen] = useState(false);
   // wa.me takes the digits only, as the Contact menu's link does (VAY-2473).
   const whatsappDigits = hotel.contact.whatsapp?.replace(/\D/g, "");
@@ -44,7 +47,7 @@ export default function BookingFooter({
           <div>
             <h4 className="text-sm font-bold uppercase tracking-wider mb-3">{t("contact")}</h4>
             <div className="space-y-1 text-sm text-white/80">
-              <p>{hotel.contact.address}</p>
+              <p>{place}</p>
               <p>
                 {t("phone")}: {hotel.contact.phone}
               </p>

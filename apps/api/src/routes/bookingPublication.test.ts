@@ -49,7 +49,13 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
-function setup({ failReview = false } = {}) {
+function setup({
+  failReview = false,
+  statusReadinessProvider,
+}: {
+  failReview?: boolean;
+  statusReadinessProvider?: BookingPublicationRoutesOptions["statusReadinessProvider"];
+} = {}) {
   const held = gate();
   let hold = false;
   const getPublicationReview = vi.fn(async (input: { propertyId: string }) => {
@@ -129,6 +135,7 @@ function setup({ failReview = false } = {}) {
       propertyAccessRepository,
       repository,
       readinessProvider: { getBookingReadiness },
+      statusReadinessProvider,
       publicSiteServesPublications: true,
     },
     auth: {
@@ -236,6 +243,27 @@ describe("GET booking publication status (VAY-2660)", () => {
     await vi.waitFor(() => expect(getPublicationReview).toHaveBeenCalledTimes(2));
     releaseReads();
     await Promise.all([before, after]);
+  });
+
+  it("reads the status without locks, and checks a publish with them (VAY-2662)", async () => {
+    const lockFree = vi.fn(async () => readiness);
+    const { app, getBookingReadiness } = setup({
+      statusReadinessProvider: { getBookingReadiness: lockFree },
+    });
+    expect((await app.inject({ method: "GET", url: path, headers: auth })).statusCode).toBe(200);
+    expect([lockFree, getBookingReadiness].map((read) => read.mock.calls.length)).toEqual([1, 0]);
+    const publish = await app.inject({
+      method: "POST",
+      url: path,
+      headers: { ...auth, "idempotency-key": "booking-admin:publish-1" },
+      payload: {
+        expectedActiveContentRevisionId: null,
+        expectedSourceManifestHash: `sha256:${"a".repeat(64)}`,
+        expectedReadinessHash: `sha256:${"b".repeat(64)}`,
+      },
+    });
+    expect(publish.statusCode).toBe(202);
+    expect([lockFree, getBookingReadiness].map((read) => read.mock.calls.length)).toEqual([1, 1]);
   });
 
   it("never shares a read with a recovery key", async () => {

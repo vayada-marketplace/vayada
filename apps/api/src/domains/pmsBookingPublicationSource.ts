@@ -46,6 +46,8 @@ export function createPmsBookingPublicationSource(dependencies: {
   operatingCalendar: PmsOperatingCalendarReadPort;
   inventory: PmsInventoryLaunchReadinessReadPort;
   now?: () => Date;
+  /** Receives what a failed check threw: its answer says only `owner_read_failed` (VAY-2662). */
+  onReadError?: (error: unknown, propertyId: string) => void;
 }): BookingLaunchPmsEvidencePort & BookingPublicationOwnerSnapshotPort<"pms"> {
   const now = dependencies.now ?? (() => new Date());
   return {
@@ -92,7 +94,8 @@ export function createPmsBookingPublicationSource(dependencies: {
             },
           ],
         });
-      } catch {
+      } catch (error) {
+        dependencies.onReadError?.(error, request.propertyId);
         return unavailableEvidence("system", "owner_read_failed");
       }
     },

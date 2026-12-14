@@ -153,7 +153,9 @@ type TermsSetup = (
   terms: Omit<ReplacementOfferTerms, "revision">,
 ) => Omit<ReplacementOfferTerms, "revision">;
 const url = process.env["TEST_DATABASE_URL"];
-describe.skipIf(!url)("live replacement pricing offer owners", () => {
+// These tests take about half a second each, but on a slow CI runner PostgreSQL pauses for seconds at a time.
+// Past vitest's default 5 s limit, the unfinished test keeps running and also fails the next one with a 40001.
+describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000 }, () => {
   const pool = new pg.Pool({ connectionString: url, max: 5 });
   afterAll(() => pool.end());
   /** VAY-2458: while set, fixtures add their property to this account instead of a new one. */

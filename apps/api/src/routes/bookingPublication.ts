@@ -26,6 +26,8 @@ export type BookingPublicationRoutesOptions = {
   propertyAccessRepository: PropertyAccessRepository;
   repository: BookingPublicationCommandPort & Partial<BookingPublicationReviewReadPort>;
   readinessProvider: BookingPublicationReadinessProvider;
+  /** Reads the status without locks (VAY-2662); a publish always checks with `readinessProvider`. */
+  statusReadinessProvider?: BookingPublicationReadinessProvider;
   /** Whether the public booking site serves setup publications (PUBLIC_HOTEL_PROFILE_SOURCE=
    * active_publication). Until it does, guests can't open a published page, so the review says
    * so and gives no link (VAY-2134). */
@@ -154,6 +156,7 @@ export async function registerBookingPublicationRoutes(
     propertyAccessRepository,
     repository,
     readinessProvider,
+    statusReadinessProvider = readinessProvider,
     publicSiteServesPublications,
   }: BookingPublicationRoutesOptions,
 ): Promise<void> {
@@ -162,7 +165,7 @@ export async function registerBookingPublicationRoutes(
   const readStatus = repository.getPublicationReview
     ? createBookingPublicationStatusRead({
         repository: { getPublicationReview: repository.getPublicationReview.bind(repository) },
-        readinessProvider,
+        readinessProvider: statusReadinessProvider,
       })
     : null;
 

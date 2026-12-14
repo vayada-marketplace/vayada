@@ -1,6 +1,6 @@
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { installPostgresPoolRuntime } from "../platform/postgresRuntime.js";
 import {
   checkouts,
@@ -114,6 +114,8 @@ describe("display prices pool (VAY-2458)", () => {
   });
 
   it("checks out at most its size at once; the rest wait here, in turn and for a while", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const released = vi.fn();
     const pool = lockFreePool(
       {
@@ -124,7 +126,7 @@ describe("display prices pool (VAY-2458)", () => {
     const first = await pool.connect();
     let second: PoolClient | null = null;
     const waiting = pool.connect().then((client) => (second = client));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(49);
     expect(second).toBeNull();
     first.release();
     first.release(); // Once only.
@@ -132,7 +134,9 @@ describe("display prices pool (VAY-2458)", () => {
     expect(second).not.toBeNull();
     expect(released).toHaveBeenCalledOnce();
     // Nobody releases: the next one gives up.
-    await expect(pool.connect()).rejects.toThrow("waited too long");
+    const givenUp = expect(pool.connect()).rejects.toThrow("waited too long");
+    await vi.advanceTimersByTimeAsync(50);
+    await givenUp;
     second!.release();
     (await pool.connect()).release();
     expect(released).toHaveBeenCalledTimes(3);

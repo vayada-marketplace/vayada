@@ -42,6 +42,10 @@ import {
   BookingPublicationNotReadyError,
   createBookingPublicationProductionRuntime,
 } from "./domains/bookingPublicationProductionRuntime.js";
+import {
+  createBookingStatusOwners,
+  createBookingStatusReads,
+} from "./domains/bookingStatusReads.js";
 import { createPgFinancePaymentReadinessCommandRepository } from "./domains/financePaymentReadinessCommandRepository.js";
 import { createFinanceSubscriptionService } from "./domains/financeSubscriptionService.js";
 import { configureActiveBookingPublicationGate } from "./domains/activeBookingPublicationGate.js";
@@ -278,7 +282,7 @@ describe.skipIf(!url)("new hotel setup to a published booking page (VAY-2134)", 
           pricingReadPort: pricingRead,
         }),
       );
-      const runtime = createBookingPublicationProductionRuntime({
+      const launch: Parameters<typeof createBookingPublicationProductionRuntime>[0] = {
         connectionString: cs,
         bookingHostBase: "booking.example.test",
         mediaResolver,
@@ -312,9 +316,29 @@ describe.skipIf(!url)("new hotel setup to a published booking page (VAY-2134)", 
             }
           : {}),
         warn: (fields) => unavailable.push(fields),
+      };
+      const statusReads = createBookingStatusReads(cs);
+      closers.push(() => statusReads.end());
+      const runtime = createBookingPublicationProductionRuntime({
+        ...launch,
+        statusReads: {
+          check: statusReads.check,
+          owners: (reads) =>
+            createBookingStatusOwners(reads, {
+              connectionString: cs,
+              mediaServing: serving,
+              ...(manualMethod ? { manualMethods: BOTH } : {}),
+            }),
+        },
       });
       closers.push(() => runtime.close());
       closers.push(async () => runtime.routes.repository.close?.());
+      // Without `statusReads` (BOOKING_STATUS_LOCK_FREE_READS_ENABLED=false) the status is the
+      // locking read publishing uses (VAY-2662).
+      const switchedOff = createBookingPublicationProductionRuntime(launch);
+      closers.push(() => switchedOff.close());
+      closers.push(async () => switchedOff.routes.repository.close?.());
+      expect(switchedOff.routes.statusReadinessProvider).toBe(switchedOff.routes.readinessProvider);
 
       // 1. Choose the hotel-operations track, then create the hotel (VAY-2056 self-serve).
       const tracks = closing(createPgHotelSetupTrackCommandRepository({ connectionString: cs }));
@@ -368,7 +392,14 @@ describe.skipIf(!url)("new hotel setup to a published booking page (VAY-2134)", 
       });
       const propertyId = created.propertyId;
       const scope = { organizationId, propertyId };
-      const readiness = () => runtime.routes.readinessProvider.getBookingReadiness(scope);
+      const readiness = async () => {
+        const locking = await runtime.routes.readinessProvider.getBookingReadiness(scope);
+        // VAY-2662: at every step of the walk the status' lock-free read says the same, down to the
+        // hashes a publish checks. Only the time it was asked differs.
+        const shown = await runtime.routes.statusReadinessProvider.getBookingReadiness(scope);
+        expect({ ...shown, evaluatedAt: locking.evaluatedAt }).toEqual(locking);
+        return locking;
+      };
 
       // A brand-new hotel gets a to-do list, never "temporarily unavailable".
       expect(await financeRead.hasPaymentReadinessScope(scope)).toBe(true);
