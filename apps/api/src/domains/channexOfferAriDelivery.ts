@@ -290,7 +290,12 @@ export async function prepareNextChannexOfferAriDelivery(
   /** VAY-2685: the step before a new rate's upload. A live target whose rebuilt rate is still being
    * closed is skipped for now (the 0543 guard refuses its delivery anyway), so the other live rates
    * still get theirs; after activation nothing is open and every target is strict again. */
-  options: Readonly<{ whileUploading?: boolean }> = {},
+  options: Readonly<{
+    whileUploading?: boolean;
+    /** VAY-2694 (decision 300): `close` closes a changed offer's rate (or with more guests keeps its own
+     * guest counts) and reports it; `skip`, the default, skips it as before. */
+    changedOffers?: "close" | "skip";
+  }> = {},
 ) {
   const lease = { ...input };
   const current = await readPublishedPricingForChannexJob(pool, lease);
@@ -305,8 +310,12 @@ export async function prepareNextChannexOfferAriDelivery(
   ).rows;
   const skipped: ChannexOfferDeliverySkip[] = [];
   for (const target of targets) {
-    const claimed = await claimDelivery(pool, lease, target.id);
-    if (claimed.kind === "current") continue;
+    const claimed = await claimDelivery(pool, lease, target.id, options.changedOffers);
+    if (claimed.kind === "current") {
+      // VAY-2694: Channex has what it should, but not what the hotel published: the sync shows it.
+      if (claimed.report) skipped.push({ targetId: target.id, reason: claimed.report });
+      continue;
+    }
     if (
       options.whileUploading &&
       claimed.kind === "unavailable" &&
@@ -338,14 +347,20 @@ type Claimed = Readonly<{
   request: DeliveryRequest;
 }>;
 
-async function claimDelivery(pool: Pool, lease: ChannexPricingJobLeaseInput, targetId: string) {
+async function claimDelivery(
+  pool: Pool,
+  lease: ChannexPricingJobLeaseInput,
+  targetId: string,
+  changedOffers: "close" | "skip" = "skip",
+) {
   return withSerializable(pool, async (client) => {
     const leased = await lockChannexPricingJobLease(client, lease);
     if (!leased) return unavailable("lease_unavailable");
     await lockPmsInventoryMutationScope(client, leased.propertyId);
-    const planned = await resolvePlan(client, lease, targetId);
+    const planned = await resolvePlan(client, lease, targetId, changedOffers);
     if (planned.kind !== "plan") return planned;
     const plan = planned.plan;
+    const report = planned.report;
     const blocked = (
       await client.query<{ reason: string }>(
         `SELECT 'delivery_reconciliation_required' AS reason FROM pms.channex_offer_ari_deliveries
@@ -359,7 +374,7 @@ async function claimDelivery(pool: Pool, lease: ChannexPricingJobLeaseInput, tar
     if (blocked) return unavailable(blocked.reason);
     const lastSent = await readLastSent(client, plan);
     const changed = plan.values.filter((item) => lastSent.get(item.date) !== item.valueSha256);
-    if (changed.length === 0) return { kind: "current" as const };
+    if (changed.length === 0) return { kind: "current" as const, report };
     const entries = collapseChannexOfferAriValues(changed).slice(
       0,
       CHANNEX_OFFER_ARI_DELIVERY_ENTRY_LIMIT,
@@ -469,9 +484,30 @@ async function resolvePlan(
   client: PoolClient,
   lease: ChannexPricingJobLeaseInput,
   targetId: string,
+  changedOffers: "close" | "skip",
 ) {
-  const desired = await readChannexOfferDesiredAri(client, { ...lease, targetId });
-  if (desired.kind === "desired") return { kind: "plan" as const, plan: desired as DeliveryPlan };
+  const desired = await readChannexOfferDesiredAri(client, { ...lease, targetId }, undefined, {
+    changedOffers,
+  });
+  if (desired.kind === "desired")
+    return {
+      kind: "plan" as const,
+      plan: desired as DeliveryPlan,
+      // VAY-2694: it sells, but not for every guest count the room takes now.
+      ...(desired.moreGuests ? { report: "offer_more_guests_not_sold" } : {}),
+    };
+  // VAY-2694 (decision 300): changed in a way Channex can't follow: every night closed, as for a removed
+  // offer, and reported, until the offer matches its rate again.
+  if (desired.reason === "active_offer_changed_closed" && "closedBecause" in desired) {
+    const closed = await closedPlan(client, lease, targetId);
+    return closed.kind === "closed"
+      ? {
+          kind: "plan" as const,
+          plan: closed as DeliveryPlan,
+          report: `offer_closed_${desired.closedBecause}`,
+        }
+      : closed;
+  }
   if (
     desired.reason === "active_offer_configuration_changed" ||
     desired.reason === "active_offer_binding_changed"

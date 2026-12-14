@@ -66,10 +66,10 @@ The worker sends from a full `channex.sync_ari` job, after activation, for owned
     resend is idempotent, so that costs one duplicate write. The next run claims afresh.
   - A task that Channex reports as failed keeps its delivery unresolved and the target blocked
     until an operator settles it (follow-up: an audited settle command).
-  A delivery never runs while that target's initial ARI or an earlier delivery is unresolved, and
-  needs the current lease of a running full `channex.sync_ari` job on the connected binding. Right
-  before the POST the claim is re-verified under fresh authority (same active version, binding,
-  connected connection, no receipt); otherwise it is released unsent.
+    A delivery never runs while that target's initial ARI or an earlier delivery is unresolved, and
+    needs the current lease of a running full `channex.sync_ari` job on the connected binding. Right
+    before the POST the claim is re-verified under fresh authority (same active version, binding,
+    connected connection, no receipt); otherwise it is released unsent.
 - Per-target outcomes of one run: a target whose configuration or binding changed is skipped and
   listed in the job result (`skippedOfferTargets`), which the worker records as a degraded ARI sync
   status (`offer_targets_skipped`) on the channel manager page. Activation (D5) reports such a
@@ -89,8 +89,30 @@ The worker sends from a full `channex.sync_ari` job, after activation, for owned
   both.
 
 A publication bump on an active target whose provider configuration is unchanged keeps the target
-current, and the next delivery pushes the difference. A changed configuration is reported as
-`active_offer_configuration_changed`: the target is skipped and an operational alert is raised.
+current, and the next delivery pushes the difference.
+
+A changed configuration never creates a replacement rate while the binding, the Channex property and
+the Channex room stay the same (VAY-2694): the OTAs are mapped to the rate that is active, so a new
+one would leave the old one on sale with its last prices. What the active rate gets instead
+(decision 300, `channexOfferChange`):
+
+| Change of the published offer                        | The active rate                                             | Reported as                          |
+| ---------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------ |
+| Meals                                                | `stop_sell: true` for every night, no prices                | `offer_closed_meals_changed`         |
+| Currency                                             | the same                                                    | `offer_closed_currency_changed`      |
+| Fewer guests than the rate sells                     | the same                                                    | `offer_closed_fewer_guests`          |
+| Another way of selling, or an unreadable stored rate | the same                                                    | `offer_closed_setting_changed`       |
+| More guests                                          | prices, rules and closed nights for the guest counts it has | `offer_more_guests_not_sold`         |
+| An offer Channex can't take (child prices)           | skipped: it keeps the last values it got                    | `active_offer_configuration_changed` |
+
+`sales_state` isn't touched. When the published offer matches the rate again, the next sync sends its
+prices and opens it. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
+instead, as in the last row, and still creates no new rate.
+
+Every row is in the job result's `skippedOfferTargets`, so the channel manager page shows the sync as
+partial. The hourly pricing check (`pricingPublicationFreshness.ts`) reads those hotels and emails
+`PRICING_PUBLICATION_FRESHNESS_ALERT_EMAIL`: once a day while it lasts, and again the same day for a
+hotel the last email didn't name.
 
 ## Ownership
 

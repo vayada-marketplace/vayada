@@ -22,6 +22,19 @@ describe("summarizePricingPublicationFreshness", () => {
       problems: 2,
       staleProperties: [{ propertyId: "b", revision: 1, stale: ["finance"] }],
       unreadableProperties: [{ propertyId: "d", error: "unreadable" }],
+      channexOffers: 0,
+      channexOfferProperties: [],
+    });
+  });
+
+  it("counts a hotel whose offers don't reach Booking.com and Airbnb as published (VAY-2694)", () => {
+    const offers = [
+      { propertyId: "e", reasons: "1 offer target(s) not delivered: offer_closed_meals_changed" },
+    ];
+    expect(summarizePricingPublicationFreshness([], offers)).toMatchObject({
+      problems: 1,
+      channexOffers: 1,
+      channexOfferProperties: offers,
     });
   });
 
@@ -127,6 +140,34 @@ describe("createPricingPublicationFreshnessAlert", () => {
     await expect(alert(stale)).rejects.toThrow("HTTP 500");
     advance(60 * 60 * 1000);
     await expect(alert(stale)).resolves.toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("names a closed offer, and speaks up the same day for a hotel the last email didn't name (VAY-2694)", async () => {
+    const { alert, send } = setup();
+    const closed = (propertyId: string) => ({
+      propertyId,
+      reasons: "1 offer target(s) not delivered: offer_closed_meals_changed",
+    });
+    await expect(alert(summarizePricingPublicationFreshness([], [closed("h-1")]))).resolves.toBe(
+      true,
+    );
+    const first = send.mock.calls[0]![0];
+    expect(first.subject).toContain("offers not sold as published on Booking.com and Airbnb");
+    expect(first.text).toContain(
+      "found 1 hotel(s) whose offers don't reach Booking.com and Airbnb",
+    );
+    expect(first.text).toContain(
+      "- h-1: 1 offer target(s) not delivered: offer_closed_meals_changed",
+    );
+    expect(first.text).not.toContain("Save prices");
+    // The same finding waits a day; another hotel doesn't.
+    await expect(alert(summarizePricingPublicationFreshness([], [closed("h-1")]))).resolves.toBe(
+      false,
+    );
+    await expect(
+      alert(summarizePricingPublicationFreshness([], [closed("h-1"), closed("h-2")])),
+    ).resolves.toBe(true);
     expect(send).toHaveBeenCalledTimes(2);
   });
 });

@@ -86,6 +86,9 @@ export type ChannexManagementConfig = {
   stagingNoShowEnabled?: boolean;
   /** VAY-2108 D3: ongoing offer ARI deliveries after activation (needs the delivery grants). */
   offerAriDeliveryEnabled?: boolean;
+  /** VAY-2694 (decision 300): an offer whose meals, guests or currency changed gets its rate closed (or with
+   * more guests keeps its own guest counts). `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false`: it's only skipped. */
+  changedOfferClose?: boolean;
   /** VAY-2565: hotels whose room availability goes out in batches (up to 100 values per POST).
    * Empty: none (the default); every hotel sends one room-night per POST. */
   availabilityBatchPropertyIds?: readonly string[];
@@ -1195,6 +1198,8 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
   if (offerAriDeliveryEnabled && capabilityModes.ariSync !== "mutating") {
     throw new Error("PMS_CHANNEX_OFFER_ARI_DELIVERY_ENABLED requires a mutating ARI sync");
   }
+  // VAY-2694: on unless it says false; the way back to skipping a changed offer without a release.
+  const changedOfferClose = readBooleanEnv(env, "PMS_CHANNEX_CHANGED_OFFER_CLOSE", true);
   const scope = readOptionalEnv(env, "PMS_CHANNEX_SCOPE");
   if (scope !== undefined && scope !== "claimed")
     throw new Error("PMS_CHANNEX_SCOPE must be claimed when set");
@@ -1418,6 +1423,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     stagingInventoryEnabled,
     stagingNoShowEnabled,
     offerAriDeliveryEnabled,
+    changedOfferClose,
     availabilityBatchPropertyIds,
     workerEnabled,
     capabilityModes,

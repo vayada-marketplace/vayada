@@ -29,6 +29,7 @@ import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureComman
 import { createPgPreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
 import {
   createPricingPublicationFreshnessAlert,
+  readChannexOfferSyncProblems,
   readPricingPublicationFreshness,
   summarizePricingPublicationFreshness,
 } from "./domains/pricingPublicationFreshness.js";
@@ -1834,7 +1835,12 @@ const channexManagementProvider =
         prepareOfferDelivery:
           channexUploadReconciliationPool && config.channexManagement.offerAriDeliveryEnabled
             ? (lease, options) =>
-                prepareNextChannexOfferAriDelivery(channexUploadReconciliationPool, lease, options)
+                prepareNextChannexOfferAriDelivery(channexUploadReconciliationPool, lease, {
+                  ...options,
+                  // VAY-2694 (decision 300): a changed offer's rate is closed, unless the switch says no.
+                  changedOffers:
+                    config.channexManagement.changedOfferClose === false ? "skip" : "close",
+                })
             : undefined,
         bootstrapPublishedOffer:
           channexUploadReconciliationPool &&
@@ -3730,9 +3736,17 @@ let activePricingFreshnessCheck: Promise<void> | undefined;
 const runPricingFreshnessCheck = () => {
   if (!pricingFreshnessPool || activePricingFreshnessCheck) return;
   const startedAt = Date.now();
-  activePricingFreshnessCheck = readPricingPublicationFreshness(pricingFreshnessPool)
-    .then(async (report) => {
-      const summary = summarizePricingPublicationFreshness(report);
+  activePricingFreshnessCheck = Promise.all([
+    readPricingPublicationFreshness(pricingFreshnessPool),
+    // VAY-2694: hotels whose offers don't reach Booking.com and Airbnb as published. If this read
+    // fails, the price lists are still checked.
+    readChannexOfferSyncProblems(pricingFreshnessPool).catch((error: unknown) => {
+      app.log.warn({ err: error }, "Channex offer sync check failed");
+      return [];
+    }),
+  ])
+    .then(async ([report, channexOffers]) => {
+      const summary = summarizePricingPublicationFreshness(report, channexOffers);
       const level = summary.problems > 0 ? "warn" : "info";
       app.log[level](
         { ...summary, durationMs: Date.now() - startedAt },

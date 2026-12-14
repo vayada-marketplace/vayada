@@ -16,8 +16,13 @@ import {
 import { prepareChannexAdultNightPrices } from "../integrations/channexNightlyPrices.js";
 import {
   buildChannexOfferAriValue,
+  channexOfferAriValueSha256,
   computeChannexOfferDesiredAri,
 } from "./channexOfferDesiredAri.js";
+import {
+  channexOfferChange,
+  channexRateConfiguration,
+} from "../integrations/channexOfferChange.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -588,6 +593,10 @@ export async function readChannexOfferDesiredAri(
   client: PoolClient,
   input: ChannexPricingJobLeaseInput & { targetId: string },
   window?: Readonly<{ from?: string; through?: string }>,
+  /** VAY-2694 (decision 300): what an offer whose meals, guests or currency changed gets. `close`: its rate is
+   * closed (`active_offer_changed_closed`, with why), or with more guests keeps its own guest counts;
+   * `skip` (and the default): it's skipped, as before. */
+  options: Readonly<{ changedOffers?: "close" | "skip" }> = {},
 ) {
   const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason });
   if (
@@ -653,8 +662,33 @@ export async function readChannexOfferDesiredAri(
   if (!room || !room.offers.some((offer) => offer.id === target.offerId))
     return unavailable("selection_unavailable");
   const plan = planChannexOfferConfiguration(room, target.offerId, target.primaryOccupancy);
-  if (!channexConfigurationMatches(plan, target.configuration))
-    return unavailable("active_offer_configuration_changed");
+  // VAY-2694: the guest counts the rate sells, when the room takes more now; null: all of them.
+  let sold: ReadonlySet<number> | null = null;
+  if (!channexConfigurationMatches(plan, target.configuration)) {
+    const published = plan.kind === "planned" ? plan.configuration : null;
+    const change =
+      options.changedOffers !== "close"
+        ? null
+        : published
+          ? channexOfferChange(published, target.configuration)
+          : // The room takes fewer guests now than the rate's main guest count.
+            plan.kind === "unavailable" && plan.reason === "invalid_primary_occupancy"
+            ? ({ kind: "closed", reason: "fewer_guests" } as const)
+            : null;
+    if (published && change?.kind === "more_guests")
+      sold = new Set(
+        channexRateConfiguration(published, target.configuration)!.options.map(
+          (option) => option.occupancy,
+        ),
+      );
+    else if (change?.kind === "meals" || change?.kind === "closed")
+      return {
+        kind: "unavailable" as const,
+        reason: "active_offer_changed_closed" as const,
+        closedBecause: change.kind === "meals" ? ("meals_changed" as const) : change.reason,
+      };
+    else return unavailable("active_offer_configuration_changed");
+  }
   const location = (
     await client.query<{ timeZone: unknown; now: Date }>(
       `SELECT timezone AS "timeZone",clock_timestamp() AS now
@@ -684,8 +718,21 @@ export async function readChannexOfferDesiredAri(
     ...(window ? { window } : {}),
   });
   if (desired.kind !== "desired") return desired;
+  // VAY-2694: a room that takes more guests now: the rate goes on with its own guest counts.
+  const values = sold
+    ? desired.values.map((night) => {
+        if (!("rates" in night.value)) return night;
+        const value = {
+          ...night.value,
+          rates: night.value.rates.filter(({ occupancy }) => sold.has(occupancy)),
+        };
+        return { ...night, value, valueSha256: channexOfferAriValueSha256(value) };
+      })
+    : desired.values;
   return {
     kind: "desired" as const,
+    /** VAY-2694: the room takes more guests than the rate sells. */
+    moreGuests: sold !== null,
     targetId: input.targetId,
     bindingGeneration: target.bindingGeneration,
     externalPropertyId: target.externalPropertyId,
@@ -694,7 +741,7 @@ export async function readChannexOfferDesiredAri(
     salesState: target.salesState,
     from: desired.from,
     through: desired.through,
-    values: desired.values,
+    values,
   };
 }
 
