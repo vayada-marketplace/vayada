@@ -47,7 +47,8 @@ type Upload = {
  * a night already released MAX_UNANSWERED_REPLIES times after a reply without an answer: Channex
  * keeps failing it, and resending forever would hide that.
  * VAY-2679: a batch follows the same rules by its first night, except that it has passed only with
- * its last night, and a 429 (which waits out Channex's Retry-After) doesn't count as a try.
+ * its last night, a 429 (which waits out Channex's Retry-After) doesn't count as a try, and only the
+ * releases of the current sync job count, so the next sync or Retry tries again.
  */
 export async function releaseUnansweredChannexInitialAri(
   pool: Pool,
@@ -136,8 +137,13 @@ export async function releaseUnansweredChannexInitialAri(
                AND x.external_rate_plan_id=a.external_rate_plan_id AND x.service_date=a.service_date
              WHERE a.id=$1 AND x.state='released'
                AND EXISTS (SELECT 1 FROM pms.channex_offer_ari_receipts r WHERE r.attempt_id=x.id
-                 AND NOT (r.http_status=429 AND COALESCE(x.request_body->'values'->0 ? 'date_from',false)))`,
-            [ariAttemptId],
+                 AND NOT (r.http_status=429 AND COALESCE(x.request_body->'values'->0 ? 'date_from',false)))
+               -- VAY-2679: a batch counts this job's tries only, so that the next sync or Retry tries
+               -- again (before, a night stuck this way was released only once it had passed).
+               AND (NOT COALESCE(a.request_body->'values'->0 ? 'date_from',false)
+                 OR EXISTS (SELECT 1 FROM platform.job_attempts j
+                   WHERE j.id=x.job_attempt_id AND j.job_id=$2::uuid))`,
+            [ariAttemptId, lease.jobId],
           )
         ).rows[0]!.count;
         if (earlier >= MAX_UNANSWERED_REPLIES) return unavailable("ari_release_limit");

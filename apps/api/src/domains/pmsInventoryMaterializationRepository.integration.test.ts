@@ -7030,6 +7030,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       lose: 0,
       /** Batches Channex answers 429, taking nothing. */
       limit: 0,
+      /** Batches Channex answers 200 with warnings but no task, taking nothing. */
+      noTask: 0,
     };
     const list = (rows: Row[], url: URL, view: (row: Row) => unknown) =>
       Response.json({
@@ -7107,6 +7109,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
               { errors: { code: "too_many_requests" } },
               { status: 429, headers: { "retry-after": "1" } },
             );
+          }
+          if (closedBatch && trouble.noTask > 0) {
+            trouble.noTask -= 1;
+            return Response.json({
+              data: [],
+              meta: { message: "Success", warnings: [{ warning: { rate: ["x"] } }] },
+            });
           }
           const warnings: unknown[] = [];
           for (const value of values) {
@@ -7542,6 +7551,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       true,
       "midnight",
     ],
+    [
+      "a batch Channex never answers usably",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "unanswered",
+    ],
   ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
     async (_room, capacity, childPlaces, batchSelfServe, booking) => {
@@ -7581,7 +7597,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         booking === "lost" ||
         booking === "429" ||
         booking === "half" ||
-        booking === "midnight"
+        booking === "midnight" ||
+        booking === "unanswered"
           ? booking
           : null;
       const guest = booking === "upload" || booking === "opening" || booking === "activation";
@@ -7799,6 +7816,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         if (trouble === "refused") channex.trouble.drop.add(days[1]!);
         if (trouble === "lost") channex.trouble.lose = 1;
         if (trouble === "429") channex.trouble.limit = 1;
+        if (trouble === "unanswered") channex.trouble.noTask = 4;
         const workerTurn = async () => {
           // A send's answer settles after 10 s; the walk doesn't wait for it.
           if (trouble) await ageClosedReceipts(pool, propertyId);
@@ -7862,6 +7880,16 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             return;
           }
           await walk();
+          if (trouble === "unanswered") {
+            // Released three times in this job, the fourth stays: the job stops. Retry is a new job,
+            // which tries again (before, such a night stayed stuck until it had passed).
+            expect(await state()).toMatchObject({ status: "stopped" });
+            expect((await failures()).at(-1)?.error).toBe(
+              "Saved Channex uploads still require reconciliation.",
+            );
+            expect(await setup.retry(context, propertyId)).toMatchObject({ ok: true });
+            await walk();
+          }
           if (trouble === "refused") {
             // Three batches of this job sent the night and Channex never took it: the job stops and
             // names it, and the set-up stops. Once the cause is repaired, Retry sends it again.
@@ -7989,9 +8017,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
                   ? [[all], [second], [second], [second]]
                   : trouble === "lost" || trouble === "429"
                     ? [[all], [all]]
-                    : trouble === "half"
-                      ? [[days[0]], [days[1]], [`${days[2]}..${days.at(-1)}`]]
-                      : [[all]],
+                    : trouble === "unanswered"
+                      ? [[all], [all], [all], [all], [all]]
+                      : trouble === "half"
+                        ? [[days[0]], [days[1]], [`${days[2]}..${days.at(-1)}`]]
+                        : [[all]],
           );
         // VAY-2679: a batch is read back in ranges, never night by night.
         if (batchClosed && trouble !== "half")
