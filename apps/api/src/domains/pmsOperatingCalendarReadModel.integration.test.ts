@@ -139,7 +139,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS operating-calendar read mode
       const result = await readModel.getCurrentOperatingCalendarConfiguration(propertyId);
       if (!result) throw new Error("calendar required");
       return {
-        conflicts: result.sourceConflicts.map(({ code }) => code),
+        conflicts: result.sourceConflicts.map(({ code }) => code).sort(),
         fits: [roomTypeA, roomTypeB, added].map((id) =>
           pmsOperatingCalendarFitsRoomType(result, id),
         ),

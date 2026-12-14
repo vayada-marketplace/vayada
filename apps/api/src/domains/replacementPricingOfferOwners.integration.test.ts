@@ -6090,9 +6090,10 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         "UPDATE finance.payment_settings SET payments_enabled=false WHERE property_id=$1",
         [f.scope.propertyId],
       );
+    // VAY-2686: one switched-off room leaves the others selling; with none left, nothing goes out.
     if (owner === "room")
-      await pool.query("UPDATE pms.room_types SET active=false WHERE id=$1", [
-        f.snapshot.rooms[0].roomTypeId,
+      await pool.query("UPDATE pms.room_types SET active=false WHERE id = ANY($1::uuid[])", [
+        f.snapshot.rooms.map((room) => room.roomTypeId),
       ]);
     expect(await f.serviceRead()).toEqual({ kind: "unavailable", reason: "owner_unavailable" });
   });
