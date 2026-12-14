@@ -48,7 +48,11 @@ import {
 import { lockChannexPricingPropertyAuthority } from "./channexPricingPropertyAuthority.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import { lockCurrentChannexRoomAvailability } from "./channexRoomAvailabilityCoordinator.js";
-import { readCurrentPricingSnapshot, PricingStorageError } from "./replacementPricingSnapshot.js";
+import {
+  readCurrentPricingSnapshot,
+  PricingStorageError,
+  type StoredPricingRevision,
+} from "./replacementPricingSnapshot.js";
 import type { RequestContext } from "@vayada/backend-auth";
 import type { ReplacementOfferTerms } from "@vayada/domain-booking";
 import { parsePricingConfiguration, pricingKeys, pricingObject } from "@vayada/domain-pms";
@@ -65,6 +69,7 @@ import {
 } from "./financeReplacementPricingReadiness.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsPricingRoomScope, lockPmsPricingRoomCapacity } from "./pmsPricingRoomScope.js";
+import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
 import { lockReplacementPricingAuthorization } from "./replacementPricingAuthorization.js";
 import {
@@ -172,7 +177,8 @@ async function lockOwnerSources(
   scope: Pick<PricingStorageScope, "propertyId">,
   proposed: unknown,
   sources: PricingStorageSources,
-  intent: "draft" | "publish",
+  /** `published`: prices already on sale, whose rooms `lockPublishedOwners` has judged. */
+  intent: "draft" | "publish" | "published",
   draftProjection?: Readonly<{
     context: RequestContext | null;
     scope: PricingStorageScope;
@@ -225,10 +231,13 @@ async function lockOwnerSources(
     ownerReferences: structuredClone(proposed.ownerReferences) as PricingStorageSources,
   };
   const currentSources = structuredClone(sources);
-  const roomSource = await lockPmsReplacementPricingRoomSource(client, scope.propertyId);
+  const saving = intent !== "published";
+  const roomSource = saving
+    ? await lockPmsReplacementPricingRoomSource(client, scope.propertyId)
+    : currentSources.room;
   const references = [];
   for (const room of rooms) {
-    if (!(await lockPmsPricingRoomScope(client, scope.propertyId, room!.roomTypeId)))
+    if (saving && !(await lockPmsPricingRoomScope(client, scope.propertyId, room!.roomTypeId)))
       return unavailable("room_unavailable");
     references.push(
       ...room!.offers.map((o) => ({
@@ -279,6 +288,38 @@ async function lockOwnerSources(
     currentSources,
   );
   return charges ? { kind: "verified", terms, finance, charges } : unavailable("charges_stale");
+}
+
+/** The published prices as the Channex send uses them: the owners' sources rechecked as for a save, and the rooms by
+ * the booking page's rule (VAY-2686). `publication` holds only the rooms that sell now, so an offer of a room that
+ * was switched off has left it, as a removed offer has; a room added since was never in it. */
+async function lockPublishedOwners(
+  client: PoolClient,
+  propertyId: string,
+  published: StoredPricingRevision,
+) {
+  const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason });
+  const selling = await lockPublishedPricingRooms(client, propertyId, published);
+  if (!selling) return unavailable("sources_stale");
+  const owners = await lockOwnerSources(
+    client,
+    { propertyId },
+    {
+      currency: published.currency,
+      rooms: published.rooms,
+      ownerReferences: published.ownerReferences,
+    },
+    published.sources,
+    "published",
+  );
+  if (owners.kind !== "verified")
+    return unavailable(
+      owners.kind === "unavailable" && owners.reason.endsWith("_source_stale")
+        ? "sources_stale"
+        : "owner_unavailable",
+    );
+  if (!selling.rooms.length) return unavailable("owner_unavailable");
+  return { ...owners, publication: { ...published, rooms: selling.rooms } };
 }
 
 /** Server-only worker entrypoint. No payload identities or user impersonation.
@@ -561,32 +602,18 @@ export async function readChannexOfferDesiredAri(
   });
   if (authority.kind !== "authorized") return authority;
   const propertyId = authority.lease.propertyId;
-  const snapshot = await readCurrentPricingSnapshot(client, propertyId);
-  if (!snapshot) return unavailable("publication_missing");
+  const stored = await readCurrentPricingSnapshot(client, propertyId);
+  if (!stored) return unavailable("publication_missing");
   if (
-    Object.keys(snapshot.sources).length !== 3 ||
-    !["room", "terms", "finance"].every((key) => typeof snapshot.sources[key] === "string") ||
-    Object.keys(snapshot.ownerReferences).length !== 2 ||
-    !["finance", "charges"].every((key) => typeof snapshot.ownerReferences[key] === "string")
+    Object.keys(stored.sources).length !== 3 ||
+    !["room", "terms", "finance"].every((key) => typeof stored.sources[key] === "string") ||
+    Object.keys(stored.ownerReferences).length !== 2 ||
+    !["finance", "charges"].every((key) => typeof stored.ownerReferences[key] === "string")
   )
     return unavailable("publication_invalid");
-  const owners = await lockOwnerSources(
-    client,
-    authority.lease,
-    {
-      currency: snapshot.currency,
-      rooms: snapshot.rooms,
-      ownerReferences: snapshot.ownerReferences,
-    },
-    snapshot.sources,
-    "publish",
-  );
-  if (owners.kind !== "verified")
-    return unavailable(
-      owners.kind === "unavailable" && owners.reason.endsWith("_source_stale")
-        ? "sources_stale"
-        : "owner_unavailable",
-    );
+  const owners = await lockPublishedOwners(client, propertyId, stored);
+  if (owners.kind !== "verified") return owners;
+  const snapshot = owners.publication;
   for (const room of snapshot.rooms)
     if (!(await lockPmsPricingRoomCapacity(client, propertyId, room.roomTypeId, room.capacity)))
       return unavailable("owner_unavailable");
@@ -1454,27 +1481,18 @@ async function withPublishedChannexPricing(
     await lockPmsInventoryMutationScope(client, lease.propertyId);
     const authority = await lockChannexPricingPropertyAuthority(client, leaseInput);
     if (authority.kind !== "authorized") return authority;
-    const snapshot = await readCurrentPricingSnapshot(client, lease.propertyId);
-    if (!snapshot) return unavailable("publication_missing");
+    const stored = await readCurrentPricingSnapshot(client, lease.propertyId);
+    if (!stored) return unavailable("publication_missing");
     if (
-      Object.keys(snapshot.sources).length !== 3 ||
-      !["room", "terms", "finance"].every((key) => typeof snapshot.sources[key] === "string") ||
-      Object.keys(snapshot.ownerReferences).length !== 2 ||
-      !["finance", "charges"].every((key) => typeof snapshot.ownerReferences[key] === "string")
+      Object.keys(stored.sources).length !== 3 ||
+      !["room", "terms", "finance"].every((key) => typeof stored.sources[key] === "string") ||
+      Object.keys(stored.ownerReferences).length !== 2 ||
+      !["finance", "charges"].every((key) => typeof stored.ownerReferences[key] === "string")
     )
       return unavailable("publication_invalid");
-    const proposed = {
-      currency: snapshot.currency,
-      rooms: snapshot.rooms,
-      ownerReferences: snapshot.ownerReferences,
-    };
-    const owners = await lockOwnerSources(client, lease, proposed, snapshot.sources, "publish");
-    if (owners.kind !== "verified")
-      return unavailable(
-        owners.kind === "unavailable" && owners.reason.endsWith("_source_stale")
-          ? "sources_stale"
-          : "owner_unavailable",
-      );
+    const owners = await lockPublishedOwners(client, lease.propertyId, stored);
+    if (owners.kind !== "verified") return owners;
+    const snapshot = owners.publication;
     for (const room of snapshot.rooms)
       if (
         !(await lockPmsPricingRoomCapacity(
@@ -2223,14 +2241,9 @@ async function withPublishedChannexPricing(
     }
     // Held source/owner locks protect existing evidence; repeat time-sensitive
     // readiness and authority at the final boundary before returning any prices.
-    const finalOwners = await lockOwnerSources(
-      client,
-      lease,
-      proposed,
-      snapshot.sources,
-      "publish",
-    );
-    if (finalOwners.kind !== "verified") return unavailable("owner_unavailable");
+    const final = await lockPublishedOwners(client, lease.propertyId, stored);
+    if (final.kind !== "verified") return unavailable("owner_unavailable");
+    const { publication: _publication, ...finalOwners } = final;
     const finalAuthority = await lockChannexPricingPropertyAuthority(client, leaseInput);
     if (finalAuthority.kind !== "authorized") return finalAuthority;
     const readAt = (await client.query("SELECT clock_timestamp() AS now")).rows[0].now as Date;

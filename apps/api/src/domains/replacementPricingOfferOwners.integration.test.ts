@@ -6090,9 +6090,10 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         "UPDATE finance.payment_settings SET payments_enabled=false WHERE property_id=$1",
         [f.scope.propertyId],
       );
+    // VAY-2686: one switched-off room leaves the others selling; with none left, nothing goes out.
     if (owner === "room")
-      await pool.query("UPDATE pms.room_types SET active=false WHERE id=$1", [
-        f.snapshot.rooms[0].roomTypeId,
+      await pool.query("UPDATE pms.room_types SET active=false WHERE id = ANY($1::uuid[])", [
+        f.snapshot.rooms.map((room) => room.roomTypeId),
       ]);
     expect(await f.serviceRead()).toEqual({ kind: "unavailable", reason: "owner_unavailable" });
   });
@@ -11468,6 +11469,81 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       targetCount: 2,
       skipped: [{ targetId: lost.targetId, reason: "provider_rejected" }],
     });
+  });
+  it("sends the same prices after a room type was added without prices (VAY-2686)", async () => {
+    const f = await deliveryFixture();
+    const before = await f.serviceRead();
+    if (before.kind !== "available") throw new Error(before.reason);
+    // Never answered: the same nights go out again, so the two requests can be compared.
+    const first = await f.send(null);
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    await pool.query(
+      "INSERT INTO pms.room_types(id,property_id,name,occupancy_limits) VALUES($1,$2,'Added later','{\"total\":2}')",
+      [randomUUID(), f.scope.propertyId],
+    );
+    const after = await f.serviceRead();
+    if (after.kind !== "available") throw new Error(after.reason);
+    expect([after.publication, after.owners]).toEqual([before.publication, before.owners]);
+    const fail = vi.fn(async () => {
+      throw new Error("no provider call expected");
+    });
+    expect(
+      await advancePublishedChannexOfferCreates(pool, f.input, { get: fail, create: fail }),
+    ).toEqual({ kind: "offer_creates_current" });
+    const again = await f.send(f.accepted());
+    expect(JSON.stringify(again.posted[0])).toBe(JSON.stringify(first.posted[0]));
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    await f.send(f.accepted());
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    // Another occupancy of a priced room still needs the prices saved again.
+    await pool.query("UPDATE pms.room_types SET occupancy_limits='{\"total\":3}' WHERE id=$1", [
+      f.selection.roomTypeId,
+    ]);
+    expect(await f.next()).toEqual({ kind: "unavailable", reason: "sources_stale" });
+  });
+  it("leaves out a priced room type that was switched off, and closes its rates in Channex (VAY-2686)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    const connected = f.selection.roomTypeId;
+    const other = f.snapshot.rooms.find((room) => room.roomTypeId !== connected)!.roomTypeId;
+    const switchTo = (roomTypeId: string, active: boolean) =>
+      pool.query("UPDATE pms.room_types SET active=$2 WHERE id=$1", [roomTypeId, active]);
+    const selling = async () => {
+      const read = await f.serviceRead();
+      return read.kind === "available"
+        ? read.publication.rooms.map((room) => room.roomTypeId)
+        : read.reason;
+    };
+    expect(await selling()).toEqual([connected, other].sort());
+    // One that isn't connected to Channex: the connected one goes on as it was.
+    await switchTo(other, false);
+    expect(await selling()).toEqual([connected]);
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    // The connected one: every night of its rates is closed, as for an offer that was removed.
+    await switchTo(other, true);
+    await switchTo(connected, false);
+    expect(await selling()).toEqual([other]);
+    for (let i = 0; i < 2; i++) {
+      const closed = await f.send(f.accepted());
+      expect((closed.posted[0] as { values: unknown[] }).values).toEqual([
+        {
+          property_id: f.scope.propertyId,
+          rate_plan_id: expect.any(String),
+          date_from: f.today,
+          date_to: f.horizon,
+          stop_sell: true,
+        },
+      ]);
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    // Nothing left to sell stops the send, as it takes the booking page down.
+    await switchTo(other, false);
+    expect(await selling()).toBe("owner_unavailable");
   });
   it("skips a target whose binding changed and closes a target whose offer vanished", async () => {
     const f = await deliveryFixture();

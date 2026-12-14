@@ -32,6 +32,7 @@ type Scope = Readonly<{
   propertyId: string;
   connectionId: string;
   externalPropertyId: string;
+  roomTypeIds: readonly string[];
   externalRoomTypeIds: readonly string[];
   bindingGeneration: string;
   localToday: string;
@@ -252,6 +253,8 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
     const readiness = await inventory.getInventoryLaunchReadiness({
       propertyId: before.value.propertyId,
       requiredCoverage: { from: before.value.localToday, through: before.value.through },
+      // VAY-2686: a room type Channex doesn't have never holds back the others' free rooms.
+      onlyRoomTypeIds: before.value.roomTypeIds,
     });
     if (!readiness?.ready)
       return { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" };
@@ -428,6 +431,7 @@ async function readScope(
       propertyId: authority.lease.propertyId,
       connectionId: authority.connectionId,
       externalPropertyId: authority.externalPropertyId,
+      roomTypeIds: mappings.rows.map((row) => row.roomTypeId),
       externalRoomTypeIds: mappings.rows.map((row) => row.externalRoomTypeId),
       bindingGeneration: mappings.rows[0]!.bindingGeneration,
       localToday,

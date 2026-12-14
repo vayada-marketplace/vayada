@@ -171,6 +171,26 @@ export function createPgPmsOperatingCalendarReadModel(config: {
   };
 }
 
+/**
+ * VAY-2686: whether the saved calendar still fits this room type, whatever changed at the hotel's others. A room type
+ * added since, or another one whose rooms changed, makes the hotel's calendar stale until it is saved again (by the
+ * room change itself, the hourly repair, or never while the new one has no rooms); the nights of this one are as they
+ * were. What concerns the whole hotel, as its time zone does, counts for every room type.
+ */
+export function pmsOperatingCalendarFitsRoomType(
+  read: PmsOperatingCalendarCurrentReadResult,
+  roomTypeId: string,
+): boolean {
+  return (
+    read.configuration.sourceInputs.roomBindings.some((room) => room.roomTypeId === roomTypeId) &&
+    read.sourceConflicts.every((conflict) =>
+      conflict.code === "room_type_set_conflict"
+        ? conflict.currentRoomTypeIds.includes(roomTypeId)
+        : "roomTypeId" in conflict && conflict.roomTypeId !== roomTypeId,
+    )
+  );
+}
+
 export async function loadPmsOperatingCalendarConfigurationByRevision(
   queryable: Queryable,
   propertyId: string,
