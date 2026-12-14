@@ -7577,8 +7577,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           ? booking
           : null;
       const guest = booking === "upload" || booking === "opening" || booking === "activation";
-      // VAY-2679: "half" sends the first two closed nights one by one, then switches batches on.
-      let batchClosed = batchSelfServe && trouble !== "half";
+      // VAY-2679: "half" sends the first two closed nights one by one, then switches batches on. The
+      // cases about what goes between two closed nights keep one night per request: a batch takes all
+      // of this walk's nights at once, so there would be no "between".
+      let batchClosed = batchSelfServe && trouble !== "half" && !guest && !secondRate;
       let stopSelling: (() => Promise<void>) | null = null;
       // The guest takes a room for the third night at the named moment, once.
       let booked = !guest;
@@ -7913,7 +7915,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
                       : [[all]],
           );
         // VAY-2679: a batch is read back in ranges, never night by night.
-        if (batchSelfServe && trouble !== "half")
+        if (batchClosed && trouble !== "half")
           expect(channex.restrictionReads).not.toContain("night");
         // Activation's evidence counts every night, whatever path proved it.
         expect(
