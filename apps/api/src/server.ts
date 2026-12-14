@@ -1801,6 +1801,8 @@ const channexManagementProvider =
                   undefined,
                   {
                     batchPropertyIds: config.channexManagement.availabilityBatchPropertyIds ?? [],
+                    // VAY-2679: hotels that connected themselves, without a list.
+                    batchSelfServe: config.channexManagement.selfServeBatch === true,
                   },
                 )
             : undefined,

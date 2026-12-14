@@ -19,6 +19,7 @@ import {
   type ChannexAvailabilityBatchNight,
 } from "./channexRoomAvailabilityBatch.js";
 import { boundedProviderCall } from "./channexRoomAvailabilityEvidence.js";
+import { isChannexSelfServeHotel } from "./channexSelfServeClaim.js";
 import { parseResendNights } from "../jobs/channexAvailabilityDrift.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 
@@ -240,8 +241,9 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
   input: ChannexPricingJobLeaseInput,
   get: ChannexRead,
   now: () => Date = () => new Date(),
-  /** VAY-2565: hotels whose full sync sends availability in batches (empty: none). */
-  options: Readonly<{ batchPropertyIds?: readonly string[] }> = {},
+  /** VAY-2565: hotels whose full sync sends availability in batches (empty: none).
+   * VAY-2679: `batchSelfServe` adds every hotel that connected itself. */
+  options: Readonly<{ batchPropertyIds?: readonly string[]; batchSelfServe?: boolean }> = {},
 ) {
   const lease = { ...input };
   const before = await readScope(pool, lease, false);
@@ -254,7 +256,11 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
     if (!readiness?.ready)
       return { kind: "unavailable" as const, reason: "room_availability_coverage_unavailable" };
   }
-  const mode = options.batchPropertyIds?.includes(before.value.propertyId) ? "batch" : "night";
+  const mode =
+    options.batchPropertyIds?.includes(before.value.propertyId) ||
+    (options.batchSelfServe === true && (await isChannexSelfServeHotel(pool, before.value)))
+      ? "batch"
+      : "night";
   let selected = await readScope(pool, lease, mode, before.value);
   if (selected.kind !== "selected") return selected;
   // VAY-2108: nights Channex's cut-off closed are skipped; Channex shows them as 0 until they pass.
@@ -272,7 +278,7 @@ export async function prepareNextChannexRoomAvailabilityDispatch(
       if (selected.kind !== "selected") return selected;
     }
   }
-  // VAY-2565: a listed hotel's full sync sends up to 100 values per POST.
+  // VAY-2565: a listed (or self-serve) hotel's full sync sends up to 100 values per POST.
   if (selected.batch?.length)
     return prepareChannexRoomAvailabilityBatchDispatch(
       pool,

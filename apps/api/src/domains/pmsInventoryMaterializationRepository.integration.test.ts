@@ -4752,8 +4752,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         typeof createChannexManagementProvider
       >[0]["availabilityPacing"],
       availabilityPool: pg.Pool = channelPool,
-      /** VAY-2565: the hotel is listed for batched availability. */
-      batchSends = false,
+      /** VAY-2565: the hotel is listed for batched availability. VAY-2679: self-serve hotels batch. */
+      batchSends: Parameters<typeof prepareNextChannexRoomAvailabilityDispatch>[5] = {},
     ) {
       // The clock the availability steps check Channex's cut-off against (VAY-2108).
       let clock: Date | null = null;
@@ -4824,7 +4824,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
             lease,
             get,
             now,
-            { batchPropertyIds: batchSends ? [f.propertyId] : [] },
+            batchSends,
           ),
       });
       const step = async () => {
@@ -5220,7 +5220,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         { ariSyncMutating: true, claimedOwnedPropertyIds: [f.propertyId] },
         undefined,
         channelPool,
-        options.batch === true,
+        { batchPropertyIds: options.batch ? [f.propertyId] : [] },
       );
       const schedule = createPgChannexAriSchedule(TEST_DATABASE_URL!, {
         propertyIds: [f.propertyId],
@@ -5254,6 +5254,22 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
       expect(await hotel.worker.drain()).toEqual(["continued", "succeeded"]);
       expect(hotel.channex.sent()).toHaveLength(4);
       expect(hotel.channex.postValues.splice(0)).toEqual([1]);
+    }
+
+    /** VAY-2679: how the hotel came to Channex (0582 allows this change only in a set-up). */
+    async function setClaimSource(propertyId: string, source: string) {
+      await admin.query("BEGIN");
+      try {
+        await admin.query("SET LOCAL session_replication_role=replica");
+        await admin.query(
+          "UPDATE pms.channel_binding_claims SET claim_source=$2 WHERE property_id=$1",
+          [propertyId, source],
+        );
+        await admin.query("COMMIT");
+      } catch (error) {
+        await admin.query("ROLLBACK");
+        throw error;
+      }
     }
 
     const batchDeliveries = async (propertyId: string) =>
@@ -5934,6 +5950,67 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
         claimedOwnedPropertyIds: [f.propertyId],
       });
 
+      // VAY-2679: the exact text of each POST. "Taken over and listed" is Tiga and Aether: it pins what
+      // those hotels send, whatever the self-serve switch says.
+      it.each([
+        ["connected itself", { claim: "self_serve", listed: false, selfServe: true }, "batch"],
+        [
+          "connected itself, with the switch off",
+          { claim: "self_serve", listed: false, selfServe: false },
+          "night by night",
+        ],
+        [
+          "was taken over and is listed",
+          { claim: "handover", listed: true, selfServe: true },
+          "batch",
+        ],
+        [
+          "was taken over and is listed, with the switch off",
+          { claim: "handover", listed: true, selfServe: false },
+          "batch",
+        ],
+        [
+          "was taken over and isn't listed",
+          { claim: "handover", listed: false, selfServe: true },
+          "night by night",
+        ],
+        [
+          "has an enable claim",
+          { claim: "enable", listed: false, selfServe: true },
+          "night by night",
+        ],
+      ] as const)(
+        "a hotel that %s sends its free rooms as expected",
+        async (_hotel, { claim, listed, selfServe }, sends) => {
+          const hotel = await ownedHotel(undefined, { batch: true });
+          const { f, channex, schedule } = hotel;
+          await setClaimSource(f.propertyId, claim);
+          const worker = managementWorker(f, channex, syncScope(f), undefined, channelPool, {
+            batchPropertyIds: listed ? [f.propertyId] : [],
+            batchSelfServe: selfServe,
+          });
+          const body = (from: string, through: string) =>
+            `{"values":[{"property_id":"${f.externalPropertyId}","room_type_id":"${f.externalRoomTypeId}","date_from":"${from}","date_to":"${through}","availability":2}]}`;
+          try {
+            expect(await schedule.enqueue()).toBe(1);
+            await worker.drain();
+            expect(
+              channex.send.mock.calls
+                .filter(([, init]) => init?.method === "POST")
+                .map(([, init]) => init?.body),
+            ).toEqual(
+              sends === "batch"
+                ? [body(f.days[0], f.days[3])]
+                : f.days.map((night) => body(night, night)),
+            );
+            expect(channex.nights()).toEqual(Object.fromEntries(f.days.map((day) => [day, 2])));
+            expect(await unresolvedSends(f.propertyId)).toBe(0);
+          } finally {
+            await hotel.close();
+          }
+        },
+      );
+
       it.each(["test", "restricted Channex"] as const)(
         "sends a listed hotel's nights in one POST and checks each night, on the %s login",
         async (loginKind) => {
@@ -5945,7 +6022,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           // On the restricted login the scan, the batch, its receipt and its checks run as the
           // production worker.
           const worker = restricted
-            ? managementWorker(f, channex, syncScope(f), undefined, restricted.pool, true)
+            ? managementWorker(f, channex, syncScope(f), undefined, restricted.pool, {
+                batchPropertyIds: [f.propertyId],
+              })
             : hotel.worker;
           try {
             await switchOnBatch({ ...hotel, worker });
@@ -6095,7 +6174,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS inventory materialization re
           syncScope(f),
           { maxSends: 15, sleep: async () => {} },
           channelPool,
-          true,
+          { batchPropertyIds: [f.propertyId] },
         );
         try {
           await switchOnBatch(hotel);
@@ -7320,12 +7399,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
 
   it.each([
     // The pilot's room: a child takes an adult's place, so Channex has no bed for a child only.
-    ["2 guests, one of them maybe a child", { total: 2, adults: 2, children: 1 }, 0],
-    ["a bed only a child can take", { total: 3, adults: 2, children: 1 }, 1],
-    ["adults only", { total: 2, adults: 2, children: 0 }, 0],
+    ["2 guests, one of them maybe a child", { total: 2, adults: 2, children: 1 }, 0, true],
+    ["a bed only a child can take", { total: 3, adults: 2, children: 1 }, 1, true],
+    // VAY-2679: PMS_CHANNEX_SELF_SERVE_BATCH=false, one night per POST.
+    ["adults only, not in batches", { total: 2, adults: 2, children: 0 }, 0, false],
   ])(
     "creates, opens and sends a room with %s, each step using the last one's result",
-    async (_room, capacity, childPlaces) => {
+    async (_room, capacity, childPlaces, batchSelfServe) => {
       const admin = await pool.connect();
       let f: Fixture;
       try {
@@ -7452,7 +7532,9 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
               : batch;
           },
           prepareRoomAvailability: (lease, get) =>
-            prepareNextChannexRoomAvailabilityDispatch(worker, inventory, lease, get),
+            prepareNextChannexRoomAvailabilityDispatch(worker, inventory, lease, get, undefined, {
+              batchSelfServe,
+            }),
           activatePublishedOffers: (lease, options) =>
             activatePublishedChannexOffers(worker, lease, options),
           reconcileOfferDeliveries: (lease, get) =>
@@ -7524,6 +7606,12 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           });
           expect([...channex.availability.values()][0]?.get(day)).toBe(2);
         }
+        // VAY-2679: the free rooms went out together (equal nights are one date range), or one by one.
+        expect(
+          channex.posts
+            .filter(({ path }) => path === "/api/v1/availability")
+            .map(({ body }) => (body.values as unknown as Record<string, unknown>[]).length),
+        ).toEqual(batchSelfServe ? [1] : days.map(() => 1));
         expect(
           (
             await pool.query(

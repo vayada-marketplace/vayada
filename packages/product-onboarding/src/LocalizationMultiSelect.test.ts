@@ -36,7 +36,8 @@ describe("filterLocalizationOptions", () => {
     expect(search("Dutch")).toEqual(["nl"]);
     expect(search("nederlands")).toEqual(["nl"]);
     expect(search("nl")).toEqual(["nl"]);
-    expect(search("zh")).toEqual(["zh"]);
+    // No booking page texts, so not offered.
+    expect(search("zh")).toEqual([]);
     expect(search("English")).toEqual([]);
   });
 

@@ -124,7 +124,7 @@ export default function LocalizationTab({
                   : without;
               });
             }}
-            options={LANGUAGE_OPTIONS.map((option) => ({
+            options={languagesWith(defaultLanguage).map((option) => ({
               ...option,
               name:
                 new Intl.DisplayNames([locale], { type: "language" }).of(option.code) ??
@@ -244,6 +244,13 @@ export default function LocalizationTab({
       </div>
     </div>
   );
+}
+
+/** The languages to choose from, and the saved one when it is no longer offered: it stays readable. */
+function languagesWith(saved: string): LanguageOption[] {
+  return !saved || LANGUAGE_OPTIONS.some(({ code }) => code === saved)
+    ? LANGUAGE_OPTIONS
+    : [...LANGUAGE_OPTIONS, { code: saved, name: saved, nativeName: saved, flag: "" }];
 }
 
 function FlagSelect<T extends { code: string; flag: string }>({

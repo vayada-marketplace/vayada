@@ -47,7 +47,11 @@ export async function preflightChannexManagementWorker(
           ? { connectionScope: true }
           : { propertyId: config.stagingRestrictionsPropertyId }),
       ...(config.offerAriDeliveryEnabled ? { offerDelivery: true } : {}),
-      ...(config.availabilityBatchPropertyIds?.length ? { availabilityBatch: true } : {}),
+      // VAY-2679: self-serve hotels batch without a list, so a missing grant refuses the start instead
+      // of sending night by night unseen. Way back: PMS_CHANNEX_SELF_SERVE_BATCH=false.
+      ...(config.availabilityBatchPropertyIds?.length || config.selfServeBatch
+        ? { availabilityBatch: true }
+        : {}),
       ...(config.selfServe ? { selfServeProvisioning: true } : {}),
     });
   } finally {
