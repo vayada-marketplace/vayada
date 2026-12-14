@@ -10,6 +10,7 @@ import {
   type HotelFirstRunFactsPorts,
 } from "./hotelFirstRunFacts.js";
 import { createHotelFirstRunService, type HotelFirstRunPorts } from "./hotelFirstRunService.js";
+import type { HotelFirstRunStateReads } from "./hotelFirstRunStateReads.js";
 import { firstRunIdempotencyKey, type HotelFirstRunActor } from "./hotelFirstRunSteps.js";
 import { createReplacementPricingCommands } from "./replacementPricingCommands.js";
 
@@ -27,7 +28,7 @@ type PricingPool = Parameters<typeof createReplacementPricingCommands>[0];
 
 export type HotelFirstRunRuntimeDependencies = Omit<
   HotelFirstRunPorts,
-  "facts" | "lock" | "locality" | "pricing" | "activation"
+  "facts" | "stateFacts" | "lock" | "locality" | "pricing" | "activation"
 > &
   Omit<HotelFirstRunFactsPorts, "language" | "pricing"> & {
     lockPool: LockPool;
@@ -35,6 +36,8 @@ export type HotelFirstRunRuntimeDependencies = Omit<
     launchSettings: { readDefaultLanguage(propertyId: string): Promise<string | null> };
     profileCommand: HotelSetupPropertyProfileUpdate;
     activateProperty: HotelSetupPropertyActivation;
+    /** GET reads the state through these, without locks (VAY-2687); the first run itself never does. */
+    stateReads?: (context: RequestContext) => HotelFirstRunStateReads;
   };
 
 /** Every lock connection stayed in use for longer than the wait: the run answers "busy" (retry later). */
@@ -204,15 +207,14 @@ export function createHotelFirstRunRuntime(deps: HotelFirstRunRuntimeDependencie
   };
   return function createService(context: RequestContext) {
     const pricing = createReplacementPricingCommands(deps.pricingPool, context);
-    const facts = createHotelFirstRunFactsReader({
-      ...deps,
-      language,
-      pricing,
-    });
+    const factsPorts = { ...deps, language, pricing };
     return createHotelFirstRunService({
       ...deps,
       pricing,
-      facts,
+      facts: createHotelFirstRunFactsReader(factsPorts),
+      ...(deps.stateReads && {
+        stateFacts: createHotelFirstRunFactsReader({ ...factsPorts, ...deps.stateReads(context) }),
+      }),
       lock,
       locality: createHotelFirstRunLocality(context, deps.profile, deps.profileCommand),
       activation: createHotelFirstRunActivation(context, deps.activateProperty),

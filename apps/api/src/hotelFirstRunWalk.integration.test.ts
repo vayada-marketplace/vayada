@@ -5,6 +5,7 @@ import { createPgPropertyAccessRepository } from "@vayada/backend-authorization"
 import {
   FIRST_RUN_GUEST_TERMS,
   createBookingDesignReadinessProvider,
+  type FirstRunRoomInput,
 } from "@vayada/domain-booking";
 import {
   createHotelMediaResolutionPort,
@@ -38,8 +39,10 @@ import { createPgHotelCatalogOperatingCalendarPropertyProfileEvidencePort } from
 import {
   createDedicatedLockConnections,
   createHotelFirstRunRuntime,
+  type HotelFirstRunRuntimeDependencies,
 } from "./domains/hotelFirstRunRuntime.js";
 import type { HotelFirstRunRequest } from "./domains/hotelFirstRunService.js";
+import { createHotelFirstRunStateReads } from "./domains/hotelFirstRunStateReads.js";
 import type { HotelFirstRunActor } from "./domains/hotelFirstRunSteps.js";
 import { createPgHotelSetupChecklistRepository } from "./domains/hotelSetupChecklistRepository.js";
 import {
@@ -364,7 +367,7 @@ describe.skipIf(!url)(
       const labels = closing(
         createPgPmsPhysicalRoomOperationalLabelRepository({ connectionString: cs }),
       );
-      const createService = createHotelFirstRunRuntime({
+      const firstRun: HotelFirstRunRuntimeDependencies = {
         lockPool: createDedicatedLockConnections(cs),
         pricingPool: pool,
         profile: profiles,
@@ -409,6 +412,13 @@ describe.skipIf(!url)(
         }),
         readiness: publication.routes.readinessProvider,
         lifecycle: { isLive: (id) => isHotelLive(pool, id) },
+      };
+      const createService = createHotelFirstRunRuntime({
+        ...firstRun,
+        stateReads: createHotelFirstRunStateReads(
+          statusReads,
+          publication.routes.statusReadinessProvider,
+        ),
       });
 
       // The owner's signed-in session, carrying every resource link setup created for the hotel.
@@ -479,8 +489,15 @@ describe.skipIf(!url)(
         organizationId,
         actor,
         service: () => createService(context),
+        /** The first run's state through the reads POST keeps, which lock. */
+        lockingState: () => createHotelFirstRunRuntime(firstRun)(context).read(actor),
         /** VAY-2451: a room type made the way the four-step setup makes it, under the first run's draft id. */
-        setupRoom: (name: string, numberOfRooms: number, maxGuests: number) =>
+        setupRoom: (
+          name: string,
+          numberOfRooms: number,
+          maxGuests: number,
+          ...more: FirstRunRoomInput[]
+        ) =>
           runFirstRunRooms(
             {
               roomRead: roomFacts,
@@ -489,7 +506,7 @@ describe.skipIf(!url)(
               labels,
             } as unknown as FirstRunSetupRoomPorts,
             actor,
-            [{ name, numberOfRooms, maxGuests, pricePerNight: "1" }],
+            [{ name, numberOfRooms, maxGuests, pricePerNight: "1" }, ...more],
           ),
         ports: {
           pricingRead,
@@ -1257,6 +1274,24 @@ describe.skipIf(!url)(
         await saveRealPrices(h);
       };
 
+      /** The locks a booking, a price save and a room change hold, until `other` ends its transaction. */
+      const holdLocks = async (other: pg.Client, h: Awaited<ReturnType<typeof hotel>>) => {
+        await other.query("BEGIN");
+        await lockPmsInventoryMutationScope(other, h.propertyId);
+        await lockPmsRoomFactsMutationScope(other, h.propertyId);
+        await other.query(
+          "SELECT pg_advisory_xact_lock(hashtext('booking.guest_policy'), hashtext($1::uuid::text))",
+          [h.propertyId],
+        );
+        for (const [table, column, id] of [
+          ["identity.organizations", "id", h.organizationId],
+          ["hotel_catalog.properties", "id", h.propertyId],
+          ["pms.room_types", "property_id", h.propertyId],
+          ["finance.payment_settings", "property_id", h.propertyId],
+        ])
+          await other.query(`SELECT 1 FROM ${table} WHERE ${column}=$1 FOR UPDATE`, [id]);
+      };
+
       it("says what the locking read says, hashes included", async () => {
         const h = await hotel();
         try {
@@ -1293,20 +1328,7 @@ describe.skipIf(!url)(
           const before = evidence(await h.status());
           expect(before).toMatchObject({ outcome: "evaluated", status: "ready" });
 
-          await other.query("BEGIN");
-          await lockPmsInventoryMutationScope(other, h.propertyId);
-          await lockPmsRoomFactsMutationScope(other, h.propertyId);
-          await other.query(
-            "SELECT pg_advisory_xact_lock(hashtext('booking.guest_policy'), hashtext($1::uuid::text))",
-            [h.propertyId],
-          );
-          for (const [table, column, id] of [
-            ["identity.organizations", "id", h.organizationId],
-            ["hotel_catalog.properties", "id", h.propertyId],
-            ["pms.room_types", "property_id", h.propertyId],
-            ["finance.payment_settings", "property_id", h.propertyId],
-          ])
-            await other.query(`SELECT 1 FROM ${table} WHERE ${column}=$1 FOR UPDATE`, [id]);
+          await holdLocks(other, h);
 
           // What the check's own transaction holds once it has read everything.
           let held: unknown[] = [];
@@ -1348,6 +1370,60 @@ describe.skipIf(!url)(
           );
           await other.query("COMMIT");
           expect(await locking).toMatchObject({ propertyId: h.propertyId });
+        } finally {
+          await other.end();
+          await h.close();
+        }
+      });
+
+      it("GET /first-run says what the locking reads say, at every setup step (VAY-2687)", async () => {
+        const h = await hotel();
+        try {
+          const same = async () => {
+            const locked = await h.lockingState();
+            expect(await h.service().read(h.actor)).toEqual(locked);
+            return locked.steps.map((step) => `${step.id}:${step.state}`).join(" ");
+          };
+          const states = [await same()];
+          expect(await h.setupRoom("Garden Suite", 3, 2)).toMatchObject({ ok: true, wrote: true });
+          states.push(await same());
+          expect((await h.service().run(h.actor, request)).ok).toBe(true);
+          states.push(await same());
+          // Outdated prices, which only the readiness check knows.
+          await h.admin.query(
+            "UPDATE finance.payment_settings SET payment_methods_revision = payment_methods_revision + 1 WHERE property_id=$1",
+            [h.propertyId],
+          );
+          states.push(await same());
+          // A second room type, which the calendar doesn't cover yet.
+          expect(
+            await h.setupRoom("Garden Suite", 3, 2, {
+              name: "Pool Villa",
+              numberOfRooms: 1,
+              maxGuests: 4,
+              pricePerNight: "1",
+            }),
+          ).toMatchObject({ ok: true, wrote: true });
+          states.push(await same());
+          // Five different states, so the comparison never compared one thing with itself.
+          expect(new Set(states).size, states.join("\n")).toBe(5);
+        } finally {
+          await h.close();
+        }
+      });
+
+      it("GET /first-run waits for no lock, also when two ask at once (VAY-2687)", async () => {
+        const h = await hotel();
+        const other = new pg.Client({ connectionString: url });
+        await other.connect();
+        try {
+          await ready(h);
+          const before = await h.service().read(h.actor);
+          await holdLocks(other, h);
+          const state = () => h.service().read(h.actor);
+          expect(await Promise.all([state(), state()])).toEqual([before, before]);
+          // The reads the first run keeps wait here until PostgreSQL ends them (lock_timeout).
+          await expect(h.lockingState()).rejects.toMatchObject({ code: "55P03" });
         } finally {
           await other.end();
           await h.close();

@@ -53,6 +53,8 @@ export type HotelFirstRunPorts = HotelFirstRunSetupPorts &
       readSetupProgress(actor: HotelFirstRunActor): Promise<HotelFirstRunSetupProgress>;
       isLive(actor: HotelFirstRunActor): Promise<boolean>;
     };
+    /** The same facts without locks, for showing the state (VAY-2687); `facts` without it. */
+    stateFacts?: { read(actor: HotelFirstRunActor): Promise<HotelFirstRunFacts> };
     /** Runs `work` while holding the property's first-run lock, or returns "busy" when another run holds it. */
     lock: { withPropertyLock<T>(propertyId: string, work: () => Promise<T>): Promise<T | "busy"> };
     /** Makes the hotel live once its profile is complete (VAY-2247 1.5); a live hotel stays live. */
@@ -80,7 +82,7 @@ export type HotelFirstRunResult =
 export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
   return {
     async read(actor: HotelFirstRunActor): Promise<HotelFirstRunState> {
-      return hotelFirstRunState(await ports.facts.read(actor));
+      return hotelFirstRunState(await (ports.stateFacts ?? ports.facts).read(actor));
     },
 
     /** The light read the setup checklist uses on every dashboard load (VAY-2247 incident). */

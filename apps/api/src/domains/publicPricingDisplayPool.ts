@@ -60,7 +60,12 @@ export function checkouts(size: number, timeoutMs: number): Checkouts {
         };
         const timer = setTimeout(() => {
           waiting.splice(waiting.indexOf(go), 1);
-          reject(new Error("Display prices waited too long for a connection."));
+          // PostgreSQL's own "too many connections" code: the API answers 503 "try again", not a 500.
+          reject(
+            Object.assign(new Error("Display prices waited too long for a connection."), {
+              code: "53300",
+            }),
+          );
         }, timeoutMs);
         waiting.push(go);
       });

@@ -362,6 +362,7 @@ import {
   createDedicatedLockConnections,
   createHotelFirstRunRuntime,
 } from "./domains/hotelFirstRunRuntime.js";
+import { createHotelFirstRunStateReads } from "./domains/hotelFirstRunStateReads.js";
 import { createPgHotelSetupChecklistRepository } from "./domains/hotelSetupChecklistRepository.js";
 import { createPgHotelAccountAgreementsRepository } from "./domains/hotelAccountAgreementsRepository.js";
 import { createHotelSetupChecklistService } from "./domains/hotelSetupChecklistService.js";
@@ -2285,6 +2286,13 @@ const hotelFirstRun = (() => {
     design: bookingDesignRepository,
     plans: financeSubscriptionService,
     readiness,
+    ...(bookingStatusReads &&
+      bookingPublicationRuntime && {
+        stateReads: createHotelFirstRunStateReads(
+          bookingStatusReads,
+          bookingPublicationRuntime.routes.statusReadinessProvider,
+        ),
+      }),
     lifecycle: { isLive: (propertyId) => isHotelLive(hotelSetupOrdinaryPool, propertyId) },
   });
 })();
