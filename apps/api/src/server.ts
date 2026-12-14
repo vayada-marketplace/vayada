@@ -1828,7 +1828,8 @@ const channexManagementProvider =
             : undefined,
         prepareOfferDelivery:
           channexUploadReconciliationPool && config.channexManagement.offerAriDeliveryEnabled
-            ? (lease) => prepareNextChannexOfferAriDelivery(channexUploadReconciliationPool, lease)
+            ? (lease, options) =>
+                prepareNextChannexOfferAriDelivery(channexUploadReconciliationPool, lease, options)
             : undefined,
         bootstrapPublishedOffer:
           channexUploadReconciliationPool &&

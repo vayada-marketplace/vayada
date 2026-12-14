@@ -215,12 +215,16 @@ export function createChannexManagementProvider(config: {
     | { kind: "pending_deliveries_reconciled"; count: number }
     | { kind: "unavailable"; reason: string; readFailure?: ChannexReadUnavailableError }
   >;
-  /** VAY-2108 D3: claim the next ongoing offer ARI delivery of the owned hotel. */
-  prepareOfferDelivery?: (lease: {
-    jobId: string;
-    attemptNumber: number;
-    workerId: string;
-  }) => Promise<
+  /** VAY-2108 D3: claim the next ongoing offer ARI delivery of the owned hotel. VAY-2685: the step
+   * before a new rate's upload passes `whileUploading`. */
+  prepareOfferDelivery?: (
+    lease: {
+      jobId: string;
+      attemptNumber: number;
+      workerId: string;
+    },
+    options?: Readonly<{ whileUploading?: boolean }>,
+  ) => Promise<
     | {
         kind: "offer_ari_current";
         targetCount: number;
@@ -627,7 +631,10 @@ export function createChannexManagementProvider(config: {
           reconcile: NonNullable<typeof config.reconcileOfferDeliveries>;
           prepare: NonNullable<typeof config.prepareOfferDelivery>;
         },
+        /** Before a new rate's upload (VAY-2685), not after its activation. */
+        early = false,
       ): Promise<LivePricesCurrent | Awaited<ReturnType<ChannexManagementProvider["execute"]>>> => {
+        let rateLimitedMs: number | null = null;
         const delivered = await deliveries.reconcile(lease, readClosedUpload);
         if (delivered.kind !== "pending_deliveries_reconciled") {
           const stopped = failure(
@@ -666,7 +673,9 @@ export function createChannexManagementProvider(config: {
             : stopped;
         }
         await input?.onProgress?.();
-        const delivery = await deliveries.prepare(lease);
+        const delivery = early
+          ? await deliveries.prepare(lease, { whileUploading: true })
+          : await deliveries.prepare(lease);
         if (delivery.kind === "offer_ari_current") return delivery;
         if (delivery.kind !== "prepared")
           return failure(
@@ -678,20 +687,34 @@ export function createChannexManagementProvider(config: {
             throw new Error("Invalid Channex delivery scope.");
           signal.throwIfAborted();
           countPriceSend(job.propertyId, uploadPacing.now());
-          return fetcher(new URL(request.path, apiBaseUrl), {
+          const response = await fetcher(new URL(request.path, apiBaseUrl), {
             method: "POST",
             headers: { "user-api-key": apiKey, "content-type": "application/json" },
             body: JSON.stringify(request.body),
             signal,
             redirect: "error",
           });
+          if (response.status === 429)
+            rateLimitedMs = channexRateLimitWaitMs(response.headers.get("retry-after"));
+          return response;
         });
         if (sent.kind === "receipt_pending") await sent.persist();
         if (sent.kind === "delivery_failed" || (sent.kind === "receipt_pending" && sent.failed))
-          return failure(
-            "provider_unavailable",
-            new Error("Channex offer delivery was not accepted."),
-          );
+          // VAY-2685: with live rates first, a 429 waits out Channex's Retry-After and gives the try
+          // back, as a batch of free rooms does; quick retries would only meet the same limit.
+          return liveFirst && rateLimitedMs !== null
+            ? {
+                ...failure(
+                  "provider_unavailable",
+                  new Error("Channex offer delivery waits for Channex's rate limit."),
+                ),
+                retryAfterMs: rateLimitedMs,
+                inProgress: true,
+              }
+            : failure(
+                "provider_unavailable",
+                new Error("Channex offer delivery was not accepted."),
+              );
         if (sent.kind === "retained" || sent.kind === "receipt_pending")
           return {
             ok: false,
@@ -751,10 +774,13 @@ export function createChannexManagementProvider(config: {
       /** VAY-2685: both share Channex's limit of price requests; only the closed nights wait. */
       const leaveRoomForLivePrices = async () => {
         if (!liveFirst) return;
-        const wait = priceSendWaitMs(job.propertyId, uploadPacing.now());
-        if (wait <= 0) return;
-        await uploadPacing.sleep(wait);
-        await input?.onProgress?.();
+        // In short pieces, so that a shutdown doesn't wait up to a minute.
+        for (;;) {
+          const wait = priceSendWaitMs(job.propertyId, uploadPacing.now());
+          if (wait <= 0 || uploadPacing.stopping()) return;
+          await uploadPacing.sleep(Math.min(wait, 5_000));
+          await input?.onProgress?.();
+        }
       };
       if (
         job.input.operationType === "sync_ari" &&
@@ -787,7 +813,7 @@ export function createChannexManagementProvider(config: {
             if (deliveries) {
               // Before any step of a new rate: it may take an hour, be refused or get stuck. What
               // there is to report (skipped rates, nothing to send) is only reported at the end.
-              const send = () => deliverLivePrices(lease, deliveries);
+              const send = () => deliverLivePrices(lease, deliveries, true);
               const seenPrices = await read.prices();
               const live = await send();
               if (!("kind" in live)) return live;

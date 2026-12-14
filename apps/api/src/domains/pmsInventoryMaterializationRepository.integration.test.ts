@@ -7659,7 +7659,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           },
           reconcileOfferDeliveries: (lease, get) =>
             reconcilePendingChannexOfferAriDeliveries(worker, lease, get),
-          prepareOfferDelivery: (lease) => prepareNextChannexOfferAriDelivery(worker, lease),
+          prepareOfferDelivery: (lease, options) =>
+            prepareNextChannexOfferAriDelivery(worker, lease, options),
         });
         const schedule = createPgChannexAriSchedule(TEST_DATABASE_URL!, {
           propertyIds: [propertyId],

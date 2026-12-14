@@ -1266,14 +1266,15 @@ describe("closed upload worker completion", () => {
       settles?: string[];
       activation?: "a room was taken" | "throws";
       /** VAY-2685: the hotel has live rates; what each look at their prices finds (then: current). */
-      prices?: Array<"send" | "task pending" | "refused">;
+      prices?: Array<"send" | "task pending" | "refused" | "rate limited">;
       published?: () => string;
       stopping?: () => boolean;
       spacingMs?: number;
       turnBudgetMs?: number;
     }) {
       let clock = 0,
-        night = 0;
+        night = 0,
+        limited = false;
       const rooms = [...(options.rooms ?? [])],
         counts = [...(options.counts ?? ["same"])];
       const log: string[] = [],
@@ -1293,7 +1294,11 @@ describe("closed upload worker completion", () => {
         apiKey: "synthetic",
         plans: { plan: async () => ({ requests: [] }) },
         canSyncAri: true,
-        fetch: vi.fn<typeof fetch>(async () => Response.json({})),
+        fetch: vi.fn<typeof fetch>(async () =>
+          limited
+            ? new Response("{}", { status: 429, headers: { "retry-after": "90" } })
+            : Response.json({}),
+        ),
         availabilityPacing: pacing,
         uploadPacing: pacing,
         freeRoomsFirst: async () =>
@@ -1376,8 +1381,13 @@ describe("closed upload worker completion", () => {
                   receivedAt: new Date().toISOString().replace("Z", "000"),
                 };
               }) as never,
-              prepareOfferDelivery: (async () => {
-                log.push("look at live prices");
+              prepareOfferDelivery: (async (
+                _lease: unknown,
+                how?: { whileUploading?: boolean },
+              ) => {
+                log.push(
+                  how?.whileUploading ? "look at live prices" : "look at live prices (strict)",
+                );
                 const found = options.prices!.shift();
                 if (found === "refused")
                   return { kind: "unavailable" as const, reason: "owner_unavailable" };
@@ -1395,11 +1405,18 @@ describe("closed upload worker completion", () => {
                     post: (request: unknown, signal: AbortSignal) => Promise<Response>,
                   ) => {
                     log.push("SEND live prices");
+                    limited = found === "rate limited";
                     await post(
                       { method: "POST", path: "/api/v1/restrictions", body: {} },
                       new AbortController().signal,
                     );
-                    return { kind: "retained" as const, deliveryId: "prices" };
+                    return limited
+                      ? {
+                          kind: "delivery_failed" as const,
+                          deliveryId: "prices",
+                          reason: "provider_unavailable",
+                        }
+                      : { kind: "retained" as const, deliveryId: "prices" };
                   },
                 };
               }) as never,
@@ -1650,7 +1667,7 @@ describe("closed upload worker completion", () => {
           ends.push({
             turns,
             sent: sync.sent(),
-            looks: sync.log.filter((step) => step === "look at live prices").length,
+            looks: sync.log.filter((step) => step.startsWith("look at live prices")).length,
           });
         }
         expect(ends[1]).toEqual(ends[0]);
@@ -1718,6 +1735,30 @@ describe("closed upload worker completion", () => {
         expect(await sync.run()).toMatchObject({ ok: false, code: "provider_rejected" });
       });
 
+      it("is lenient about a live rate being rebuilt only before the upload, strict after activation", async () => {
+        const sync = turn({ first: true, prices: [], waiting: 1 });
+        expect(await sync.run()).toMatchObject({ ok: true });
+        expect(sync.log.filter((step) => step.startsWith("look at live prices"))).toEqual([
+          "look at live prices",
+          "look at live prices (strict)",
+        ]);
+      });
+
+      it("waits out a 429 on a live price and gives the try back", async () => {
+        const sync = turn({ first: true, prices: ["rate limited"], nights: 1 });
+        expect(await sync.run()).toMatchObject({
+          ok: false,
+          code: "provider_unavailable",
+          retryAfterMs: 90_000,
+          inProgress: true,
+        });
+        // A hotel that isn't switched on keeps today's quick retries.
+        const off = turn({ first: false, prices: ["rate limited"] });
+        const ended = await off.run();
+        expect(ended).toMatchObject({ ok: false, code: "provider_unavailable" });
+        expect(ended).not.toHaveProperty("inProgress");
+      });
+
       it("never reports a sync as done while a rate is still being closed", async () => {
         const sync = turn({ first: true, prices: [], nights: 1 });
         expect(await sync.run()).toEqual({
@@ -1739,7 +1780,7 @@ describe("closed upload worker completion", () => {
       it("looks afresh when a rate was just activated", async () => {
         const sync = turn({ first: true, prices: [], waiting: 1 });
         expect(await sync.run()).toMatchObject({ ok: true });
-        expect(sync.log.filter((step) => step === "look at live prices")).toHaveLength(2);
+        expect(sync.log.filter((step) => step.startsWith("look at live prices"))).toHaveLength(2);
       });
 
       it("lets closed nights wait for Channex's limit, so that a live price finds room", async () => {
