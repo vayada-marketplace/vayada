@@ -77,7 +77,10 @@ import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import { runPmsChannexManagementWorkerOnce } from "../jobs/pmsChannexManagementWorker.js";
 import { createPgPmsChannexManagementWorkerStore } from "../jobs/pmsChannexManagementWorkerStore.js";
 import { createPgChannexAriSchedule } from "../jobs/pmsChannexAriSchedule.js";
-import { prepareNextChannexInitialAriDispatch } from "./replacementPricingOfferOwners.js";
+import {
+  prepareNextChannexInitialAriBatchDispatch,
+  prepareNextChannexInitialAriDispatch,
+} from "./replacementPricingOfferOwners.js";
 import { reconcilePendingChannexUploads } from "./channexPendingUploadReconciliation.js";
 import { releaseUnansweredChannexInitialAri } from "./channexInitialAriRelease.js";
 import { createChannexManagementProvider } from "../integrations/channexManagement.js";
@@ -2389,6 +2392,157 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       { state: "unresolved", date: nextAriDate, closed: "true" },
     ]);
   });
+  // VAY-2679: the hotel's date moves a day ahead while a batch of closed prices is out, after its
+  // POST or before it. The hotel is moved instead of the clock: from 12:00 UTC on, Etc/UTC then
+  // UTC+14 (tomorrow there); before, UTC-12 (yesterday there) then Etc/UTC.
+  it.each(["after", "before"] as const)(
+    "proves a batch's nights but its passed first night when midnight passes %s its POST",
+    async (when) => {
+      const f = await initialAriFixture();
+      const [first, then] =
+        new Date().getUTCHours() >= 12 ? ["Etc/UTC", "Etc/GMT-14"] : ["Etc/GMT+12", "Etc/UTC"];
+      const moveTo = (zone: string) =>
+        pool.query("UPDATE hotel_catalog.property_locations SET timezone=$2 WHERE property_id=$1", [
+          f.scope.propertyId,
+          zone,
+        ]);
+      const localDate = async () =>
+        (
+          await pool.query<{ date: string }>(
+            `SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS date
+             FROM hotel_catalog.property_locations WHERE property_id=$1`,
+            [f.scope.propertyId],
+          )
+        ).rows[0]!.date;
+      await moveTo(first);
+      const dayOne = await localDate();
+      const prepared = await prepareNextChannexInitialAriBatchDispatch(
+        pool,
+        f.input,
+        f.selection,
+        f.claim.attemptId,
+      );
+      if (prepared.kind !== "prepared") throw new Error(`prepared required: ${prepared.kind}`);
+      if (when === "before") await moveTo(then);
+      const preflight = async (path: string) =>
+        path.includes("properties/")
+          ? {
+              data: {
+                type: "property",
+                id: f.scope.propertyId,
+                attributes: { settings: { min_stay_type: "both" } },
+              },
+            }
+          : path.includes("room_types")
+            ? providerRoom(f)
+            : f.response().json();
+      const taskId = randomUUID();
+      let posted: { values: Record<string, unknown>[] } | undefined;
+      const post = vi.fn(async (request: { body: unknown }) => {
+        posted = structuredClone(request.body) as typeof posted;
+        return new Response(
+          JSON.stringify({ data: [{ type: "task", id: taskId }], meta: { warnings: [] } }),
+        );
+      });
+      expect(await prepared.dispatch({ get: preflight, post })).toMatchObject({
+        kind: "retained",
+      });
+      if (when === "after") await moveTo(then);
+      const dayTwo = await localDate();
+      expect(dayTwo > dayOne).toBe(true);
+      // One request: the whole window as date ranges, starting with the night that will pass.
+      expect(posted!.values[0]).toMatchObject({ date_from: dayOne, stop_sell: true });
+      const ari = (
+        await pool.query<{ id: string }>(
+          "SELECT id FROM pms.channex_offer_ari_attempts WHERE creation_attempt_id=$1 AND state='unresolved'",
+          [f.claim.attemptId],
+        )
+      ).rows[0]!.id;
+      // Channex as it is after the batch: every night as sent.
+      const metadata = (await f.response().json()) as {
+        data: { attributes: { options: { id: string; is_primary: boolean; occupancy: number }[] } };
+      };
+      const primary = String(posted!.values[0]!.rate_plan_id);
+      for (const option of metadata.data.attributes.options)
+        option.id = option.is_primary ? primary : randomUUID();
+      const shown = (id: string, from: string, through: string) => {
+        const option = metadata.data.attributes.options.find((o) => o.id === id)!;
+        const dates: Record<string, unknown> = {};
+        for (const entry of posted!.values) {
+          const { date_from, date_to, rates, property_id: _p, rate_plan_id: _r, ...rules } = entry;
+          for (
+            let night = new Date(`${String(date_from)}T00:00:00Z`);
+            night.toISOString().slice(0, 10) <= String(date_to);
+            night.setUTCDate(night.getUTCDate() + 1)
+          ) {
+            const date = night.toISOString().slice(0, 10);
+            if (date < from || date > through) continue;
+            const rate = (rates as { occupancy: number; rate: string }[]).find(
+              (r) => r.occupancy === option.occupancy,
+            )!.rate;
+            dates[date] = { ...(option.is_primary ? rules : { stop_sell: true }), rate };
+          }
+        }
+        return { data: { [id]: dates } };
+      };
+      const get = async (path: string) => {
+        if (path.includes("/tasks/"))
+          return {
+            data: {
+              type: "task",
+              id: taskId,
+              attributes: {
+                id: taskId,
+                task: "Property.UpdateRestrictions",
+                payload: posted,
+                success: true,
+                errors: [],
+                received_at: "2026-09-14T00:00:00.000001",
+                executed_at: "2026-09-14T00:00:00.000002",
+                finished_at: "2026-09-14T00:00:00.000003",
+              },
+            },
+          };
+        if (path.includes("/rate_plans/")) return structuredClone(metadata);
+        const query = new URL(path, "https://staging.channex.io").searchParams;
+        return shown(
+          query.get("filter[rate_plan_id]")!,
+          query.get("filter[date][gte]")!,
+          query.get("filter[date][lte]")!,
+        );
+      };
+      expect(
+        await reconcileCurrentChannexInitialAri(
+          pool,
+          f.input,
+          f.selection,
+          f.claim.attemptId,
+          ari,
+          get,
+        ),
+      ).toMatchObject({ kind: "ari_reconciled" });
+      expect(
+        (
+          await pool.query(
+            "SELECT state,reconciliation_evidence AS e FROM pms.channex_offer_ari_attempts WHERE id=$1",
+            [ari],
+          )
+        ).rows[0],
+      ).toMatchObject({
+        state: "reconciled",
+        e: { schemaVersion: 2, passed: [dayOne], unconfirmed: [] },
+      });
+      // Nothing is left to send for this rate: the passed night is never sent again.
+      expect(
+        await prepareNextChannexInitialAriBatchDispatch(
+          pool,
+          f.input,
+          f.selection,
+          f.claim.attemptId,
+        ),
+      ).toEqual({ kind: "initial_dates_reconciled" });
+    },
+  );
   it("does not claim or resend the already reconciled date", async () => {
     const f = await completedDateFixture();
     expect(await f.prepare(initialAriDate)).toMatchObject({
