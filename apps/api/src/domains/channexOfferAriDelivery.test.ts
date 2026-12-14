@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import {
-  CHANNEX_OFFER_ARI_DELIVERY_ENTRY_LIMIT,
-  collapseChannexOfferAriValues,
-} from "./channexOfferAriDelivery.js";
+import { CHANNEX_OFFER_ARI_DELIVERY_ENTRY_LIMIT } from "./channexOfferAriDelivery.js";
 import {
   channexOfferAriValueSha256,
+  collapseChannexOfferAriValues,
   type ChannexOfferAriValue,
 } from "./channexOfferDesiredAri.js";
 

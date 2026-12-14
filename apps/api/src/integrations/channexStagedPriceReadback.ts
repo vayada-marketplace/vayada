@@ -61,49 +61,17 @@ export async function verifyChannexStagedNightPrices(
       return unavailable();
     expected.set(rate.occupancy, rate.rate);
   }
-  async function optionIds() {
-    let options: unknown;
-    const observation = await verifyChannexOfferConfiguration(
-      configuration,
-      offerId,
-      primaryOccupancy,
-      scope,
-      async (method, path) => {
-        const response = cleanResponse(structuredClone(await get(method, path)));
-        if (
-          path === `/api/v1/rate_plans/${scope.externalRatePlanId}` &&
-          pricingObject(response) &&
-          pricingObject(response.data) &&
-          pricingObject(response.data.attributes)
-        )
-          options = structuredClone(response.data.attributes.options);
-        return response;
-      },
-    );
-    if (observation.configuration.options.length !== expected.size || !Array.isArray(options))
-      return unavailable();
-    const ids = new Set<string>(),
-      result: { occupancy: number; ratePlanId: string; rate: string }[] = [];
-    for (const option of options) {
-      if (
-        !pricingObject(option) ||
-        typeof option.occupancy !== "number" ||
-        !expected.has(option.occupancy) ||
-        typeof option.id !== "string" ||
-        !uuid.test(option.id) ||
-        ids.has(option.id) ||
-        (option.is_primary === true) !== (option.id === scope.externalRatePlanId)
+  const optionIds = async () =>
+    (
+      await readChannexStagedOptions(
+        configuration,
+        offerId,
+        primaryOccupancy,
+        scope,
+        new Set(expected.keys()),
+        get,
       )
-        return unavailable();
-      ids.add(option.id);
-      result.push({
-        occupancy: option.occupancy,
-        ratePlanId: option.id,
-        rate: expected.get(option.occupancy)!,
-      });
-    }
-    return result.sort((a, b) => a.occupancy - b.occupancy);
-  }
+    ).map(({ id, occupancy }) => ({ occupancy, ratePlanId: id, rate: expected.get(occupancy)! }));
   const before = await optionIds();
   for (const option of before) {
     const query = new URLSearchParams({
@@ -121,6 +89,59 @@ export async function verifyChannexStagedNightPrices(
   }
   if (!isDeepStrictEqual(before, await optionIds())) return unavailable();
   return { kind: "prices_observed" as const, ...scope, date, prices: before };
+}
+
+/** The rate's options in Channex, one per guest count sent, in guest order; throws unless they are
+ * exactly those, each with its own id and the primary one carrying the rate's id. */
+export async function readChannexStagedOptions(
+  configuration: unknown,
+  offerId: string,
+  primaryOccupancy: number,
+  scope: { externalPropertyId: string; externalRoomTypeId: string; externalRatePlanId: string },
+  occupancies: ReadonlySet<number>,
+  get: (method: "GET", path: string) => Promise<unknown>,
+) {
+  const unavailable = () => {
+    throw new Error("staged_price_readback_unavailable");
+  };
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  let options: unknown;
+  const observation = await verifyChannexOfferConfiguration(
+    configuration,
+    offerId,
+    primaryOccupancy,
+    scope,
+    async (method, path) => {
+      const response = cleanResponse(structuredClone(await get(method, path)));
+      if (
+        path === `/api/v1/rate_plans/${scope.externalRatePlanId}` &&
+        pricingObject(response) &&
+        pricingObject(response.data) &&
+        pricingObject(response.data.attributes)
+      )
+        options = structuredClone(response.data.attributes.options);
+      return response;
+    },
+  );
+  if (observation.configuration.options.length !== occupancies.size || !Array.isArray(options))
+    return unavailable();
+  const ids = new Set<string>(),
+    result: { occupancy: number; id: string }[] = [];
+  for (const option of options) {
+    if (
+      !pricingObject(option) ||
+      typeof option.occupancy !== "number" ||
+      !occupancies.has(option.occupancy) ||
+      typeof option.id !== "string" ||
+      !uuid.test(option.id) ||
+      ids.has(option.id) ||
+      (option.is_primary === true) !== (option.id === scope.externalRatePlanId)
+    )
+      return unavailable();
+    ids.add(option.id);
+    result.push({ occupancy: option.occupancy, id: option.id });
+  }
+  return result.sort((a, b) => a.occupancy - b.occupancy);
 }
 
 function cleanResponse(response: unknown) {

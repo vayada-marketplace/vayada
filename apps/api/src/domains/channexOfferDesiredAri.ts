@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { parsePricingConfiguration } from "@vayada/domain-pms";
 import {
   prepareParsedChannexAdultNightPrices,
@@ -85,6 +86,37 @@ const addDays = (date: string, days: number) => {
   next.setUTCDate(next.getUTCDate() + days);
   return next.toISOString().slice(0, 10);
 };
+
+/** Collapses the changed dates into Channex range entries: consecutive dates whose value without
+ * its date is identical (and equally priced) share one `date_from`/`date_to` entry. Exported for
+ * the unit test; the entry order follows the dates. */
+export function collapseChannexOfferAriValues(
+  values: readonly Readonly<{ date: string; priced: boolean; value: ChannexOfferAriValue }>[],
+) {
+  const entries: Array<Record<string, unknown> & { date_from: string; date_to: string }> = [];
+  let open: { from: string; to: string; priced: boolean; rest: Record<string, unknown> } | null =
+    null;
+  const flush = () => {
+    if (open) entries.push({ ...open.rest, date_from: open.from, date_to: open.to });
+    open = null;
+  };
+  for (const item of values) {
+    const rest = channexOfferAriValueWithoutDate(item.value) as Record<string, unknown>;
+    if (
+      open &&
+      addDays(open.to, 1) === item.date &&
+      open.priced === item.priced &&
+      isDeepStrictEqual(open.rest, rest)
+    ) {
+      open.to = item.date;
+      continue;
+    }
+    flush();
+    open = { from: item.date, to: item.date, priced: item.priced, rest };
+  }
+  flush();
+  return entries;
+}
 
 /** Desired ongoing ARI for one active offer target (VAY-2108 D2), pure over trusted inputs.
  * The window is clipped to hotel-local today .. today + DEFAULT_FULL_ARI_DAYS_AHEAD, so past
