@@ -870,6 +870,13 @@ describe("Self-serve screen 4: match rooms and rates (VAY-2659)", () => {
     expect(all).toContain(words[`${K}.match.meals.body.airbnb`]);
     expect(all).toContain(words[`${K}.match.meals.hint.airbnb`]);
     expect(all).not.toContain("Booking.com");
+    expect(all).toContain("Airbnb price: sells at");
+    // The API names a listing's one price in English; the screen says it in the owner's language.
+    i18n.lang = "de";
+    const german = text((await render(airbnb, true, vi.fn(), "airbnb")).root);
+    expect(german).toContain("Airbnb-Preis: verkauft zu");
+    expect(german).not.toContain("Airbnb price");
+    i18n.lang = "en";
     // Staff can't choose, so they don't get the hint about other hotels, nor the refresh.
     const staff = text((await render(airbnb, false, vi.fn(), "airbnb")).root);
     expect(staff).toContain("Deluxe Double Room");

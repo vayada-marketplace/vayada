@@ -198,6 +198,9 @@ export function MatchRooms({
   stepper?: boolean;
 }) {
   const { t, locale } = useTranslation();
+  // An Airbnb listing has one price, without a name of its own: the API's is English.
+  const shownRate = (room: SelfServeChannelRoom, externalRateId: string) =>
+    ota === "airbnb" ? t(`${K}.match.markup.label.airbnb`) : rateName(room, externalRateId);
   const markupId = useId();
   const channelName = t(
     `channelManager.channels.${ota === "booking_com" ? "bookingCom" : "airbnb"}`,
@@ -454,7 +457,7 @@ export function MatchRooms({
     const { vayada } = row;
     if (!vayada) return [];
     const lines = row.placed.map(({ externalRateId, offer }) => {
-      const rate = rateName(row.room, externalRateId);
+      const rate = shownRate(row.room, externalRateId);
       const says = row.room.rates.find((item) => item.externalRateId === externalRateId)?.says;
       const text = offer
         ? // Published, but its price hasn't reached Channex: the owner waits, another room won't help.
@@ -654,7 +657,7 @@ export function MatchRooms({
                     >
                       {t(`${K}.match.meals.line.${offer.nameKey.meal}`, {
                         room: row.room.name,
-                        rate: rateName(row.room, rate.externalRateId),
+                        rate: shownRate(row.room, rate.externalRateId),
                         offer: row.vayada ? nameOf(row.vayada, offer) : offer.name,
                       })}
                     </li>
@@ -762,7 +765,7 @@ export function MatchRooms({
                 onClick={() => void save()}
                 disabled={!canSave}
                 aria-describedby={reasonId}
-                className={`${primaryButton} w-full sm:w-fit`}
+                className={`${primaryButton} w-full sm:w-fit sm:shrink-0`}
               >
                 {saving && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
                 {t(`${K}.match.${saving ? "saving" : "save"}`)}
@@ -881,7 +884,9 @@ function MatchRow({
         {rateLines.length === 0 ? (
           room.rates.length > 0 && (
             <p className="text-xs leading-[18px] text-gray-500">
-              {room.rates.map((rate) => rate.name).join(" · ")}
+              {ota === "airbnb"
+                ? t(`${K}.match.markup.label.airbnb`)
+                : room.rates.map((rate) => rate.name).join(" · ")}
             </p>
           )
         ) : (
