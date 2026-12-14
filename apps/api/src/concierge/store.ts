@@ -151,8 +151,12 @@ const CLAIM_MESSAGE = `
 
 // The guest wrote after the team's quiet period (VAY-2690): the chat is Concierge's again and starts
 // fresh, with the greeting and without the old request, questions or offers. A booked chat stays.
+// While the hotel has Concierge paused nobody would answer, so the chat stays the team's until the
+// first message after it is switched on.
 const STARTS_FRESH = `(chat.status <> 'booked'
-  AND EXCLUDED.last_guest_message_at > chat.team_active_until)`;
+  AND EXCLUDED.last_guest_message_at > chat.team_active_until
+  AND EXISTS (SELECT 1 FROM booking.concierge_settings settings
+               WHERE settings.property_id = chat.property_id AND settings.live))`;
 
 // A message older than the last one seen (a late retry) never moves the time back. A guest
 // message alone doesn't change the version: only a claimed turn, a team reply or a fresh start

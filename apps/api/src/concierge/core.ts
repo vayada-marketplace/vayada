@@ -172,8 +172,9 @@ export function createConciergeCore(deps: ConciergeCoreDeps) {
       event.occurredAt,
     );
     if (!(await deps.store.isLive(connection.propertyId))) return silent("not_live");
-    if (conversation.teamActiveUntil && conversation.teamActiveUntil > now())
-      return silent("team_active");
+    // Recording a message written after the quiet period cleared it (store.ts), so one that is still
+    // set counts, even if this message took until after its end to arrive.
+    if (conversation.teamActiveUntil) return silent("team_active");
     // An older message that arrives late is not answered after a newer one.
     if (conversation.lastGuestMessageAt && conversation.lastGuestMessageAt > event.occurredAt)
       return silent("superseded");

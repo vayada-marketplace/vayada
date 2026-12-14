@@ -72,7 +72,10 @@ function memoryStore(live = true) {
     recordGuestMessage: async (_connection, guest, at) => {
       const was = current(guest);
       const fresh =
-        was.status !== "booked" && was.teamActiveUntil !== null && at > was.teamActiveUntil;
+        state.live &&
+        was.status !== "booked" &&
+        was.teamActiveUntil !== null &&
+        at > was.teamActiveUntil;
       return save({
         ...was,
         lastGuestMessageAt: latest(was.lastGuestMessageAt, at),
@@ -309,6 +312,30 @@ describe("Concierge core (VAY-2537)", () => {
       outcome: "silent",
       reason: "team_active",
     });
+    expect(channel.sent).toHaveLength(1);
+  });
+
+  it("answers again after the team's quiet period, counted from when the guest wrote (VAY-2690)", async () => {
+    const { channel, core, store } = setup();
+    await store.recordTeamReply(
+      CONNECTION,
+      base.guestExternalId,
+      new Date(NOW.getTime() - 7 * DAY),
+    );
+
+    // Written a second before the end, delivered after it: still the team's.
+    expect(
+      await core.handle({
+        ...guestMessage("Free 5-8 Dec for 2?"),
+        occurredAt: new Date(NOW.getTime() - 1000),
+      }),
+    ).toEqual({ outcome: "silent", reason: "team_active" });
+    expect(
+      await core.handle({
+        ...guestMessage("Hello? Free 5-8 Dec for 2?", "e2"),
+        occurredAt: new Date(NOW.getTime() + 1000),
+      }),
+    ).toMatchObject({ outcome: "replied" });
     expect(channel.sent).toHaveLength(1);
   });
 

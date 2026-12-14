@@ -283,7 +283,17 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
       version: answered.version,
     });
 
-    const fresh = await store.recordGuestMessage(connection, guest, at(12.01));
+    // Paused: nobody would answer, so it stays the team's (and in the hotel's alerts).
+    const setLive = (live: boolean) =>
+      pool.query("UPDATE booking.concierge_settings SET live = $2 WHERE property_id = $1", [
+        property,
+        live,
+      ]);
+    await setLive(false);
+    expect(await store.recordGuestMessage(connection, guest, at(12.01))).toMatchObject(old);
+    await setLive(true);
+
+    const fresh = await store.recordGuestMessage(connection, guest, at(12.02));
     expect(fresh).toMatchObject({
       id: first.id,
       status: "new",
@@ -317,6 +327,7 @@ describe.skipIf(!url)("Concierge store (VAY-2537)", () => {
   it("keeps a booked chat booked after the team's 7 days", async () => {
     const property = await newProperty();
     const { store, connection } = await connect(property);
+    await goLive(property);
     const guest = "9000000000000022";
     const chat = await store.recordTeamReply(connection, guest, new Date(Date.now() - 8 * DAY));
     await admin.query(
