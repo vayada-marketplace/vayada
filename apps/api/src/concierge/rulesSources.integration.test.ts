@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { buildBookingPublicContent } from "@vayada/domain-distribution/booking-publication";
+import { PUBLIC_BOOKABILITY_FIXTURES } from "@vayada/domain-distribution/fixtures";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -7,6 +9,7 @@ import {
   createHotelSetupOrdinaryLoginFixture,
   type HotelSetupOrdinaryLoginFixture,
 } from "../hotelSetupOrdinaryLogin.fixture.js";
+import { createActiveBookingPublicationProfileRepository } from "../routes/activeBookingPublicationProfile.js";
 import { createPgRulesSources } from "./rulesSources.js";
 
 /** VAY-2544: what the rules-first replies read, as the ordinary API login. */
@@ -16,7 +19,9 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
   let admin: pg.Client;
   let fixture: HotelSetupOrdinaryLoginFixture;
   let pool: pg.Pool;
+  let sources: ReturnType<typeof createPgRulesSources>;
   const properties: string[] = [];
+  const userId = randomUUID();
 
   async function property(timezone: string | null) {
     const id = randomUUID();
@@ -33,17 +38,82 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     return id;
   }
 
+  const address = (id: string) => `rules-test-${id}`;
+  const addSlug = (id: string, status = "active") =>
+    admin.query(
+      `INSERT INTO hotel_catalog.property_slugs (property_id, slug, purpose, status)
+       VALUES ($1::uuid, $2, 'canonical', $3)`,
+      [id, address(id), status],
+    );
+
+  /** A live page as setup publishes it in production: no legacy bookability profile (VAY-2554). */
+  async function publish(id: string, customDomainUrl: string | null) {
+    await addSlug(id);
+    const revision = randomUUID();
+    await admin.query(
+      `INSERT INTO distribution.public_booking_content_revisions
+         (id, property_id, revision_number, readiness_contract_version, source_manifest,
+          source_manifest_hash, readiness_hash, readiness_product, readiness_status,
+          public_content, built_by_user_id)
+       VALUES ($1::uuid, $2::uuid, 1, 'onboarding-product-readiness.v1', $3::jsonb, $4, $5,
+               'booking', 'ready', $6::jsonb, $7::uuid)`,
+      [
+        revision,
+        id,
+        JSON.stringify({
+          contractVersion: "onboarding-source-manifest.v1",
+          propertyId: id,
+          sources: [{ owner: "hotel_catalog", entityId: id, revision: "1" }],
+        }),
+        SOURCE_HASH,
+        READINESS_HASH,
+        JSON.stringify(publicContent(id, address(id), customDomainUrl)),
+        userId,
+      ],
+    );
+    await admin.query(
+      `INSERT INTO distribution.active_public_booking_revision
+         (property_id, content_revision_id, activated_by_user_id)
+       VALUES ($1::uuid, $2::uuid, $3::uuid)`,
+      [id, revision, userId],
+    );
+  }
+
   beforeAll(async () => {
     admin = new pg.Client({ connectionString: url });
     await admin.connect();
     fixture = await createHotelSetupOrdinaryLoginFixture(admin, url!);
     pool = new pg.Pool({ connectionString: fixture.connectionString, max: 2 });
+    // The public site's lookup as production runs it (PUBLIC_HOTEL_PROFILE_SOURCE=active_publication).
+    sources = createPgRulesSources(
+      pool,
+      createActiveBookingPublicationProfileRepository({
+        connectionString: fixture.connectionString,
+        pool,
+      }),
+    );
+    await admin.query(
+      "INSERT INTO identity.users (id, email, name, status) VALUES ($1, $2, 'Rules Test', 'active')",
+      [userId, `rules-${userId}@example.test`],
+    );
   });
 
   afterAll(async () => {
     await pool?.end();
     await fixture?.drop();
     if (properties.length) {
+      await admin.query(
+        "DELETE FROM distribution.active_public_booking_revision WHERE property_id = ANY($1::uuid[])",
+        [properties],
+      );
+      // Append-only, so its rows go only with the guard off for this transaction.
+      await admin.query("BEGIN");
+      await admin.query("SET LOCAL session_replication_role = replica");
+      await admin.query(
+        "DELETE FROM distribution.public_booking_content_revisions WHERE property_id = ANY($1::uuid[])",
+        [properties],
+      );
+      await admin.query("COMMIT");
       await admin.query(
         "DELETE FROM distribution.public_hotel_bookability_profiles WHERE property_id = ANY($1::uuid[])",
         [properties],
@@ -52,11 +122,40 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
         properties,
       ]);
     }
+    await admin?.query("DELETE FROM identity.users WHERE id = $1", [userId]);
     await admin?.end();
   });
 
-  it("reads the hotel's today in its time zone, its booking page, and the guest's name", async () => {
-    const sources = createPgRulesSources(pool);
+  it("finds the live page of a hotel published in setup, on its own domain first (VAY-2554)", async () => {
+    const hotel = await property("Asia/Makassar");
+    await publish(hotel, null);
+    expect(await sources.bookingPage(hotel)).toBe(`https://${address(hotel)}.next-booking.example`);
+
+    const domain = `book-${randomUUID()}.example`;
+    const ownDomain = await property("Asia/Makassar");
+    await publish(ownDomain, `https://${domain}`);
+    // The site hides a page whose own domain isn't verified (any more).
+    expect(await sources.bookingPage(ownDomain)).toBeNull();
+    await admin.query(
+      `INSERT INTO hotel_catalog.property_domains
+         (property_id, hostname, verification_status, canonical_when_verified, verified_at)
+       VALUES ($1::uuid, $2, 'verified', TRUE, now())`,
+      [ownDomain, domain],
+    );
+    expect(await sources.bookingPage(ownDomain)).toBe(`https://${domain}`);
+
+    // Not live: an address without a page, and a page taken offline.
+    const unpublished = await property("Asia/Makassar");
+    await addSlug(unpublished);
+    expect(await sources.bookingPage(unpublished)).toBeNull();
+    await admin.query(
+      "DELETE FROM distribution.active_public_booking_revision WHERE property_id = $1",
+      [hotel],
+    );
+    expect(await sources.bookingPage(hotel)).toBeNull();
+  });
+
+  it("reads the hotel's today in its time zone, a legacy booking page, and the guest's name", async () => {
     const day = (timeZone: string) =>
       new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
 
@@ -67,8 +166,13 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     expect(await sources.today(await property(null))).toBe(day("UTC"));
     expect(await sources.today(await property("Mars/Olympus"))).toBe(day("UTC"));
 
-    // The offer link: only on a public booking page; its own domain first.
+    // A hotel that never published in setup: its page from before, while that is public.
     const hotel = await property("Asia/Makassar");
+    await admin.query(
+      `INSERT INTO hotel_catalog.property_slugs (property_id, slug, purpose, status)
+       VALUES ($1::uuid, $2, 'canonical', 'active')`,
+      [hotel, `vay-2544-${hotel}`],
+    );
     expect(await sources.bookingPage(hotel)).toBeNull();
     // The catalog's public profile, which the booking page's profile belongs to.
     await admin.query(
@@ -118,3 +222,75 @@ describe.skipIf(!url)("Concierge rules-first sources (VAY-2544)", () => {
     expect(await sources.guestName(randomUUID())).toBeNull();
   });
 });
+
+const SOURCE_HASH = `sha256:${"1".repeat(64)}` as const;
+const READINESS_HASH = `sha256:${"2".repeat(64)}` as const;
+
+function publicContent(propertyId: string, slug: string, customDomainUrl: string | null) {
+  // As setup publishes them: with its own domain, that domain is the page's booking address too.
+  const profile = structuredClone(
+    PUBLIC_BOOKABILITY_FIXTURES.find(
+      ({ caseId }) => caseId === (customDomainUrl ? "custom_domain" : "bookable"),
+    )!.profile,
+  );
+  const base = customDomainUrl ?? `https://${slug}.next-booking.example`;
+  Object.assign(profile.hotel, {
+    propertyId,
+    slug,
+    bookingBaseUrl: base,
+    canonicalUrl: `${base}/en`,
+    customDomainUrl,
+  });
+  const built = buildBookingPublicContent({
+    sourceManifestHash: SOURCE_HASH,
+    readinessHash: READINESS_HASH,
+    profile,
+    rooms: [
+      {
+        roomTypeId: "room-1",
+        name: "Room",
+        description: "A room.",
+        category: null,
+        occupancy: { maxGuests: 2, maxAdults: 2, maxChildren: 0 },
+        beds: [{ type: "double", quantity: 1 }],
+        bedrooms: 1,
+        bathrooms: 1,
+        bathroomType: "private",
+        size: null,
+        images: [{ url: "https://cdn.example/room.jpg" }],
+        amenities: ["wifi"],
+        rates: [
+          {
+            ratePlanId: "rate-1",
+            currency: "EUR",
+            baseNightlyAmount: "100.00",
+            refundable: true,
+            paymentTiming: "pay_at_property",
+          },
+        ],
+      },
+    ],
+    calendar: {
+      sourceRevision: "calendar-1",
+      materializedRevision: "calendar-1",
+      currentLocalDate: "2026-06-06",
+      coverageFrom: "2026-06-06",
+      coverageThrough: "2027-06-06",
+      materializedThrough: "2027-06-06",
+      expectedDayCount: 366,
+      materializedDayCount: 366,
+      gapCount: 0,
+      roomTypeIds: ["room-1"],
+      observedAt: profile.generatedAt,
+    },
+    finance: {
+      defaultCurrency: "EUR",
+      supportedCurrencies: ["EUR"],
+      onlinePayment: true,
+      payAtProperty: true,
+      readyPaymentMethods: ["card", "pay_at_property"],
+    },
+  });
+  if (!built) throw new Error("Expected valid Booking public content");
+  return built.publicContent;
+}

@@ -103,6 +103,8 @@ export function createConciergeRuntime(options: {
   connectionString: string;
   allowedOrigins: readonly string[];
   resolvePropertyId: ConciergeConnectRoutesOptions["resolvePropertyId"];
+  /** The public site's lookup: an offer link goes only to a booking page it shows. */
+  publicSite: Parameters<typeof createPgRulesSources>[1];
   /** What the booking page takes now: an offer shows the rates it would book. */
   payments: PricingPaymentSwitches;
   log: {
@@ -149,7 +151,7 @@ export function createConciergeRuntime(options: {
   const offers = createPgConciergeOffers(pool);
   const search = (input: LiveStaySearch) => liveStaySearch.search(input);
   const inbox = createPgConciergeInbox(pool);
-  const rulesSources = createPgRulesSources(pool);
+  const rulesSources = createPgRulesSources(pool, options.publicSite);
   const instagram = createInstagramChannel({ appSecret: config.appSecret, graph });
   const openToken = (
     connection: Pick<ActiveConnection, "propertyId" | "id" | "tokenRevision" | "token">,
