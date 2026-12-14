@@ -189,12 +189,24 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(dated?.update).toMatchObject({ status: "asking", statusReason: null });
 
-    // A plain request never carries it.
+    // An arrival day alone names no stay: a guest who has booked writes this too.
+    const arriving = await responder.respond({
+      conversation: conversation(),
+      event: message("Arriving on 13 December, is the villa near the beach?"),
+    });
+    expect(arriving?.update).toMatchObject({ status: "asking", statusReason: CHECK_GUEST });
+
+    // A plain request never carries it, and no later question adds it.
     const request = await responder.respond({
       conversation: conversation(),
       event: message("Is anything available?"),
     });
     expect(request?.update).toMatchObject({ status: "asking", statusReason: null });
+    const second = await responder.respond({
+      conversation: { ...asked, statusReason: null },
+      event: message("Can we bring our dog to the villa?"),
+    });
+    expect(second?.update).toMatchObject({ status: "asking", statusReason: null });
   });
 
   it("sends a guest with a clear sign of a stay straight to the team (VAY-2692)", async () => {

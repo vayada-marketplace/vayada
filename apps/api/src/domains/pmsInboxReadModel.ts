@@ -252,8 +252,9 @@ const THREAD_FROM = `FROM pms.message_threads thread
            COALESCE(settings.live, FALSE) AS live,
            conversation.team_active_until, conversation.guest_username,
            -- VAY-2692: Concierge asked for dates, and the first message may come from a staying guest.
-           (conversation.status = 'asking' AND conversation.status_reason = 'check_guest')
-             AS check_guest
+           -- Once the team has answered or taken over, the mark is done, also after their 7 days.
+           (conversation.status = 'asking' AND conversation.status_reason = 'check_guest'
+             AND conversation.team_active_until IS NULL) AS check_guest
     FROM booking.concierge_connections connection
     LEFT JOIN booking.concierge_conversations conversation
       ON conversation.connection_id = connection.id

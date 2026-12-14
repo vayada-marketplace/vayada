@@ -398,8 +398,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
       };
       // The "Check guest" mark: from a doubtful first message, until the guest names dates or guests.
       const checkGuest =
-        (first ? parsed.doubtful : conversation.statusReason === CHECK_GUEST) &&
-        !changed &&
+        (first ? parsed.doubtful : conversation.statusReason === CHECK_GUEST && !changed) &&
         !next.stay &&
         next.adults === undefined &&
         next.total === undefined;
