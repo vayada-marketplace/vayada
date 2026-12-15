@@ -21,7 +21,32 @@ export type BankTransferBookingOperations = {
     bookingId: string;
     tokenHash: string;
   }): Promise<string | null>;
-  email(input: { jobId: string; workerId: string; attempt: number }): Promise<string | null>;
+  email(input: {
+    jobId: string;
+    workerId: string;
+    attempt: number;
+    /** VAY-2707: the labels in the guest's language; English when left out. */
+    labels?: BankTransferLabels;
+  }): Promise<string | null>;
+};
+
+/** The words around the hotel's bank details; the details themselves stay as the hotel typed them. */
+export type BankTransferLabels = {
+  accountHolder: string;
+  bank: string;
+  iban: string;
+  accountNumber: string;
+  swift: string;
+  /** One "label: value" line ("label : value" in French). */
+  line?: (label: string, value: string) => string;
+};
+
+const ENGLISH_LABELS: BankTransferLabels = {
+  accountHolder: "Account holder",
+  bank: "Bank",
+  iban: "IBAN",
+  accountNumber: "Account number",
+  swift: "SWIFT/BIC",
 };
 const columns = `destination.id::text, destination.property_id::text AS "propertyId",
   destination.revision, destination.ciphertext, destination.key_arn AS "keyArn"`;
@@ -34,7 +59,7 @@ export function createBankTransferBookingOperations(
   codec: ReturnType<typeof createBankTransferCodec>,
 ) {
   const pool = new pg.Pool({ connectionString });
-  async function reveal(query: string, values: unknown[]) {
+  async function reveal(query: string, values: unknown[], labels = ENGLISH_LABELS) {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -52,7 +77,7 @@ export function createBankTransferBookingOperations(
         auditKey: randomUUID(),
       });
       await client.query("COMMIT");
-      return formatBankTransferInstructions(details);
+      return formatBankTransferInstructions(details, labels);
     } catch {
       await client.query("ROLLBACK").catch(() => undefined);
       throw new Error("Bank transfer instructions unavailable.");
@@ -89,7 +114,12 @@ export function createBankTransferBookingOperations(
         [input.bookingId, input.propertyId, input.tokenHash],
       );
     },
-    email(input: { jobId: string; workerId: string; attempt: number }) {
+    email(input: {
+      jobId: string;
+      workerId: string;
+      attempt: number;
+      labels?: BankTransferLabels;
+    }) {
       return reveal(
         `SELECT ${columns}, booking.id::text AS "bookingId"
         FROM platform.jobs job
@@ -106,18 +136,26 @@ export function createBankTransferBookingOperations(
           AND ${bankBooking} AND destination.deleted_at IS NULL
         FOR SHARE OF destination`,
         [input.jobId, input.workerId, input.attempt],
+        input.labels,
       );
     },
     close: () => pool.end(),
   } satisfies BankTransferBookingOperations & { close(): Promise<void> };
 }
 
-function formatBankTransferInstructions(details: BankTransferDetails): string {
+export function formatBankTransferInstructions(
+  details: BankTransferDetails,
+  labels: BankTransferLabels,
+): string {
+  const line = labels.line ?? ((label: string, value: string) => `${label}: ${value}`);
   return [
-    `Account holder: ${details.accountHolder}`,
-    `Bank: ${details.bankName}`,
-    `${details.accountType === "iban" ? "IBAN" : "Account number"}: ${details.accountNumber}`,
-    details.bicSwift ? `SWIFT/BIC: ${details.bicSwift}` : "",
+    line(labels.accountHolder, details.accountHolder),
+    line(labels.bank, details.bankName),
+    line(
+      details.accountType === "iban" ? labels.iban : labels.accountNumber,
+      details.accountNumber,
+    ),
+    details.bicSwift ? line(labels.swift, details.bicSwift) : "",
     details.instructions,
   ]
     .filter(Boolean)

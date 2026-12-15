@@ -1,7 +1,9 @@
 import type { BankTransferBookingOperations } from "../domains/financeBankTransferBooking.js";
 import pg, { type QueryResultRow } from "pg";
 
+import { isBookingPageLanguage } from "@vayada/locale-constants";
 import { BOOKING_EMAIL_QUEUE, BOOKING_LIFECYCLE_EMAIL_JOB_TYPES } from "./bookingEmails.js";
+import { GUEST_EMAIL_TEXTS } from "./bookingEmailTexts.js";
 
 export type BookingEmailDelivery = {
   send(input: {
@@ -118,13 +120,17 @@ export async function runBookingEmailDeliveryJobs(
           continue;
         }
         if (job.payload["requiresBankTransferInstructions"] === true) {
+          // VAY-2707: labelled in the guest's language, as recorded when the email was queued.
+          const language = job.payload["guestLanguage"];
+          const texts = GUEST_EMAIL_TEXTS[isBookingPageLanguage(language) ? language : "en"];
           const instructions = await options.bankTransfers?.email({
             jobId: job.id,
             workerId: job.workerId,
             attempt: job.attemptsCount,
+            labels: { ...texts.bank, line: texts.line },
           });
           if (!instructions) throw new Error("Bank transfer instructions unavailable.");
-          input.text += `\n\nBank transfer instructions:\n${instructions}`;
+          input.text += `\n\n${texts.line(texts.bank.title, "").trimEnd()}\n${instructions}`;
         }
         const pmsLink = pmsBookingLink(options.pmsWebOrigin, job.payload["pmsBookingPath"]);
         if (pmsLink) input.text += `\n\nOpen the request in your PMS: ${pmsLink}`;
