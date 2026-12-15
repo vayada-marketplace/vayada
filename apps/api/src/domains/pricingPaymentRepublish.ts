@@ -9,6 +9,7 @@ import { lockFinanceReplacementPricingReadiness } from "./financeReplacementPric
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
+import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import { owningOrganization } from "./publicPricingAuthority.js";
 import {
   lockReplacementChargeDeclaration,
@@ -196,12 +197,10 @@ async function republish(client: PoolClient, propertyId: string): Promise<Pricin
     return skipped("unreadable");
   }
   if (!stored) return skipped("not_published");
-  const room = await lockPmsReplacementPricingRoomSource(client, propertyId, {
-    revision: stored.revision,
-    roomTypeIds: stored.rooms.map((r) => r.roomTypeId),
-  });
+  // The rooms by the booking page's rule (VAY-2696): one room's changed guest limit doesn't hold back the copy.
+  const selling = await lockPublishedPricingRooms(client, propertyId, stored);
   const termsSource = await lockBookingPricingTermsSource(client, propertyId);
-  if (!room || room !== stored.sources.room || !termsSource || termsSource !== stored.sources.terms)
+  if (!selling?.rooms.length || !termsSource || termsSource !== stored.sources.terms)
     return skipped("room_or_terms_changed");
   const terms = await lockBookingPricingOfferTerms(
     client,
