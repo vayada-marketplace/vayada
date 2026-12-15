@@ -13,6 +13,8 @@ import {
 
 type Booking = BookingLifecycleEmailInput["booking"];
 const LANGUAGES = Object.keys(GUEST_EMAIL_TEXTS) as BookingPageLanguage[];
+/** The guest emails written in the saved page language so far. */
+const TRANSLATED = ["final_confirmation", "request_received", "booking_accepted"] as const;
 const free = {
   kind: "flexible",
   terms: { flexibleCancellationType: "free", freeCancellationDeadlineDays: 3 },
@@ -136,6 +138,37 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     );
   });
 
+  it("writes the request emails in the saved language (VAY-2707)", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const received = await email("de", "request_received");
+    expect(received).toMatchObject({
+      subject: "Buchungsanfrage erhalten - VAY-001",
+      text: [
+        "Hallo Ana Silva,",
+        "Ihre Buchungsanfrage für Hotel Alpenrose ist bei uns eingegangen.",
+        "Aufenthalt: Mo., 12. Okt. 2026 bis Mi., 14. Okt. 2026",
+        "Wir prüfen Ihre Anfrage und melden uns so schnell wie möglich bei Ihnen.",
+        "Buchungsreferenz: VAY-001",
+      ].join("\n\n"),
+    });
+    const accepted = await email("de", "booking_accepted");
+    expect(accepted.subject).toBe("Buchungsanfrage angenommen - VAY-001");
+    const confirmed = (await email("de", "final_confirmation")).text.split("\n\n");
+    // The same details as "Booking confirmed", between its own opening and the reference.
+    expect(accepted.text.split("\n\n")).toEqual([
+      "Hallo Ana Silva,",
+      "Ihre Buchungsanfrage für Hotel Alpenrose wurde angenommen.",
+      ...confirmed.slice(2, -1),
+    ]);
+    // Indonesian keeps "received" apart from "accepted": both would be "diterima".
+    expect((await email("id", "request_received")).subject).toBe(
+      "Permintaan pemesanan terkirim - VAY-001",
+    );
+    expect((await email("id", "booking_accepted")).subject).toBe(
+      "Permintaan pemesanan disetujui - VAY-001",
+    );
+  });
+
   it("leaves no English line in any other language, with and without the optional parts", async () => {
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
     const bare: Partial<Booking> = {
@@ -148,20 +181,27 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
       accommodation: null,
       specialRequests: null,
     };
-    for (const booking of [{}, bare]) {
-      const english = await email("en", "final_confirmation", booking);
+    for (const [kind, booking] of TRANSLATED.flatMap((kind) => [
+      [kind, {}],
+      [kind, bare],
+    ]) as Array<[BookingLifecycleEmailInput["kind"], Partial<Booking>]>) {
+      const english = await email("en", kind, booking);
       // The same words in another language: the hotel's name, the address, the reference.
       const typed = /^(Hotel Alpenrose · Double|Beach Villa|Fraunhoferstraße 5, 80469 München|)$/;
       for (const language of LANGUAGES.filter((code) => code !== "en")) {
-        const other = await email(language, "final_confirmation", booking);
-        expect(other.subject, language).not.toBe(english.subject);
+        const other = await email(language, kind, booking);
+        expect(other.subject, `${kind} ${language}`).not.toBe(english.subject);
         const lines = other.text.split("\n").filter((line) => !typed.test(line));
         expect(
           lines.filter((line) => english.text.split("\n").includes(line)),
-          language,
-        ).toEqual(["es", "id"].includes(language) ? ["Total: 600 EUR"] : []);
-        expect(other.text.split("\n"), language).toHaveLength(english.text.split("\n").length);
-        expect(other.text, language).not.toMatch(/undefined|null|[{}]/);
+          `${kind} ${language}`,
+        ).toEqual(
+          ["es", "id"].includes(language) && kind !== "request_received" ? ["Total: 600 EUR"] : [],
+        );
+        expect(other.text.split("\n"), `${kind} ${language}`).toHaveLength(
+          english.text.split("\n").length,
+        );
+        expect(other.text, `${kind} ${language}`).not.toMatch(/undefined|null|[{}]/);
       }
     }
   });
@@ -224,12 +264,14 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
 
   it("keeps every other email in English, the hotel's and the guest's", async () => {
     const kinds = [
-      "booking_accepted",
       "booking_updated",
       "booking_canceled",
-      "request_received",
+      "booking_rejected",
+      "booking_expired",
       "reserved_pending_payment",
+      "payment_reminder",
       "host_new_booking",
+      "host_review_required",
     ] as const;
     const before = await Promise.all(kinds.map((kind) => email(undefined, kind)));
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");

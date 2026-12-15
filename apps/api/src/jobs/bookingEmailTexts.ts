@@ -41,6 +41,16 @@ export type GuestEmailTexts = {
   exactAddress: string;
   exactSpot: string;
   days: (count: number) => string;
+  /** VAY-2707: "Booking request received" and "Booking request accepted". */
+  requestReceived: {
+    subject: (reference: string) => string;
+    lead: (property: string | null) => string;
+    next: string;
+  };
+  requestAccepted: {
+    subject: (reference: string) => string;
+    lead: (property: string | null) => string;
+  };
   /** The confirmation page's cancellation line, by part (`confirmation.cancelLine`). */
   cancelLine: Readonly<Partial<Record<string, string>>>;
 };
@@ -103,6 +113,15 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "This is the exact address.",
     exactSpot: "The link below has the exact spot.",
     days: (count) => `${count} ${count === 1 ? "day" : "days"}`,
+    requestReceived: {
+      subject: (reference) => `Booking request received - ${reference}`,
+      lead: (property) => `We've received your booking request for ${property ?? "our property"}.`,
+      next: "We'll review it and let you know as soon as possible.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Booking request accepted - ${reference}`,
+      lead: (property) => `We've accepted your booking request for ${property ?? "our property"}.`,
+    },
     cancelLine: {
       freeUntil: "Free cancellation until the end of {date}, hotel time.",
       freeUntilAfter: "If you cancel after that, you pay the full amount ({amount}).",
@@ -172,6 +191,21 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "Oben steht die genaue Adresse.",
     exactSpot: "Der Link unten zeigt die genaue Stelle.",
     days: (count) => `${count} ${count === 1 ? "Tag" : "Tage"}`,
+    requestReceived: {
+      subject: (reference) => `Buchungsanfrage erhalten - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Ihre Buchungsanfrage für ${property} ist bei uns eingegangen.`
+          : "Ihre Buchungsanfrage ist bei uns eingegangen.",
+      next: "Wir prüfen Ihre Anfrage und melden uns so schnell wie möglich bei Ihnen.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Buchungsanfrage angenommen - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Ihre Buchungsanfrage für ${property} wurde angenommen.`
+          : "Ihre Buchungsanfrage wurde angenommen.",
+    },
     cancelLine: {
       freeUntil: "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
       freeUntilAfter: "Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
@@ -241,6 +275,21 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "La dirección de arriba es la exacta.",
     exactSpot: "El enlace de abajo muestra el punto exacto.",
     days: (count) => `${count} ${count === 1 ? "día" : "días"}`,
+    requestReceived: {
+      subject: (reference) => `Solicitud de reserva recibida - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Hemos recibido tu solicitud de reserva en ${property}.`
+          : "Hemos recibido tu solicitud de reserva.",
+      next: "La revisaremos y te responderemos lo antes posible.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Solicitud de reserva aceptada - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Hemos aceptado tu solicitud de reserva en ${property}.`
+          : "Hemos aceptado tu solicitud de reserva.",
+    },
     cancelLine: {
       freeUntil: "Cancelación gratuita hasta el final del {date}, hora local del hotel.",
       freeUntilAfter: "Si cancelas después, pagas el importe total ({amount}).",
@@ -312,6 +361,21 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "L’adresse ci-dessus est l’adresse exacte.",
     exactSpot: "Le lien ci-dessous indique l’endroit exact.",
     days: (count) => `${count} ${count === 1 ? "jour" : "jours"}`,
+    requestReceived: {
+      subject: (reference) => `Demande de réservation reçue - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Nous avons bien reçu votre demande de réservation pour ${property}.`
+          : "Nous avons bien reçu votre demande de réservation.",
+      next: "Nous examinons votre demande et vous répondrons dès que possible.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Demande de réservation acceptée - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Nous avons accepté votre demande de réservation pour ${property}.`
+          : "Nous avons accepté votre demande de réservation.",
+    },
     cancelLine: {
       freeUntil: "Annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
       freeUntilAfter: "Si vous annulez après cette date, vous payez le montant total ({amount}).",
@@ -384,6 +448,21 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "Alamat di atas adalah alamat persisnya.",
     exactSpot: "Tautan di bawah menunjukkan titik persisnya.",
     days: (count) => `${count} hari`,
+    requestReceived: {
+      subject: (reference) => `Permintaan pemesanan terkirim - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Permintaan pemesanan Anda di ${property} telah sampai kepada kami.`
+          : "Permintaan pemesanan Anda telah sampai kepada kami.",
+      next: "Kami akan meninjaunya dan memberi tahu Anda secepatnya.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Permintaan pemesanan disetujui - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Kami telah menyetujui permintaan pemesanan Anda di ${property}.`
+          : "Kami telah menyetujui permintaan pemesanan Anda.",
+    },
     cancelLine: {
       freeUntil: "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
       freeUntilAfter: "Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
@@ -453,6 +532,21 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     exactAddress: "Hierboven staat het exacte adres.",
     exactSpot: "De link hieronder toont de exacte plek.",
     days: (count) => `${count} ${count === 1 ? "dag" : "dagen"}`,
+    requestReceived: {
+      subject: (reference) => `Boekingsaanvraag ontvangen - ${reference}`,
+      lead: (property) =>
+        property
+          ? `We hebben uw boekingsaanvraag bij ${property} ontvangen.`
+          : "We hebben uw boekingsaanvraag ontvangen.",
+      next: "We bekijken uw aanvraag en laten u zo snel mogelijk iets weten.",
+    },
+    requestAccepted: {
+      subject: (reference) => `Boekingsaanvraag geaccepteerd - ${reference}`,
+      lead: (property) =>
+        property
+          ? `We hebben uw boekingsaanvraag bij ${property} geaccepteerd.`
+          : "We hebben uw boekingsaanvraag geaccepteerd.",
+    },
     cancelLine: {
       freeUntil: "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",
       freeUntilAfter: "Als u daarna annuleert, betaalt u het volledige bedrag ({amount}).",
