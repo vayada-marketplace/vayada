@@ -293,7 +293,7 @@ it("saves edited prices in one action: the press declares mandatory charges and 
   });
   const text = JSON.stringify(view.toJSON());
   expect(text).toContain("Prices saved");
-  expect(text).toContain("Channel distribution is not connected yet");
+  expect(text).toContain("Prices saved. No channel sells your rooms yet.");
   expect(button("Save and publish").props.disabled).toBe(true);
 });
 it("rejects invalid decimals before making requests", async () => {
@@ -2183,7 +2183,12 @@ it("asks before a save that closes an offer on Booking.com and Airbnb (VAY-2694)
   expect(asks()).toBeUndefined();
   expect(publish).toHaveBeenCalledTimes(1);
   expect(saved.snapshot.rooms[0].offers[0].meal.kind).toBe("room_only");
-  expect(JSON.stringify(view.toJSON())).toContain("Prices saved");
+  // The room's only offer on sale closes: no channel gets these prices (VAY-2710), and nothing is read again.
+  const text = JSON.stringify(view.toJSON());
+  expect(text).toContain("Prices saved.");
+  expect(text).not.toContain("Your connected channels");
+  expect(text).not.toContain("No channel sells");
+  expect(soldOffers).toHaveBeenCalledTimes(2);
 });
 it("doesn't ask for an offer that isn't on sale, fits its rate again, or keeps its meals (VAY-2694)", async () => {
   await mount();
@@ -2199,14 +2204,46 @@ it("doesn't ask for an offer that isn't on sale, fits its rate again, or keeps i
   expect(asks()).toBeUndefined();
   expect(publish).toHaveBeenCalledTimes(2);
 
-  // Another price closes nothing: nobody is asked, and nothing is read.
+  // Another price closes nothing: nobody is asked, and the save waits for no read (only its notice reads, VAY-2710).
   act(() => view.unmount());
   soldOffers.mockClear();
+  soldOffers.mockReturnValue(new Promise(() => {}));
   await mount();
   await act(async () => input().props.onChange({ target: { value: "123.45" } }));
   await click("Save and publish");
-  expect(soldOffers).not.toHaveBeenCalled();
+  expect(asks()).toBeUndefined();
   expect(publish).toHaveBeenCalledTimes(3);
+  expect(soldOffers).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(view.toJSON())).toContain("Prices saved.");
+});
+it("says after a save whether connected channels get the room's prices (VAY-2710)", async () => {
+  const saveAPrice = async () => {
+    await mount();
+    await act(async () => input().props.onChange({ target: { value: "123.45" } }));
+    await click("Save and publish");
+    expect(client.prepare).toHaveBeenCalled();
+    return JSON.stringify(view.toJSON());
+  };
+  const channels = "Prices saved. Your connected channels get them shortly.", none = "No channel sells your rooms yet";
+  // A channel sells this room.
+  soldOffers.mockResolvedValue([flexRate]);
+  let text = await saveAPrice();
+  expect(text).toContain(channels);
+  expect(text).not.toContain(none);
+  // Channels sell only other rooms, or what they sell can't be read: only that the prices were saved.
+  for (const read of [() => Promise.resolve([{ ...flexRate, roomTypeId: "other" }]), () => Promise.reject(new Error("broken"))]) {
+    act(() => view.unmount());
+    soldOffers.mockImplementation(read);
+    text = await saveAPrice();
+    expect(text).toContain("Prices saved.");
+    expect(text).not.toContain(channels);
+    expect(text).not.toContain(none);
+  }
+  // Nothing of this hotel is sold on a channel.
+  act(() => view.unmount());
+  soldOffers.mockResolvedValue([]);
+  text = await saveAPrice();
+  expect(text).toContain(`Prices saved. ${none}.`);
 });
 it("asks before a save that leaves an offer on sale out (VAY-2694)", async () => {
   const [room] = snapshot.rooms;
@@ -2236,6 +2273,11 @@ it("asks with \"if\" when what's on sale can't be read, and never loses the save
   });
   await act(async () => asks()!.onConfirm());
   expect(publish).toHaveBeenCalledTimes(1);
+  // Unknown, so the notice claims nothing about channels (VAY-2710).
+  const text = JSON.stringify(view.toJSON());
+  expect(text).toContain("Prices saved.");
+  expect(text).not.toContain("Your connected channels");
+  expect(text).not.toContain("No channel sells");
 });
 it("requires fresh meal-plan confirmation, blocks competing edits, and reviews the saved plan", async () => {
   await mount();
