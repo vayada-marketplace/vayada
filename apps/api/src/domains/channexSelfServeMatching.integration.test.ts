@@ -1744,6 +1744,38 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       expect(at.state.puts).toBe(0);
     });
 
+    it("checks a paused channel like the first go live, keeping it on with no sales", async () => {
+      const at = await ready();
+      // Paused: still on in Channex, "no sales" on the channel and every mapping.
+      await db.query(
+        "UPDATE pms.channex_self_serve_channels SET phase = 'paused', selling = false, live_since = now() WHERE property_id = $1",
+        [at.id],
+      );
+      at.state.active = true;
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      expect(at.state).toMatchObject({ puts: 1, loads: 1, active: true });
+      expect(at.state.settings.derived_option).toMatchObject({ stop_sell: [["set", true]] });
+      await at.pulled();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({
+        canGoLive: true,
+        bookings: { status: "ok" },
+      });
+      expect((await at.channel()).phase).toBe("ready_to_go_live");
+
+      // A channel that never went live but is on in Channex: someone switched it on there.
+      const other = await ready();
+      other.state.active = true;
+      await other.start();
+      expect(await other.check.advance(other.id, "booking_com", now)).toBe("done");
+      expect(await other.channel()).toMatchObject({
+        phase: "checking",
+        problem: "matches_write_failed",
+      });
+      expect(other.state.puts).toBe(0);
+    });
+
     it("sends the channel back to matching when Channex can't map what was matched", async () => {
       const at = await ready();
       at.state.guestsUnknown = true;

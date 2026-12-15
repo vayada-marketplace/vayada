@@ -398,14 +398,17 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     };
     const channel = await channex.channel(channelId!);
     if (!channel) return stop("channel_gone");
-    // Only the switched-off channel self-serve made for this hotel ID, on this hotel alone.
+    // A channel that never went live is off in Channex. A paused one stays on with "no sales" on the channel and
+    // every mapping (the pause decided on 2026-12-13), and this send keeps that.
+    const mayBeOn = lease.row.liveSince !== null;
+    // Only the channel self-serve made for this hotel ID, on this hotel alone.
     if (
-      channel.active ||
+      (channel.active && !mayBeOn) ||
       channel.shared ||
       channel.otaPropertyId !== hotelId ||
       !isOurBookingCom(propertyId, channel)
     )
-      return stop(channel.active ? "channel_on" : "channel_not_ours");
+      return stop(channel.active && !mayBeOn ? "channel_on" : "channel_not_ours");
     const markup = markupText(lease.row.markupPercent);
     const matches = await readSelfServeMatches(pool, propertyId, ota);
     const channelRates = await channex.bookingComRates(hotelId!);
@@ -467,7 +470,7 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     const after = await channex.channel(channelId!);
     const held =
       after !== null &&
-      !after.active &&
+      (!after.active || mayBeOn) &&
       holdsBookingComMappings(planned.ratePlans, after.ratePlans) &&
       holdsChannexDerivedOption(derivedOption, after.settings);
     // Channex doesn't show it (yet), whether or not its answer was lost: the next turn sends it again, until the
