@@ -117,9 +117,9 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         "Hallo Ana Silva,",
         "Ihre Buchung bei Hotel Alpenrose ist bestätigt.",
         "Aufenthalt: Mo., 12. Okt. 2026 bis Mi., 14. Okt. 2026",
-        "Gesamt: 600.00 EUR",
-        "Mit Karte bezahlt: 200.00 EUR",
-        "Fällig im Hotel: 400.00 EUR",
+        "Gesamt: 600 EUR",
+        "Mit Karte bezahlt: 200 EUR",
+        "Fällig im Hotel: 400 EUR",
         "Zahlungsart: Karte",
         "Gäste: 2 Erwachsene, 1 Kind",
         "Zimmer: 2",
@@ -127,7 +127,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         "Inklusive mit Ihrem Angebot: Welcome drink",
         "Zusatzleistungen: Breakfast × 2 (12. Okt. – 13. Okt.), Airport transfer × 1 (Mo., 12. Okt.)",
         "Besondere Wünsche: Late arrival",
-        "Stornierung: Kostenlose Stornierung bis Ende Fr., 9. Okt. 2026, Ortszeit des Hotels. Danach zahlen Sie den Gesamtbetrag (600.00 EUR).",
+        "Stornierung: Kostenlose Stornierung bis Ende Fr., 9. Okt. 2026, Ortszeit des Hotels. Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag (600 EUR).",
         "Hier wohnen Sie:\nHotel Alpenrose · Double\nMarienplatz 1, Altstadt, 80331 Munich, Deutschland\nHinweise zur Anreise: Ring the bell.\nIn Google Maps öffnen: https://www.google.com/maps/dir/?api=1&destination=48.137154,11.576124",
         "Beach Villa\nFraunhoferstraße 5, 80469 München\nAuf der Buchungsseite war nur das Gebiet angegeben: Isarvorstadt. Oben steht die genaue Adresse.\nIn Google Maps öffnen: https://www.google.com/maps/dir/?api=1&destination=48.1301234,11.5734567",
         "Buchungsreferenz: VAY-001",
@@ -159,7 +159,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         expect(
           lines.filter((line) => english.text.split("\n").includes(line)),
           language,
-        ).toEqual(["es", "id"].includes(language) ? ["Total: 600.00 EUR"] : []);
+        ).toEqual(["es", "id"].includes(language) ? ["Total: 600 EUR"] : []);
         expect(other.text.split("\n"), language).toHaveLength(english.text.split("\n").length);
         expect(other.text, language).not.toMatch(/undefined|null|[{}]/);
       }
@@ -174,9 +174,9 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         "Hi Ana Silva,",
         "Your booking at Hotel Alpenrose is confirmed.",
         "Stay: Mon, 12 Oct 2026 to Wed, 14 Oct 2026",
-        "Total: 600.00 EUR",
-        "Paid by card: 200.00 EUR",
-        "Due at the hotel: 400.00 EUR",
+        "Total: 600 EUR",
+        "Paid by card: 200 EUR",
+        "Due at the hotel: 400 EUR",
         "Payment method: Card",
         "Guests: 2 adults, 1 children",
         "Rooms: 2",
@@ -184,7 +184,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         "Included with your offer: Welcome drink",
         "Add-ons: Breakfast × 2 (12 Oct – 13 Oct), Airport transfer × 1 (Mon 12 Oct)",
         "Special requests: Late arrival",
-        "Cancellation: Free cancellation until the end of Fri, 9 Oct 2026, hotel time. After that, you pay the full amount (600.00 EUR).",
+        "Cancellation: Free cancellation until the end of Fri, 9 Oct 2026, hotel time. If you cancel after that, you pay the full amount (600 EUR).",
         "Where you'll stay:\nHotel Alpenrose · Double\nMarienplatz 1, Altstadt, 80331 Munich, Germany\nArrival directions: Ring the bell.\nOpen in Google Maps: https://www.google.com/maps/dir/?api=1&destination=48.137154,11.576124",
         "Beach Villa\nFraunhoferstraße 5, 80469 München\nYour booking page showed the area, Isarvorstadt. This is the exact address.\nOpen in Google Maps: https://www.google.com/maps/dir/?api=1&destination=48.1301234,11.5734567",
         "Booking reference: VAY-001",
@@ -195,6 +195,31 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
     for (const language of [undefined, null, "", "en", "ja", "DE", "__proto__", 3, { de: 1 }])
       expect(await email(language), String(language)).toEqual(english);
+  });
+
+  it("writes amounts in the language's own style, without empty cents (decision 302)", async () => {
+    const amounts = async (language: string) =>
+      (
+        await email(language, "final_confirmation", {
+          totalAmount: "4500000.00",
+          balanceAmount: "4499873.50",
+          currency: "IDR",
+          paymentMethod: "pay_at_property",
+          cancellation: null,
+        })
+      ).text
+        .split("\n\n")
+        .slice(3, 5);
+    expect(await amounts("en")).toEqual(["Total: 4,500,000 IDR", "Balance: 4,499,873.50 IDR"]);
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    expect(await amounts("de")).toEqual([
+      "Gesamt: 4.500.000 IDR",
+      "Offener Betrag: 4.499.873,50 IDR",
+    ]);
+    expect(await amounts("fr")).toEqual([
+      "Total : 4\u202f500\u202f000 IDR",
+      "Reste à payer : 4\u202f499\u202f873,50 IDR",
+    ]);
   });
 
   it("keeps every other email in English, the hotel's and the guest's", async () => {

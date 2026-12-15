@@ -370,7 +370,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
     const text = emails[0]!.text;
     expect(text).toContain("Hi Ada Lovelace,\n\nYour booking at VAY-1254 is confirmed.");
     expect(text).toMatch(/Stay: .*1 Jan 2027 to .*4 Jan 2027/);
-    expect(text).toContain("Total: 410.00 EUR\n\nBalance: 410.00 EUR\n\nPayment method: Cash");
+    expect(text).toContain("Total: 410 EUR\n\nBalance: 410 EUR\n\nPayment method: Cash");
     expect(text).toContain("Guests: 3 adults, 0 children\n\nRooms: 2\n\nAccommodation: 2 × Studio");
     expect(text).toContain("Special requests: Quiet room");
     expect(text).not.toContain("VIP");
@@ -2240,7 +2240,7 @@ describe.skipIf(!TEST_DATABASE_URL)("target manual-booking PostgreSQL transactio
         expect(emails.map(({ type, role }) => [type, role])).toEqual([
           ["email.booking-final-confirmation", "guest"],
         ]);
-        expect(emails[0]!.text).toContain(`Balance: ${status === "paid" ? "0.00" : "200.00"} EUR`);
+        expect(emails[0]!.text).toContain(`Balance: ${status === "paid" ? "0" : "200"} EUR`);
       }
     }
     await expect(counts()).resolves.toMatchObject({

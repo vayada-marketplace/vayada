@@ -458,9 +458,9 @@
     "addressCopied": "Alamat tersalin",
     "cancelLine": {
       "freeUntil": "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
-      "freeUntilAfter": "Setelah itu, Anda membayar jumlah penuh ({amount}).",
+      "freeUntilAfter": "Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
       "refundsUntil": "Pengembalian dana hingga akhir {date}, waktu setempat hotel.",
-      "refundsUntilAfter": "Jumlah yang dikembalikan tergantung kapan Anda membatalkan. Setelah itu, Anda membayar jumlah penuh ({amount}).",
+      "refundsUntilAfter": "Jumlah yang dikembalikan tergantung kapan Anda membatalkan. Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
       "freeEnded": "Pembatalan gratis berakhir pada {date}.",
       "noRefund": "Batas waktu pengembalian dana berakhir pada {date}.",
       "nonRefundable": "Dana tidak dapat dikembalikan.",

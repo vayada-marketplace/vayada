@@ -1037,13 +1037,13 @@ function confirmationDetails(booking: BookingLifecycleEmailInput["booking"], tex
   const deposit = booking.paymentMethod === "card" && balance > 0 && balance < total;
   const perk = conciergePerk(booking);
   return [
-    line(labels.total, money(booking.totalAmount, booking.currency)),
+    line(labels.total, money(booking.totalAmount, booking.currency, texts.dates)),
     ...(deposit
       ? [
-          line(labels.paidByCard, money((total - balance) / 100, booking.currency)),
-          line(labels.dueAtHotel, money(booking.balanceAmount, booking.currency)),
+          line(labels.paidByCard, money((total - balance) / 100, booking.currency, texts.dates)),
+          line(labels.dueAtHotel, money(booking.balanceAmount, booking.currency, texts.dates)),
         ]
-      : [line(labels.balance, money(booking.balanceAmount, booking.currency))]),
+      : [line(labels.balance, money(booking.balanceAmount, booking.currency, texts.dates))]),
     // The booking page's words, in guest and hotel emails alike (VAY-2195); PMS screens keep the
     // shared label.
     line(labels.paymentMethod, texts.payment[paymentMethodLabelKey(booking.paymentMethod)]),
@@ -1132,7 +1132,7 @@ function cancellationDetails(
           ?.replace("{date}", () => (part.date ? stayDate(part.date, texts.dates) : ""))
           .replace("{days}", () => texts.days(part.days ?? 0))
           .replace("{amount}", () =>
-            part.amountMinor ? minorMoney(part.amountMinor, stay.currency) : "",
+            part.amountMinor ? minorMoney(part.amountMinor, stay.currency, texts.dates) : "",
           )
           .replace("{rooms}", () => part.rooms?.filter(Boolean).join(", ") || texts.room),
       )
@@ -1402,19 +1402,24 @@ function extrasList(extras: NonNullable<BookingLifecycleEmailInput["extras"]>): 
     .join("\n");
 }
 
-function minorMoney(minor: string, currency: string): string {
+function minorMoney(minor: string, currency: string, locale?: string): string {
   const scale = pricingCurrencyScale(currency) ?? 2;
-  return money(Number(minor) / 10 ** scale, currency);
+  return money(Number(minor) / 10 ** scale, currency, locale);
 }
 
+/** "600.00 EUR"; with a language (the guest's confirmation details, VAY-2680), in its own style and without
+ * empty cents: "4,500,000 IDR", "4.500.000 IDR", "126,50 EUR". */
 function money(
   value: string | number | null | undefined,
   currency: string | null | undefined,
+  locale?: string,
 ): string {
-  const amount = Number(value);
-  return Number.isFinite(amount)
-    ? `${amount.toFixed(2)} ${currency || "EUR"}`
-    : `0.00 ${currency || "EUR"}`;
+  const amount = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const code = currency || "EUR";
+  if (!locale) return `${amount.toFixed(2)} ${code}`;
+  const scale = pricingCurrencyScale(code) ?? 2;
+  const digits = Number.isInteger(amount) ? 0 : scale;
+  return `${new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: scale }).format(amount)} ${code}`;
 }
 
 /** Pricing-v2 bookings paid by bank transfer or PayPal to the hotel (VAY-2139). */

@@ -131,14 +131,14 @@ describe.skipIf(!url)("replacement acceptance notification staging", () => {
           ).rows;
           const guest = jobs.find((j) => j.payload.recipientRole === "guest")!.payload;
           expect(guest.to).toBe(command.guest.email);
-          expect(guest.text).toContain("Total: 360.00 EUR");
-          expect(guest.text).toContain("Balance: 360.00 EUR");
+          expect(guest.text).toContain("Total: 360 EUR");
+          expect(guest.text).toContain("Balance: 360 EUR");
           expect(guest.text).toContain("Rooms: 1");
           expect(guest.text).not.toContain("paid in full");
           // VAY-2392: how the booked rate cancels (the fixture's is non-refundable), as next-api's
           // runtime login reads it: the mirrored login, created and dropped with this transaction.
           expect(guest.text).toContain(
-            "Cancellation: Non-refundable. If you cancel or don't arrive, you pay the full amount (360.00 EUR).",
+            "Cancellation: Non-refundable. If you cancel or don't arrive, you pay the full amount (360 EUR).",
           );
           const runtime = await createHotelSetupOrdinaryLoginFixture(db, url);
           await db.query(`SET LOCAL ROLE ${runtime.login}`);

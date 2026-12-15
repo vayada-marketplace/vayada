@@ -3,7 +3,7 @@ import type { BookingPageLanguage, PaymentMethodLabelKey } from "@vayada/locale-
 /** VAY-2680: the words of the guest's emails, one per booking page language. The cancellation
  * line and the main labels are the confirmation page's words; a test keeps them so (bookingEmailTexts.test.ts). */
 export type GuestEmailTexts = {
-  /** The language dates and countries are written in. */
+  /** The language dates, amounts and countries are written in. */
   dates: string;
   subject: (reference: string) => string;
   greeting: (name: string | null) => string;
@@ -105,10 +105,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} ${count === 1 ? "day" : "days"}`,
     cancelLine: {
       freeUntil: "Free cancellation until the end of {date}, hotel time.",
-      freeUntilAfter: "After that, you pay the full amount ({amount}).",
+      freeUntilAfter: "If you cancel after that, you pay the full amount ({amount}).",
       refundsUntil: "Refunds until the end of {date}, hotel time.",
       refundsUntilAfter:
-        "What you get back depends on when you cancel. After that, you pay the full amount ({amount}).",
+        "What you get back depends on when you cancel. If you cancel after that, you pay the full amount ({amount}).",
       freeEnded: "Free cancellation ended on {date}.",
       noRefund: "Refunds ended on {date}.",
       nonRefundable: "Non-refundable.",
@@ -174,10 +174,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} ${count === 1 ? "Tag" : "Tage"}`,
     cancelLine: {
       freeUntil: "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
-      freeUntilAfter: "Danach zahlen Sie den Gesamtbetrag ({amount}).",
+      freeUntilAfter: "Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
       refundsUntil: "Erstattung bis Ende {date}, Ortszeit des Hotels.",
       refundsUntilAfter:
-        "Wie viel Sie zurückbekommen, hängt davon ab, wann Sie stornieren. Danach zahlen Sie den Gesamtbetrag ({amount}).",
+        "Wie viel Sie zurückbekommen, hängt davon ab, wann Sie stornieren. Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
       freeEnded: "Die kostenlose Stornierung ist am {date} abgelaufen.",
       noRefund: "Eine Erstattung war bis {date} möglich.",
       nonRefundable: "Nicht erstattbar.",
@@ -243,10 +243,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} ${count === 1 ? "día" : "días"}`,
     cancelLine: {
       freeUntil: "Cancelación gratuita hasta el final del {date}, hora local del hotel.",
-      freeUntilAfter: "Después, pagas el importe total ({amount}).",
+      freeUntilAfter: "Si cancelas después, pagas el importe total ({amount}).",
       refundsUntil: "Reembolso hasta el final del {date}, hora local del hotel.",
       refundsUntilAfter:
-        "Lo que recuperas depende de cuándo canceles. Después, pagas el importe total ({amount}).",
+        "Lo que recuperas depende de cuándo canceles. Si cancelas después, pagas el importe total ({amount}).",
       freeEnded: "La cancelación gratuita terminó el {date}.",
       noRefund: "El plazo de reembolso terminó el {date}.",
       nonRefundable: "No reembolsable.",
@@ -314,10 +314,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} ${count === 1 ? "jour" : "jours"}`,
     cancelLine: {
       freeUntil: "Annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
-      freeUntilAfter: "Ensuite, vous payez le montant total ({amount}).",
+      freeUntilAfter: "Si vous annulez après cette date, vous payez le montant total ({amount}).",
       refundsUntil: "Remboursement jusqu’à la fin du {date}, heure locale de l’hôtel.",
       refundsUntilAfter:
-        "Le remboursement dépend de la date d’annulation. Ensuite, vous payez le montant total ({amount}).",
+        "Le remboursement dépend de la date d’annulation. Si vous annulez après cette date, vous payez le montant total ({amount}).",
       freeEnded: "L’annulation gratuite s’est terminée le {date}.",
       noRefund: "Un remboursement était possible jusqu’au {date}.",
       nonRefundable: "Non remboursable.",
@@ -386,10 +386,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} hari`,
     cancelLine: {
       freeUntil: "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
-      freeUntilAfter: "Setelah itu, Anda membayar jumlah penuh ({amount}).",
+      freeUntilAfter: "Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
       refundsUntil: "Pengembalian dana hingga akhir {date}, waktu setempat hotel.",
       refundsUntilAfter:
-        "Jumlah yang dikembalikan tergantung kapan Anda membatalkan. Setelah itu, Anda membayar jumlah penuh ({amount}).",
+        "Jumlah yang dikembalikan tergantung kapan Anda membatalkan. Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
       freeEnded: "Pembatalan gratis berakhir pada {date}.",
       noRefund: "Batas waktu pengembalian dana berakhir pada {date}.",
       nonRefundable: "Dana tidak dapat dikembalikan.",
@@ -455,10 +455,10 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     days: (count) => `${count} ${count === 1 ? "dag" : "dagen"}`,
     cancelLine: {
       freeUntil: "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",
-      freeUntilAfter: "Daarna betaalt u het volledige bedrag ({amount}).",
+      freeUntilAfter: "Als u daarna annuleert, betaalt u het volledige bedrag ({amount}).",
       refundsUntil: "Terugbetaling mogelijk tot en met {date} (lokale tijd van het hotel).",
       refundsUntilAfter:
-        "Hoeveel u terugkrijgt, hangt af van wanneer u annuleert. Daarna betaalt u het volledige bedrag ({amount}).",
+        "Hoeveel u terugkrijgt, hangt af van wanneer u annuleert. Als u daarna annuleert, betaalt u het volledige bedrag ({amount}).",
       freeEnded: "Gratis annuleren kon tot en met {date}.",
       noRefund: "Terugbetaling was mogelijk tot en met {date}.",
       nonRefundable: "Niet-restitueerbaar.",

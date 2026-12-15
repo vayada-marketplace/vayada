@@ -136,7 +136,7 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
     const payload = (await pool.query(`SELECT payload FROM platform.jobs WHERE id=$1`, [jobId]))
       .rows[0].payload;
     for (const value of [
-      "400.00 EUR",
+      "400 EUR",
       "Pay at the hotel",
       "Add-ons: Breakfast × 2, Dinner × 2 (1 Oct – 2 Oct)",
     ])

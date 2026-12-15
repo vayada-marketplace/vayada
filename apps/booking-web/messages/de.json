@@ -458,9 +458,9 @@
     "addressCopied": "Adresse kopiert",
     "cancelLine": {
       "freeUntil": "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
-      "freeUntilAfter": "Danach zahlen Sie den Gesamtbetrag ({amount}).",
+      "freeUntilAfter": "Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
       "refundsUntil": "Erstattung bis Ende {date}, Ortszeit des Hotels.",
-      "refundsUntilAfter": "Wie viel Sie zurückbekommen, hängt davon ab, wann Sie stornieren. Danach zahlen Sie den Gesamtbetrag ({amount}).",
+      "refundsUntilAfter": "Wie viel Sie zurückbekommen, hängt davon ab, wann Sie stornieren. Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
       "freeEnded": "Die kostenlose Stornierung ist am {date} abgelaufen.",
       "noRefund": "Eine Erstattung war bis {date} möglich.",
       "nonRefundable": "Nicht erstattbar.",

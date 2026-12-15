@@ -2380,8 +2380,18 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
           [stay.fixture.propertyId],
         )
       ).rows.map((row) => row.text as string);
-      expect(emails.some((text) => text.includes(`Paid by card: ${deposit} EUR`))).toBe(true);
-      expect(emails.some((text) => text.includes(`Due at the hotel: ${rest} EUR`))).toBe(true);
+      // The guest's confirmation writes amounts grouped and without empty cents (VAY-2680).
+      const shown = (amount: string) =>
+        new Intl.NumberFormat("en-GB", {
+          minimumFractionDigits: Number.isInteger(Number(amount)) ? 0 : 2,
+          maximumFractionDigits: 2,
+        }).format(Number(amount));
+      expect(emails.some((text) => text.includes(`Paid by card: ${shown(deposit)} EUR`))).toBe(
+        true,
+      );
+      expect(emails.some((text) => text.includes(`Due at the hotel: ${shown(rest)} EUR`))).toBe(
+        true,
+      );
       // VAY-2532 B2: a payment read at another balance records nothing (the next one still runs).
       const otherBalance = (Number(rest) + 1).toFixed(2);
       await expect(

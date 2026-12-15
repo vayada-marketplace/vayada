@@ -458,9 +458,9 @@
     "addressCopied": "Address copied",
     "cancelLine": {
       "freeUntil": "Free cancellation until the end of {date}, hotel time.",
-      "freeUntilAfter": "After that, you pay the full amount ({amount}).",
+      "freeUntilAfter": "If you cancel after that, you pay the full amount ({amount}).",
       "refundsUntil": "Refunds until the end of {date}, hotel time.",
-      "refundsUntilAfter": "What you get back depends on when you cancel. After that, you pay the full amount ({amount}).",
+      "refundsUntilAfter": "What you get back depends on when you cancel. If you cancel after that, you pay the full amount ({amount}).",
       "freeEnded": "Free cancellation ended on {date}.",
       "noRefund": "Refunds ended on {date}.",
       "nonRefundable": "Non-refundable.",
