@@ -11998,8 +11998,9 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
           ? room.offers
           : room.offers.map((offer) => {
               if (offer.id !== offerId) return offer;
-              const { sale: _old, ...rest } = offer;
-              return sale ? { ...rest, sale } : rest;
+              const next: Record<string, unknown> = { ...offer };
+              delete next.sale;
+              return (sale ? { ...next, sale } : next) as typeof offer;
             }),
     });
   it("closes the rate of an offer switched off in the PMS, whatever the changed-offer switch, and opens it again when on (VAY-2698)", async () => {
