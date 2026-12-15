@@ -185,6 +185,7 @@ export const ROUTE_MANIFEST = [
   "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/go-live-check",
   "GET /api/pms/properties/:propertyId/channel-manager/self-serve/channels/:ota/matching",
   "GET /api/pms/properties/:propertyId/channel-manager/self-serve/setup",
+  "GET /api/pms/properties/:propertyId/channel-manager/sold-offers",
   "GET /api/pms/properties/:propertyId/channex",
   "GET /api/pms/properties/:propertyId/channex/alerts",
   "GET /api/pms/properties/:propertyId/channex/alerts/:alertId/diagnostics",

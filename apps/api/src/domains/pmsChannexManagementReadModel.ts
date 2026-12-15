@@ -17,9 +17,11 @@ import {
   type ChannexManagementSnapshot,
   type ChannexSyncDomainState,
   type ChannelManagerView,
+  type ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
 import pg from "pg";
 import { CHANNEX_ARI_MAPPING_MISSING_SQL } from "./pmsChannexAriMapping.js";
+import { listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
 
 export const PMS_CHANNEX_MANAGEMENT_QUEUE = "pms.channex.management";
 
@@ -58,6 +60,8 @@ export type PmsChannexManagementReadRepository = {
   getAlerts?(propertyId: string): Promise<ChannexAlert[]>;
   /** VAY-2606: the read-only Channel manager page. */
   getChannelManagerView?(propertyId: string): Promise<ChannelManagerView>;
+  /** VAY-2694: the offers on sale on Booking.com or Airbnb, and what their rates are made for. */
+  listChannelSoldOffers?(propertyId: string): Promise<ChannelSoldOffer[]>;
   acknowledgeAlert?(propertyId: string, alertId: string, userId: string): Promise<boolean>;
   close?(): Promise<void>;
 };
@@ -82,6 +86,7 @@ export function createPgPmsChannexManagementReadRepository(config: {
         readChannels: config.readChannels,
         onChannelsUnavailable: config.onChannelsUnavailable,
       }),
+    listChannelSoldOffers: (propertyId) => listChannelSoldOffers(pool, propertyId),
     getAlerts: (propertyId) =>
       listChannexAlerts(pool, propertyId, propertyId === config.stagingAlertPropertyId),
     async acknowledgeAlert(propertyId, alertId, userId) {

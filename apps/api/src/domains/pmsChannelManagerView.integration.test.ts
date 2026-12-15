@@ -2,6 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { readChannelManagerView } from "./pmsChannelManagerView.js";
+import { listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
 
 const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
@@ -17,6 +18,8 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
   async function clear() {
     const ids = `'${PROPERTIES.join("','")}'`;
     await db.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      DELETE FROM pms.channex_self_serve_channels WHERE property_id IN (${ids});
+      DELETE FROM pms.channex_self_serve_setups WHERE property_id IN (${ids});
       DELETE FROM pms.channel_operational_alerts WHERE property_id IN (${ids});
       DELETE FROM platform.jobs WHERE property_id IN (${ids});
       DELETE FROM pms.operational_booking_assignments WHERE property_id IN (${ids});
@@ -181,6 +184,123 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
   afterAll(async () => {
     await clear();
     await db.end();
+  });
+
+  // VAY-2694: what the question before a save that closes an offer goes by; stored state only.
+  it("lists the offers on sale on Booking.com and Airbnb, without asking Channex", async () => {
+    const all = () => listChannelSoldOffers(db, P);
+    const sold = async () =>
+      (await all()).map(({ roomTypeId, offerId }) => ({ roomTypeId, offerId }));
+    // What each rate in Channex is made for; these rates' configuration has no currency.
+    expect((await all()).find((offer) => offer.offerId === "loft-flex")).toEqual({
+      roomTypeId: rooms.loft,
+      offerId: "loft-flex",
+      meals: "room_only",
+      currency: null,
+      maxAdults: 4,
+    });
+    // Open on the current connection: garden and loft (its nights don't matter here). The suite's sales are
+    // closed, and the unsold room's rate was never activated.
+    expect(await sold()).toEqual(
+      [
+        { roomTypeId: rooms.garden, offerId: "garden-flex" },
+        { roomTypeId: rooms.loft, offerId: "loft-flex" },
+      ].sort((a, b) => (a.roomTypeId < b.roomTypeId ? -1 : 1)),
+    );
+    expect(await listChannelSoldOffers(db, UNCONNECTED)).toEqual([]);
+
+    // A degraded connection still sells (its jobs keep running); a disconnected one, or rates made on an
+    // older binding of it, don't.
+    const connection = await db.query<{ binding: string }>(
+      "SELECT binding_generation::text AS binding FROM pms.channel_connections WHERE id=$1",
+      [connectionId],
+    );
+    const binding = connection.rows[0]!.binding;
+    try {
+      await db.query(
+        "UPDATE pms.channel_connections SET connection_status='degraded' WHERE id=$1",
+        [connectionId],
+      );
+      expect(await sold()).toHaveLength(2);
+      await db.query(
+        "UPDATE pms.channel_connections SET connection_status='disconnected' WHERE id=$1",
+        [connectionId],
+      );
+      expect(await sold()).toEqual([]);
+      await db.query(
+        `UPDATE pms.channel_connections SET connection_status='connected',
+           binding_generation=gen_random_uuid() WHERE id=$1`,
+        [connectionId],
+      );
+      expect(await sold()).toEqual([]);
+    } finally {
+      await db.query(
+        `UPDATE pms.channel_connections SET connection_status='connected', binding_generation=$2::uuid
+          WHERE id=$1`,
+        [connectionId, binding],
+      );
+    }
+
+    // A room type switched off sells nothing.
+    await db.query("UPDATE pms.room_types SET active=false WHERE id=$1", [rooms.loft]);
+    try {
+      expect(await sold()).toEqual([{ roomTypeId: rooms.garden, offerId: "garden-flex" }]);
+    } finally {
+      await db.query("UPDATE pms.room_types SET active=true WHERE id=$1", [rooms.loft]);
+    }
+
+    // A self-serve hotel's rates are open from its set-up on: they sell only once one of its channels does.
+    // Without the owner's user row: the foreign keys don't fire in replica mode.
+    const replica = async (sql: string, values: unknown[]) => {
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN; SET LOCAL session_replication_role=replica");
+        await client.query(sql, values);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const owner = "26061000-0000-4000-8000-0000000000f1";
+    try {
+      await replica(
+        // A finished set-up: its rules want the jobs and the claim it went through.
+        `INSERT INTO pms.channex_self_serve_setups(property_id,step,status,started_by,enable_job_id,
+           provision_job_id,claim_id,sales_opened_at)
+         VALUES($1,'ready','done',$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now())`,
+        [P, owner],
+      );
+      expect(await sold()).toEqual([]);
+      await replica(
+        `INSERT INTO pms.channex_self_serve_channels(property_id,ota,phase,selling,ota_property_id,
+           channex_channel_id,rooms_read_at,live_since,connected_by)
+         VALUES($1,'booking_com','paused',false,$3,gen_random_uuid(),now(),now(),$2)`,
+        [P, owner, String(100_000_000 + Math.floor(Math.random() * 899_999_999))],
+      );
+      expect(await sold()).toEqual([]);
+      await db.query(
+        "UPDATE pms.channex_self_serve_channels SET phase='live',selling=true WHERE property_id=$1",
+        [P],
+      );
+      expect(await sold()).toHaveLength(2);
+      // What Channex has of the matches says which offers the channel carries.
+      await db.query(
+        `UPDATE pms.channex_self_serve_channels SET applied=(
+           SELECT jsonb_build_object('markupPercent','0','rooms',jsonb_build_array(jsonb_build_object(
+             'externalRoomId','r1','roomTypeId',room_type_id::text,'rates',jsonb_build_array(
+               jsonb_build_object('externalRateId','a','offerId',id::text)))))
+             FROM pms.channex_offer_targets WHERE property_id=$1 AND offer_id='garden-flex')
+         WHERE property_id=$1`,
+        [P],
+      );
+      expect(await sold()).toEqual([{ roomTypeId: rooms.garden, offerId: "garden-flex" }]);
+    } finally {
+      await replica("DELETE FROM pms.channex_self_serve_channels WHERE property_id=$1", [P]);
+      await replica("DELETE FROM pms.channex_self_serve_setups WHERE property_id=$1", [P]);
+    }
   });
 
   it("shows the offers Booking.com and Airbnb sell, and why one isn't selling", async () => {

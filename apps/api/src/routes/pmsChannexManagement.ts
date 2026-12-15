@@ -164,6 +164,31 @@ export async function registerPmsChannexManagementRoutes(
     },
   );
 
+  // VAY-2694: read right before prices are saved that could close a rate, so it needs what saving them needs.
+  app.get<{ Params: { propertyId: string } }>(
+    "/properties/:propertyId/channel-manager/sold-offers",
+    async (request, reply) => {
+      const { propertyId } = request.params;
+      if (!z.uuid().safeParse(propertyId).success)
+        return reply.code(400).send({ code: "invalid_property" });
+      if (!options.propertyAccessRepository)
+        return reply.code(503).send({ code: "authorization_unavailable" });
+      await enforcePmsPropertyRoutePolicy(
+        request,
+        {
+          propertyId,
+          permission: "pms.rooms_rates.manage",
+          allowedRelationships: ["owner", "operator"],
+        },
+        options.propertyAccessRepository,
+      );
+      reply.header("Cache-Control", "private, no-store");
+      if (!options.repository.listChannelSoldOffers)
+        return reply.code(503).send({ code: "channel_manager_unavailable" });
+      return { offers: await options.repository.listChannelSoldOffers(propertyId) };
+    },
+  );
+
   // VAY-2606: the read-only Channel manager page. Account admins and staff whose role has the Channel manager
   // permission read it for the hotels they work for; every write on the page stays on pms.operations.manage.
   app.get<{ Params: { propertyId: string } }>(

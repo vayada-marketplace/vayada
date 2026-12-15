@@ -34,6 +34,9 @@ import type {
   createReplacementPricingClient,
 } from "@/services/api/replacementPricingClient";
 
+// Where a test doesn't say otherwise, nothing is on sale on Booking.com or Airbnb (VAY-2694).
+vi.mock("@/services/channelManager", () => ({ getChannelSoldOffers: async () => [] }));
+
 const snapshot: PricingSnapshot = {
   currency: "EUR",
   ownerReferences: { finance: "finance" },
@@ -176,12 +179,14 @@ const seasonButton = (label: string) =>
 const seasonClick = async (label: string) => {
   await act(async () => seasonButton(label)!.props.onClick());
 };
+const soldOffers = vi.fn();
 const mount = async (roomTypeId = "room") => {
   await act(async () => {
     view = create(
       <PricingEditor
         client={client as ReturnType<typeof createReplacementPricingClient>}
         roomTypeId={roomTypeId}
+        readSoldOffers={soldOffers}
       />,
     );
   });
@@ -234,6 +239,8 @@ beforeEach(() => {
   client.publicationAction.mockReturnValue(publish);
   confirm.mockResolvedValue({ id: "declaration" });
   publish.mockResolvedValue({ revision: 2, replayed: false });
+  // Nothing is on sale on Booking.com or Airbnb (VAY-2694).
+  soldOffers.mockResolvedValue([]);
 });
 afterEach(() => {
   if (view) act(() => view.unmount());
@@ -2136,6 +2143,99 @@ it("changes meal type and basis while preserving all other settings and canonica
       amounts: ["1.234"],
     }).offers[1].meal.charge,
   ).toEqual({ kind: "room", amountMinor: "1234" });
+});
+/** Changes the room's one rate to `kind` through Change meal plan, and presses Save. */
+const saveMeal = async (kind: "room_only" | "breakfast") => {
+  await touch();
+  await click("Edit meal charges");
+  await click("Cancel meal charges");
+  await click("Change meal plan");
+  await act(async () =>
+    view.root
+      .findByProps({ "aria-label": "Meal plan for Room 1 Offer 1" })
+      .props.onChange({ target: { value: kind } }),
+  );
+  await act(async () => onlyCheckbox().props.onChange({ target: { checked: true } }));
+  await click("Apply meal plan");
+  await click("Save and publish");
+};
+/** The rate in Channex, as it was made. */
+const flexRate = { roomTypeId: "room", offerId: "flex", meals: "breakfast", currency: "EUR", maxAdults: 2 };
+const asks = () =>
+  view.root.findAllByType(ConfirmDialog).find((dialog) => dialog.props.confirmLabel === "Save anyway")?.props;
+it("asks before a save that closes an offer on Booking.com and Airbnb (VAY-2694)", async () => {
+  soldOffers.mockResolvedValue([flexRate]);
+  await mount();
+  await saveMeal("room_only");
+  expect(soldOffers).toHaveBeenCalledWith("property");
+  expect(asks()).toMatchObject({
+    title: "Close this offer on Booking.com and Airbnb?",
+    message:
+      "Saving closes this offer on Booking.com and Airbnb until vayada updates it. We're alerted automatically. To reopen it right away, change the meals back.",
+  });
+  expect(client.prepare).not.toHaveBeenCalled();
+  // Cancel saves nothing and keeps the change.
+  await act(async () => asks()!.onCancel());
+  expect(asks()).toBeUndefined();
+  expect(client.prepare).not.toHaveBeenCalled();
+  await click("Save and publish");
+  await act(async () => asks()!.onConfirm());
+  expect(asks()).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(saved.snapshot.rooms[0].offers[0].meal.kind).toBe("room_only");
+  expect(JSON.stringify(view.toJSON())).toContain("Prices saved");
+});
+it("doesn't ask for an offer that isn't on sale, fits its rate again, or keeps its meals (VAY-2694)", async () => {
+  await mount();
+  await saveMeal("room_only");
+  expect(asks()).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+
+  // Already closed by an earlier change: going back to its rate's meals opens it again.
+  act(() => view.unmount());
+  soldOffers.mockResolvedValue([{ ...flexRate, meals: "room_only" }]);
+  await mount();
+  await saveMeal("room_only");
+  expect(asks()).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(2);
+
+  // Another price closes nothing: nobody is asked, and nothing is read.
+  act(() => view.unmount());
+  soldOffers.mockClear();
+  await mount();
+  await act(async () => input().props.onChange({ target: { value: "123.45" } }));
+  await click("Save and publish");
+  expect(soldOffers).not.toHaveBeenCalled();
+  expect(publish).toHaveBeenCalledTimes(3);
+});
+it("asks before a save that leaves an offer on sale out (VAY-2694)", async () => {
+  const [room] = snapshot.rooms;
+  const second = { ...room.offers[0], id: "plain", meal: { kind: "room_only" as const, charge: { kind: "room" as const, amountMinor: "0" } } };
+  client.read.mockResolvedValue({ ...snapshot, rooms: [{ ...room, offers: [room.offers[0], second] }], revision: 1, sources, stale: false });
+  soldOffers.mockResolvedValue([flexRate, { ...flexRate, offerId: "plain", meals: "room_only" }]);
+  await mount();
+  const remove = view.root.findAllByType("button").filter((node) => [node.props.children].flat().includes("Delete option") && !node.props.disabled);
+  expect(remove.length).toBeGreaterThan(0);
+  await act(async () => remove.at(-1)!.props.onClick());
+  await act(async () => view.root.findAllByType(ConfirmDialog).at(-1)!.props.onConfirm());
+  await click("Save and publish");
+  expect(asks()).toMatchObject({ title: "Take this offer off Booking.com and Airbnb?" });
+  // Named: the room's other offer stays.
+  expect(asks()!.message).toMatch(/^[^:]+: Saving takes this offer off/);
+  expect(publish).not.toHaveBeenCalled();
+});
+it("asks with \"if\" when what's on sale can't be read, and never loses the save (VAY-2694)", async () => {
+  soldOffers.mockImplementation(() => {
+    throw new Error("broken");
+  });
+  await mount();
+  await saveMeal("room_only");
+  expect(asks()).toMatchObject({
+    title: "Save this change?",
+    message: expect.stringMatching(/^If you sell this offer on Booking\.com or Airbnb, saving closes it there/),
+  });
+  await act(async () => asks()!.onConfirm());
+  expect(publish).toHaveBeenCalledTimes(1);
 });
 it("requires fresh meal-plan confirmation, blocks competing edits, and reviews the saved plan", async () => {
   await mount();
