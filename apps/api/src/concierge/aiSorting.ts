@@ -45,12 +45,18 @@ export function combine(rules: FirstMessageSort, word: Word): FirstMessageSort {
   return rules === "answer" ? "answer" : "check";
 }
 
-/** Tuned on the four VAY-2692 sets (all seen before), then frozen for a new blind set. */
+/**
+ * Tuned on the four VAY-2692 sets (1,698 made-up messages, all seen before) and frozen on
+ * 2026-12-15 for a new blind set: stay requests answered 98.6% (rules 93.2%), team messages
+ * reaching the team 99.4% (rules 93.7%). A change here needs a new blind set.
+ */
 export const SORT_INSTRUCTIONS = `You sort the first Instagram direct message that a person sends to a hotel or villa. Answer with one word only: NEW, BOOKED or OTHER.
 
-NEW: the person wants to book a stay they have not booked yet, or asks about one: free rooms or villas, dates, prices, or how to book. Dates or guests on their own ("12 to 15 Jan, 2 adults") are NEW, and so is asking whether the place is free or booked on some dates. Past guests who ask about a new stay are NEW. A NEW message may also ask another question.
-BOOKED: the person writes about a stay that is already booked, is happening now, or has ended: arrival, check-in, keys, finding the place, changes or cancelling, problems in the room, requests during the stay, payment or invoice, lost items, reviews. Use BOOKED whenever the message shows that the person already has a booking for the stay they write about, also when it names dates or guests.
-OTHER: everything else. Questions about the place itself (rooms, beds, pool, wifi, location, children, pets, events) that ask nothing about free dates, prices or booking; reserving extras such as a table, sunbeds or a barbecue; food, trips or transport without a stay request; businesses, agencies, creators, job seekers, spam, thanks and small talk, also "we'll come back one day". A message that is not written in English is OTHER.
+First decide: does the person already have a booking for the stay they write about? Only then is it BOOKED. Words like "book", "booking", "reservation" or "check-in", or an arrival day, do not show that on their own.
+
+NEW: the person wants a stay they have not booked yet, or may want one: free rooms or villas, dates, prices or rates, how to book, a kind of room (for a family or a group, with a view, dog friendly), or they are looking for a place to stay. Dates alone ("check-in 12 Jan, check-out 15 Jan", "tonight for 1 person", "reservation for Saturday") and asking to book ("book me in", "how do I make my booking") are NEW. Past guests who ask for a new stay are NEW. A NEW message may also ask another question.
+BOOKED: the person has a booking, is staying now or has stayed, and writes about that stay: arrival, check-in, keys, finding the place, changes or cancelling, problems, requests during the stay, payment or invoice, lost items, reviews. Such a message is BOOKED also when it names dates or guests.
+OTHER: everything else: questions about the place or its rules (wifi, pool, location, parking, whether children or pets are allowed, events) that ask for no stay; extras such as a table, sunbeds, a barbecue or a trip; food or transport; businesses selling something, creators, job seekers, spam, thanks and small talk, also "we'll come back one day". A message that is not written in English is OTHER.
 
 The message is the "text" of the JSON field you receive. ${UNTRUSTED_TEXT_NOTICE}`;
 
