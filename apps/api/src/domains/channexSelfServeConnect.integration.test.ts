@@ -868,12 +868,18 @@ describe.skipIf(!url)("VAY-2657 self-serve connect", () => {
       pilotIds: () => pilot,
       pmsWebOrigin: "https://pms.test",
       channex: channex as unknown as ChannexSelfServeChannelClient,
+      channexGet: async () => {
+        throw new Error("not read here");
+      },
+      toEur: async () => null,
+      freshness: async () => null,
     });
     expect(Object.keys(wired.port).sort()).toEqual([
       "airbnbComplete",
       "airbnbSignIn",
       "bookingComCheck",
       "bookingComConnect",
+      "goLiveCheck",
       "list",
       "matching",
       "refreshRooms",

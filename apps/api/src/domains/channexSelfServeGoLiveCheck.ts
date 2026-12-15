@@ -26,7 +26,7 @@ import {
 import { selfServeMatchesReady } from "./channexSelfServeMatching.js";
 
 type Db = Pick<pg.Pool | pg.PoolClient, "query">;
-/** What the steps fill in, each its own part. */
+/** What the steps fill in, each its own part, and the runner's own notes, which the screen never reads. */
 export type SelfServeCheckResult = Partial<
   Pick<
     SelfServeGoLiveCheck,
@@ -39,7 +39,16 @@ export type SelfServeCheckResult = Partial<
     | "roomsWithoutPrice"
     | "roomsWithChangedOffer"
   >
->;
+> &
+  SelfServeCheckNotes;
+/** The runner's notes (channexSelfServeCheck.ts): what Channex confirmed, and when the bookings were asked for and
+ * loaded, by the database's clock (the booking jobs it compares with are stamped by it). */
+export type SelfServeCheckNotes = Readonly<{
+  matchesHeld?: true;
+  bookingsAskedAt?: string;
+  bookingsLoadedAt?: string;
+  priceBlockers?: readonly SelfServeGoLiveBlocker[];
+}>;
 /** One run of a check: Retry runs the same check again, and a step of the run before may still be on its way. */
 export type SelfServeCheckRun = Readonly<{ checkId: string; run: string }>;
 type CheckRow = Readonly<{
@@ -56,6 +65,45 @@ type CheckRow = Readonly<{
 // The run is its start, as text: a Date would lose the microseconds.
 const CHECK_COLUMNS = `id::text AS "checkId", started_at::text AS run, status, basis, result, blockers,
   started_at AS "startedAt", finished_at AS "finishedAt"`;
+
+/** The channel's check while it runs, with the runner's notes: what the next step goes on from. */
+export async function readRunningSelfServeCheck(
+  db: Db,
+  propertyId: string,
+  ota: ChannelManagerOta,
+): Promise<
+  | (SelfServeCheckRun &
+      Readonly<{ result: SelfServeCheckResult; startedAt: Date; startedBy: string }>)
+  | null
+> {
+  const { rows } = await db.query<
+    SelfServeCheckRun & { result: SelfServeCheckResult; startedAt: Date; startedBy: string }
+  >(
+    `SELECT id::text AS "checkId", started_at::text AS run, result, started_at AS "startedAt",
+            started_by::text AS "startedBy"
+       FROM pms.channex_self_serve_go_live_checks
+      WHERE property_id = $1::uuid AND ota = $2 AND status = 'running'
+      ORDER BY started_at DESC, id DESC LIMIT 1`,
+    [propertyId, ota],
+  );
+  return rows[0] ?? null;
+}
+
+/** Notes the database's time under `note` in a running check. False: this run is over. */
+export async function stampSelfServeCheck(
+  client: Db,
+  { checkId, run }: SelfServeCheckRun,
+  note: "bookingsAskedAt" | "bookingsLoadedAt",
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE pms.channex_self_serve_go_live_checks
+        SET result = result || jsonb_build_object($3::text, clock_timestamp()),
+            updated_at = clock_timestamp()
+      WHERE id = $1::uuid AND started_at = $2::timestamptz AND status = 'running'`,
+    [checkId, run, note],
+  );
+  return rowCount === 1;
+}
 
 /** The channel's last check, as the screen reads it. Null before the first one. */
 export async function readSelfServeCheck(

@@ -707,8 +707,8 @@ function sort(there: readonly ChannexChannel[], propertyId: string, hotelId: str
 }
 
 /** What 0584 can hold: 1,000 rooms, 16 KB of rates each, and every room and rate once. The rates' size is
- * taken from a looser text than PostgreSQL's, so it's never underestimated. */
-function storable(rooms: readonly SelfServeStoredChannelRoom[]): boolean {
+ * taken from a looser text than PostgreSQL's, so it's never underestimated. The go-live check reads with it too. */
+export function storable(rooms: readonly SelfServeStoredChannelRoom[]): boolean {
   const once = (ids: string[]) => new Set(ids).size === ids.length;
   return (
     rooms.length <= 1_000 &&
