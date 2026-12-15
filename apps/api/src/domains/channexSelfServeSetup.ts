@@ -629,7 +629,8 @@ async function roomTypeProgress(client: Pick<Client, "query">, propertyId: strin
 }
 
 /** Every published offer of every mapped room, and how many have an active Channex rate on the
- * connection's current binding and the mapped Channex room (open ones only, once sales opened). */
+ * connection's current binding and the mapped Channex room (open ones only, once sales opened).
+ * An offer switched off in the PMS gets no rate and isn't waited for (VAY-2698). */
 async function rateProgress(client: Pick<Client, "query">, propertyId: string, open = false) {
   return (
     await client.query<{ total: number; done: number }>(
@@ -644,7 +645,8 @@ async function rateProgress(client: Pick<Client, "query">, propertyId: string, o
            AND connection.provider = 'channex'
          JOIN pms.channel_room_type_mappings mapping ON mapping.connection_id = connection.id
            AND mapping.room_type_id = room.room_type_id AND mapping.status = 'active'
-         WHERE head.property_id = $1::uuid AND head.revision > 0)
+         WHERE head.property_id = $1::uuid AND head.revision > 0
+           AND offer->>'sale' IS DISTINCT FROM 'not_sold')
        SELECT count(*)::integer AS total,
          count(*) FILTER (WHERE EXISTS (
            SELECT 1 FROM pms.channex_offer_targets target

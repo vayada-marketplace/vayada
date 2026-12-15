@@ -498,7 +498,9 @@ async function resolvePlan(
     desired.reason === "active_offer_binding_changed"
   )
     return { kind: "skipped" as const, reason: desired.reason };
-  if (desired.reason !== "selection_unavailable") return desired;
+  // A removed offer, or one switched off in the PMS (VAY-2698): every night closed, nothing to report.
+  if (desired.reason !== "selection_unavailable" && desired.reason !== "offer_not_sold")
+    return desired;
   const closed = await closedPlan(client, lease, targetId);
   return closed.kind === "closed"
     ? { kind: "plan" as const, plan: closed as DeliveryPlan }

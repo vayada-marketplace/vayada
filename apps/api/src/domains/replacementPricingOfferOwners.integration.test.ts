@@ -2855,10 +2855,12 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     change: (room: (typeof f.snapshot.rooms)[number]) => (typeof f.snapshot.rooms)[number] = (
       room,
     ) => room,
+    /** The revision to publish (VAY-2698: a third one switches an offer on again). */
+    revision = 2,
   ) {
     const propertyId = f.scope.propertyId,
       draftId = randomUUID();
-    const rooms = f.snapshot.rooms.map((room) => change({ ...structuredClone(room), revision: 2 }));
+    const rooms = f.snapshot.rooms.map((room) => change({ ...structuredClone(room), revision }));
     // Finance evidence covers the pricing revision, so publication 2 has its own.
     const reader = await pool.connect();
     let finance;
@@ -2867,14 +2869,15 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       finance = await lockFinanceReplacementPricingReadiness(reader, {
         propertyId,
         currency: f.snapshot.currency,
-        pricingRevision: 2,
+        pricingRevision: revision,
         terms: f.terms,
       });
     } finally {
       await reader.query("ROLLBACK");
       reader.release();
     }
-    if (finance.kind !== "ready") throw new Error("publication 2 requires Finance evidence");
+    if (finance.kind !== "ready")
+      throw new Error(`publication ${revision} requires Finance evidence`);
     const proposal = {
       ...f.snapshot,
       rooms,
@@ -2882,8 +2885,8 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     };
     await pool.query(
       `INSERT INTO pms.pricing_v2_drafts(property_id,draft_id,draft_revision,base_revision,source_revisions,snapshot,actor_user_id)
-      VALUES($1,$2,1,1,$3,$4,$5)`,
-      [propertyId, draftId, f.sources, proposal, f.scope.actorUserId],
+      VALUES($1,$2,1,$6,$3,$4,$5)`,
+      [propertyId, draftId, f.sources, proposal, f.scope.actorUserId, revision - 1],
     );
     const charges = await createReplacementChargeDeclarationStore(pool).confirm(
       f.context,
@@ -2901,7 +2904,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       await c.query("BEGIN");
       await c.query(
         `INSERT INTO pms.pricing_v2_revisions(property_id,revision,currency,source_revisions,owner_references,request_id,request_hash,actor_user_id,room_count)
-          VALUES($1,2,$2,$3,$4,$5,$6,$7,$8)`,
+          VALUES($1,$9,$2,$3,$4,$5,$6,$7,$8)`,
         [
           propertyId,
           proposal.currency,
@@ -2911,15 +2914,17 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
           "b".repeat(64),
           f.scope.actorUserId,
           rooms.length,
+          revision,
         ],
       );
       for (const room of rooms)
         await c.query(
-          "INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration) VALUES($1,2,$2,$3,$4)",
-          [propertyId, room.roomTypeId, room.currency, room],
+          "INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration) VALUES($1,$5,$2,$3,$4)",
+          [propertyId, room.roomTypeId, room.currency, room, revision],
         );
-      await c.query("UPDATE pms.pricing_v2_heads SET revision=2 WHERE property_id=$1", [
+      await c.query("UPDATE pms.pricing_v2_heads SET revision=$2 WHERE property_id=$1", [
         propertyId,
+        revision,
       ]);
       await c.query("COMMIT");
     } finally {
@@ -11979,6 +11984,165 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     expect(
       await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "skip" }),
     ).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+  });
+  /** VAY-2698: the selected room's offer `offerId` switched off in the PMS ("not_sold"), only on the channels
+   * ("channels_only"), or sold everywhere again (no `sale`). */
+  const offerSale =
+    (roomTypeId: string, offerId: string, sale?: "not_sold" | "channels_only") =>
+    <Room extends { roomTypeId: string; offers: readonly { id: string; sale?: unknown }[] }>(
+      room: Room,
+    ): Room => ({
+      ...room,
+      offers:
+        room.roomTypeId !== roomTypeId
+          ? room.offers
+          : room.offers.map((offer) => {
+              if (offer.id !== offerId) return offer;
+              const { sale: _old, ...rest } = offer;
+              return sale ? { ...rest, sale } : rest;
+            }),
+    });
+  it("closes the rate of an offer switched off in the PMS, whatever the changed-offer switch, and opens it again when on (VAY-2698)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    await pool.query(
+      "UPDATE pms.channex_offer_targets SET sales_state='open',sales_state_changed_at=now() WHERE id=$1",
+      [f.claim.targetId],
+    );
+    await f.send(f.accepted());
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    const { roomTypeId, offerId } = f.selection;
+    const next = (changedOffers?: "close" | "skip") =>
+      prepareNextChannexOfferAriDelivery(pool, f.input, changedOffers ? { changedOffers } : {});
+    const fail = vi.fn(async () => {
+      throw new Error("no provider call expected");
+    });
+    // Only on the channels: Channex goes on selling it, nothing to send.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "channels_only"), 2);
+    expect(await next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    // Switched off: every night stop-sell, no price, also with the changed-offer switch off, and no
+    // new rate. Nothing is reported: the hotel switched it off.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "not_sold"), 3);
+    expect(
+      await advancePublishedChannexOfferCreates(pool, f.input, { get: fail, create: fail }),
+    ).toEqual({ kind: "offer_creates_current" });
+    const closing = await next("skip");
+    if (closing.kind !== "prepared") throw new Error(JSON.stringify(closing));
+    expect(closing.targetId).toBe(f.claim.targetId);
+    const posted: unknown[] = [];
+    await closing.dispatch(async (request) => {
+      posted.push(request.body);
+      return f.accepted();
+    });
+    expect((posted[0] as { values: unknown[] }).values).toEqual([
+      {
+        property_id: expect.any(String),
+        rate_plan_id: expect.any(String),
+        date_from: f.today,
+        date_to: f.horizon,
+        stop_sell: true,
+      },
+    ]);
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    // The other rate keeps its prices (nothing to send for it).
+    for (const changedOffers of ["skip", "close", undefined] as const)
+      expect(await next(changedOffers)).toEqual({
+        kind: "offer_ari_current",
+        targetCount: 2,
+        skipped: [],
+      });
+    // On again: its prices go out by themselves, on the same rate.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId), 4);
+    const reopened = await next();
+    if (reopened.kind !== "prepared") throw new Error(JSON.stringify(reopened));
+    expect(reopened.targetId).toBe(f.claim.targetId);
+    const again: unknown[] = [];
+    await reopened.dispatch(async (request) => {
+      again.push(request.body);
+      return f.accepted();
+    });
+    expect((again[0] as { values: Record<string, unknown>[] }).values[0]).toMatchObject({
+      rates: [
+        { occupancy: 1, rate: "100.00" },
+        { occupancy: 2, rate: "100.00" },
+      ],
+      stop_sell: false,
+    });
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(await next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    expect(await activeTargetState(f)).toEqual({ active_version: "1", versions: 1 });
+  });
+  it("finishes a rate switched off during its first upload, then closes it (VAY-2698)", async () => {
+    const fail = vi.fn(async () => {
+      throw new Error("no provider call expected");
+    });
+    const f = await deliveryFixture(async (before) => {
+      // Its closed nights are in Channex but it isn't active yet: it stays, and activation seals it.
+      await publishRevisionTwo(
+        before,
+        offerSale(before.selection.roomTypeId, before.selection.offerId, "not_sold"),
+      );
+      expect(
+        await advancePublishedChannexOfferCreates(pool, before.input, { get: fail, create: fail }),
+      ).toEqual({ kind: "offer_creates_current" });
+    });
+    const offRate = (
+      await pool.query<{ id: string }>(
+        `SELECT v.external_rate_plan_id AS id FROM pms.channex_offer_targets t
+         JOIN pms.channex_offer_target_versions v ON v.target_id=t.id AND v.version=t.active_version
+         WHERE t.id=$1`,
+        [f.claim.targetId],
+      )
+    ).rows[0]!.id;
+    const sent: unknown[] = [];
+    for (let i = 0; i < 2; i++) {
+      const { posted } = await f.send(f.accepted());
+      sent.push(...((posted[0] as { values: unknown[] }).values as unknown[]));
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    expect(
+      sent.filter((value) => (value as { rate_plan_id: string }).rate_plan_id === offRate),
+    ).toEqual([
+      {
+        property_id: expect.any(String),
+        rate_plan_id: offRate,
+        date_from: f.today,
+        date_to: f.horizon,
+        stop_sell: true,
+      },
+    ]);
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+  });
+  it("never creates a rate for an offer switched off before it reached Channex (VAY-2698)", async () => {
+    const f = await creationFixture();
+    const room = providerRoom(f);
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    await publishRevisionTwo(f, offerSale(f.selection.roomTypeId, "other", "not_sold"));
+    expect((await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).kind).toBe(
+      "retained",
+    );
+    expect(await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).toEqual({
+      kind: "offer_creates_current",
+    });
+    expect(create).toHaveBeenCalledOnce();
+    expect(
+      (
+        await pool.query("SELECT offer_id FROM pms.channex_offer_targets WHERE property_id=$1", [
+          f.scope.propertyId,
+        ])
+      ).rows,
+    ).toEqual([{ offer_id: "flex" }]);
   });
   it("closes a live rate whose main guest count the room no longer takes (VAY-2694)", async () => {
     const f = await deliveryFixture();
