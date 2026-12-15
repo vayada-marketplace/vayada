@@ -43,6 +43,9 @@ const POLICY_DIGESTS = new Set([
 // VAY-2656 (seventh): the matrix now lists finance.bank_transfer_destinations, so its update guard
 // (0151) joins the sixth. No migration. Local PG16 and PG17, 2026-12-12. Earlier catalogs are
 // unreachable for this image: the guard has been there since 0151.
+// VAY-2675 (eighth): 0587 changes the 0521 sales reset (pms.close_channex_offer_sales_on_version_move) so
+// that a meals update in place of the same rate keeps sales as they were; on top of the seventh. Local PG16
+// and PG17, 2026-12-15 (both the same). Accepted one release before 0587, so this image is its rollback target.
 const CATALOG_DIGESTS = new Set([
   "64b538202053714d7a486cbdfd8940ce55a063db5618e6eef123859f9e0e1139",
   "3ffdd1b6dcb578a87c62bdcc7b04828fbaee45596cfaa1601a73f15f95f294bb",
@@ -51,6 +54,7 @@ const CATALOG_DIGESTS = new Set([
   "48ec79e3b34ed5d3dbee7b568dae5d4fbedf2fabfd2affcb3ee1c45bc57eb9b2",
   "2daab0716c356cd1ff126dccb30478b23bfa604df7b93fd8b3e653d2b84b5b0c",
   "f27bbd773b6f717abe3d09a9d6ce9d5d11d8e86d7047e211224e0958c8c73561",
+  "1517d21d65981325bb48f7632af765e3f48d13faf061e5c1a0f1801f909fbf2d",
 ]);
 export const channexManagementWorkerFunctions = [
   "platform.channex_management_worker_scope(text,text,uuid)",
