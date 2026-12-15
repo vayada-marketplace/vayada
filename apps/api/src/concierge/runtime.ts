@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { FastifyInstance } from "fastify";
 import pg from "pg";
 
 import type { AiSwitches } from "../ai/limits/aiSwitches.js";
@@ -146,7 +147,12 @@ export function createConciergeRuntime(options: {
     currentKeyArn: config.kms.currentKeyArn,
     allowedKeyArns: config.kms.allowedKeyArns,
   });
-  const pool = new pg.Pool({ connectionString: options.connectionString, max: 4 });
+  // A connection that can't be had in 5 s fails the work instead of holding it (and a shutdown).
+  const pool = new pg.Pool({
+    connectionString: options.connectionString,
+    max: 4,
+    connectionTimeoutMillis: 5_000,
+  });
   // VAY-2543: offer pages check their rooms on a read-only pool of their own; since VAY-2544 the
   // replies search on it too.
   const liveStaySearch = createPgLiveStaySearch({
@@ -338,6 +344,12 @@ export function createConciergeRuntime(options: {
     },
     log: options.log,
   });
+  let stopping: Promise<void> | undefined;
+  const stop = () =>
+    (stopping ??= stopConcierge(
+      [confirmationWorker, reminderWorker, tokenCheckWorker, hotelAlertWorker],
+      intake,
+    ));
   return {
     routes: {
       graph,
@@ -354,16 +366,57 @@ export function createConciergeRuntime(options: {
     offers: { offers, search },
     tokens,
     pool,
+    stop,
     async close() {
-      await Promise.all([
-        confirmationWorker?.close(),
-        reminderWorker?.close(),
-        tokenCheckWorker?.close(),
-        hotelAlertWorker?.close(),
-      ]);
-      await intake.idle();
+      await stop();
       await Promise.all([pool.end(), liveStaySearch.close()]);
       kms.close();
     },
   };
+}
+
+/**
+ * Stops the workers, then the intake. In this order a reminder or confirmation being sent has its
+ * send stored before the intake runs waiting echoes early: its echo then isn't read as the team's.
+ */
+export async function stopConcierge(
+  workers: ReadonlyArray<{ close(): Promise<void> } | null | undefined>,
+  intake: { close(): Promise<void> },
+): Promise<void> {
+  await Promise.all(workers.map((worker) => worker?.close()));
+  await intake.close();
+}
+
+/** How long the shutdown waits for Concierge before it goes on without it. */
+export const CONCIERGE_STOP_LIMIT_MS = 20_000;
+
+/**
+ * VAY-2691: on shutdown Concierge stops while every database connection is still open. Before the
+ * server stops listening it takes no new webhook (503: Meta delivers it again), stops its workers
+ * and finishes the chats it took; its own connections close with the others. Without this, a guest
+ * message accepted just before a deploy could go unanswered, as the pools close first. A stop that
+ * hangs holds the rest of the shutdown for at most `limitMs`.
+ */
+export function closeConciergeOnShutdown(
+  app: Pick<FastifyInstance, "addHook" | "log">,
+  runtime: { stop(): Promise<void>; close(): Promise<void> },
+  limitMs = CONCIERGE_STOP_LIMIT_MS,
+): void {
+  app.addHook("preClose", async () => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        app.log.warn({ limitMs }, "Concierge did not stop in time; the shutdown goes on");
+        resolve();
+      }, limitMs);
+    });
+    try {
+      await Promise.race([runtime.stop(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  app.addHook("onClose", async () => {
+    await runtime.close();
+  });
 }
