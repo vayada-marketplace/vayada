@@ -3,6 +3,7 @@ import {
   channexManagementWorkerPrivileges,
 } from "../jobs/channexManagementWorkerPrivileges.js";
 import { appendExternalNightlyRevenueEconomics } from "./financeOtaCommissionEvidence.js";
+import { readChannexOfferSyncProblems } from "./pricingPublicationFreshness.js";
 import { captureChannexAlterationFinance } from "./channexAlterationFinance.js";
 import { hasBookingFinancialEvidence } from "./financeBookingAlterationGuard.js";
 import { createTargetPmsOperationsCommandRepository } from "./pmsOperationsCommandRepository.js";
@@ -7404,7 +7405,12 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     return { context, flex };
   }
 
-  type Offer = { terms: ReplacementOfferTerms; nightlyMinor: string; stopSell?: boolean };
+  type Offer = {
+    terms: ReplacementOfferTerms;
+    nightlyMinor: string;
+    stopSell?: boolean;
+    breakfast?: boolean;
+  };
 
   /** An offer's saved terms; its price comes with the next published revision. */
   async function saveTerms(f: Fixture, offerId: string) {
@@ -7485,10 +7491,13 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         adultFromAge: 18,
         bands: [{ fromAge: 0, throughAge: 17, nightlyMinor: "0", countsTowardCapacity: true }],
       },
-      offers: offers.map(({ terms, nightlyMinor, stopSell }) => ({
+      offers: offers.map(({ terms, nightlyMinor, stopSell, breakfast }) => ({
         id: terms.offerId,
         termsRevision: terms.revision,
-        meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
+        meal: {
+          kind: breakfast ? "breakfast" : "room_only",
+          charge: { kind: "room", amountMinor: "0" },
+        },
         price: {
           kind: "independent",
           calendar: {
@@ -7576,6 +7585,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       true,
       "a stop-sell",
     ],
+    // VAY-2694: the hotel changes the meals of its live rate, and later changes them back.
+    ["changed meals", { total: 2, adults: 2, children: 0 }, 0, true, "changed meals"],
     // VAY-2679: what can go wrong with a batch of closed prices.
     ["a closed night Channex drops once", { total: 2, adults: 2, children: 0 }, 0, true, "dropped"],
     ["a closed night Channex refuses", { total: 2, adults: 2, children: 0 }, 0, true, "refused"],
@@ -7646,6 +7657,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       let batchClosed = batchSelfServe && trouble !== "half" && !guest && !secondRate;
       let stopSelling: (() => Promise<void>) | null = null;
       // The guest takes a room for the third night at the named moment, once.
+      const changedMeals = booking === "changed meals";
       let booked = !guest;
       await publishBookingPage(pool, propertyId);
       const bookAfter = async (
@@ -7829,7 +7841,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           reconcileOfferDeliveries: (lease, get) =>
             reconcilePendingChannexOfferAriDeliveries(worker, lease, get),
           prepareOfferDelivery: (lease, options) =>
-            prepareNextChannexOfferAriDelivery(worker, lease, options),
+            prepareNextChannexOfferAriDelivery(worker, lease, {
+              ...options,
+              changedOffers: "close",
+            }),
         });
         const schedule = createPgChannexAriSchedule(TEST_DATABASE_URL!, {
           propertyIds: [propertyId],
@@ -7938,6 +7953,101 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             channex.trouble.drop.clear();
             expect(await setup.retry(context, propertyId)).toMatchObject({ ok: true });
             await walk();
+          }
+          if (changedMeals) {
+            // VAY-2694: Channex keeps the live rate, closed for every night, and the hotel's page says
+            // why; a rate the hotel adds at the same time is still created and activated (it stays closed
+            // until someone opens its sales). With the old meals back the live rate opens again by itself.
+            expect(await state()).toMatchObject({ status: "done" });
+            const early = await saveTerms(f, "early"),
+              [liveRate] = channex.rates.keys(),
+              before = channex.posts.length;
+            const syncAll = async () => {
+              for (let turn = 0, idle = 0; turn < 120 && idle < 2; turn += 1)
+                idle = (await workerTurn()).outcome === "idle" ? idle + 1 : 0;
+            };
+            const syncStatus = async () =>
+              (
+                await pool.query(
+                  `SELECT status,last_error_code AS code,last_error_message AS reasons
+                   FROM pms.channel_sync_status WHERE property_id=$1 AND sync_domain='ari'`,
+                  [propertyId],
+                )
+              ).rows;
+            await publishRevision(f, context, capacity, 2, [
+              { terms: flex, nightlyMinor: "60000000", breakfast: true },
+              { terms: early, nightlyMinor: "40000000" },
+            ]);
+            await syncAll();
+            const rates = [...channex.rates.keys()];
+            expect(rates).toHaveLength(2);
+            expect(rates[0]).toBe(liveRate);
+            const newRate = rates[1]!;
+            for (const day of days) {
+              expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                rate: "500000.00",
+                stop_sell: true,
+              });
+              expect(channex.nights.get(newRate)?.get(day)).toMatchObject({
+                rate: "400000.00",
+                stop_sell: true,
+              });
+            }
+            // The changed live rate doesn't hold the new one's activation.
+            expect(
+              (
+                await pool.query(
+                  `SELECT offer_id AS "offerId",active_version IS NOT NULL AS active,sales_state AS sales
+                   FROM pms.channex_offer_targets WHERE property_id=$1 ORDER BY offer_id`,
+                  [propertyId],
+                )
+              ).rows,
+            ).toEqual([
+              { offerId: "early", active: true, sales: "closed" },
+              { offerId: flex.offerId, active: true, sales: "open" },
+            ]);
+            expect(await syncStatus()).toEqual([
+              {
+                status: "degraded",
+                code: "offer_targets_skipped",
+                reasons: expect.stringContaining("offer_closed_meals_changed"),
+              },
+            ]);
+            // The hourly pricing check's email names it.
+            const named = async () =>
+              (await readChannexOfferSyncProblems(pool)).filter(
+                (row) => row.propertyId === propertyId,
+              );
+            expect(await named()).toEqual([
+              {
+                propertyId,
+                reasons: expect.stringContaining("offer_closed_meals_changed"),
+                failed: false,
+              },
+            ]);
+            await publishRevision(f, context, capacity, 3, [
+              { terms: flex, nightlyMinor: "60000000" },
+              { terms: early, nightlyMinor: "40000000" },
+            ]);
+            await syncAll();
+            for (const day of days)
+              expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                rate: "600000.00",
+                stop_sell: false,
+              });
+            expect(await syncStatus()).toMatchObject([{ status: "ok" }]);
+            expect(await named()).toEqual([]);
+            // Besides prices and closed nights, only the added rate was created: the live rate was
+            // never replaced or changed (the stand-in takes no PUT or DELETE).
+            const sent = channex.posts.slice(before).map(({ path }) => path);
+            expect([...new Set(sent)].sort()).toEqual([
+              "/api/v1/rate_plans",
+              "/api/v1/restrictions",
+            ]);
+            expect(sent.filter((path) => path === "/api/v1/rate_plans")).toHaveLength(1);
+            expect(channex.rates.size).toBe(2);
+            expect(await failures()).toEqual([]);
+            return;
           }
           if (secondRate) {
             // VAY-2685: the hotel is live. It changes the live price and adds a rate; while that one's

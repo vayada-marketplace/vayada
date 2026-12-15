@@ -2988,7 +2988,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     ).toEqual({ kind: "ready" });
     expect(create).not.toHaveBeenCalled();
   });
-  it("refuses to treat an active offer as current after its provider configuration changed", async () => {
+  it("keeps a live offer whose provider configuration changed on its rate, settled, with no new version", async () => {
     const f = await initialAriFixture();
     await seedCurrentAvailability(f);
     await seedCompletedInitialAri(f);
@@ -3001,9 +3001,10 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         meal: { kind: "breakfast", charge: { kind: "room", amountMinor: "0" } },
       })),
     }));
+    // VAY-2694: the delivery step closes it (changed meals); activation doesn't hold the hotel's other rates.
     expect(await activatePublishedChannexOffers(pool, f.input)).toEqual({
-      kind: "unavailable",
-      reason: "active_offer_configuration_changed",
+      kind: "all_targets_active",
+      count: 2,
     });
     expect(await activeTargetState(f)).toEqual(before);
   });
@@ -3066,6 +3067,103 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       { offerId: "other", status: "sealed", revision: 1, active: expect.any(String) },
     ]);
   });
+  /** VAY-2694: what the live rate in Channex is set to, as its active version stores it. Versions are
+   * immutable, so this goes around the guard, as a rate set up differently would be. */
+  async function setLiveRate(
+    targetId: string,
+    change: (rate: Record<string, unknown>) => unknown,
+    mainGuests?: number,
+  ) {
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL session_replication_role=replica");
+      const { configuration } = (
+        await c.query<{ configuration: Record<string, unknown> }>(
+          `SELECT v.configuration FROM pms.channex_offer_targets t
+           JOIN pms.channex_offer_target_versions v ON v.target_id=t.id AND v.version=t.active_version
+           WHERE t.id=$1`,
+          [targetId],
+        )
+      ).rows[0]!;
+      await c.query(
+        `UPDATE pms.channex_offer_target_versions v SET configuration=$2
+         FROM pms.channex_offer_targets t
+         WHERE t.id=$1 AND v.target_id=t.id AND v.version=t.active_version`,
+        [targetId, change(configuration)],
+      );
+      if (mainGuests)
+        await c.query(
+          `UPDATE pms.channex_offer_target_intents i
+           SET proposal=jsonb_set(i.proposal,'{primaryOccupancy}',to_jsonb($2::int))
+           FROM pms.channex_offer_targets t
+           JOIN pms.channex_offer_target_versions v ON v.target_id=t.id AND v.version=t.active_version
+           WHERE t.id=$1 AND i.id=v.intent_id`,
+          [targetId, mainGuests],
+        );
+      await c.query("COMMIT");
+    } finally {
+      c.release();
+    }
+  }
+  const options = (occupancies: number[]) =>
+    occupancies.map((occupancy) => ({ occupancy, is_primary: occupancy === 1 }));
+  /** The published offer changed (meals), or the live rate differs from it in what Channex can't change. */
+  const liveOfferChanges = {
+    meals: null,
+    "more guests": (rate: Record<string, unknown>) => ({ ...rate, options: options([1]) }),
+    "fewer guests": (rate: Record<string, unknown>) => ({ ...rate, options: options([1, 2, 3]) }),
+    currency: (rate: Record<string, unknown>) => ({ ...rate, currency: "USD" }),
+  } as const;
+  const breakfast = (
+    room: Parameters<NonNullable<Parameters<typeof publishRevisionTwo>[1]>>[0],
+  ) => ({
+    ...room,
+    offers: room.offers.map((offer) => ({
+      ...offer,
+      meal: { kind: "breakfast" as const, charge: { kind: "room" as const, amountMinor: "0" } },
+    })),
+  });
+  it.each(Object.keys(liveOfferChanges) as (keyof typeof liveOfferChanges)[])(
+    "never creates a new Channex rate for a live offer whose %s changed (VAY-2694)",
+    async (kind) => {
+      const f = await initialAriFixture();
+      await seedCurrentAvailability(f);
+      await seedCompletedInitialAri(f);
+      expect(await activatePublishedChannexOffers(pool, f.input)).toMatchObject({
+        kind: "all_targets_active",
+      });
+      const before = await activeTargetState(f);
+      // A newer price list too: the old create step went on to a new rate whenever the revision moved.
+      const change = liveOfferChanges[kind];
+      await publishRevisionTwo(f, change ? priceOnlyChange : breakfast);
+      if (change) await setLiveRate(f.claim.targetId, change);
+      const room = providerRoom(f);
+      const get = vi.fn(async () => ({
+        ...room,
+        data: { ...room.data, attributes: { ...room.data.attributes, default_occupancy: 1 } },
+      }));
+      const create = vi.fn(async () => {
+        throw new Error("no new Channex rate expected");
+      });
+      expect(await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).toEqual({
+        kind: "offer_creates_current",
+      });
+      expect(get).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(await offerIntentState(f)).toEqual([
+        { offerId: "flex", status: "sealed", revision: 1, active: "1" },
+        { offerId: "other", status: "sealed", revision: 1, active: "1" },
+      ]);
+      expect(await activeTargetState(f)).toEqual(before);
+      // Settled as it is: the delivery step handles the change, and the hotel's other rates still open.
+      expect(await activatePublishedChannexOffers(pool, f.input)).toEqual({
+        kind: "all_targets_active",
+        count: 2,
+      });
+      expect(await activeTargetState(f)).toEqual(before);
+    },
+  );
   it("still refuses an uploaded, never-active offer whose provider configuration changed (VAY-2108)", async () => {
     const f = await initialAriFixture();
     await seedCurrentAvailability(f);
@@ -11758,6 +11856,200 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       kind: "offer_ari_current",
       targetCount: 2,
       skipped: [{ targetId: rebuilt!.id, reason: "initial_ari_uploading" }],
+    });
+  });
+  it.each([
+    ["meals", "offer_closed_meals_changed"],
+    ["fewer guests", "offer_closed_fewer_guests"],
+    ["currency", "offer_closed_currency_changed"],
+  ] as const)(
+    "closes the live rate of an offer whose %s changed, and opens it again when it matches (VAY-2694)",
+    async (kind, reason) => {
+      const f = await deliveryFixture();
+      for (let i = 0; i < 2; i++) {
+        await f.send(f.accepted());
+        expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+      }
+      const original = (
+        await pool.query<{ configuration: unknown }>(
+          `SELECT v.configuration FROM pms.channex_offer_targets t
+           JOIN pms.channex_offer_target_versions v ON v.target_id=t.id AND v.version=t.active_version
+           WHERE t.id=$1`,
+          [f.claim.targetId],
+        )
+      ).rows[0]!.configuration;
+      // A live rate on sale; a rate whose sales are closed is always closed (decision 282).
+      await pool.query(
+        "UPDATE pms.channex_offer_targets SET sales_state='open',sales_state_changed_at=now() WHERE id=$1",
+        [f.claim.targetId],
+      );
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+      const change = liveOfferChanges[kind];
+      if (change) await setLiveRate(f.claim.targetId, change);
+      else await setLiveRate(f.claim.targetId, (rate) => ({ ...rate, meal_type: "breakfast" }));
+      const next = (changedOffers?: "close" | "skip") =>
+        prepareNextChannexOfferAriDelivery(pool, f.input, changedOffers ? { changedOffers } : {});
+      // The switch off, and the default: skipped as before, nothing goes out.
+      for (const off of ["skip", undefined] as const)
+        expect(await next(off)).toEqual({
+          kind: "offer_ari_current",
+          targetCount: 2,
+          skipped: [{ targetId: f.claim.targetId, reason: "active_offer_configuration_changed" }],
+        });
+      // Closed: every night stop-sell, no price, and the sync reports why.
+      const closing = await next("close");
+      if (closing.kind !== "prepared") throw new Error(JSON.stringify(closing));
+      expect(closing.targetId).toBe(f.claim.targetId);
+      const posted: unknown[] = [];
+      await closing.dispatch(async (request) => {
+        posted.push(request.body);
+        return f.accepted();
+      });
+      expect((posted[0] as { values: unknown[] }).values).toEqual([
+        {
+          property_id: expect.any(String),
+          rate_plan_id: expect.any(String),
+          date_from: f.today,
+          date_to: f.horizon,
+          stop_sell: true,
+        },
+      ]);
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+      expect(await next("close")).toEqual({
+        kind: "offer_ari_current",
+        targetCount: 2,
+        skipped: [{ targetId: f.claim.targetId, reason }],
+      });
+      // As published again: its prices go out again by themselves.
+      await setLiveRate(f.claim.targetId, () => original);
+      const reopened = await next("close");
+      if (reopened.kind !== "prepared") throw new Error(JSON.stringify(reopened));
+      const again: unknown[] = [];
+      await reopened.dispatch(async (request) => {
+        again.push(request.body);
+        return f.accepted();
+      });
+      expect((again[0] as { values: Record<string, unknown>[] }).values[0]).toMatchObject({
+        rates: [
+          { occupancy: 1, rate: "100.00" },
+          { occupancy: 2, rate: "100.00" },
+        ],
+      });
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+      expect(await next("close")).toEqual({
+        kind: "offer_ari_current",
+        targetCount: 2,
+        skipped: [],
+      });
+    },
+  );
+  it("still closes a changed rate whose sales are closed, so close-sales ends (decision 282)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    await setLiveRate(f.claim.targetId, (rate) => ({ ...rate, meal_type: "breakfast" }));
+    await pool.query(
+      "UPDATE pms.channex_offer_targets SET sales_state='closed',sales_state_changed_at=now() WHERE id=$1",
+      [f.claim.targetId],
+    );
+    // With the switch off a changed offer is skipped, but not once its sales are closed.
+    const closing = await prepareNextChannexOfferAriDelivery(pool, f.input, {
+      changedOffers: "skip",
+    });
+    if (closing.kind !== "prepared") throw new Error(JSON.stringify(closing));
+    expect(closing.targetId).toBe(f.claim.targetId);
+    const posted: unknown[] = [];
+    await closing.dispatch(async (request) => {
+      posted.push(request.body);
+      return f.accepted();
+    });
+    expect((posted[0] as { values: unknown[] }).values).toEqual([
+      {
+        property_id: expect.any(String),
+        rate_plan_id: expect.any(String),
+        date_from: f.today,
+        date_to: f.horizon,
+        stop_sell: true,
+      },
+    ]);
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(
+      await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "skip" }),
+    ).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+  });
+  it("closes a live rate whose main guest count the room no longer takes (VAY-2694)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    await setLiveRate(
+      f.claim.targetId,
+      (rate) => ({
+        ...rate,
+        options: [1, 2, 3].map((occupancy) => ({ occupancy, is_primary: occupancy === 3 })),
+      }),
+      3,
+    );
+    const closing = await prepareNextChannexOfferAriDelivery(pool, f.input, {
+      changedOffers: "close",
+    });
+    if (closing.kind !== "prepared") throw new Error(JSON.stringify(closing));
+    expect(closing.targetId).toBe(f.claim.targetId);
+    const posted: unknown[] = [];
+    await closing.dispatch(async (request) => {
+      posted.push(request.body);
+      return f.accepted();
+    });
+    const { values } = posted[0] as { values: Record<string, unknown>[] };
+    expect(values).toHaveLength(1);
+    expect(values[0]).toMatchObject({ date_from: f.today, date_to: f.horizon, stop_sell: true });
+    expect(values[0]).not.toHaveProperty("rates");
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(
+      await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "close" }),
+    ).toEqual({
+      kind: "offer_ari_current",
+      targetCount: 2,
+      skipped: [{ targetId: f.claim.targetId, reason: "offer_closed_fewer_guests" }],
+    });
+  });
+  it("keeps sending a live rate's own guest counts when the room takes more guests (VAY-2694)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    await setLiveRate(f.claim.targetId, liveOfferChanges["more guests"]);
+    const sent = await prepareNextChannexOfferAriDelivery(pool, f.input, {
+      changedOffers: "close",
+    });
+    if (sent.kind !== "prepared") throw new Error(JSON.stringify(sent));
+    expect(sent.targetId).toBe(f.claim.targetId);
+    const posted: unknown[] = [];
+    await sent.dispatch(async (request) => {
+      posted.push(request.body);
+      return f.accepted();
+    });
+    // Prices, rules and closed nights for one guest, the only count the rate has; nothing for two.
+    expect((posted[0] as { values: Record<string, unknown>[] }).values).toEqual([
+      expect.objectContaining({
+        date_from: f.today,
+        date_to: f.horizon,
+        rates: [{ occupancy: 1, rate: "100.00" }],
+        stop_sell: true,
+      }),
+    ]);
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(
+      await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "close" }),
+    ).toEqual({
+      kind: "offer_ari_current",
+      targetCount: 2,
+      skipped: [{ targetId: f.claim.targetId, reason: "offer_more_guests_not_sold" }],
     });
   });
   it("skips a target whose binding changed and closes a target whose offer vanished", async () => {

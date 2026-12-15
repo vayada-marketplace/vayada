@@ -7,7 +7,6 @@ import {
 } from "../integrations/channexOfferConfiguration.js";
 import { retireSupersededChannexOfferIntent } from "./channexSupersededOfferIntent.js";
 import {
-  channexConfigurationMatches,
   prepareChannexOfferDispatch,
   readPublishedPricingForChannexJob,
   recordRetainedChannexOfferCreate,
@@ -180,21 +179,17 @@ export async function advancePublishedChannexOfferCreates(
       const target = targets.rows.find(
         (row) => row.roomTypeId === room.roomTypeId && row.offerId === offer.id,
       );
-      // VAY-2108 D5: an active target stays current across publications while its binding,
-      // Channex room and provider configuration are unchanged; ongoing ARI sends the new values.
-      // Creating a replacement rate here would move it off the rate the OTAs are mapped to.
+      // VAY-2108 D5: an active target stays on its rate across publications while its binding and
+      // Channex room are unchanged; ongoing ARI sends the new values. Creating a replacement rate
+      // here would move it off the rate the OTAs are mapped to. VAY-2694: also when its meals, guests
+      // or currency changed: the delivery step closes or keeps that rate (decision 300), never a new
+      // one in its place.
       if (
         target?.activeVersion &&
         !target.pending &&
         target.activeBindingGeneration === generation &&
         target.activeExternalPropertyId === current.authority.externalPropertyId &&
-        target.activeExternalRoomTypeId === mapping.externalRoomTypeId &&
-        (target.activeRevision === current.publication.revision ||
-          (target.activePrimaryOccupancy !== null &&
-            channexConfigurationMatches(
-              planChannexOfferConfiguration(room, offer.id, target.activePrimaryOccupancy),
-              target.activeConfiguration,
-            )))
+        target.activeExternalRoomTypeId === mapping.externalRoomTypeId
       )
         continue;
       if (target?.pending && target.hasAttempt) {
