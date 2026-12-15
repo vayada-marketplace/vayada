@@ -54,8 +54,9 @@ export type ChannelManagerRoom = Readonly<{
   /** The most guests the offer is sold for. */
   maxGuests: number | null;
   selling: boolean;
-  /** Why a room isn't selling: sales aren't switched on, or the calendar has no open night in the next 12 months. */
-  notSellingReason: "sales_closed" | "no_open_nights" | null;
+  /** Why a room isn't selling: sales aren't switched on, its offer is switched off in Rooms & Rates (VAY-2705), or
+   * the calendar has no open night in the next 12 months. */
+  notSellingReason: "switched_off" | "sales_closed" | "no_open_nights" | null;
 }>;
 
 export type ChannelManagerSync = Readonly<{

@@ -29,6 +29,9 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       DELETE FROM pms.channex_offer_targets WHERE property_id IN (${ids});
       DELETE FROM pms.channel_sync_status WHERE property_id IN (${ids});
       DELETE FROM pms.inventory_days WHERE property_id IN (${ids});
+      DELETE FROM pms.pricing_v2_rooms WHERE property_id IN (${ids});
+      DELETE FROM pms.pricing_v2_revisions WHERE property_id IN (${ids});
+      DELETE FROM pms.pricing_v2_heads WHERE property_id IN (${ids});
       DELETE FROM pms.channel_room_type_mappings WHERE property_id IN (${ids});
       DELETE FROM pms.room_types WHERE property_id IN (${ids});
       DELETE FROM pms.channel_connections WHERE property_id IN (${ids});
@@ -338,6 +341,93 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
         notSellingReason: "no_open_nights",
       },
     ]);
+  });
+
+  it("shows an offer switched off in Rooms & Rates as not selling, from the current published prices (VAY-2705)", async () => {
+    // Synthetic stored publications, not publication commands: in replica mode, without the actor's user row and
+    // the completeness triggers.
+    const replica = async (sql: string, values: unknown[]) => {
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN; SET LOCAL session_replication_role=replica");
+        await client.query(sql, values);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const publish = async (revision: number, offers: Record<string, Record<string, unknown>[]>) => {
+      await replica(
+        `INSERT INTO pms.pricing_v2_revisions(property_id,revision,room_count,currency,source_revisions,
+           owner_references,request_id,request_hash,actor_user_id)
+         VALUES($1,$2,3,'EUR','{}','{}',$3,$4,gen_random_uuid())`,
+        [P, revision, `vay2705-${revision}`, "a".repeat(64)],
+      );
+      for (const room of ["garden", "loft", "suite"])
+        await replica(
+          `INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration)
+           VALUES($1,$2,$3,'EUR',$4)`,
+          [
+            P,
+            revision,
+            rooms[room],
+            JSON.stringify({
+              version: "pricing.v2",
+              propertyId: P,
+              roomTypeId: rooms[room],
+              currency: "EUR",
+              revision,
+              capacity: { adults: 2, total: 4, children: 2 },
+              offers: offers[room],
+            }),
+          ],
+        );
+    };
+    const reasons = async () =>
+      Object.fromEntries(
+        (await readChannelManagerView(db, P)).rooms.map((room) => [
+          room.roomTypeName,
+          [room.selling, room.notSellingReason],
+        ]),
+      );
+    const sold = () => listChannelSoldOffers(db, P);
+    const soldBefore = await sold();
+    const before = {
+      "Alpine Suite": [false, "sales_closed"],
+      "Garden Room": [true, null],
+      "Lake Loft": [false, "no_open_nights"],
+    };
+    expect(await reasons()).toEqual(before);
+    try {
+      await replica("INSERT INTO pms.pricing_v2_heads(property_id,revision) VALUES($1,1)", [P]);
+      await publish(1, {
+        // Switched off, its rate open for sale; the room's other offer stays on.
+        garden: [{ id: "garden-flex", sale: "not_sold" }, { id: "garden-nonref" }],
+        // Sold on channels only: still on sale there.
+        loft: [{ id: "loft-flex", sale: "channels_only" }],
+        // Switched off, but vayada never opened its sales: that comes first.
+        suite: [{ id: "suite-breakfast", sale: "not_sold" }, { id: "suite-room-only" }],
+      });
+      await publish(2, {
+        garden: [{ id: "garden-flex" }, { id: "garden-nonref", sale: "not_sold" }],
+        loft: [{ id: "loft-flex" }],
+        suite: [{ id: "suite-breakfast" }],
+      });
+      expect(await reasons()).toEqual({ ...before, "Garden Room": [false, "switched_off"] });
+      // The price editor decides by the prices it saves (VAY-2694, VAY-2710): the sold offers stay as they are.
+      expect(await sold()).toEqual(soldBefore);
+      // Only the current publication counts: turned on again in revision 2.
+      await replica("UPDATE pms.pricing_v2_heads SET revision=2 WHERE property_id=$1", [P]);
+      expect(await reasons()).toEqual(before);
+    } finally {
+      await replica("DELETE FROM pms.pricing_v2_rooms WHERE property_id=$1", [P]);
+      await replica("DELETE FROM pms.pricing_v2_revisions WHERE property_id=$1", [P]);
+      await replica("DELETE FROM pms.pricing_v2_heads WHERE property_id=$1", [P]);
+    }
+    expect(await reasons()).toEqual(before);
   });
 
   it("reads the price sync, the booking pull's own runs and the newest booking without guest details", async () => {

@@ -3904,6 +3904,8 @@
   "channelManager.rooms.noOpenNights.other": "{rooms} haben in den nächsten 12 Monaten keine offenen Nächte. Öffnen Sie Nächte im Kalender, um sie zu verkaufen.",
   "channelManager.rooms.salesClosed.one": "{rooms} ist dort noch nicht im Verkauf. Kontaktieren Sie das vayada-Team, um mit dem Verkauf zu beginnen.",
   "channelManager.rooms.salesClosed.other": "{rooms} sind dort noch nicht im Verkauf. Kontaktieren Sie das vayada-Team, um mit dem Verkauf zu beginnen.",
+  "channelManager.rooms.switchedOff.one": "Ein Tarif von {rooms} ist in Zimmer & Preise ausgeschaltet und wird deshalb auf Booking.com und Airbnb nicht verkauft. Schalten Sie ihn ein, um ihn dort wieder zu verkaufen.",
+  "channelManager.rooms.switchedOff.other": "{count} Tarife von {rooms} sind in Zimmer & Preise ausgeschaltet und werden deshalb auf Booking.com und Airbnb nicht verkauft. Schalten Sie sie ein, um sie dort wieder zu verkaufen.",
   "channelManager.mealPlan.room_only": "Nur Übernachtung",
   "channelManager.mealPlan.breakfast": "Mit Frühstück",
   "channelManager.mealPlan.half_board": "Halbpension",

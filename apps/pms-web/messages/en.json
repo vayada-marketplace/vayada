@@ -3890,6 +3890,8 @@
   "channelManager.rooms.noOpenNights.other": "{rooms} have no open nights in the next 12 months. Open nights in the calendar to sell them.",
   "channelManager.rooms.salesClosed.one": "{rooms} isn't on sale there yet. Contact the vayada team to start selling it.",
   "channelManager.rooms.salesClosed.other": "{rooms} aren't on sale there yet. Contact the vayada team to start selling them.",
+  "channelManager.rooms.switchedOff.one": "A rate of {rooms} is turned off in Rooms & Rates, so Booking.com and Airbnb don't sell it. Turn it on to sell it there again.",
+  "channelManager.rooms.switchedOff.other": "{count} rates of {rooms} are turned off in Rooms & Rates, so Booking.com and Airbnb don't sell them. Turn them on to sell them there again.",
   "channelManager.mealPlan.room_only": "Room only",
   "channelManager.mealPlan.breakfast": "Breakfast included",
   "channelManager.mealPlan.half_board": "Half board",

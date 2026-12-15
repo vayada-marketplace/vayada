@@ -211,6 +211,19 @@ export async function readChannelManagerView(
   };
 }
 
+/**
+ * VAY-2705: the offer of `target` is switched off in the hotel's published prices (VAY-2285). The sync closes its
+ * rate on every night (VAY-2698), whatever the rate's own sales state says. Needs the alias `target` in scope.
+ */
+const OFFER_SWITCHED_OFF_SQL = `EXISTS (
+  SELECT 1 FROM pms.pricing_v2_heads head
+  JOIN pms.pricing_v2_rooms priced
+    ON priced.property_id = head.property_id AND priced.revision = head.revision
+   AND priced.room_type_id = target.room_type_id
+  CROSS JOIN LATERAL jsonb_array_elements(priced.configuration -> 'offers') offer
+  WHERE head.property_id = target.property_id
+    AND offer ->> 'id' = target.offer_id AND offer ->> 'sale' = 'not_sold')`;
+
 async function readRooms(pool: Pool, propertyId: string, now: string) {
   // The same offer the ARI sync sends: an active version on the current binding, for an active, open room.
   const result = await pool.query<{
@@ -220,6 +233,7 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
     mealPlan: string | null;
     maxGuests: number | null;
     salesOpen: boolean;
+    switchedOff: boolean;
     hasOpenNight: boolean;
   }>(
     `SELECT target.id::text AS "targetId", target.room_type_id::text AS "roomTypeId",
@@ -230,6 +244,7 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
                       THEN version.configuration -> 'options' ELSE '[]'::jsonb END) option
               WHERE jsonb_typeof(option -> 'occupancy') = 'number') AS "maxGuests",
             target.sales_state = 'open' AS "salesOpen",
+            ${OFFER_SWITCHED_OFF_SQL} AS "switchedOff",
             EXISTS (
               SELECT 1 FROM pms.inventory_days inventory
               WHERE inventory.property_id = target.property_id
@@ -262,12 +277,16 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
       roomTypeName: row.roomTypeName,
       mealPlan: row.mealPlan,
       maxGuests: row.maxGuests,
-      selling: row.salesOpen && row.hasOpenNight,
+      // VAY-2705: switched off in Rooms & Rates, the sync closes the rate whatever its sales state says. Sales
+      // vayada hasn't opened come first: turning the rate on doesn't sell it then.
+      selling: row.salesOpen && !row.switchedOff && row.hasOpenNight,
       notSellingReason: !row.salesOpen
         ? "sales_closed"
-        : row.hasOpenNight
-          ? null
-          : "no_open_nights",
+        : row.switchedOff
+          ? "switched_off"
+          : row.hasOpenNight
+            ? null
+            : "no_open_nights",
     }),
   );
 }
