@@ -12116,6 +12116,35 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     ]);
     expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
   });
+  it("replaces a switched-off live rate when its Channex room changes, so the hotel's new rates still open (VAY-2698)", async () => {
+    const f = await deliveryFixture();
+    await publishRevisionTwo(f, offerSale(f.selection.roomTypeId, f.selection.offerId, "not_sold"));
+    const moved = randomUUID();
+    await pool.query(
+      "UPDATE pms.channel_room_type_mappings SET external_room_type_id=$2 WHERE property_id=$1 AND room_type_id=$3",
+      [f.scope.propertyId, moved, f.selection.roomTypeId],
+    );
+    const room = providerRoom(f);
+    Object.assign(room.data, { id: moved });
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    // Both rates of the moved room get their replacement, the switched-off one too: otherwise activation
+    // would wait for it. The delivery step closes it once active.
+    let result;
+    for (let turn = 0; turn < 5; turn++) {
+      result = await advancePublishedChannexOfferCreates(pool, f.input, { get, create });
+      if (result.kind !== "retained") break;
+    }
+    expect(result).toEqual({ kind: "offer_creates_current" });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
   it("never creates a rate for an offer switched off before it reached Channex (VAY-2698)", async () => {
     const f = await creationFixture();
     const room = providerRoom(f);
