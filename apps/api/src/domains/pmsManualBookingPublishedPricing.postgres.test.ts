@@ -545,6 +545,30 @@ describe.skipIf(!url)("manual booking priced from the published offers", () => {
       expect(readiness.blockers.map(({ code }) => code)).not.toEqual(
         expect.arrayContaining(["flexible_rate_plan_missing"]),
       );
+
+      // VAY-2704: a room's guest limits changed since: the prices still sell (VAY-2696), so they still confirm
+      // final prices, and the setup's pricing step stays complete.
+      const limits = (
+        await pool.query("SELECT occupancy_limits FROM pms.room_types WHERE id=$1", [roomTypeId])
+      ).rows[0].occupancy_limits;
+      try {
+        await pool.query(
+          `UPDATE pms.room_types SET occupancy_limits=occupancy_limits || '{"total":3,"adults":3}'::jsonb
+           WHERE id=$1`,
+          [roomTypeId],
+        );
+        expect(
+          await createPgPmsMandatoryChargeConfirmationReadModel({
+            connectionString: url!,
+            pool,
+          }).getMandatoryChargeConfirmation({ organizationId, propertyId }),
+        ).toMatchObject({ outcome: "available" });
+      } finally {
+        await pool.query("UPDATE pms.room_types SET occupancy_limits=$2 WHERE id=$1", [
+          roomTypeId,
+          limits,
+        ]);
+      }
     });
 
     it("keeps front-desk pricing when the booking engine is switched off", async () => {

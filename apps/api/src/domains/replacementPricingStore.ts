@@ -73,7 +73,11 @@ export function createReplacementPricingStore(pool: Pool, guard: PricingStorageG
         // A deleted (inactive) room stays in the prices it was published with, but no save can include it: the editor
         // gets the others (maybe none), so its next save publishes without it (VAY-2471).
         const active = new Set((await client.query("SELECT id FROM pms.room_types WHERE property_id=$1 AND active", [scope.propertyId])).rows.map((row) => row.id as string));
-        return { ...result, rooms: result.rooms.filter((room) => active.has(room.roomTypeId)), stale: canonical(result.sources) !== canonical(sources) };
+        // VAY-2704: stale = guests aren't offered these prices until they're saved again, i.e. rate terms or payment
+        // settings changed. A room change alone leaves the prices selling (VAY-2129, VAY-2686, VAY-2696), and saving
+        // changes nothing about it, so the editor doesn't ask for it.
+        const stale = Object.keys({ ...result.sources, ...sources }).some((key) => key !== "room" && result.sources[key] !== sources[key]);
+        return { ...result, rooms: result.rooms.filter((room) => active.has(room.roomTypeId)), stale };
       });
     },
     save(scope: PricingStorageScope, input: { requestId: string; expectedRevision: number; sources: PricingStorageSources; effectiveSources?: PricingStorageSources; snapshot: unknown;

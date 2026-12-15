@@ -8807,8 +8807,9 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       ["Second room", ["breakfast", "breakfast"]],
     ]);
     expect(await nightPrice(gardenKey)).toBe("12000");
-    // The editor still asks for prices, because the new room has none yet.
-    expect((await editor.read(f.scope))?.stale).toBe(true);
+    // VAY-2704: the others' prices stay current: the editor doesn't ask to save them again for a new room, which
+    // gets its own first prices.
+    expect((await editor.read(f.scope))?.stale).toBe(false);
     await pool.query("DELETE FROM pms.room_types WHERE id=$1", [newRoomId]);
     expect((await editor.read(f.scope))?.stale).toBe(false);
     await pool.query("UPDATE pms.room_types SET active=false WHERE id=$1", [secondRoomId]);
@@ -8847,6 +8848,8 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     const raised = await gardenOffer();
     expect([await nightPrice(raised, 1), await nightPrice(raised, 2)]).toEqual(["12000", "12000"]);
     expect(await nightPrice(raised, 3)).toBeNull();
+    // VAY-2704: nothing to save again either: the editor doesn't say the prices aren't offered.
+    expect((await editor.read(f.scope))?.stale).toBe(false);
     await pool.query(
       `UPDATE pms.room_types SET occupancy_limits='{"total":1,"adults":1,"children":0}' WHERE id=$1`,
       [garden],
@@ -8855,6 +8858,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     const lowered = await gardenOffer();
     expect(await nightPrice(lowered, 1)).toBe("12000");
     expect(await nightPrice(lowered, 2)).toBeNull();
+    expect((await editor.read(f.scope))?.stale).toBe(false);
   });
   it("serves the single owning organization and refuses unlinked, ambiguous or hidden properties", async () => {
     const f = await publicFixture(),

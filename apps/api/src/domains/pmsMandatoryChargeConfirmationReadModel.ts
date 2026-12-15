@@ -11,7 +11,6 @@ import { lockBookingPricingTermsSource } from "./bookingPricingOfferTerms.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import { loadPmsMandatoryChargePricingSourceSnapshot } from "./pmsMandatoryChargePricingSourceSnapshot.js";
-import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
 
 export type PmsMandatoryChargeConfirmationReadPool = {
   query<T extends QueryResultRow = QueryResultRow>(
@@ -146,8 +145,9 @@ export function createPgPmsMandatoryChargeConfirmationReadModel(config: {
         ).rows[0];
         let row: ConfirmationRow | undefined;
         if (published) {
-          // A stale publication (rooms, terms or payment settings changed since) is not offered
-          // to guests, so it no longer confirms final prices either.
+          // A stale publication (rate terms or payment settings changed since) is not offered
+          // to guests, so it no longer confirms final prices either. A room change leaves the
+          // prices selling (VAY-2696), so it doesn't (VAY-2704).
           if (!(await publicationIsCurrent(pool, request.propertyId, published.sourceRevisions))) {
             return readResult({ ...request, outcome: "missing" });
           }
@@ -201,9 +201,9 @@ export function createPgPmsMandatoryChargeConfirmationReadModel(config: {
   };
 }
 
-/** Compares the publication's stored sources with the current ones, computed and locked as the
- * pricing store's transaction does: inventory scope first, then room, terms and finance (writers
- * take inventory before room facts, so the same order avoids deadlocks). */
+/** Compares the publication's stored terms and finance sources with the current ones, locked as the
+ * pricing store's transaction does: inventory scope first, then terms and finance. The room source
+ * isn't compared, as for the booking page (VAY-2696, VAY-2704). */
 async function publicationIsCurrent(
   pool: PmsMandatoryChargeConfirmationReadPool,
   propertyId: string,
@@ -214,12 +214,11 @@ async function publicationIsCurrent(
   try {
     await client.query("BEGIN");
     await lockPmsInventoryMutationScope(client, propertyId);
-    const room = await lockPmsReplacementPricingRoomSource(client, propertyId);
     const terms = await lockBookingPricingTermsSource(client, propertyId);
     const finance = await lockFinanceReplacementPricingSource(client, propertyId);
     await client.query("COMMIT");
     const sources = stored as Record<string, unknown> | null;
-    return sources?.room === room && sources?.terms === terms && sources?.finance === finance;
+    return sources?.terms === terms && sources?.finance === finance;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
