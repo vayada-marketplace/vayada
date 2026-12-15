@@ -146,7 +146,9 @@ test("shows a confirmed stay on one desktop screen", async ({ page }, testInfo) 
 
   const line = page.getByTestId("confirmation-cancellation");
   await expect(line).toContainText("Free cancellation until the end of");
-  await expect(line).toContainText("hotel time. After that, you pay the full amount (€200");
+  await expect(line).toContainText(
+    "hotel time. If you cancel after that, you pay the full amount (€200",
+  );
   await expect(line).not.toContainText("first night");
 
   const hotel = page.getByTestId("confirmation-hotel");

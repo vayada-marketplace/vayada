@@ -458,9 +458,9 @@
     "addressCopied": "Adres gekopieerd",
     "cancelLine": {
       "freeUntil": "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",
-      "freeUntilAfter": "Daarna betaalt u het volledige bedrag ({amount}).",
+      "freeUntilAfter": "Als u daarna annuleert, betaalt u het volledige bedrag ({amount}).",
       "refundsUntil": "Terugbetaling mogelijk tot en met {date} (lokale tijd van het hotel).",
-      "refundsUntilAfter": "Hoeveel u terugkrijgt, hangt af van wanneer u annuleert. Daarna betaalt u het volledige bedrag ({amount}).",
+      "refundsUntilAfter": "Hoeveel u terugkrijgt, hangt af van wanneer u annuleert. Als u daarna annuleert, betaalt u het volledige bedrag ({amount}).",
       "freeEnded": "Gratis annuleren kon tot en met {date}.",
       "noRefund": "Terugbetaling was mogelijk tot en met {date}.",
       "nonRefundable": "Niet-restitueerbaar.",

@@ -361,12 +361,12 @@ describe("booking lifecycle email jobs", () => {
         JSON.parse(String(target.requiredCall("INSERT INTO platform.jobs").values?.[8])).text,
       );
     };
-    const payFull = "If you cancel or don't arrive, you pay the full amount (600.00 EUR).";
+    const payFull = "If you cancel or don't arrive, you pay the full amount (600 EUR).";
 
     // Free until 3 days before the 12th: to the end of the 9th on the hotel's calendar.
     for (const kind of ["final_confirmation", "booking_accepted"] as const)
       expect(await text(kind, stay(["Double", free]))).toContain(
-        "\n\nCancellation: Free cancellation until the end of Fri, 9 Oct 2026, hotel time. After that, you pay the full amount (600.00 EUR).\n\n",
+        "\n\nCancellation: Free cancellation until the end of Fri, 9 Oct 2026, hotel time. If you cancel after that, you pay the full amount (600 EUR).\n\n",
       );
     // 23:30 on the 9th in Colombo still counts. Half an hour later it's the 10th there: a last-minute
     // booking can't be refunded.
