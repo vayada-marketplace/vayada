@@ -1,6 +1,7 @@
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
 import type { LiveStaySearch, LiveStaySearchResult } from "../domains/liveStaySearch.js";
+import type { FirstMessageSort, SortFirstMessage } from "./aiSorting.js";
 import type { OfferCard, QuickReply } from "./channel.js";
 import type { ConciergeResponder, ConciergeTurn } from "./core.js";
 import { OFFER_ROOMS_MAX, offerLink, type ConciergeOffers, type OfferRoom } from "./offers.js";
@@ -8,10 +9,11 @@ import { parseGuestText, type ParsedStay } from "./requestParser.js";
 import type { ConciergeRequest, ConversationState } from "./store.js";
 
 /**
- * VAY-2544, rules first (decision 274, no AI): Concierge reads the
+ * VAY-2544, rules first (decision 274): Concierge reads the
  * guest's dates and guests with strict rules (requestParser), asks when it isn't sure (at most 3
- * questions), searches with the live stay search and sends an offer link. No AI and no guest text
- * to any provider: every price, date and room comes from the search.
+ * questions), searches with the live stay search and sends an offer link. Every price, date and
+ * room comes from the search. Only a chat's first message may go to an AI, to sort it (VAY-2695,
+ * aiSorting.ts, off unless the hotel is listed); every reply stays the rules'.
  *
  * Texts: the approved boards (VAY-2531 chats 1–4) and the new lines A–F on the design page
  * https://app.paradev.com/page/concierge-offers-without-ai-gaaya6 (approved, decision 274).
@@ -346,6 +348,8 @@ export type RulesResponderDeps = {
   bookingPage(propertyId: string): Promise<string | null>;
   /** The guest's name as the channel gave it, for "Good news, Anna". */
   guestName(conversationId: string): Promise<string | null>;
+  /** VAY-2695: Claude sorts a chat's first message where the hotel has it on; else the rules do. */
+  sortFirstMessage?: SortFirstMessage;
   now?: () => Date;
 };
 
@@ -397,8 +401,9 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
         return out;
       };
       // The "Check guest" mark: from a doubtful first message, until the guest names dates or guests.
-      const checkGuest =
-        (first ? parsed.doubtful : conversation.statusReason === CHECK_GUEST && !changed) &&
+      let doubtfulFirst = parsed.doubtful;
+      const checkGuest = () =>
+        (first ? doubtfulFirst : conversation.statusReason === CHECK_GUEST && !changed) &&
         !next.stay &&
         next.adults === undefined &&
         next.total === undefined;
@@ -423,7 +428,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
                 }[kind],
               {
                 status: "asking",
-                statusReason: checkGuest ? CHECK_GUEST : null,
+                statusReason: checkGuest() ? CHECK_GUEST : null,
                 questionsAsked: conversation.questionsAsked + 1,
                 request: { ...request, asked: kind },
               },
@@ -442,8 +447,24 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
               ? { ...next, stay: prior.wanted }
               : next,
         );
-      // Not a booking request: the holding reply, and the team has the chat (decision 248).
-      if (first && !parsed.bookingIntent) return handover(RULES_TEXTS.holding, "not_a_request");
+      if (first) {
+        const rules: FirstMessageSort = !parsed.bookingIntent
+          ? "team"
+          : parsed.doubtful
+            ? "check"
+            : "answer";
+        const sort = deps.sortFirstMessage
+          ? await deps.sortFirstMessage({
+              conversationId: conversation.id,
+              propertyId: conversation.propertyId,
+              text,
+              rules,
+            })
+          : rules;
+        // Not a booking request: the holding reply, and the team has the chat (decision 248).
+        if (sort === "team") return handover(RULES_TEXTS.holding, "not_a_request");
+        doubtfulFirst = sort === "check";
+      }
       if (yes) next.stay = prior.nearest!;
       // "No thanks" to the nearest dates, or anything but a new stay or party after an offer
       // ("Thanks!", "Is breakfast included?"): the team answers, and the guest's offer stays.

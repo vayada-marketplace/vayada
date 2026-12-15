@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { LiveStaySearchResult } from "../domains/liveStaySearch.js";
+import type { FirstMessageSort, SortFirstMessage } from "./aiSorting.js";
 import type { ChannelEvent } from "./channel.js";
 import type { ConciergeTurn } from "./core.js";
 import {
@@ -89,8 +90,12 @@ const result = (overrides: Partial<LiveStaySearchResult> = {}): LiveStaySearchRe
   ...overrides,
 });
 
-function setup(search: LiveStaySearchResult | Error = result()) {
+function setup(
+  search: LiveStaySearchResult | Error = result(),
+  sortFirstMessage?: SortFirstMessage,
+) {
   const deps = {
+    ...(sortFirstMessage ? { sortFirstMessage } : {}),
     hotelName: vi.fn(async () => "Aether Hilltop Villas"),
     today: vi.fn(async () => "2026-12-09"),
     search: vi.fn(async (): Promise<LiveStaySearchResult> => {
@@ -220,6 +225,64 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(textOf(turn)).toBe(`${GREETING}\n${RULES_TEXTS.holding}`);
     expect(turn?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
+  });
+
+  it("lets the AI sorting decide a first message, with the rules' view (VAY-2695)", async () => {
+    const sorted = (sort: FirstMessageSort) => vi.fn<SortFirstMessage>(async () => sort);
+
+    // The rules would answer this one; sorted to the team, it gets the holding reply.
+    const toTeam = sorted("team");
+    const booked = await setup(result(), toTeam).responder.respond({
+      conversation: conversation(),
+      event: message("12 to 15 December, 2 adults, we arrive late"),
+    });
+    expect(toTeam).toHaveBeenCalledWith({
+      conversationId: "c1",
+      propertyId: "p1",
+      text: "12 to 15 December, 2 adults, we arrive late",
+      rules: "answer",
+    });
+    expect(textOf(booked)).toBe(`${GREETING}\n${RULES_TEXTS.holding}`);
+    expect(booked?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
+
+    // The rules would hand this one over; sorted as a request, Concierge asks and marks it.
+    const toCheck = sorted("check");
+    const asked = await setup(result(), toCheck).responder.respond({
+      conversation: conversation(),
+      event: message("Do you do weddings?"),
+    });
+    expect(toCheck).toHaveBeenCalledWith(expect.objectContaining({ rules: "team" }));
+    expect(textOf(asked)).toBe(`${GREETING}\n${RULES_TEXTS.askBoth}`);
+    expect(asked?.update).toMatchObject({ status: "asking", statusReason: CHECK_GUEST });
+
+    // Sorted as a plain request: no mark, even where the rules had doubts.
+    const toAnswer = sorted("answer");
+    const plain = await setup(result(), toAnswer).responder.respond({
+      conversation: conversation(),
+      event: message("Can we bring our dog to the villa?"),
+    });
+    expect(toAnswer).toHaveBeenCalledWith(expect.objectContaining({ rules: "check" }));
+    expect(plain?.update).toMatchObject({ status: "asking", statusReason: null });
+  });
+
+  it("asks the AI sorting about first messages only, and not when the guest asks for a person (VAY-2695)", async () => {
+    const sort = vi.fn<SortFirstMessage>(async () => "team");
+    const { responder } = setup(result(), sort);
+    const person = await responder.respond({
+      conversation: conversation(),
+      event: message("Can I talk to someone please?"),
+    });
+    expect(person?.update).toMatchObject({ statusReason: "asked_for_person" });
+    const later = await responder.respond({
+      conversation: conversation({
+        status: "asking",
+        questionsAsked: 1,
+        request: { asked: "both" },
+      }),
+      event: message("12 to 15 December"),
+    });
+    expect(later?.update).toMatchObject({ status: "asking" });
+    expect(sort).not.toHaveBeenCalled();
   });
 
   it("asks for what's missing, one question per turn, and remembers the answers", async () => {
