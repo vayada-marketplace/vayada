@@ -827,17 +827,18 @@ function emailCopy(input: BookingLifecycleEmailInput) {
     };
   }
   if (input.kind === "booking_updated") {
+    const texts = guestEmailTexts(booking);
     return {
       template: "booking_updated",
-      subject: `Booking updated - ${booking.bookingReference}`,
+      subject: texts.updated.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We've updated your booking at ${property}.`,
-        `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
-        ...confirmationDetails(booking),
-        ...whereYoullStay(booking),
-        ...(input.guestMessage ? [`Message from us:\n${input.guestMessage}`] : []),
-        `Booking reference: ${booking.bookingReference}`,
+        texts.greeting(booking.guestName?.trim() || null),
+        texts.updated.lead(booking.propertyName || null),
+        texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
+        ...confirmationDetails(booking, texts),
+        ...whereYoullStay(booking, texts),
+        ...(input.guestMessage ? [messageFromUs(input.guestMessage, texts)] : []),
+        texts.line(texts.labels.reference, booking.bookingReference),
       ].join("\n\n"),
     };
   }
@@ -854,20 +855,21 @@ function emailCopy(input: BookingLifecycleEmailInput) {
     };
   }
   if (input.kind === "booking_canceled") {
+    const texts = guestEmailTexts(booking);
     const message = input.guestMessage?.replace(/\r\n?/g, "\n").trim();
     const byGuest = input.transition?.reason === "guest_cancellation";
     return {
       template: "booking_canceled",
-      subject: `Booking canceled - ${booking.bookingReference}`,
+      subject: texts.canceled.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        byGuest
-          ? `You canceled your booking at ${property}.`
-          : `We've canceled your booking at ${property}.`,
-        ...(byGuest && input.cancellationMoney ? [guestRefundText(input.cancellationMoney)] : []),
-        ...(message ? [`Message from us:\n${message}`] : []),
-        `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
-        `Booking reference: ${booking.bookingReference}`,
+        texts.greeting(booking.guestName?.trim() || null),
+        (byGuest ? texts.canceled.byGuest : texts.canceled.byHotel)(booking.propertyName || null),
+        ...(byGuest && input.cancellationMoney
+          ? [guestRefundText(input.cancellationMoney, texts)]
+          : []),
+        ...(message ? [messageFromUs(message, texts)] : []),
+        texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
+        texts.line(texts.labels.reference, booking.bookingReference),
       ].join("\n\n"),
     };
   }
@@ -1063,22 +1065,18 @@ function confirmationDetails(booking: BookingLifecycleEmailInput["booking"], tex
   ];
 }
 
-/** The cancel preview's money line (booking-web `myBooking`) in English, so the guest's cancellation email says
- * what the preview said (VAY-2476). */
-export const REFUND_LINE_TEXT = {
-  fullRefund: "You will receive a full refund of {amount}.",
-  partialRefund: "You will receive a partial refund of {amount} ({percentage}%).",
-  noRefund: "No refund will be issued for this cancellation.",
-  noPaymentToRefund: "No payment was collected, so there is nothing to refund.",
-  unpaidCancellationFee:
-    "No payment was collected, so there is nothing to refund. Under your booking terms, the property may charge a cancellation fee of {amount}.",
-} as const;
+/** A message the hotel wrote to the guest, under its label, as typed. */
+function messageFromUs(message: string, texts: GuestEmailTexts): string {
+  return `${texts.line(texts.messageFromUs, "").trimEnd()}\n${message}`;
+}
 
-/** The preview's choice of line, from the same amounts (booking-web MyBookingPageClient). */
-function guestRefundText(m: BookingCancellationMoney): string {
+/** The cancel preview's line (booking-web `myBooking`, in `texts.refundLine`), from the same amounts
+ * (MyBookingPageClient), so the guest's cancellation email says what the preview said (VAY-2476). */
+function guestRefundText(m: BookingCancellationMoney, texts: GuestEmailTexts): string {
+  const REFUND_LINE_TEXT = texts.refundLine;
   const paid = BigInt(m.paidMinor),
     refund = BigInt(m.refundMinor);
-  const amount = (minor: string) => minorMoney(minor, m.currency);
+  const amount = (minor: string) => minorMoney(minor, m.currency, texts.dates);
   if (paid === 0n)
     return BigInt(m.feeMinor) === 0n
       ? REFUND_LINE_TEXT.noPaymentToRefund

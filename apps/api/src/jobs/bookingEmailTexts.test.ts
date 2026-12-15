@@ -14,7 +14,13 @@ import {
 type Booking = BookingLifecycleEmailInput["booking"];
 const LANGUAGES = Object.keys(GUEST_EMAIL_TEXTS) as BookingPageLanguage[];
 /** The guest emails written in the saved page language so far. */
-const TRANSLATED = ["final_confirmation", "request_received", "booking_accepted"] as const;
+const TRANSLATED = [
+  "final_confirmation",
+  "request_received",
+  "booking_accepted",
+  "booking_canceled",
+  "booking_updated",
+] as const;
 const free = {
   kind: "flexible",
   terms: { flexibleCancellationType: "free", freeCancellationDeadlineDays: 3 },
@@ -186,6 +192,70 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     expect(await guests(3, 2)).toBe("Guests: 3 adults, 2 children");
   });
 
+  it("writes the cancellation and the change in the saved language (VAY-2707)", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const send = async (kind: BookingLifecycleEmailInput["kind"], extra: object) => {
+      let payload = "";
+      await enqueueBookingLifecycleEmailJob(
+        {
+          async query(text: string, values?: readonly unknown[]) {
+            if (text.includes("INSERT INTO platform.domain_events"))
+              return { rows: [{ eventId: "event" }] as never[] };
+            if (!text.includes("INSERT INTO platform.jobs")) return { rows: [] };
+            payload = String(values?.[8]);
+            return { rows: [{ jobId: "job", replay: false }] as never[] };
+          },
+        },
+        {
+          kind,
+          occurredAt: "2026-09-01T10:00:00.000Z",
+          booking: { ...full, bookingMetadata: { pageLanguage: "de" } },
+          ...extra,
+        },
+      );
+      return JSON.parse(payload) as { subject: string; text: string };
+    };
+    const byGuest = await send("booking_canceled", {
+      transition: {
+        eventType: "guest_booking.canceled",
+        toStatus: "canceled",
+        reason: "guest_cancellation",
+      },
+      cancellationMoney: {
+        currency: "IDR",
+        paidMinor: "150000000",
+        refundMinor: "112500000",
+        feeMinor: "37500000",
+      },
+    });
+    expect(byGuest).toEqual({
+      ...byGuest,
+      subject: "Buchung storniert - VAY-001",
+      text: [
+        "Hallo Ana Silva,",
+        "Sie haben Ihre Buchung bei Hotel Alpenrose storniert.",
+        "Sie erhalten eine teilweise Rückerstattung von 1.125.000 IDR (75%).",
+        "Aufenthalt: Mo., 12. Okt. 2026 bis Mi., 14. Okt. 2026",
+        "Buchungsreferenz: VAY-001",
+      ].join("\n\n"),
+    });
+    const byHotel = await send("booking_canceled", {
+      guestMessage: "Leider ein Wasserschaden.\r\nEntschuldigung!",
+    });
+    expect(byHotel.text.split("\n\n").slice(1, 3)).toEqual([
+      "Ihre Buchung bei Hotel Alpenrose wurde von uns storniert.",
+      "Nachricht von uns:\nLeider ein Wasserschaden.\nEntschuldigung!",
+    ]);
+    const updated = await send("booking_updated", { guestMessage: "New dates as agreed." });
+    expect(updated.subject).toBe("Buchung geändert - VAY-001");
+    expect(updated.text).toContain(
+      "\n\nIhre Buchung bei Hotel Alpenrose wurde von uns geändert.\n\n",
+    );
+    expect(updated.text).toContain(
+      "\n\nNachricht von uns:\nNew dates as agreed.\n\nBuchungsreferenz",
+    );
+  });
+
   it("leaves no English line in any other language, with and without the optional parts", async () => {
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
     const bare: Partial<Booking> = {
@@ -213,7 +283,10 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
           lines.filter((line) => english.text.split("\n").includes(line)),
           `${kind} ${language}`,
         ).toEqual(
-          ["es", "id"].includes(language) && kind !== "request_received" ? ["Total: 600 EUR"] : [],
+          ["es", "id"].includes(language) &&
+            !["request_received", "booking_canceled"].includes(kind)
+            ? ["Total: 600 EUR"]
+            : [],
         );
         expect(other.text.split("\n"), `${kind} ${language}`).toHaveLength(
           english.text.split("\n").length,
@@ -281,8 +354,6 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
 
   it("keeps every other email in English, the hotel's and the guest's", async () => {
     const kinds = [
-      "booking_updated",
-      "booking_canceled",
       "booking_rejected",
       "booking_expired",
       "reserved_pending_payment",
@@ -303,7 +374,10 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
           "utf8",
         ),
       );
-      const { cancelLine, labels, payment } = GUEST_EMAIL_TEXTS[language];
+      const { cancelLine, labels, payment, refundLine } = GUEST_EMAIL_TEXTS[language];
+      // VAY-2476: the cancellation email's money line, as the cancel preview words it.
+      for (const [key, words] of Object.entries(refundLine))
+        expect(page.myBooking[key], `${language} ${key}`).toBe(words);
       // VAY-2392: the cancellation line, part by part.
       expect(Object.keys(cancelLine)).toEqual(Object.keys(GUEST_EMAIL_TEXTS.en.cancelLine));
       for (const [key, words] of Object.entries(cancelLine))

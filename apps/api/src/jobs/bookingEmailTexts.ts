@@ -53,6 +53,23 @@ export type GuestEmailTexts = {
     /** Decision 308: says the stay is now booked, after the lead. */
     confirmedNow: string;
   };
+  /** VAY-2707: "Booking canceled" (by the guest or the hotel) and "Booking updated". */
+  canceled: {
+    subject: (reference: string) => string;
+    byGuest: (property: string | null) => string;
+    byHotel: (property: string | null) => string;
+  };
+  updated: {
+    subject: (reference: string) => string;
+    lead: (property: string | null) => string;
+  };
+  /** The label above a message the hotel wrote to the guest. */
+  messageFromUs: string;
+  /** The cancel preview's money line, as the booking page words it (`myBooking`). */
+  refundLine: Record<
+    "fullRefund" | "partialRefund" | "noRefund" | "noPaymentToRefund" | "unpaidCancellationFee",
+    string
+  >;
   /** The confirmation page's cancellation line, by part (`confirmation.cancelLine`). */
   cancelLine: Readonly<Partial<Record<string, string>>>;
 };
@@ -126,6 +143,24 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       subject: (reference) => `Booking request accepted - ${reference}`,
       lead: (property) => `We've accepted your booking request for ${property ?? "our property"}.`,
       confirmedNow: "Your booking is now confirmed.",
+    },
+    canceled: {
+      subject: (reference) => `Booking canceled - ${reference}`,
+      byGuest: (property) => `You canceled your booking at ${property ?? "our property"}.`,
+      byHotel: (property) => `We've canceled your booking at ${property ?? "our property"}.`,
+    },
+    updated: {
+      subject: (reference) => `Booking updated - ${reference}`,
+      lead: (property) => `We've updated your booking at ${property ?? "our property"}.`,
+    },
+    messageFromUs: "Message from us",
+    refundLine: {
+      fullRefund: "You will receive a full refund of {amount}.",
+      partialRefund: "You will receive a partial refund of {amount} ({percentage}%).",
+      noRefund: "No refund will be issued for this cancellation.",
+      noPaymentToRefund: "No payment was collected, so there is nothing to refund.",
+      unpaidCancellationFee:
+        "No payment was collected, so there is nothing to refund. Under your booking terms, the property may charge a cancellation fee of {amount}.",
     },
     cancelLine: {
       freeUntil: "Free cancellation until the end of {date}, hotel time.",
@@ -212,6 +247,34 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
           : "Ihre Buchungsanfrage wurde angenommen.",
       confirmedNow: "Ihre Buchung ist damit bestätigt.",
     },
+    canceled: {
+      subject: (reference) => `Buchung storniert - ${reference}`,
+      byGuest: (property) =>
+        property
+          ? `Sie haben Ihre Buchung bei ${property} storniert.`
+          : "Sie haben Ihre Buchung storniert.",
+      byHotel: (property) =>
+        property
+          ? `Ihre Buchung bei ${property} wurde von uns storniert.`
+          : "Ihre Buchung wurde von uns storniert.",
+    },
+    updated: {
+      subject: (reference) => `Buchung geändert - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Ihre Buchung bei ${property} wurde von uns geändert.`
+          : "Ihre Buchung wurde von uns geändert.",
+    },
+    messageFromUs: "Nachricht von uns",
+    refundLine: {
+      fullRefund: "Sie erhalten eine vollständige Rückerstattung von {amount}.",
+      partialRefund: "Sie erhalten eine teilweise Rückerstattung von {amount} ({percentage}%).",
+      noRefund: "Für diese Stornierung wird keine Rückerstattung gewährt.",
+      noPaymentToRefund:
+        "Es wurde keine Zahlung eingezogen, daher ist keine Rückerstattung erforderlich.",
+      unpaidCancellationFee:
+        "Es wurde keine Zahlung eingezogen, daher gibt es nichts zu erstatten. Gemäß Ihren Buchungsbedingungen kann die Unterkunft eine Stornogebühr von {amount} berechnen.",
+    },
     cancelLine: {
       freeUntil: "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
       freeUntilAfter: "Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
@@ -296,6 +359,27 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
           ? `Hemos aceptado tu solicitud de reserva en ${property}.`
           : "Hemos aceptado tu solicitud de reserva.",
       confirmedNow: "Tu reserva ya está confirmada.",
+    },
+    canceled: {
+      subject: (reference) => `Reserva cancelada - ${reference}`,
+      byGuest: (property) =>
+        property ? `Has cancelado tu reserva en ${property}.` : "Has cancelado tu reserva.",
+      byHotel: (property) =>
+        property ? `Hemos cancelado tu reserva en ${property}.` : "Hemos cancelado tu reserva.",
+    },
+    updated: {
+      subject: (reference) => `Reserva modificada - ${reference}`,
+      lead: (property) =>
+        property ? `Hemos modificado tu reserva en ${property}.` : "Hemos modificado tu reserva.",
+    },
+    messageFromUs: "Un mensaje para ti",
+    refundLine: {
+      fullRefund: "Recibirás un reembolso completo de {amount}.",
+      partialRefund: "Recibirás un reembolso parcial de {amount} ({percentage}%).",
+      noRefund: "No se emitirá reembolso por esta cancelación.",
+      noPaymentToRefund: "No se cobró ningún pago, por lo que no hay nada que reembolsar.",
+      unpaidCancellationFee:
+        "No se cobró ningún pago, por lo que no hay nada que reembolsar. Según las condiciones de tu reserva, el alojamiento puede cobrar un cargo por cancelación de {amount}.",
     },
     cancelLine: {
       freeUntil: "Cancelación gratuita hasta el final del {date}, hora local del hotel.",
@@ -383,6 +467,33 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
           ? `Nous avons accepté votre demande de réservation pour ${property}.`
           : "Nous avons accepté votre demande de réservation.",
       confirmedNow: "Votre réservation est désormais confirmée.",
+    },
+    canceled: {
+      subject: (reference) => `Réservation annulée - ${reference}`,
+      byGuest: (property) =>
+        property
+          ? `Vous avez annulé votre réservation à ${property}.`
+          : "Vous avez annulé votre réservation.",
+      byHotel: (property) =>
+        property
+          ? `Nous avons annulé votre réservation à ${property}.`
+          : "Nous avons annulé votre réservation.",
+    },
+    updated: {
+      subject: (reference) => `Réservation modifiée - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Nous avons modifié votre réservation à ${property}.`
+          : "Nous avons modifié votre réservation.",
+    },
+    messageFromUs: "Message de notre part",
+    refundLine: {
+      fullRefund: "Vous recevrez un remboursement intégral de {amount}.",
+      partialRefund: "Vous recevrez un remboursement partiel de {amount} ({percentage} %).",
+      noRefund: "Aucun remboursement ne sera effectué pour cette annulation.",
+      noPaymentToRefund: "Aucun paiement n’a été encaissé, il n’y a donc rien à rembourser.",
+      unpaidCancellationFee:
+        "Aucun paiement n’a été encaissé, il n’y a donc rien à rembourser. Selon les conditions de votre réservation, l’établissement peut facturer des frais d’annulation de {amount}.",
     },
     cancelLine: {
       freeUntil: "Annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
@@ -472,6 +583,35 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
           : "Kami telah menyetujui permintaan pemesanan Anda.",
       confirmedNow: "Pemesanan Anda kini telah dikonfirmasi.",
     },
+    canceled: {
+      subject: (reference) => `Pemesanan dibatalkan - ${reference}`,
+      byGuest: (property) =>
+        property
+          ? `Anda telah membatalkan pemesanan di ${property}.`
+          : "Anda telah membatalkan pemesanan Anda.",
+      byHotel: (property) =>
+        property
+          ? `Kami telah membatalkan pemesanan Anda di ${property}.`
+          : "Kami telah membatalkan pemesanan Anda.",
+    },
+    updated: {
+      subject: (reference) => `Pemesanan diubah - ${reference}`,
+      lead: (property) =>
+        property
+          ? `Kami telah mengubah pemesanan Anda di ${property}.`
+          : "Kami telah mengubah pemesanan Anda.",
+    },
+    messageFromUs: "Pesan dari kami",
+    refundLine: {
+      fullRefund: "Anda akan menerima pengembalian dana penuh sebesar {amount}.",
+      partialRefund:
+        "Anda akan menerima pengembalian dana sebagian sebesar {amount} ({percentage}%).",
+      noRefund: "Tidak ada pengembalian dana untuk pembatalan ini.",
+      noPaymentToRefund:
+        "Tidak ada pembayaran yang dibebankan, jadi tidak ada yang perlu dikembalikan.",
+      unpaidCancellationFee:
+        "Tidak ada pembayaran yang dibebankan, jadi tidak ada yang perlu dikembalikan. Sesuai ketentuan pemesanan Anda, properti dapat mengenakan biaya pembatalan sebesar {amount}.",
+    },
     cancelLine: {
       freeUntil: "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
       freeUntilAfter: "Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
@@ -556,6 +696,33 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
           ? `We hebben uw boekingsaanvraag bij ${property} geaccepteerd.`
           : "We hebben uw boekingsaanvraag geaccepteerd.",
       confirmedNow: "Uw boeking is nu bevestigd.",
+    },
+    canceled: {
+      subject: (reference) => `Boeking geannuleerd - ${reference}`,
+      byGuest: (property) =>
+        property
+          ? `U hebt uw boeking bij ${property} geannuleerd.`
+          : "U hebt uw boeking geannuleerd.",
+      byHotel: (property) =>
+        property
+          ? `We hebben uw boeking bij ${property} geannuleerd.`
+          : "We hebben uw boeking geannuleerd.",
+    },
+    updated: {
+      subject: (reference) => `Boeking gewijzigd - ${reference}`,
+      lead: (property) =>
+        property
+          ? `We hebben uw boeking bij ${property} gewijzigd.`
+          : "We hebben uw boeking gewijzigd.",
+    },
+    messageFromUs: "Bericht van ons",
+    refundLine: {
+      fullRefund: "U krijgt het volledige bedrag van {amount} terug.",
+      partialRefund: "U krijgt een deel terug: {amount} ({percentage}%).",
+      noRefund: "Bij deze annulering krijgt u niets terugbetaald.",
+      noPaymentToRefund: "Er is niets betaald, dus er valt niets terug te betalen.",
+      unpaidCancellationFee:
+        "Er is niets betaald, dus er valt niets terug te betalen. Volgens uw boekingsvoorwaarden kan de accommodatie {amount} annuleringskosten in rekening brengen.",
     },
     cancelLine: {
       freeUntil: "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",

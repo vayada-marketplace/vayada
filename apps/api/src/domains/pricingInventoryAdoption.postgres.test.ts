@@ -1585,12 +1585,14 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
         // VAY-2476: one email each to the guest and the hotel, however often the cancel is sent.
         // Nothing was paid online: what the terms keep is a fee the hotel may charge.
         const feeText = `${(Number(fee) / 100).toFixed(2)} EUR`;
+        // The guest's email writes amounts grouped and without empty cents (VAY-2707).
+        const guestFee = `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2, minimumFractionDigits: Number(fee) % 100 ? 2 : 0 }).format(Number(fee) / 100)} EUR`;
         expect(await cancelEmails(db, bookingId)).toEqual([
           {
             type: "email.booking-canceled",
             to: "jane@example.test",
             text: expect.stringContaining(
-              `You canceled your booking at Synthetic adoption.\n\nNo payment was collected, so there is nothing to refund. Under your booking terms, the property may charge a cancellation fee of ${feeText}.`,
+              `You canceled your booking at Synthetic adoption.\n\nNo payment was collected, so there is nothing to refund. Under your booking terms, the property may charge a cancellation fee of ${guestFee}.`,
             ),
           },
           {
@@ -1778,12 +1780,14 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
         await db.query("SET CONSTRAINTS ALL IMMEDIATE");
         // VAY-2476: the guest reads the refund the cancel staged, the hotel what it keeps; once.
         const eur = (minor: number) => `${(minor / 100).toFixed(2)} EUR`;
+        const guestEur = (minor: number) =>
+          `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2, minimumFractionDigits: minor % 100 ? 2 : 0 }).format(minor / 100)} EUR`;
         expect(await cancelEmails(db, bookingId)).toEqual([
           {
             type: "email.booking-canceled",
             to: "jane@example.test",
             text: expect.stringContaining(
-              `You will receive a partial refund of ${eur(back)} (${Math.round((back / 108000) * 100)}%).`,
+              `You will receive a partial refund of ${guestEur(back)} (${Math.round((back / 108000) * 100)}%).`,
             ),
           },
           {
