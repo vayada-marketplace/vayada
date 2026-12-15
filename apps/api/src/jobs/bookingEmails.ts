@@ -4,7 +4,7 @@ import {
   type BookedStayCancellation,
 } from "@vayada/domain-booking/replacement-pricing";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
-import { paymentMethodLabel } from "@vayada/locale-constants";
+import { isBookingPageLanguage, paymentMethodLabelKey } from "@vayada/locale-constants";
 import { createHash } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { bookedAddonLinesSql, groupBookedAddonLines } from "../domains/bookedAddonLines.js";
@@ -19,6 +19,8 @@ import {
   stayPlaces,
   type StayPropertyLocation,
 } from "../domains/stayPlaces.js";
+
+import { GUEST_EMAIL_TEXTS, type GuestEmailTexts } from "./bookingEmailTexts.js";
 
 export type { StayPropertyLocation } from "../domains/stayPlaces.js";
 
@@ -105,7 +107,8 @@ export type BookingLifecycleEmailInput = {
     balanceAmount?: string | number | null;
     currency?: string | null;
     paymentMethod?: string | null;
-    addons?: string | null;
+    /** The booked extras' lines (`bookedAddonLinesSql`); the email words them. */
+    addonLines?: unknown;
     roomCount?: number;
     accommodation?: string | null;
     adults?: number;
@@ -395,7 +398,7 @@ type BookingNotificationSnapshot = QueryResultRow & {
   adults: number;
   children: number;
   specialRequests: string | null;
-  addons: string | null;
+  addonLines: unknown;
   propertyLocation: StayPropertyLocation | null;
   bookedRooms: Array<{ name: string; attributes: unknown; count?: number }>;
   cancellation?: BookingEmailCancellation | null;
@@ -405,8 +408,7 @@ export async function loadBookingNotificationSnapshot(
   queryable: Queryable,
   input: { propertyId: string; guestBookingId: string },
 ): Promise<BookingNotificationSnapshot | null> {
-  // The query reads the extras' lines; the snapshot carries them as text.
-  const result = await queryable.query<BookingNotificationSnapshot & { addonLines: unknown }>(
+  const result = await queryable.query<BookingNotificationSnapshot>(
     `SELECT
        booking.property_id::text AS "propertyId",
        booking.id::text AS "guestBookingId",
@@ -489,28 +491,25 @@ export async function loadBookingNotificationSnapshot(
      LIMIT 1`,
     [input.propertyId, input.guestBookingId],
   );
-  const row = result.rows[0];
-  if (!row) return null;
-  const { addonLines, ...booking } = row;
-  return { ...booking, addons: bookedAddonsText(addonLines) };
+  return result.rows[0] ?? null;
 }
 
 /** VAY-2428: the booked extras for the "Add-ons" line, each once with its days, as the confirmation page lists
  * them: "Breakfast × 2 (1 Nov – 2 Nov), Airport transfer × 1 (Sun 1 Nov)". Null without extras. */
-export function bookedAddonsText(lines: unknown): string | null {
-  const extras = groupBookedAddonLines(lines).map(({ name, quantity, dates }) => {
-    const days = extraDays(dates);
+export function bookedAddonsText(lines: unknown, dates = EN.dates): string | null {
+  const extras = groupBookedAddonLines(lines).map(({ name, quantity, dates: serviceDates }) => {
+    const days = extraDays(serviceDates, dates);
     return `${name} × ${quantity}${days ? ` (${days})` : ""}`;
   });
   return extras.length ? extras.join(", ") : null;
 }
 
-/** When an extra happens, in the emails' British dates (PMS's formatServiceDays): "Sun 1 Nov"; "1 Nov – 3 Nov" over
- * consecutive days, "Sun 1 Nov · Tue 3 Nov" otherwise; null without a day. */
-function extraDays(dates: readonly string[]): string | null {
+/** When an extra happens, in the email's dates (PMS's formatServiceDays in English): "Sun 1 Nov"; "1 Nov – 3 Nov"
+ * over consecutive days, "Sun 1 Nov · Tue 3 Nov" otherwise; null without a day. */
+function extraDays(dates: readonly string[], locale: string): string | null {
   const days = dates.filter((date) => Number.isFinite(Date.parse(`${date}T00:00:00Z`)));
   const day = (date: string, weekday: boolean) =>
-    new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", {
+    new Date(`${date}T00:00:00Z`).toLocaleDateString(locale, {
       ...(weekday ? { weekday: "short" as const } : {}),
       day: "numeric",
       month: "short",
@@ -690,6 +689,18 @@ export function bookingLifecycleEmailJobKey(
     .replace(/[^a-z0-9_.-]/gi, "-")
     .toLowerCase();
   return `${bookingLifecycleEmailJobType(kind)}:booking:${guestBookingId}:transition:${transitionKey}:recipient:${recipientRole}:${kind}:v1`;
+}
+
+/** Every email that isn't translated yet, and every guest without a saved page language. */
+const EN = GUEST_EMAIL_TEXTS.en;
+
+/** VAY-2680: the words for a guest's email: the booking page's language saved with the booking, once
+ * GUEST_EMAIL_LANGUAGES_ENABLED is on; English otherwise. */
+function guestEmailTexts(booking: BookingLifecycleEmailInput["booking"]): GuestEmailTexts {
+  const language = record(booking.bookingMetadata)["pageLanguage"];
+  return process.env["GUEST_EMAIL_LANGUAGES_ENABLED"] === "true" && isBookingPageLanguage(language)
+    ? GUEST_EMAIL_TEXTS[language]
+    : EN;
 }
 
 function emailCopy(input: BookingLifecycleEmailInput) {
@@ -966,18 +977,19 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       ].join("\n\n"),
     };
   }
+  const texts = guestEmailTexts(booking);
   return {
     template: "booking_final_confirmation",
-    subject: `Booking confirmed - ${booking.bookingReference}`,
+    subject: texts.subject(booking.bookingReference),
     text: [
-      `Hi ${name},`,
-      `Your booking at ${property} is confirmed.`,
-      `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
-      ...confirmationDetails(booking),
-      ...cancellationDetails(booking, input.occurredAt),
-      ...whereYoullStay(booking),
-      `Booking reference: ${booking.bookingReference}`,
-      "We look forward to welcoming you!",
+      texts.greeting(booking.guestName?.trim() || null),
+      texts.confirmed(booking.propertyName || null),
+      texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
+      ...confirmationDetails(booking, texts),
+      ...cancellationDetails(booking, input.occurredAt, texts),
+      ...whereYoullStay(booking, texts),
+      texts.line(texts.labels.reference, booking.bookingReference),
+      texts.closing,
     ].join("\n\n"),
   };
 }
@@ -1017,55 +1029,35 @@ function hostPerkLine(booking: Pick<BookingLifecycleEmailInput["booking"], "book
   return perk ? [`Concierge offer perk: ${perk} (no charge)`] : [];
 }
 
-function confirmationDetails(booking: BookingLifecycleEmailInput["booking"]): string[] {
+function confirmationDetails(booking: BookingLifecycleEmailInput["booking"], texts = EN): string[] {
+  const { labels, line } = texts;
   const total = Math.round(Number(booking.totalAmount) * 100),
     balance = Math.round(Number(booking.balanceAmount) * 100);
   // VAY-2205: a card deposit was paid when booking; the rest is due at the hotel.
   const deposit = booking.paymentMethod === "card" && balance > 0 && balance < total;
+  const perk = conciergePerk(booking);
   return [
-    `Total: ${money(booking.totalAmount, booking.currency)}`,
+    line(labels.total, money(booking.totalAmount, booking.currency)),
     ...(deposit
       ? [
-          `Paid by card: ${money((total - balance) / 100, booking.currency)}`,
-          `Due at the hotel: ${money(booking.balanceAmount, booking.currency)}`,
+          line(labels.paidByCard, money((total - balance) / 100, booking.currency)),
+          line(labels.dueAtHotel, money(booking.balanceAmount, booking.currency)),
         ]
-      : [`Balance: ${money(booking.balanceAmount, booking.currency)}`]),
+      : [line(labels.balance, money(booking.balanceAmount, booking.currency))]),
     // The booking page's words, in guest and hotel emails alike (VAY-2195); PMS screens keep the
     // shared label.
-    `Payment method: ${booking.paymentMethod === "pay_at_property" ? "Pay at the hotel" : paymentMethodLabel(booking.paymentMethod)}`,
+    line(labels.paymentMethod, texts.payment[paymentMethodLabelKey(booking.paymentMethod)]),
     ...(booking.adults == null
       ? []
-      : [`Guests: ${booking.adults} adults, ${booking.children ?? 0} children`]),
-    ...(booking.roomCount == null ? [] : [`Rooms: ${booking.roomCount}`]),
-    ...(booking.accommodation ? [`Accommodation: ${booking.accommodation}`] : []),
+      : [line(labels.guests, texts.party(booking.adults, booking.children ?? 0))]),
+    ...(booking.roomCount == null ? [] : [line(labels.rooms, String(booking.roomCount))]),
+    ...(booking.accommodation ? [line(labels.accommodation, booking.accommodation)] : []),
     // VAY-2545: the Concierge offer's perk, free (decision 272, 3A).
-    ...(conciergePerk(booking) ? [`Included with your offer: ${conciergePerk(booking)}`] : []),
-    `Add-ons: ${booking.addons || "None"}`,
-    ...(booking.specialRequests ? [`Special requests: ${booking.specialRequests}`] : []),
+    ...(perk ? [line(labels.withOffer, perk)] : []),
+    line(labels.addons, bookedAddonsText(booking.addonLines, texts.dates) ?? texts.noAddons),
+    ...(booking.specialRequests ? [line(labels.specialRequests, booking.specialRequests)] : []),
   ];
 }
-
-/** The confirmation page's cancellation line (booking-web `confirmation.cancelLine`) in English, so the email
- * says what the page says (VAY-2392). Only the confirmed stay's parts: no request or transfer is waiting. */
-export const CANCEL_LINE_TEXT: Readonly<Partial<Record<string, string>>> = {
-  freeUntil: "Free cancellation until the end of {date}, hotel time.",
-  freeUntilAfter: "After that, you pay the full amount ({amount}).",
-  refundsUntil: "Refunds until the end of {date}, hotel time.",
-  refundsUntilAfter:
-    "What you get back depends on when you cancel. After that, you pay the full amount ({amount}).",
-  freeEnded: "Free cancellation ended on {date}.",
-  noRefund: "Refunds ended on {date}.",
-  nonRefundable: "Non-refundable.",
-  lateBooking: "No free cancellation: booked less than {days} before arrival.",
-  payFull: "If you cancel or don't arrive, you pay the full amount ({amount}).",
-  rooms: "Your rooms cancel differently.",
-  "room.freeUntil": "{rooms}: free until the end of {date}.",
-  "room.refundsUntil": "{rooms}: refunds until the end of {date}.",
-  "room.freeEnded": "{rooms}: free cancellation has ended.",
-  "room.noRefund": "{rooms}: no refund any more.",
-  "room.nonRefundable": "{rooms}: non-refundable.",
-  "room.lateBooking": "{rooms}: no free cancellation.",
-};
 
 /** The cancel preview's money line (booking-web `myBooking`) in English, so the guest's cancellation email says
  * what the preview said (VAY-2476). */
@@ -1120,6 +1112,7 @@ function hostRefundLines(m: BookingCancellationMoney): string[] {
 function cancellationDetails(
   booking: BookingLifecycleEmailInput["booking"],
   occurredAt: string,
+  texts = EN,
 ): string[] {
   const stay = booking.cancellation;
   const at = new Date(occurredAt);
@@ -1135,23 +1128,25 @@ function cancellationDetails(
   // Replacer functions, so a "$" in a room name stays as written.
   const parts = line
     ? [line.lead, ...line.rest].map((part) =>
-        CANCEL_LINE_TEXT[part.key]
-          ?.replace("{date}", () => (part.date ? stayDate(part.date) : ""))
-          .replace("{days}", () => `${part.days} ${part.days === 1 ? "day" : "days"}`)
+        texts.cancelLine[part.key]
+          ?.replace("{date}", () => (part.date ? stayDate(part.date, texts.dates) : ""))
+          .replace("{days}", () => texts.days(part.days ?? 0))
           .replace("{amount}", () =>
             part.amountMinor ? minorMoney(part.amountMinor, stay.currency) : "",
           )
-          .replace("{rooms}", () => part.rooms?.filter(Boolean).join(", ") || "Room"),
+          .replace("{rooms}", () => part.rooms?.filter(Boolean).join(", ") || texts.room),
       )
     : [];
-  return parts.length && parts.every(Boolean) ? [`Cancellation: ${parts.join(" ")}`] : [];
+  return parts.length && parts.every(Boolean)
+    ? [texts.line(texts.labels.cancellation, parts.join(" "))]
+    : [];
 }
 
 /** "Where you'll stay" (VAY-2322), for the guest once the stay is confirmed, as on the approved Paper board: the
  * property's full address, arrival directions and a Google Maps link for its rooms, and the own address and
  * link of rooms elsewhere, one paragraph per place. Exact even where the booking page shows only an area (D7).
  * Nothing it can't place: a room elsewhere with nothing saved, or a property without an address or pin. */
-function whereYoullStay(booking: BookingLifecycleEmailInput["booking"]): string[] {
+function whereYoullStay(booking: BookingLifecycleEmailInput["booking"], texts = EN): string[] {
   const places = stayPlaces(booking.propertyLocation ?? null, booking.bookedRooms ?? []).map(
     (place) => {
       if (place.kind === "property") {
@@ -1159,17 +1154,19 @@ function whereYoullStay(booking: BookingLifecycleEmailInput["booking"]): string[
           place.streetAddress,
           place.area,
           [place.postalCode, place.city].filter(Boolean).join(" "),
-          countryName(place.countryCode),
+          countryName(place.countryCode, texts),
         ]
           .filter(Boolean)
           .join(", ");
         return [
-          [booking.propertyName || "The property", place.rooms.join(", ")]
+          [booking.propertyName || texts.theProperty, place.rooms.join(", ")]
             .filter(Boolean)
             .join(" · "),
           address,
-          ...(place.arrivalDirections ? [`Arrival directions: ${place.arrivalDirections}`] : []),
-          mapsLine(place.pin, place.streetAddress || place.city ? address : null),
+          ...(place.arrivalDirections
+            ? [texts.line(texts.labels.arrivalDirections, place.arrivalDirections)]
+            : []),
+          mapsLine(place.pin, place.streetAddress || place.city ? address : null, texts),
         ]
           .filter(Boolean)
           .join("\n");
@@ -1178,35 +1175,46 @@ function whereYoullStay(booking: BookingLifecycleEmailInput["booking"]): string[
         place.rooms.join(", "),
         place.address,
         ...(place.approximate
-          ? [
-              `${place.area ? `Your booking page showed the area, ${place.area}.` : "Your booking page showed only the area."} ${place.address ? "This is the exact address." : "The link below has the exact spot."}`,
-            ]
+          ? [`${texts.area(place.area)} ${place.address ? texts.exactAddress : texts.exactSpot}`]
           : []),
-        mapsLine(place.pin, place.address),
+        mapsLine(place.pin, place.address, texts),
       ]
         .filter(Boolean)
         .join("\n");
     },
   );
-  return places.length > 0 ? [`Where you'll stay:\n${places.join("\n\n")}`] : [];
+  return places.length > 0
+    ? [`${texts.line(texts.labels.where, "").trimEnd()}\n${places.join("\n\n")}`]
+    : [];
 }
 
 /** Google Maps directions to the pin, or to the address without one (as the booking page's Directions). */
-function mapsLine(pin: MapPin | null, address: string | null): string | null {
+function mapsLine(
+  pin: MapPin | null,
+  address: string | null,
+  texts: GuestEmailTexts,
+): string | null {
   const destination = pin
     ? `${pin.latitude},${pin.longitude}`
     : address
       ? encodeURIComponent(address)
       : null;
   return destination
-    ? `Open in Google Maps: https://www.google.com/maps/dir/?api=1&destination=${destination}`
+    ? texts.line(
+        texts.labels.maps,
+        `https://www.google.com/maps/dir/?api=1&destination=${destination}`,
+      )
     : null;
 }
 
-function countryName(code: string | null): string | null {
+function countryName(code: string | null, texts: GuestEmailTexts): string | null {
   if (!code?.trim()) return null;
   try {
-    return new Intl.DisplayNames(["en"], { type: "region" }).of(code.trim().toUpperCase()) ?? code;
+    // The language alone, as English country names were always written ("en", not "en-GB").
+    const language = texts.dates.slice(0, 2);
+    return (
+      new Intl.DisplayNames([language], { type: "region" }).of(code.trim().toUpperCase()) ?? code
+    );
   } catch {
     return code;
   }
@@ -1444,11 +1452,11 @@ function deadlineText(value: string | null | undefined, timeZone?: string | null
 }
 
 /** "Fri, 13 Nov 2026" for a stay date: the hotel's calendar day. */
-function stayDate(value: string | Date): string {
+function stayDate(value: string | Date, locale = EN.dates): string {
   const day = value instanceof Date ? value.toISOString().slice(0, 10) : value.slice(0, 10);
   const at = new Date(`${day}T00:00:00Z`);
   return Number.isFinite(at.getTime())
-    ? at.toLocaleDateString("en-GB", {
+    ? at.toLocaleDateString(locale, {
         weekday: "short",
         day: "numeric",
         month: "short",

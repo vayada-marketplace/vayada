@@ -100,6 +100,15 @@ test("each app and its own browser specs run only that app's browser project", (
   }
 });
 
+test("the booking page's words also run the API unit suites, whose emails repeat them", () => {
+  assert.deepEqual(selectJobs(["apps/booking-web/messages/de.json"]).jobs, [
+    ...FRONTEND,
+    "first_party_auth",
+    "booking_web_e2e",
+    "api_unit",
+  ]);
+});
+
 test("shared e2e mocks and helpers run every mocked browser project", () => {
   for (const file of [
     "tests/e2e/support/pmsWebMocks.ts",

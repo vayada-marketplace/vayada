@@ -462,9 +462,9 @@
       "refundsUntil": "Remboursement jusqu’à la fin du {date}, heure locale de l’hôtel.",
       "refundsUntilAfter": "Le remboursement dépend de la date d’annulation. Ensuite, vous payez le montant total ({amount}).",
       "freeEnded": "L’annulation gratuite s’est terminée le {date}.",
-      "noRefund": "Les remboursements se sont terminés le {date}.",
+      "noRefund": "Un remboursement était possible jusqu’au {date}.",
       "nonRefundable": "Non remboursable.",
-      "lateBooking": "Pas d’annulation gratuite : réservée moins de {days} avant l’arrivée.",
+      "lateBooking": "Pas d’annulation gratuite : réservation effectuée moins de {days} avant l’arrivée.",
       "days": "{count, plural, one {# jour} other {# jours}}",
       "payFull": "Si vous annulez ou ne venez pas, vous payez le montant total ({amount}).",
       "beforeAccept": "Vous pouvez la retirer gratuitement tant que nous n’avons pas répondu.",
@@ -472,21 +472,21 @@
         "freeUntil": "Une fois acceptée : annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
         "refundsUntil": "Une fois acceptée : remboursement jusqu’à la fin du {date}, heure locale de l’hôtel.",
         "none": "Une fois acceptée, elle n’est plus remboursable.",
-        "rooms": "Une fois acceptée, vos chambres s’annulent selon des conditions différentes."
+        "rooms": "Une fois acceptée, les conditions d’annulation varient selon la chambre."
       },
       "beforeTransfer": "Annulation gratuite tant que votre virement n’est pas arrivé.",
       "afterTransfer": {
         "freeUntil": "Une fois le virement arrivé : annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
         "refundsUntil": "Une fois le virement arrivé : remboursement jusqu’à la fin du {date}, heure locale de l’hôtel.",
         "none": "Une fois le virement arrivé, la réservation n’est plus remboursable.",
-        "rooms": "Une fois le virement arrivé, vos chambres s’annulent selon des conditions différentes."
+        "rooms": "Une fois le virement arrivé, les conditions d’annulation varient selon la chambre."
       },
-      "rooms": "Vos chambres s’annulent selon des conditions différentes.",
+      "rooms": "Les conditions d’annulation varient selon la chambre.",
       "room": {
-        "freeUntil": "{rooms} : gratuite jusqu’à la fin du {date}.",
+        "freeUntil": "{rooms} : annulation gratuite jusqu’à la fin du {date}.",
         "refundsUntil": "{rooms} : remboursement jusqu’à la fin du {date}.",
         "freeEnded": "{rooms} : l’annulation gratuite est terminée.",
-        "noRefund": "{rooms} : plus de remboursement.",
+        "noRefund": "{rooms} : plus aucun remboursement possible.",
         "nonRefundable": "{rooms} : non remboursable.",
         "lateBooking": "{rooms} : pas d’annulation gratuite."
       }
@@ -935,7 +935,7 @@
         "lateBooking": "Vous réservez moins de {days, plural, one {# jour} other {# jours}} avant l’arrivée : cette réservation ne peut donc pas être annulée gratuitement. Si vous annulez ou ne venez pas, vous payez le montant total.",
         "paidLateBooking": "Vous réservez moins de {days, plural, one {# jour} other {# jours}} avant l’arrivée : une fois votre virement reçu, cette réservation ne peut pas être annulée gratuitement, et annuler ou ne pas venir coûte alors le montant total.",
         "partial": "Le remboursement dépend de la date d’annulation. Après le {date}, ou si vous ne venez pas, vous payez le montant total.",
-        "partialEnded": "Les remboursements se sont terminés le {date}. Si vous annulez ou ne venez pas, vous payez le montant total.",
+        "partialEnded": "Un remboursement était possible jusqu’au {date}. Si vous annulez ou ne venez pas, vous payez le montant total.",
         "nonRefundable": "Ce tarif ne peut être ni annulé ni modifié contre remboursement.",
         "request": "Vous pouvez retirer votre demande gratuitement tant que l’hôtel n’a pas répondu.",
         "paidFreeUntil": "Remboursement intégral jusqu’à la fin du {date} une fois votre virement arrivé.",

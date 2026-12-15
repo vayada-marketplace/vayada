@@ -107,6 +107,12 @@ export const RULES = [
     test: /^apps\/booking-admin\//,
     jobs: [...FRONTEND_JOBS, "first_party_auth", "booking_admin_e2e"],
   },
+  // The guest's emails say what the booking page says: API unit tests compare them with these files (VAY-2680).
+  {
+    name: "booking-web-messages",
+    test: /^apps\/booking-web\/messages\//,
+    jobs: [...FRONTEND_JOBS, "first_party_auth", "booking_web_e2e", "api_unit"],
+  },
   {
     name: "booking-web",
     test: /^apps\/booking-web\//,
