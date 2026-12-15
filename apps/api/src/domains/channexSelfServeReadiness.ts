@@ -175,13 +175,18 @@ export function createChannexSelfServeReadinessReader(dependencies: {
       }
       // Offer creation plans each offer this way; an offer it can't plan never gets a Channex rate.
       // A room type removed since the publication can't be fixed here: `rooms_changed` says to save again.
+      // An offer switched off in the PMS gets no rate either, so it can't block (VAY-2698).
       const unsupportedRooms = published
         .filter((room) => room.active)
         .filter((room) =>
-          ((room.configuration as { offers?: { id?: unknown }[] } | null)?.offers ?? []).some(
+          (
+            (room.configuration as { offers?: { id?: unknown; sale?: unknown }[] } | null)
+              ?.offers ?? []
+          ).some(
             (offer) =>
-              typeof offer.id !== "string" ||
-              planChannexOfferConfiguration(room.configuration, offer.id, 1).kind !== "planned",
+              offer.sale !== "not_sold" &&
+              (typeof offer.id !== "string" ||
+                planChannexOfferConfiguration(room.configuration, offer.id, 1).kind !== "planned"),
           ),
         )
         .map((room) => {
@@ -190,7 +195,10 @@ export function createChannexSelfServeReadinessReader(dependencies: {
             roomTypeId: room.roomTypeId,
             name: room.name ?? room.roomTypeId,
             reasons: configuration
-              ? channexChildrenPriceProblems(configuration, configuration.offers)
+              ? channexChildrenPriceProblems(
+                  configuration,
+                  configuration.offers.filter((offer) => offer.sale !== "not_sold"),
+                )
               : [],
           };
         });

@@ -476,6 +476,15 @@ export async function activatePublishedChannexOffers(
       room.offers.map((offer) => ({ roomTypeId: room.roomTypeId, offerId: offer.id })),
     ),
   );
+  // VAY-2698: an offer switched off ("not_sold") gets no Channex rate, so without one (none, or none active
+  // nor being set up) it isn't waited for. One that has a rate is closed by the delivery step.
+  const notSold = new Set(
+    current.publication.rooms.flatMap((room) =>
+      room.offers
+        .filter((offer) => offer.sale === "not_sold")
+        .map((offer) => `${room.roomTypeId} ${offer.id}`),
+    ),
+  );
   // VAY-2108 D5: an active target stays current across publications while its binding and Channex
   // room are unchanged; ongoing ARI then sends the price, restriction and closure differences.
   // Nothing is re-activated here (no new version). A changed binding needs an audited
@@ -522,7 +531,12 @@ export async function activatePublishedChannexOffers(
           current.authority.externalPropertyId,
         ],
       )
-    ).rows;
+    ).rows.filter(
+      (row) =>
+        !notSold.has(`${row.roomTypeId} ${row.offerId}`) ||
+        row.configuration !== null ||
+        row.pending,
+    );
     let active = 0;
     let changed: "active_offer_binding_changed" | undefined;
     for (const row of rows) {
@@ -671,8 +685,11 @@ export async function readChannexOfferDesiredAri(
   if (!target) return unavailable("target_unavailable");
   if (!target.bound) return unavailable("active_offer_binding_changed");
   const room = snapshot.rooms.find((r) => r.roomTypeId === target.roomTypeId);
-  if (!room || !room.offers.some((offer) => offer.id === target.offerId))
-    return unavailable("selection_unavailable");
+  const offer = room?.offers.find(({ id }) => id === target.offerId);
+  if (!room || !offer) return unavailable("selection_unavailable");
+  // VAY-2698: switched off in the PMS (VAY-2285), so sold nowhere: its rate is closed as for a removed
+  // offer. Offers linked to it keep their prices.
+  if (offer.sale === "not_sold") return unavailable("offer_not_sold");
   const plan = planChannexOfferConfiguration(room, target.offerId, target.primaryOccupancy);
   // VAY-2694: the guest counts the rate sells, when the room takes more now; null: all of them.
   let sold: ReadonlySet<number> | null = null;

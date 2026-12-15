@@ -259,6 +259,11 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
       });
     }
     expect(await refused({ breakfast: "0" })).toMatchObject({ unsupportedRooms: [] });
+    // VAY-2698: switched off in the PMS, that offer gets no rate, so it can't block the set-up.
+    expect(await refused({ breakfast: "5000000", breakfastOff: true })).toMatchObject({
+      unsupported: [],
+      unsupportedRooms: [],
+    });
     // A removed room has no prices to change: "save your prices again" (`rooms_changed`) is the advice.
     expect(await refused({ adultFromAge: 12 }, false)).toMatchObject({
       unsupported: [],
@@ -342,8 +347,13 @@ describe.skipIf(!url)("VAY-2656 self-serve ready check", () => {
 });
 
 /** A room that takes a child: the age adults start at, the child's price per night, and on a second offer
- * the child's breakfast. */
-type Children = Readonly<{ adultFromAge?: number; nightly?: string; breakfast?: string }>;
+ * the child's breakfast; `breakfastOff`: that offer is switched off in the PMS (VAY-2698). */
+type Children = Readonly<{
+  adultFromAge?: number;
+  nightly?: string;
+  breakfast?: string;
+  breakfastOff?: boolean;
+}>;
 
 function publishedRoom(propertyId: string, roomTypeId: string, children?: Children) {
   const adultFromAge = children?.adultFromAge ?? 18;
@@ -404,5 +414,6 @@ function publishedRoom(propertyId: string, roomTypeId: string, children?: Childr
       childBandAmountsMinor: [children.breakfast],
     },
   };
-  return { ...room, offers: [...room.offers, { ...room.offers[0]!, id: "bb", meal }] };
+  const sale = children.breakfastOff ? { sale: "not_sold" } : {};
+  return { ...room, offers: [...room.offers, { ...room.offers[0]!, id: "bb", meal, ...sale }] };
 }

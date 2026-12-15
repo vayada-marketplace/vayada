@@ -425,6 +425,33 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
 });
 
 async function publish(db: pg.Pool, propertyId: string, roomTypeId: string, actor: string) {
+  const flex = {
+    id: "flex",
+    termsRevision: "terms-test",
+    meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
+    price: {
+      kind: "independent",
+      calendar: {
+        base: { mode: "flat", amountMinor: "50000000" },
+        months: [],
+        seasons: [],
+        weekdays: [],
+        dates: [],
+      },
+    },
+    restrictions: {
+      kind: "own",
+      rules: {
+        minArrivalNights: 1,
+        maxStayNights: null,
+        closedToArrival: false,
+        closedToDeparture: false,
+        stopSell: false,
+      },
+      seasons: [],
+      dates: [],
+    },
+  };
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -452,35 +479,8 @@ async function publish(db: pg.Pool, propertyId: string, roomTypeId: string, acto
             adultFromAge: 18,
             bands: [{ fromAge: 0, throughAge: 17, nightlyMinor: "0", countsTowardCapacity: true }],
           },
-          offers: [
-            {
-              id: "flex",
-              termsRevision: "terms-test",
-              meal: { kind: "room_only", charge: { kind: "room", amountMinor: "0" } },
-              price: {
-                kind: "independent",
-                calendar: {
-                  base: { mode: "flat", amountMinor: "50000000" },
-                  months: [],
-                  seasons: [],
-                  weekdays: [],
-                  dates: [],
-                },
-              },
-              restrictions: {
-                kind: "own",
-                rules: {
-                  minArrivalNights: 1,
-                  maxStayNights: null,
-                  closedToArrival: false,
-                  closedToDeparture: false,
-                  stopSell: false,
-                },
-                seasons: [],
-                dates: [],
-              },
-            },
-          ],
+          // VAY-2698: a second offer switched off in the PMS gets no rate, so the step never waits for it.
+          offers: [flex, { ...flex, id: "off", termsRevision: "terms-off", sale: "not_sold" }],
         }),
       ],
     );

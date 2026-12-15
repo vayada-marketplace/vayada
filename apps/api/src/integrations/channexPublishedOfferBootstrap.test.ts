@@ -145,6 +145,22 @@ describe("published Channex offer bootstrap", () => {
     },
   );
 
+  it("refuses an offer switched off in the PMS before looking for or creating a rate (VAY-2698)", async () => {
+    const pool = { query: vi.fn() } as unknown as Pool;
+    primitives.read.mockResolvedValue({
+      kind: "available",
+      publication: {
+        revision: 1,
+        rooms: [{ roomTypeId, offers: [{ id: offerId, sale: "not_sold" }] }],
+      },
+    });
+    await expect(bootstrapPublishedChannexOffer(pool, job, "worker", ports)).resolves.toEqual({
+      kind: "unavailable",
+      reason: "published_offer_not_sold",
+    });
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(primitives.prepare).not.toHaveBeenCalled();
+  });
   it("holds a stale publication before looking for or creating a rate", async () => {
     const pool = { query: vi.fn() } as unknown as Pool;
     primitives.read.mockResolvedValue({
