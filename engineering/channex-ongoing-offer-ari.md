@@ -107,7 +107,9 @@ one would leave the old one on sale with its last prices. What the active rate g
 
 `sales_state` isn't touched. When the published offer matches the rate again, the next sync sends its
 prices and opens it. Activation counts a bound live rate as settled whatever its offer looks like now,
-so a rate the hotel adds next to a changed one still opens. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
+so a rate the hotel adds next to a changed one still opens. A rate whose sales are closed (decision 282's close-sales)
+gets the close on every night even where the table says skipped, so the rollback's wait for the
+stop-sell ends. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
 instead, as in the last row, and still creates no new rate.
 
 Every row is in the job result's `skippedOfferTargets`, so the channel manager page shows the sync as
