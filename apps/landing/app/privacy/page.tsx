@@ -15,7 +15,7 @@ export default function PrivacyPage() {
           <div className="mb-8">
             <h1 className="text-4xl md:text-5xl font-bold text-primary-800 mb-4">Privacy Policy</h1>
             <p className="text-gray-600">
-              <strong>Effective Date:</strong> December 14, 2026
+              <strong>Effective Date:</strong> December 15, 2026
             </p>
           </div>
 
@@ -764,10 +764,13 @@ export default function PrivacyPage() {
                   <li>
                     <strong>Concierge (Instagram): </strong>if you message the hotel on Instagram
                     and the hotel uses vayada&apos;s Concierge, an automated assistant answers for
-                    the hotel, for example with room offers, and its first reply says so. You can
-                    ask for a person at any time. Instagram is run by Meta under its own privacy
-                    policy. We keep the text of these messages and the assistant&apos;s replies for
-                    90 days, and make the rest of the conversation anonymous after 12 months.
+                    the hotel, for example with room offers, and its first reply says so. To
+                    understand your first message, Concierge may have it read by an AI model
+                    (Claude, by Anthropic, on Amazon Web Services in the European Union); neither
+                    AWS nor Anthropic uses it to train models. You can ask for a person at any time.
+                    Instagram is run by Meta under its own privacy policy. We keep the text of these
+                    messages and the assistant&apos;s replies for 90 days, and make the rest of the
+                    conversation anonymous after 12 months.
                   </li>
                 </ul>
               </div>
