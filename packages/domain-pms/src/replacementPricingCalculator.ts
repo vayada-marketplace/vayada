@@ -111,6 +111,19 @@ function tariff(price: RoomPrice, adults: number, step: bigint): bigint {
   if (price.mode === "per_person") return positive(BigInt(price.unitMinor) * BigInt(adults));
   return adjust(BigInt(price.baseMinor), price.adjustments[adults - 1], step);
 }
+/** One room price's amount for this many adult-equivalent guests, as a stay is priced; null when it has none. */
+export function roomPriceMinorForAdults(
+  price: RoomPrice,
+  adults: number,
+  currency: string,
+): string | null {
+  try {
+    return tariff(price, adults, BigInt(pricingAmountStep(currency))).toString();
+  } catch (error) {
+    if (error instanceof Unavailable) return null;
+    throw error;
+  }
+}
 const inSeason = (day: string, from: string, through: string) =>
   from <= through ? day >= from && day <= through : day >= from || day <= through;
 /** Pure PMS room-night evaluation. Expected revisions must originate from trusted owner reads. */

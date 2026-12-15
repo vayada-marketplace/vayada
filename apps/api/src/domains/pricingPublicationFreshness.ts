@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 import { lockBookingPricingTermsSource } from "./bookingPricingOfferTerms.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
-import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
+import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import { readCurrentPricingSnapshot } from "./replacementPricingSnapshot.js";
 
 const SOURCES = ["room", "terms", "finance"] as const;
@@ -39,18 +39,19 @@ export async function readPricingPublicationFreshness(
         report.push({ propertyId: id, error: "unreadable" });
         continue;
       }
+      // VAY-2696: the rooms by the booking page's rule. A changed guest limit, or a room switched off, leaves the
+      // others selling and isn't fixed by saving prices, so it isn't "stale": the email asks for "Save prices".
+      const selling = await lockPublishedPricingRooms(client, id, stored);
       const current = {
-        room: await lockPmsReplacementPricingRoomSource(client, id, {
-          revision: stored.revision,
-          roomTypeIds: stored.rooms.map((room) => room.roomTypeId),
-        }),
         terms: await lockBookingPricingTermsSource(client, id),
         finance: await lockFinanceReplacementPricingSource(client, id),
       };
       report.push({
         propertyId: id,
         revision: stored.revision,
-        stale: SOURCES.filter((key) => stored.sources[key] !== current[key]),
+        stale: SOURCES.filter((key) =>
+          key === "room" ? !selling : stored.sources[key] !== current[key],
+        ),
       });
     } catch (error) {
       if ((error as { code?: unknown }).code !== "55P03") throw error;

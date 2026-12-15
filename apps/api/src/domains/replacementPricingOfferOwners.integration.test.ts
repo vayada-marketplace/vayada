@@ -5104,6 +5104,37 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       },
     };
   }
+  it("makes no new Channex rate for a room type whose guest limit was lowered, and makes it once it fits (VAY-2696)", async () => {
+    const f = await creationFixture();
+    const room = providerRoom(f);
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    const limit = (total: number) =>
+      pool.query(
+        "UPDATE pms.room_types SET occupancy_limits=jsonb_build_object('total',$2::int) WHERE id=$1",
+        [f.selection.roomTypeId, total],
+      );
+    // Its prices are for 2 guests, the room takes 1: Channex isn't asked, and the sync goes on.
+    await limit(1);
+    expect(await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).toEqual({
+      kind: "offer_creates_current",
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    // Raised again: its rate is made as usual.
+    await limit(3);
+    expect((await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).kind).toBe(
+      "retained",
+    );
+    expect(create).toHaveBeenCalledOnce();
+  });
   it("bootstraps each mapped published offer through retained creation receipts", async () => {
     const f = await creationFixture();
     const room = providerRoom(f);
@@ -6295,10 +6326,14 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         [...f.snapshot.rooms].sort((a, b) => a.roomTypeId.localeCompare(b.roomTypeId)),
       );
   });
-  it("rejects prices exceeding current room capacity even with matching owner evidence", async () => {
+  it("sells prices saved for more guests than the room takes now cut to its limit (VAY-2696)", async () => {
     const f = await serviceFixture(1);
     await f.publish();
-    expect(await f.serviceRead()).toEqual({ kind: "unavailable", reason: "owner_unavailable" });
+    const read = await f.serviceRead();
+    if (read.kind !== "available") throw new Error(read.reason);
+    expect(read.publication.rooms.map((room) => room.capacity)).toEqual(
+      f.snapshot.rooms.map(() => ({ total: 1, adults: 1, children: 0 })),
+    );
   });
   it("rejects stale source evidence independently of method readiness", async () => {
     const f = await serviceFixture();
@@ -8541,7 +8576,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       Object.fromEntries(
         ((await source.read(id))?.rooms ?? []).map((room) => [room.name, room.images]),
       );
-    const nightPrice = async (publicOfferKey: string) => {
+    const nightPrice = async (publicOfferKey: string, adults = 1) => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
@@ -8551,7 +8586,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
           checkOut: "2026-10-02",
           currency: "EUR",
           rooms: [
-            { selectionId: "one", publicOfferKey, guests: { adults: 1, childAgesAtCheckIn: [] } },
+            { selectionId: "one", publicOfferKey, guests: { adults, childAgesAtCheckIn: [] } },
           ],
           addons: [],
           promoCode: null,
@@ -8799,12 +8834,27 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     }
     expect(await shown()).toEqual([["Garden suite", ["breakfast"]]]);
 
-    // A changed occupancy still needs the prices saved again.
+    // VAY-2696: a changed guest limit needs no new prices. Raised, the room goes on with the guests it has prices
+    // for; lowered, it sells the guests it still takes, at the same price, and no more.
+    const garden = f.snapshot.rooms[0]!.roomTypeId;
+    const gardenOffer = async () =>
+      byName((await catalog.read(id))!.rooms)[0]!.offers[0]!.publicOfferKey;
     await pool.query(
       `UPDATE pms.room_types SET occupancy_limits='{"total":3,"adults":3,"children":0}' WHERE id=$1`,
-      [f.snapshot.rooms[0]!.roomTypeId],
+      [garden],
     );
-    expect(await catalog.read(id)).toBeNull();
+    expect(await shown()).toEqual([["Garden suite", ["breakfast"]]]);
+    const raised = await gardenOffer();
+    expect([await nightPrice(raised, 1), await nightPrice(raised, 2)]).toEqual(["12000", "12000"]);
+    expect(await nightPrice(raised, 3)).toBeNull();
+    await pool.query(
+      `UPDATE pms.room_types SET occupancy_limits='{"total":1,"adults":1,"children":0}' WHERE id=$1`,
+      [garden],
+    );
+    expect(await shown()).toEqual([["Garden suite", ["breakfast"]]]);
+    const lowered = await gardenOffer();
+    expect(await nightPrice(lowered, 1)).toBe("12000");
+    expect(await nightPrice(lowered, 2)).toBeNull();
   });
   it("serves the single owning organization and refuses unlinked, ambiguous or hidden properties", async () => {
     const f = await publicFixture(),
@@ -8856,10 +8906,11 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     try {
       for (const [sql, stays] of [
         ["UPDATE pms.room_types SET active=false WHERE property_id=$1", false],
+        // VAY-2696: more guests than the prices were saved for: they go on as saved.
         [
           `UPDATE pms.room_types SET occupancy_limits='{"total":9,"adults":9,"children":0}'
            WHERE property_id=$1`,
-          false,
+          true,
         ],
         ["UPDATE finance.payment_settings SET payments_enabled=false WHERE property_id=$1", false],
         ["UPDATE finance.payment_settings SET default_currency='USD' WHERE property_id=$1", false],
@@ -8980,8 +9031,14 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     configureTerms?: TermsSetup,
     enableCard = false,
   ) {
-    const f = await publicFixture(true, configure, policy, configureTerms, enableCard),
-      owner = await f.readPublic();
+    const f = await publicFixture(true, configure, policy, configureTerms, enableCard);
+    // VAY-2696: the rooms take the guests their prices are saved for, as a hotel's rooms do.
+    for (const room of f.snapshot.rooms)
+      await pool.query("UPDATE pms.room_types SET occupancy_limits=$2::jsonb WHERE id=$1", [
+        room.roomTypeId,
+        room.capacity,
+      ]);
+    const owner = await f.readPublic();
     if (!owner) throw new Error("published owner required");
     const bindings = publicPricingOfferBindings(owner);
     const selection = {
@@ -11770,11 +11827,11 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     await f.send(f.accepted());
     expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
     expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
-    // Another occupancy of a priced room still needs the prices saved again.
+    // VAY-2696: a priced room that takes more guests now goes on with the guests it has prices for.
     await pool.query("UPDATE pms.room_types SET occupancy_limits='{\"total\":3}' WHERE id=$1", [
       f.selection.roomTypeId,
     ]);
-    expect(await f.next()).toEqual({ kind: "unavailable", reason: "sources_stale" });
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
   });
   it("leaves out a priced room type that was switched off, and closes its rates in Channex (VAY-2686)", async () => {
     const f = await deliveryFixture();
@@ -11857,6 +11914,149 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       targetCount: 2,
       skipped: [{ targetId: rebuilt!.id, reason: "initial_ari_uploading" }],
     });
+  });
+  /** VAY-2696: a room type's guest limit as staff set it under the room's details. */
+  const guestLimit = (roomTypeId: string, total: number) =>
+    pool.query(
+      "UPDATE pms.room_types SET occupancy_limits=jsonb_build_object('total',$2::int) WHERE id=$1",
+      [roomTypeId, total],
+    );
+  it("goes on sending a hotel's prices when one room type's guest limit changed (VAY-2696)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    const connected = f.selection.roomTypeId;
+    const other = f.snapshot.rooms.find((room) => room.roomTypeId !== connected)!;
+    expect(other.capacity).toEqual({ total: 2, adults: 2, children: 0 });
+    const fail = vi.fn(async () => {
+      throw new Error("no provider call expected");
+    });
+    const look = async () => {
+      const read = await f.serviceRead();
+      return {
+        create: await advancePublishedChannexOfferCreates(pool, f.input, {
+          get: fail,
+          create: fail,
+        }),
+        prices: await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "close" }),
+        sells:
+          read.kind === "available"
+            ? Object.fromEntries(
+                read.publication.rooms.map((room) => [
+                  room.roomTypeId === connected ? "connected" : "other",
+                  room.capacity,
+                ]),
+              )
+            : read.reason,
+      };
+    };
+    const asSaved = { total: 2, adults: 2, children: 0 };
+    const current = {
+      create: { kind: "offer_creates_current" },
+      prices: { kind: "offer_ari_current", targetCount: 2, skipped: [] },
+    };
+    expect(await look()).toEqual({ ...current, sells: { connected: asSaved, other: asSaved } });
+    // Raised: the room goes on with the guests it has prices for. Before, nothing of the hotel went out.
+    await guestLimit(other.roomTypeId, 3);
+    expect(await look()).toEqual({ ...current, sells: { connected: asSaved, other: asSaved } });
+    // Lowered: the room sells the guests it still takes; the connected room's prices go out as before.
+    await guestLimit(other.roomTypeId, 1);
+    const one = { total: 1, adults: 1, children: 0 };
+    expect(await look()).toEqual({ ...current, sells: { connected: asSaved, other: one } });
+    // Lowered, then prices saved again (they keep the saved guests): still the same.
+    const client = await pool.connect();
+    let room: string;
+    try {
+      await client.query("BEGIN");
+      room = (await lockPmsReplacementPricingRoomSource(client, f.scope.propertyId))!;
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await publishRevisionTwo({ ...f, sources: { ...f.sources, room } });
+    const saved = await look();
+    expect(saved).toMatchObject({
+      create: current.create,
+      sells: { connected: asSaved, other: one },
+    });
+    expect(saved.prices).not.toMatchObject({ kind: "unavailable" });
+  });
+  it("closes the live rates of a room type whose guest limit was lowered, and opens them when it fits again (VAY-2696)", async () => {
+    const f = await deliveryFixture();
+    const next = () =>
+      prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "close" });
+    /** Sends until nothing is left, and returns what went out and the last answer. */
+    const drain = async () => {
+      const bodies: { values: Record<string, unknown>[] }[] = [];
+      for (let i = 0; i < 6; i++) {
+        const prepared = await next();
+        if (prepared.kind !== "prepared") return { bodies, last: prepared };
+        await prepared.dispatch(async (request) => {
+          bodies.push(request.body as { values: Record<string, unknown>[] });
+          return f.accepted();
+        });
+        expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+      }
+      throw new Error("still sending after 6 deliveries");
+    };
+    // Both live rates of the connected room on sale.
+    await drain();
+    await pool.query(
+      "UPDATE pms.channex_offer_targets SET sales_state='open',sales_state_changed_at=now() WHERE property_id=$1",
+      [f.scope.propertyId],
+    );
+    expect((await drain()).last).toEqual({
+      kind: "offer_ari_current",
+      targetCount: 2,
+      skipped: [],
+    });
+    const connected = f.selection.roomTypeId;
+    expect(f.snapshot.rooms.find((room) => room.roomTypeId === connected)!.capacity).toEqual({
+      total: 2,
+      adults: 2,
+      children: 0,
+    });
+
+    // One guest fewer: the rates sell 2 guests, the room takes 1, so each is closed on every night.
+    await guestLimit(connected, 1);
+    const closed = await drain();
+    expect(closed.bodies.map((body) => body.values)).toEqual(
+      Array(2).fill([
+        {
+          property_id: f.scope.propertyId,
+          rate_plan_id: expect.any(String),
+          date_from: f.today,
+          date_to: f.horizon,
+          stop_sell: true,
+        },
+      ]),
+    );
+    expect(closed.last).toMatchObject({ kind: "offer_ari_current", targetCount: 2 });
+    expect(
+      (closed.last as { skipped: { reason: string }[] }).skipped.map((skip) => skip.reason),
+    ).toEqual(["offer_closed_fewer_guests", "offer_closed_fewer_guests"]);
+    // No new rate is made for it.
+    const fail = vi.fn(async () => {
+      throw new Error("no provider call expected");
+    });
+    expect(
+      await advancePublishedChannexOfferCreates(pool, f.input, { get: fail, create: fail }),
+    ).toEqual({ kind: "offer_creates_current" });
+
+    // The limit back: both rates open again with their prices for 1 and 2 guests.
+    await guestLimit(connected, 2);
+    const reopened = await drain();
+    expect(reopened.bodies).toHaveLength(2);
+    for (const body of reopened.bodies)
+      expect(body.values[0]).toMatchObject({
+        rates: [
+          { occupancy: 1, rate: expect.any(String) },
+          { occupancy: 2, rate: expect.any(String) },
+        ],
+      });
+    expect(reopened.last).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
   });
   it.each([
     ["meals", "offer_closed_meals_changed"],

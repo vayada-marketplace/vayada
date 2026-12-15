@@ -334,7 +334,12 @@ async function lockPublishedOwners(
         : "owner_unavailable",
     );
   if (!selling.rooms.length) return unavailable("owner_unavailable");
-  return { ...owners, publication: { ...published, rooms: selling.rooms } };
+  return {
+    ...owners,
+    /** VAY-2696: rooms sold cut to a lowered guest limit; no new Channex rate is made for them. */
+    cutRoomTypeIds: selling.cut,
+    publication: { ...published, rooms: selling.rooms },
+  };
 }
 
 /** Server-only worker entrypoint. No payload identities or user impersonation.

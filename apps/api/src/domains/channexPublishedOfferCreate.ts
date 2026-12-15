@@ -196,6 +196,10 @@ export async function advancePublishedChannexOfferCreates(
         pendingReconciliation ||= target.hasUnconfiguredAttempt;
         continue;
       }
+      // VAY-2696: a room whose guest limit was lowered sells its prices cut to it. No new rate is made for it while
+      // its saved prices are for more guests than it takes; a live one goes on above and is closed by the delivery
+      // step (fewer guests). The other rooms' creates and prices go on.
+      if (current.owners.cutRoomTypeIds.includes(room.roomTypeId)) continue;
       const externalRoomTypeId = mapping.externalRoomTypeId;
       const roomPath = `/api/v1/room_types/${encodeURIComponent(externalRoomTypeId)}`;
       const response = await ports.get(roomPath, AbortSignal.timeout(15_000));
