@@ -6,6 +6,10 @@ import {
   CHANNEX_FREE_ROOMS_FIRST_MODES,
   type ChannexFreeRoomsFirstMode,
 } from "./domains/channexFreeRoomsFirst.js";
+import {
+  CHANNEX_OFFER_AUTO_UPDATE_MODES,
+  type ChannexOfferAutoUpdateMode,
+} from "./domains/channexOfferAutoUpdate.js";
 import { CHANNEX_RESERVED_TEST_IDS } from "./domains/channexOwnershipGate.js";
 import { loadServerConfig } from "@vayada/backend-config";
 import { createHmac } from "node:crypto";
@@ -117,6 +121,9 @@ export type ChannexManagementConfig = {
   /** VAY-2684: which hotels' free rooms go to Channex before anything of a new rate
    * (PMS_CHANNEX_FREE_ROOMS_FIRST; domains/channexFreeRoomsFirst.ts). */
   freeRoomsFirst?: ChannexFreeRoomsFirstMode;
+  /** VAY-2675: which hotels' live rates get changed meals in place on Channex (PMS_CHANNEX_OFFER_AUTO_UPDATE;
+   * domains/channexOfferMealsUpdate.ts). `off` (the default): the rate stays closed until someone updates it. */
+  offerAutoUpdate?: ChannexOfferAutoUpdateMode;
   /** VAY-2605: owned hotels whose Booking.com and Airbnb messages come into the PMS Inbox, and of
    * those, the hotels whose staff reply from it. Set (possibly empty) only under the claimed scope;
    * unset outside it, where the messaging mode alone decides. */
@@ -1259,6 +1266,11 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     "self_serve") as ChannexFreeRoomsFirstMode;
   if (!CHANNEX_FREE_ROOMS_FIRST_MODES.includes(freeRoomsFirst))
     throw new Error("PMS_CHANNEX_FREE_ROOMS_FIRST must be self_serve, all or off");
+  // VAY-2675: off until switched on; for the taken-over hotels only after a check (decision 2026-12-14).
+  const offerAutoUpdate = (readOptionalEnv(env, "PMS_CHANNEX_OFFER_AUTO_UPDATE") ??
+    "off") as ChannexOfferAutoUpdateMode;
+  if (!CHANNEX_OFFER_AUTO_UPDATE_MODES.includes(offerAutoUpdate))
+    throw new Error("PMS_CHANNEX_OFFER_AUTO_UPDATE must be off, self_serve or all");
   if (selfServePropertyIds.length && !selfServe)
     throw new Error("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
   if (
@@ -1436,6 +1448,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
           selfServePropertyIds,
           selfServeBatch,
           freeRoomsFirst,
+          offerAutoUpdate,
           messagePropertyIds,
           messageReplyPropertyIds,
         }

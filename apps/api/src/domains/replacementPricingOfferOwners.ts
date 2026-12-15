@@ -514,8 +514,10 @@ export async function activatePublishedChannexOffers(
            (version.binding_generation=connection.binding_generation
              AND version.external_property_id=$4
              AND version.external_room_type_id=eligible.external_room_type_id) AS bound,
+           -- VAY-2675: a live rate whose meals are being changed in place stays settled on its rate.
            EXISTS (SELECT 1 FROM pms.channex_offer_target_intents pending
-             WHERE pending.target_id=target.id AND pending.status='pending') AS pending
+             WHERE pending.target_id=target.id AND pending.status='pending'
+               AND pending.proposal->>'kind' IS DISTINCT FROM 'meals_update') AS pending
          FROM eligible
          LEFT JOIN pms.channex_offer_targets target
            ON target.property_id=$1 AND target.connection_id=$2

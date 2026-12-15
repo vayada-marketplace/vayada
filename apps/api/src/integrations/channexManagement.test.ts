@@ -55,6 +55,85 @@ describe("Channex management provider", () => {
       expect.objectContaining({ method: "POST" }),
     );
   });
+  it("lets the rate step change one rate's meals and nothing else (VAY-2675)", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(response(200, { data: {} }));
+    const unused = async (): Promise<never> => {
+      throw new Error("ARI must wait for the rate step");
+    };
+    const rate = "/api/v1/rate_plans/0c1f4a52-6f0e-4d6b-9a37-3d2a8f1e5b70";
+    const tried: string[] = [];
+    const provider = createChannexManagementProvider({
+      apiBaseUrl: "https://staging.channex.io",
+      apiKey: "test",
+      fetch: fetcher,
+      plans: { plan: unused },
+      reconcileClosedUploads: unused,
+      dispatchClosedUpload: unused,
+      reconcileRoomAvailability: unused,
+      prepareRoomAvailability: unused,
+      advancePublishedOffers: async (_lease, ports) => {
+        const signal = new AbortController().signal;
+        for (const [path, body] of [
+          [rate, { rate_plan: { meal_type: "breakfast", currency: "EUR" } }],
+          [rate, { rate_plan: { options: [] } }],
+          [rate, { rate_plan: { meal_type: "breakfast" }, room_type: { title: "x" } }],
+          [rate, { rate_plan: { meal_type: 1 } }],
+          [rate, { rate_plan: { meal_type: "Breakfast & more" } }],
+          ["/api/v1/rate_plans/not-a-rate", { rate_plan: { meal_type: "breakfast" } }],
+          ["/api/v1/room_types/0c1f4a52-6f0e-4d6b-9a37-3d2a8f1e5b70", { rate_plan: {} }],
+        ] as const)
+          await ports.update!({ method: "PUT", path, body }, signal).then(
+            () => tried.push(`sent ${path}`),
+            (error: Error) => tried.push(error.message),
+          );
+        await ports.update!(
+          { method: "PUT", path: rate, body: { rate_plan: { meal_type: "breakfast" } } },
+          signal,
+        );
+        return { kind: "retained", attemptId: "meals" };
+      },
+    });
+    await provider.execute(job("sync_ari"), { workerId: "worker" });
+    expect(tried).toEqual(Array(7).fill("Invalid Channex rate update scope."));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      new URL(rate, "https://staging.channex.io"),
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ rate_plan: { meal_type: "breakfast" } }),
+      }),
+    );
+  });
+  it("retries a turn whose meals step waited on its lease or a busy delivery (VAY-2675)", async () => {
+    const unused = async (): Promise<never> => {
+      throw new Error("ARI must wait for the rate step");
+    };
+    const waiting = (reason: string) =>
+      createChannexManagementProvider({
+        apiBaseUrl: "https://staging.channex.io",
+        apiKey: "test",
+        fetch: vi.fn<typeof fetch>(),
+        plans: { plan: unused },
+        reconcileClosedUploads: unused,
+        dispatchClosedUpload: unused,
+        reconcileRoomAvailability: unused,
+        prepareRoomAvailability: unused,
+        advancePublishedOffers: async () => ({ kind: "unavailable", reason }),
+      }).execute(job("sync_ari"), { workerId: "worker" });
+    for (const reason of ["lease_unavailable", "delivery_contention", "meals_update_unavailable"])
+      expect(await waiting(reason)).toMatchObject({ ok: false, code: "provider_unavailable" });
+    // A meals change still open comes back in a minute, without using up a try.
+    expect(await waiting("meals_update_pending")).toMatchObject({
+      ok: false,
+      code: "provider_unavailable",
+      retryAfterMs: 60_000,
+      inProgress: true,
+    });
+    expect(await waiting("connection_unavailable")).toMatchObject({
+      ok: false,
+      code: "invalid_state",
+    });
+  });
   it("keeps the database's cause when rate creation throws (VAY-2656)", async () => {
     const unused = async (): Promise<never> => {
       throw new Error("ARI must wait for creation");

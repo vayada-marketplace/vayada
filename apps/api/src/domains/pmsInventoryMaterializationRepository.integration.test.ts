@@ -7071,6 +7071,11 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       limit: 0,
       /** Batches Channex answers 200 with warnings but no task, taking nothing. */
       noTask: 0,
+      /** VAY-2675: a rate's meals change Channex refuses (422, nothing changed). */
+      refuseMeals: false,
+      /** Meals changes Channex makes but whose answer never arrives; the next read of that rate then fails. */
+      loseMeals: 0,
+      unreadRates: 0,
     };
     const list = (rows: Row[], url: URL, view: (row: Row) => unknown) =>
       Response.json({
@@ -7213,6 +7218,22 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
         }
         throw new Error(`Unexpected Channex POST ${url.pathname}`);
       }
+      // VAY-2675: a rate's meals, changed in place on the same rate.
+      if (init?.method === "PUT" && kind === "rate_plans" && one) {
+        const body = JSON.parse(String(init.body)) as Record<string, Row>;
+        posts.push({ path: url.pathname, body });
+        const row = rates.get(one);
+        if (!row) return missing();
+        if (trouble.refuseMeals)
+          return Response.json({ errors: { code: "validation_error" } }, { status: 422 });
+        Object.assign(row, body.rate_plan);
+        if (trouble.loseMeals > 0) {
+          trouble.loseMeals -= 1;
+          trouble.unreadRates += 1;
+          throw new Error("Channex answer lost");
+        }
+        return Response.json({ data: rate(row) });
+      }
       if (init?.method && init.method !== "GET")
         throw new Error(`Unexpected Channex ${init.method} ${url.pathname}`);
       if (kind === "tasks") {
@@ -7270,6 +7291,10 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             },
           }));
         const row = one ? rates.get(one) : undefined;
+        if (row && trouble.unreadRates > 0) {
+          trouble.unreadRates -= 1;
+          return Response.json({ errors: { code: "internal_error" } }, { status: 500 });
+        }
         return row ? Response.json({ data: rate(row) }) : missing();
       }
       if (kind === "availability") {
@@ -7603,6 +7628,50 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
     ["changed meals", { total: 2, adults: 2, children: 0 }, 0, true, "changed meals"],
     // VAY-2698: the hotel switches rates off in the PMS, and its live rate on again.
     ["a rate switched off and on", { total: 2, adults: 2, children: 0 }, 0, true, "switched off"],
+    // VAY-2675: with PMS_CHANNEX_OFFER_AUTO_UPDATE on, the live rate gets the new meals in place.
+    ["meals changed in place", { total: 2, adults: 2, children: 0 }, 0, true, "meals in place"],
+    [
+      "a meals change Channex refuses",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals refused",
+    ],
+    [
+      "a lost answer to a meals change",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals lost",
+    ],
+    [
+      "meals changed on a rate switched off",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals off",
+    ],
+    [
+      "meals changed back after a change's answer was lost",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals reverted",
+    ],
+    [
+      "meals changed back before the change was sent",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals withdrawn",
+    ],
+    [
+      "the meals switch turned off while a change waits",
+      { total: 2, adults: 2, children: 0 },
+      0,
+      true,
+      "meals switched off",
+    ],
     // VAY-2679: what can go wrong with a batch of closed prices.
     ["a closed night Channex drops once", { total: 2, adults: 2, children: 0 }, 0, true, "dropped"],
     ["a closed night Channex refuses", { total: 2, adults: 2, children: 0 }, 0, true, "refused"],
@@ -7675,6 +7744,16 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       // The guest takes a room for the third night at the named moment, once.
       const changedMeals = booking === "changed meals";
       const switchedOff = booking === "switched off";
+      const mealsInPlace =
+        booking === "meals in place" ||
+        booking === "meals refused" ||
+        booking === "meals lost" ||
+        booking === "meals off" ||
+        booking === "meals reverted" ||
+        booking === "meals withdrawn" ||
+        booking === "meals switched off";
+      // PMS_CHANNEX_OFFER_AUTO_UPDATE for this hotel; "meals switched off" turns it off midway.
+      let mealsSwitch = mealsInPlace;
       let booked = !guest;
       await publishBookingPage(pool, propertyId);
       const bookAfter = async (
@@ -7834,7 +7913,9 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
           // Free rooms went out before this step; every closed night is done when the rate opens.
           advancePublishedOffers: async (lease, ports) => {
             await bookAfter("opening", days.length);
-            return advancePublishedChannexOfferCreates(prices, lease, ports);
+            return advancePublishedChannexOfferCreates(prices, lease, ports, {
+              mealsUpdate: async () => mealsSwitch,
+            });
           },
           freeRoomsFirst: (id) =>
             channexFreeRoomsFirst(worker, id, { mode: "self_serve", listedPropertyIds: [] }),
@@ -7861,6 +7942,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             prepareNextChannexOfferAriDelivery(worker, lease, {
               ...options,
               changedOffers: "close",
+              mealsUpdate: async () => mealsSwitch,
             }),
         });
         const schedule = createPgChannexAriSchedule(TEST_DATABASE_URL!, {
@@ -8055,7 +8137,7 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             expect(await syncStatus()).toMatchObject([{ status: "ok" }]);
             expect(await named()).toEqual([]);
             // Besides prices and closed nights, only the added rate was created: the live rate was
-            // never replaced or changed (the stand-in takes no PUT or DELETE).
+            // never replaced or changed (with the switch off, no PUT; the stand-in takes no DELETE).
             const sent = channex.posts.slice(before).map(({ path }) => path);
             expect([...new Set(sent)].sort()).toEqual([
               "/api/v1/rate_plans",
@@ -8140,6 +8222,266 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
             expect(sent.filter((path) => path === "/api/v1/rate_plans")).toHaveLength(1);
             expect(channex.rates.size).toBe(2);
             expect(await failures()).toEqual([]);
+            return;
+          }
+          if (mealsInPlace) {
+            // VAY-2675: the live rate is first closed on every night; once Channex has that, its meals change on
+            // the same rate, it is read back, and each night opens with its new price. Its sales stay as they were.
+            expect(await state()).toMatchObject({ status: "done" });
+            const [liveRate] = channex.rates.keys(),
+              before = channex.posts.length;
+            const live = async () =>
+              (
+                await pool.query<{ sales: string; version: string }>(
+                  `SELECT sales_state AS sales,active_version::text AS version
+                   FROM pms.channex_offer_targets WHERE property_id=$1`,
+                  [propertyId],
+                )
+              ).rows;
+            const [first] = await live();
+            expect(first).toMatchObject({ sales: "open" });
+            const syncAll = async () => {
+              for (let turn = 0, idle = 0; turn < 120 && idle < 2; turn += 1)
+                idle = (await workerTurn()).outcome === "idle" ? idle + 1 : 0;
+            };
+            const syncStatus = async () =>
+              (
+                await pool.query(
+                  `SELECT status,last_error_code AS code,last_error_message AS reasons
+                   FROM pms.channel_sync_status WHERE property_id=$1 AND sync_domain='ari'`,
+                  [propertyId],
+                )
+              ).rows;
+            const named = async () =>
+              (await readChannexOfferSyncProblems(pool)).filter(
+                (row) => row.propertyId === propertyId,
+              );
+            const sent = () =>
+              channex.posts
+                .slice(before)
+                .map(({ path, body }) =>
+                  path === "/api/v1/restrictions"
+                    ? (body.values as unknown as Record<string, unknown>[]).every(
+                        (value) => value.stop_sell === true,
+                      )
+                      ? "closed"
+                      : "open"
+                    : `${path === `/api/v1/rate_plans/${liveRate}` ? "PUT" : path} ${JSON.stringify(body)}`,
+                );
+            const put = 'PUT {"rate_plan":{"meal_type":"breakfast"}}';
+            if (booking === "meals off") {
+              // The hotel switches the live rate's offer off in the PMS and changes its meals; another offer sells.
+              // A rate that sells nowhere gets no meals update: it stays closed with the meals it has.
+              const early = await saveTerms(f, "early");
+              await publishRevision(f, context, capacity, 2, [
+                { terms: flex, nightlyMinor: "60000000", breakfast: true, sale: "not_sold" },
+                { terms: early, nightlyMinor: "40000000" },
+              ]);
+              await syncAll();
+              expect(sent().filter((entry) => entry.startsWith("PUT"))).toEqual([]);
+              expect(channex.rates.get(liveRate!)?.meal_type).toBe("room_only");
+              for (const day of days)
+                expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({ stop_sell: true });
+              expect(
+                await pool.query(
+                  `SELECT 1 FROM pms.channex_offer_target_intents i JOIN pms.channex_offer_targets t
+                     ON t.id=i.target_id WHERE t.property_id=$1 AND i.proposal->>'kind'='meals_update'`,
+                  [propertyId],
+                ),
+              ).toMatchObject({ rowCount: 0 });
+              const flexTarget = await pool.query<{ version: string }>(
+                `SELECT active_version::text AS version FROM pms.channex_offer_targets
+                 WHERE property_id=$1 AND offer_id=$2`,
+                [propertyId, flex.offerId],
+              );
+              expect(flexTarget.rows).toEqual([{ version: first!.version }]);
+              // Plainly closed, never "being updated": nothing will update it.
+              expect(JSON.stringify(await syncStatus())).not.toContain("offer_meals_updating");
+              return;
+            }
+            if (booking === "meals switched off") {
+              // The switch goes off (the rollback lever) while a change waits for Channex to answer a read. The
+              // change ends without touching Channex, and the rate stays plainly closed, named in the email.
+              channex.trouble.unreadRates = 1000;
+              await publishRevision(f, context, capacity, 2, [
+                { terms: flex, nightlyMinor: "60000000", breakfast: true },
+              ]);
+              const waiting = async () =>
+                (
+                  await pool.query(
+                    `SELECT 1 FROM pms.channex_offer_target_intents i
+                     JOIN pms.channex_offer_targets t ON t.id=i.target_id
+                     WHERE t.property_id=$1 AND i.status='pending' AND i.proposal->>'kind'='meals_update'`,
+                    [propertyId],
+                  )
+                ).rowCount;
+              for (let turn = 0; turn < 60 && !(await waiting()); turn += 1) await workerTurn();
+              expect(await waiting()).toBe(1);
+              mealsSwitch = false;
+              channex.trouble.unreadRates = 0;
+              await syncAll();
+              expect(await waiting()).toBe(0);
+              expect(sent().filter((entry) => entry.startsWith("PUT"))).toEqual([]);
+              expect(
+                (
+                  await pool.query(
+                    `SELECT i.result_evidence->>'failure' AS failure
+                     FROM pms.channex_offer_target_intents i
+                     JOIN pms.channex_offer_targets t ON t.id=i.target_id
+                     WHERE t.property_id=$1 AND i.proposal->>'kind'='meals_update'`,
+                    [propertyId],
+                  )
+                ).rows,
+              ).toEqual([{ failure: "switched_off" }]);
+              expect(channex.rates.get(liveRate!)?.meal_type).toBe("room_only");
+              for (const day of days)
+                expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({ stop_sell: true });
+              expect(await named()).toEqual([
+                {
+                  propertyId,
+                  reasons: expect.stringContaining("offer_update_failed_switched_off"),
+                  failed: false,
+                },
+              ]);
+              return;
+            }
+            if (booking === "meals reverted" || booking === "meals withdrawn") {
+              // Staff change the meals back while the change is open: after it was sent and its answer was lost
+              // (reverted), or before it was sent, while Channex couldn't be read (withdrawn). The rate never
+              // opens on meals the prices don't ask for.
+              if (booking === "meals reverted") channex.trouble.loseMeals = 1;
+              else channex.trouble.unreadRates = 1000;
+              await publishRevision(f, context, capacity, 2, [
+                { terms: flex, nightlyMinor: "60000000", breakfast: true },
+              ]);
+              const open = async () =>
+                (
+                  await pool.query<{ sent: boolean | null }>(
+                    `SELECT (i.result_evidence->'sent')='true'::jsonb AS sent
+                     FROM pms.channex_offer_target_intents i
+                     JOIN pms.channex_offer_targets t ON t.id=i.target_id
+                     WHERE t.property_id=$1 AND i.status='pending' AND i.proposal->>'kind'='meals_update'`,
+                    [propertyId],
+                  )
+                ).rows[0];
+              for (let turn = 0; turn < 60 && !(await open()); turn += 1) await workerTurn();
+              expect(await open()).toEqual({ sent: booking === "meals reverted" ? true : null });
+              await publishRevision(f, context, capacity, 3, [
+                { terms: flex, nightlyMinor: "70000000" },
+              ]);
+              channex.trouble.unreadRates = 0;
+              await syncAll();
+              const order = sent(),
+                puts = order.filter((entry) => entry.startsWith("PUT"));
+              expect(order[0]).toBe("closed");
+              if (booking === "meals reverted") {
+                // Channex took the first change: the version follows it, then the meals go back the same way,
+                // and nothing opens in between.
+                expect(puts).toEqual([put, 'PUT {"rate_plan":{"meal_type":"room_only"}}']);
+                const between = order.slice(order.indexOf(puts[0]!), order.indexOf(puts[1]!));
+                expect(between).not.toContain("open");
+                expect(new Set(order.slice(order.indexOf(puts[1]!) + 1))).toEqual(
+                  new Set(["open"]),
+                );
+              } else {
+                // Nothing was sent: the change ends as superseded and the rate opens on its own meals.
+                expect(puts).toEqual([]);
+                expect(new Set(order.slice(1))).toEqual(new Set(["open"]));
+                expect(
+                  (
+                    await pool.query(
+                      `SELECT i.result_evidence->>'failure' AS failure
+                       FROM pms.channex_offer_target_intents i
+                       JOIN pms.channex_offer_targets t ON t.id=i.target_id
+                       WHERE t.property_id=$1 AND i.proposal->>'kind'='meals_update'`,
+                      [propertyId],
+                    )
+                  ).rows,
+                ).toEqual([{ failure: "superseded" }]);
+              }
+              expect(channex.rates.size).toBe(1);
+              expect(channex.rates.get(liveRate!)?.meal_type).toBe("room_only");
+              for (const day of days)
+                expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                  rate: "700000.00",
+                  stop_sell: false,
+                });
+              expect(await live()).toMatchObject([{ sales: "open" }]);
+              expect(await syncStatus()).toMatchObject([{ status: "ok" }]);
+              expect(await named()).toEqual([]);
+              // An open meals change brings the job back in a minute (an attempt, not a failure).
+              expect(
+                (await failures()).filter(
+                  ({ error }) => !String(error).includes("meals_update_pending"),
+                ),
+              ).toEqual([]);
+              return;
+            }
+            if (booking === "meals refused") channex.trouble.refuseMeals = true;
+            if (booking === "meals lost") channex.trouble.loseMeals = 1;
+            await publishRevision(f, context, capacity, 2, [
+              { terms: flex, nightlyMinor: "60000000", breakfast: true },
+            ]);
+            await syncAll();
+            let price = "600000.00";
+            if (booking === "meals refused") {
+              // Channex refused: the rate stays closed at its old price, the page and the email say why, and it
+              // isn't tried again until prices are saved again.
+              expect(channex.rates.get(liveRate!)?.meal_type).toBe("room_only");
+              for (const day of days)
+                expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                  rate: "500000.00",
+                  stop_sell: true,
+                });
+              expect(await syncStatus()).toEqual([
+                {
+                  status: "degraded",
+                  code: "offer_targets_skipped",
+                  reasons: expect.stringContaining("offer_update_failed_refused"),
+                },
+              ]);
+              expect(await named()).toEqual([
+                {
+                  propertyId,
+                  reasons: expect.stringContaining("offer_update_failed_refused"),
+                  failed: false,
+                },
+              ]);
+              await syncAll();
+              expect(sent()).toEqual(["closed", put]);
+              channex.trouble.refuseMeals = false;
+              await publishRevision(f, context, capacity, 3, [
+                { terms: flex, nightlyMinor: "70000000", breakfast: true },
+              ]);
+              await syncAll();
+              price = "700000.00";
+            }
+            const order = sent();
+            expect(order.slice(0, booking === "meals refused" ? 3 : 2)).toEqual(
+              booking === "meals refused" ? ["closed", put, put] : ["closed", put],
+            );
+            const after = order.slice(booking === "meals refused" ? 3 : 2);
+            expect(after.length).toBeGreaterThan(0);
+            expect(new Set(after)).toEqual(new Set(["open"]));
+            // One rate: the same one, with the new meals, open on every night at the new price.
+            expect(channex.rates.size).toBe(1);
+            expect(channex.rates.get(liveRate!)?.meal_type).toBe("breakfast");
+            for (const day of days)
+              expect(channex.nights.get(liveRate!)?.get(day)).toMatchObject({
+                rate: price,
+                stop_sell: false,
+              });
+            const [now] = await live();
+            expect(now).toMatchObject({ sales: "open" });
+            expect(now!.version).not.toBe(first!.version);
+            expect(await syncStatus()).toMatchObject([{ status: "ok" }]);
+            expect(await named()).toEqual([]);
+            // An open meals change brings the job back in a minute (an attempt, not a failure).
+            expect(
+              (await failures()).filter(
+                ({ error }) => !String(error).includes("meals_update_pending"),
+              ),
+            ).toEqual([]);
             return;
           }
           if (secondRate) {

@@ -4,6 +4,7 @@ import { createBookingGuestChoicePublicationReader } from "./domains/bookingGues
 import { createBookingGuestChoiceStore } from "./domains/bookingGuestChoiceStore.js";
 import { createBookingGuestTermsStore } from "./domains/bookingGuestTermsStore.js";
 import { channexFreeRoomsFirst } from "./domains/channexFreeRoomsFirst.js";
+import { channexOfferAutoUpdateCovers } from "./domains/channexOfferAutoUpdate.js";
 import { dispatchNextChannexClosedUpload } from "./domains/channexNextClosedUpload.js";
 import { advancePublishedChannexOfferCreates } from "./domains/channexPublishedOfferCreate.js";
 import { channexExcludedIds } from "./domains/channexOwnershipGate.js";
@@ -1738,6 +1739,12 @@ const channexSelfServeChannels =
     : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
 const channexClaimedAri = channexClaimedAriScope(config.channexManagement);
+// VAY-2675: whether a hotel's live rates get changed meals in place (PMS_CHANNEX_OFFER_AUTO_UPDATE, off by default).
+const channexMealsUpdate = (pool: pg.Pool) => (propertyId: string) =>
+  channexOfferAutoUpdateCovers(pool, propertyId, {
+    mode: config.channexManagement.offerAutoUpdate ?? "off",
+    listedPropertyIds: config.channexManagement.ownedPropertyIds ?? [],
+  });
 // VAY-2108: set on shutdown, so a paced availability turn ends before its next send.
 let channexManagementStopping = false;
 const channexManagementProvider =
@@ -1768,7 +1775,9 @@ const channexManagementProvider =
           channexUploadReconciliationPool &&
           (config.channexManagement.stagingInventoryEnabled || channexClaimedAri)
             ? (lease, ports) =>
-                advancePublishedChannexOfferCreates(channexUploadReconciliationPool, lease, ports)
+                advancePublishedChannexOfferCreates(channexUploadReconciliationPool, lease, ports, {
+                  mealsUpdate: channexMealsUpdate(channexUploadReconciliationPool),
+                })
             : undefined,
         reconcileClosedUploads: channexUploadReconciliationPool
           ? (lease, get) =>
@@ -1843,6 +1852,7 @@ const channexManagementProvider =
                   // VAY-2694 (decision 300): a changed offer's rate is closed, unless the switch says no.
                   changedOffers:
                     config.channexManagement.changedOfferClose === false ? "skip" : "close",
+                  mealsUpdate: channexMealsUpdate(channexUploadReconciliationPool),
                 })
             : undefined,
         bootstrapPublishedOffer:

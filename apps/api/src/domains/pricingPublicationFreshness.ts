@@ -104,8 +104,10 @@ export async function readChannexOfferSyncProblems(
       WHERE status.sync_domain = 'ari'
         AND (status.status = 'failed'
           OR (status.status = 'degraded' AND status.last_error_code = 'offer_targets_skipped'
-            -- A new rate whose closed nights are still going out opens by itself: not a problem alone.
-            AND status.last_error_message NOT LIKE '%: initial_ari_uploading'))
+            -- A new rate whose closed nights are still going out opens by itself, and so does a live rate
+            -- whose meals are being changed in place (VAY-2675): not a problem when that's all.
+            AND status.last_error_message !~
+              ': (initial_ari_uploading|offer_meals_updating)(, (initial_ari_uploading|offer_meals_updating))*$'))
         AND connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
         AND NOT (status.property_id::text = ANY($1::text[]))
         AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))
@@ -217,6 +219,8 @@ export function createPricingPublicationFreshnessAlert(options: {
             "offer_closed_...: the rate is closed on every night until the offer's meals, guests or currency match it again, or someone updates the rate (VAY-2694).",
             "offer_more_guests_not_sold: the rate sells only the guest counts it has.",
             "initial_ari_uploading: a new rate whose closed nights are still going out; it opens by itself.",
+            "offer_meals_updating: a live rate whose meals are being changed on Channex; it opens again by itself (VAY-2675).",
+            "offer_update_failed_...: changing the rate's meals on Channex failed; it stays closed until the next price save tries again, or someone updates the rate.",
             "Any other reason: a live rate keeps selling at its last prices and closed nights, and isn't updated.",
             "Check the hotel's Channel manager page.",
           ]
