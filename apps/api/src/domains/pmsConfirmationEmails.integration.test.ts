@@ -190,6 +190,20 @@ describe.skipIf(!url)("confirmation resend with target PostgreSQL", () => {
         ])
       ).rows,
     ).toEqual(before);
+    // VAY-2680: a resend speaks the language saved with the booking, once that is switched on.
+    await pool.query(
+      `UPDATE booking.guest_bookings SET booking_metadata = booking_metadata || '{"pageLanguage":"de"}' WHERE id=$1`,
+      [booking],
+    );
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const german = (await emails.request(property, booking, "german", actor)) as { jobId: string };
+    vi.unstubAllEnvs();
+    const germanPayload = (
+      await pool.query(`SELECT payload FROM platform.jobs WHERE id=$1`, [german.jobId])
+    ).rows[0].payload;
+    expect(germanPayload.subject).toMatch(/^Buchung bestätigt - /);
+    expect(germanPayload.text).toContain("Zusatzleistungen: Breakfast × 2, Dinner × 2 (1. Okt.");
+    await runBookingEmailDeliveryJobs(url!, { send }, { pool, limit: 1 });
     await enqueueBookingLifecycleEmailJob(pool, {
       kind: "booking_accepted",
       occurredAt: new Date().toISOString(),

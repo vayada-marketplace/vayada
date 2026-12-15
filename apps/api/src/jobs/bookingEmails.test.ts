@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { QueryResultRow } from "pg";
 
 import {
   BOOKING_EMAIL_QUEUE,
-  CANCEL_LINE_TEXT,
   BOOKING_FINAL_CONFIRMATION_EMAIL_JOB_TYPE,
   BOOKING_RESERVED_PENDING_PAYMENT_EMAIL_JOB_TYPE,
   PMS_MANUAL_BOOKING_CREATED_REASON,
@@ -451,15 +450,26 @@ describe("booking lifecycle email jobs", () => {
     ).toBe(0);
   });
 
-  it("keeps the cancellation line in the confirmation page's English words (VAY-2392)", () => {
-    const page = JSON.parse(
-      readFileSync(new URL("../../../booking-web/messages/en.json", import.meta.url), "utf8"),
-    ).confirmation.cancelLine;
-    for (const [key, words] of Object.entries(CANCEL_LINE_TEXT))
-      expect(
-        key.split(".").reduce((node, part) => node?.[part], page),
-        key,
-      ).toBe(words);
+  it("writes the guest's confirmation, not the hotel's email, in the language saved with the booking (VAY-2680)", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    try {
+      const target = createTargetEmailStore({ bookingMetadata: { pageLanguage: "de" } });
+      await enqueueBookingTransitionNotifications(target, {
+        propertyId: "f2000000-0000-0000-0000-000000000951",
+        guestBookingId: "book_bank_001",
+        occurredAt: "2026-09-01T10:00:00.000Z",
+        transition: { eventType: "guest_booking.created", toStatus: "confirmed" },
+      });
+      const subjects = target.calls
+        .filter((call) => call.text.includes("INSERT INTO platform.jobs"))
+        .map((call) => JSON.parse(String(call.values?.[8])).subject);
+      expect(subjects.sort()).toEqual([
+        "Buchung bestätigt - B-BANK-001",
+        "New confirmed booking - B-BANK-001",
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reads the property's place and the booked rooms with the booking (VAY-2322)", async () => {

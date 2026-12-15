@@ -1,0 +1,272 @@
+import {
+  paymentMethodLabel,
+  paymentMethodLabelKey,
+  type BookingPageLanguage,
+} from "@vayada/locale-constants";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GUEST_EMAIL_TEXTS } from "./bookingEmailTexts.js";
+import {
+  enqueueBookingLifecycleEmailJob,
+  type BookingLifecycleEmailInput,
+} from "./bookingEmails.js";
+
+type Booking = BookingLifecycleEmailInput["booking"];
+const LANGUAGES = Object.keys(GUEST_EMAIL_TEXTS) as BookingPageLanguage[];
+const free = {
+  kind: "flexible",
+  terms: { flexibleCancellationType: "free", freeCancellationDeadlineDays: 3 },
+} as unknown as NonNullable<Booking["cancellation"]>["rooms"][number]["cancellation"];
+
+/** A stay with everything the email can say. */
+const full: Booking = {
+  propertyId: "f2000000-0000-0000-0000-000000000951",
+  guestBookingId: "book_001",
+  bookingReference: "VAY-001",
+  guestEmail: "guest@example.test",
+  guestName: "Ana Silva",
+  propertyName: "Hotel Alpenrose",
+  checkIn: "2026-10-12",
+  checkOut: "2026-10-14",
+  totalAmount: "600.00",
+  balanceAmount: "400.00",
+  currency: "EUR",
+  paymentMethod: "card",
+  adults: 2,
+  children: 1,
+  roomCount: 2,
+  accommodation: "Double + Beach Villa",
+  specialRequests: "Late arrival",
+  bookingMetadata: { conciergeOffer: { perk: "Welcome drink" } },
+  addonLines: [
+    { addonId: "a", name: "Breakfast", quantity: 2, serviceDates: ["2026-10-12"] },
+    { addonId: "a", name: "Breakfast", quantity: 2, serviceDates: ["2026-10-13"] },
+    { addonId: "b", name: "Airport transfer", quantity: 1, serviceDates: ["2026-10-12"] },
+  ],
+  cancellation: {
+    checkIn: "2026-10-12",
+    currency: "EUR",
+    timeZone: "Europe/Berlin",
+    totalMinor: "60000",
+    rooms: [{ roomName: "Double", cancellation: free, subtotalMinor: "60000" }],
+  },
+  propertyLocation: {
+    streetAddress: "Marienplatz 1",
+    area: "Altstadt",
+    postalCode: "80331",
+    city: "Munich",
+    countryCode: "DE",
+    latitude: 48.137154,
+    longitude: 11.576124,
+    arrivalDirections: "Ring the bell.",
+  },
+  bookedRooms: [
+    { name: "Double", attributes: { locationSource: "property" } },
+    {
+      name: "Beach Villa",
+      attributes: {
+        locationSource: "custom",
+        locationAddress: "Fraunhoferstraße 5, 80469 München",
+        locationPrecision: "approximate",
+        locationArea: "Isarvorstadt",
+        latitude: 48.1301234,
+        longitude: 11.5734567,
+      },
+    },
+  ],
+};
+
+async function email(
+  pageLanguage: unknown,
+  kind: BookingLifecycleEmailInput["kind"] = "final_confirmation",
+  booking: Partial<Booking> = {},
+): Promise<{ subject: string; text: string }> {
+  let payload = "";
+  await enqueueBookingLifecycleEmailJob(
+    {
+      async query(text: string, values?: readonly unknown[]) {
+        if (text.includes("INSERT INTO platform.domain_events"))
+          return { rows: [{ eventId: "event" }] as never[] };
+        if (!text.includes("INSERT INTO platform.jobs")) return { rows: [] };
+        payload = String(values?.[8]);
+        return { rows: [{ jobId: "job", replay: false }] as never[] };
+      },
+    },
+    {
+      kind,
+      occurredAt: "2026-09-01T10:00:00.000Z",
+      booking: {
+        ...full,
+        bookingMetadata: { ...(full.bookingMetadata as object), pageLanguage },
+        ...booking,
+      },
+    },
+  );
+  return JSON.parse(payload) as { subject: string; text: string };
+}
+
+describe("the guest's confirmation email in the booking page's language (VAY-2680)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("writes the whole email in the saved language; what the hotel and the guest typed stays", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const { subject, text } = await email("de");
+    expect(subject).toBe("Buchung bestätigt - VAY-001");
+    expect(text).toBe(
+      [
+        "Hallo Ana Silva,",
+        "Ihre Buchung bei Hotel Alpenrose ist bestätigt.",
+        "Aufenthalt: Mo., 12. Okt. 2026 bis Mi., 14. Okt. 2026",
+        "Gesamt: 600.00 EUR",
+        "Mit Karte bezahlt: 200.00 EUR",
+        "Fällig im Hotel: 400.00 EUR",
+        "Zahlungsart: Karte",
+        "Gäste: 2 Erwachsene, 1 Kind",
+        "Zimmer: 2",
+        "Unterkunft: Double + Beach Villa",
+        "Inklusive mit Ihrem Angebot: Welcome drink",
+        "Zusatzleistungen: Breakfast × 2 (12. Okt. – 13. Okt.), Airport transfer × 1 (Mo., 12. Okt.)",
+        "Besondere Wünsche: Late arrival",
+        "Stornierung: Kostenlose Stornierung bis Ende Fr., 9. Okt. 2026, Ortszeit des Hotels. Danach zahlen Sie den Gesamtbetrag (600.00 EUR).",
+        "Hier wohnen Sie:\nHotel Alpenrose · Double\nMarienplatz 1, Altstadt, 80331 Munich, Deutschland\nHinweise zur Anreise: Ring the bell.\nIn Google Maps öffnen: https://www.google.com/maps/dir/?api=1&destination=48.137154,11.576124",
+        "Beach Villa\nFraunhoferstraße 5, 80469 München\nAuf der Buchungsseite war nur das Gebiet angegeben: Isarvorstadt. Oben steht die genaue Adresse.\nIn Google Maps öffnen: https://www.google.com/maps/dir/?api=1&destination=48.1301234,11.5734567",
+        "Buchungsreferenz: VAY-001",
+        "Wir freuen uns auf Sie!",
+      ].join("\n\n"),
+    );
+  });
+
+  it("leaves no English line in any other language, with and without the optional parts", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const bare: Partial<Booking> = {
+      guestName: null,
+      propertyName: null,
+      paymentMethod: "pay_at_property",
+      adults: 1,
+      children: 0,
+      addonLines: [],
+      accommodation: null,
+      specialRequests: null,
+    };
+    for (const booking of [{}, bare]) {
+      const english = await email("en", "final_confirmation", booking);
+      // The same words in another language: the hotel's name, the address, the reference.
+      const typed = /^(Hotel Alpenrose · Double|Beach Villa|Fraunhoferstraße 5, 80469 München|)$/;
+      for (const language of LANGUAGES.filter((code) => code !== "en")) {
+        const other = await email(language, "final_confirmation", booking);
+        expect(other.subject, language).not.toBe(english.subject);
+        const lines = other.text.split("\n").filter((line) => !typed.test(line));
+        expect(
+          lines.filter((line) => english.text.split("\n").includes(line)),
+          language,
+        ).toEqual(["es", "id"].includes(language) ? ["Total: 600.00 EUR"] : []);
+        expect(other.text.split("\n"), language).toHaveLength(english.text.split("\n").length);
+        expect(other.text, language).not.toMatch(/undefined|null|[{}]/);
+      }
+    }
+  });
+
+  it("stays in English while the setting is off, without a language, and for a language the page doesn't have", async () => {
+    const english = await email(undefined);
+    expect(english.subject).toBe("Booking confirmed - VAY-001");
+    expect(english.text).toBe(
+      [
+        "Hi Ana Silva,",
+        "Your booking at Hotel Alpenrose is confirmed.",
+        "Stay: Mon, 12 Oct 2026 to Wed, 14 Oct 2026",
+        "Total: 600.00 EUR",
+        "Paid by card: 200.00 EUR",
+        "Due at the hotel: 400.00 EUR",
+        "Payment method: Card",
+        "Guests: 2 adults, 1 children",
+        "Rooms: 2",
+        "Accommodation: Double + Beach Villa",
+        "Included with your offer: Welcome drink",
+        "Add-ons: Breakfast × 2 (12 Oct – 13 Oct), Airport transfer × 1 (Mon 12 Oct)",
+        "Special requests: Late arrival",
+        "Cancellation: Free cancellation until the end of Fri, 9 Oct 2026, hotel time. After that, you pay the full amount (600.00 EUR).",
+        "Where you'll stay:\nHotel Alpenrose · Double\nMarienplatz 1, Altstadt, 80331 Munich, Germany\nArrival directions: Ring the bell.\nOpen in Google Maps: https://www.google.com/maps/dir/?api=1&destination=48.137154,11.576124",
+        "Beach Villa\nFraunhoferstraße 5, 80469 München\nYour booking page showed the area, Isarvorstadt. This is the exact address.\nOpen in Google Maps: https://www.google.com/maps/dir/?api=1&destination=48.1301234,11.5734567",
+        "Booking reference: VAY-001",
+        "We look forward to welcoming you!",
+      ].join("\n\n"),
+    );
+    expect(await email("de")).toEqual(english);
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    for (const language of [undefined, null, "", "en", "ja", "DE", "__proto__", 3, { de: 1 }])
+      expect(await email(language), String(language)).toEqual(english);
+  });
+
+  it("keeps every other email in English, the hotel's and the guest's", async () => {
+    const kinds = [
+      "booking_accepted",
+      "booking_updated",
+      "booking_canceled",
+      "request_received",
+      "reserved_pending_payment",
+      "host_new_booking",
+    ] as const;
+    const before = await Promise.all(kinds.map((kind) => email(undefined, kind)));
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    expect(await Promise.all(kinds.map((kind) => email("de", kind)))).toEqual(before);
+  });
+
+  it("says what the booking page says, in every language", () => {
+    for (const language of LANGUAGES) {
+      const page = JSON.parse(
+        readFileSync(
+          new URL(`../../../booking-web/messages/${language}.json`, import.meta.url),
+          "utf8",
+        ),
+      );
+      const { cancelLine, labels, payment } = GUEST_EMAIL_TEXTS[language];
+      // VAY-2392: the cancellation line, part by part.
+      expect(Object.keys(cancelLine)).toEqual(Object.keys(GUEST_EMAIL_TEXTS.en.cancelLine));
+      for (const [key, words] of Object.entries(cancelLine))
+        expect(
+          key.split(".").reduce((node, part) => node?.[part], page.confirmation.cancelLine),
+          `${language} ${key}`,
+        ).toBe(words);
+      expect(
+        {
+          total: labels.total,
+          paidByCard: labels.paidByCard,
+          dueAtHotel: labels.dueAtHotel,
+          guests: labels.guests,
+          perkIncluded: labels.withOffer,
+          addons: labels.addons,
+          payAtProperty: payment.payAtProperty,
+          where: labels.where,
+          specialRequests: labels.specialRequests,
+        },
+        language,
+      ).toEqual({
+        total: page.confirmation.total,
+        paidByCard: page.confirmation.paidByCard,
+        dueAtHotel: page.confirmation.dueAtHotel,
+        guests: page.confirmation.guests,
+        perkIncluded: page.confirmation.perkIncluded,
+        addons: page.confirmation.addons,
+        payAtProperty: page.payment.payAtProperty,
+        where: page.roomPlace.title,
+        specialRequests: page.guestDetails.specialRequests,
+      });
+    }
+  });
+
+  it("names the other payment methods in English as the PMS does", () => {
+    for (const method of [
+      "card",
+      "credit_card",
+      "bank_transfer",
+      "cash",
+      "manual_card",
+      "paypal",
+      "xendit",
+      null,
+    ])
+      expect(GUEST_EMAIL_TEXTS.en.payment[paymentMethodLabelKey(method)]).toBe(
+        paymentMethodLabel(method),
+      );
+  });
+});
