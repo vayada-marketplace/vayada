@@ -60,6 +60,9 @@ export async function bootstrapPublishedChannexOffer(
       room.offers.some((offer) => offer.id === saved.offerId),
   );
   if (!room) return { kind: "unavailable", reason: "published_offer_missing" };
+  // VAY-2698: an offer switched off in the PMS is sold nowhere, so it gets no Channex rate.
+  if (room.offers.some((offer) => offer.id === saved.offerId && offer.sale === "not_sold"))
+    return { kind: "unavailable", reason: "published_offer_not_sold" };
   const plan = planChannexOfferConfiguration(room, saved.offerId, saved.primaryOccupancy);
   if (plan.kind !== "planned") return plan;
   // VAY-2108 D5: an active offer stays current across publications while its provider
