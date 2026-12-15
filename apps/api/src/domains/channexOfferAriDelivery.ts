@@ -477,6 +477,22 @@ async function resolvePlan(
         }
       : closed;
   }
+  // Decision 282: a rate whose sales are closed gets its stop-sell even when its offer changed, so the
+  // rollback's "wait for the stop-sell" ends. Closing is always safe; an open rate is skipped as before.
+  if (
+    desired.reason === "active_offer_configuration_changed" &&
+    (
+      await client.query<{ closed: boolean }>(
+        `SELECT sales_state='closed' AS closed FROM pms.channex_offer_targets WHERE id=$1`,
+        [targetId],
+      )
+    ).rows[0]?.closed
+  ) {
+    const closed = await closedPlan(client, lease, targetId);
+    return closed.kind === "closed"
+      ? { kind: "plan" as const, plan: closed as DeliveryPlan }
+      : closed;
+  }
   if (
     desired.reason === "active_offer_configuration_changed" ||
     desired.reason === "active_offer_binding_changed"

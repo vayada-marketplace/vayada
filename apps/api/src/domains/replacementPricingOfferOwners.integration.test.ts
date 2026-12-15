@@ -11878,6 +11878,13 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
           [f.claim.targetId],
         )
       ).rows[0]!.configuration;
+      // A live rate on sale; a rate whose sales are closed is always closed (decision 282).
+      await pool.query(
+        "UPDATE pms.channex_offer_targets SET sales_state='open',sales_state_changed_at=now() WHERE id=$1",
+        [f.claim.targetId],
+      );
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
       const change = liveOfferChanges[kind];
       if (change) await setLiveRate(f.claim.targetId, change);
       else await setLiveRate(f.claim.targetId, (rate) => ({ ...rate, meal_type: "breakfast" }));
@@ -11937,6 +11944,42 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       });
     },
   );
+  it("still closes a changed rate whose sales are closed, so close-sales ends (decision 282)", async () => {
+    const f = await deliveryFixture();
+    for (let i = 0; i < 2; i++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    }
+    await setLiveRate(f.claim.targetId, (rate) => ({ ...rate, meal_type: "breakfast" }));
+    await pool.query(
+      "UPDATE pms.channex_offer_targets SET sales_state='closed',sales_state_changed_at=now() WHERE id=$1",
+      [f.claim.targetId],
+    );
+    // With the switch off a changed offer is skipped, but not once its sales are closed.
+    const closing = await prepareNextChannexOfferAriDelivery(pool, f.input, {
+      changedOffers: "skip",
+    });
+    if (closing.kind !== "prepared") throw new Error(JSON.stringify(closing));
+    expect(closing.targetId).toBe(f.claim.targetId);
+    const posted: unknown[] = [];
+    await closing.dispatch(async (request) => {
+      posted.push(request.body);
+      return f.accepted();
+    });
+    expect((posted[0] as { values: unknown[] }).values).toEqual([
+      {
+        property_id: expect.any(String),
+        rate_plan_id: expect.any(String),
+        date_from: f.today,
+        date_to: f.horizon,
+        stop_sell: true,
+      },
+    ]);
+    expect(await f.reconcile()).toMatchObject({ kind: "pending_deliveries_reconciled" });
+    expect(
+      await prepareNextChannexOfferAriDelivery(pool, f.input, { changedOffers: "skip" }),
+    ).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+  });
   it("closes a live rate whose main guest count the room no longer takes (VAY-2694)", async () => {
     const f = await deliveryFixture();
     for (let i = 0; i < 2; i++) {

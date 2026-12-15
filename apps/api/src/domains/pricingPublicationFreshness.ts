@@ -180,7 +180,11 @@ export function createPricingPublicationFreshnessAlert(options: {
     const named = [
       ...summary.staleProperties.map((row) => `${row.propertyId} stale ${row.stale.join(",")}`),
       ...summary.unreadableProperties.map((row) => `${row.propertyId} unreadable`),
-      ...summary.channexOfferProperties.map((row) => `${row.propertyId} offers ${row.reasons}`),
+      // Without the "N offer target(s)" count: another count of the same reasons isn't news.
+      ...summary.channexOfferProperties.map(
+        (row) =>
+          `${row.propertyId} offers ${row.reasons?.replace(/^\d+ offer target\(s\) not delivered: /, "")}`,
+      ),
       ...summary.channexFailedProperties.map((row) => `${row.propertyId} failed ${row.reasons}`),
     ];
     const sameDay = lastSentAt !== undefined && now.getTime() - lastSentAt < DAY_MS;

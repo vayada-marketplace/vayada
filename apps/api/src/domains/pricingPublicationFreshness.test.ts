@@ -214,10 +214,24 @@ describe("createPricingPublicationFreshnessAlert", () => {
       alert(summarizePricingPublicationFreshness([], [closed("h-1"), closed("h-2")])),
     ).resolves.toBe(true);
     expect(send).toHaveBeenCalledTimes(2);
-    // The day's emails add up: h-2 alone was named today already. A new reason at h-1 is news.
+    // The day's emails add up: h-2 alone was named today already, and so was h-1's reason, whatever
+    // the count. A new reason at h-1 is news.
     await expect(alert(summarizePricingPublicationFreshness([], [closed("h-2")]))).resolves.toBe(
       false,
     );
+    await expect(
+      alert(
+        summarizePricingPublicationFreshness(
+          [],
+          [
+            {
+              ...closed("h-1"),
+              reasons: "2 offer target(s) not delivered: offer_closed_meals_changed",
+            },
+          ],
+        ),
+      ),
+    ).resolves.toBe(false);
     await expect(
       alert(
         summarizePricingPublicationFreshness([], [closed("h-1", "offer_more_guests_not_sold")]),
