@@ -71,7 +71,12 @@ export type GuestEmailTexts = {
     string
   >;
   /** VAY-2707: the rest of the guest's emails. `p` is the hotel's name; null only in theory. */
-  declined: { subject: (reference: string) => string; lead: (p: string | null) => string };
+  declined: {
+    subject: (reference: string) => string;
+    lead: (p: string | null) => string;
+    /** Decision 310: a card request's hold, as the confirmation page words it (`declinedCardSubtitle`). */
+    cardHoldReleased: string;
+  };
   pending: {
     subject: (reference: string) => string;
     leadBank: (p: string | null) => string;
@@ -93,6 +98,8 @@ export type GuestEmailTexts = {
     lead: (p: string | null) => string;
     noPayment: string;
     alreadySent: (p: string | null) => string;
+    /** Decision 310: every expired booking says so. */
+    nothingCharged: string;
   };
   extrasConfirmed: {
     subject: (reference: string) => string;
@@ -101,7 +108,8 @@ export type GuestEmailTexts = {
   };
   extrasDeclined: {
     subject: (reference: string) => string;
-    lead: (p: string | null, extras: string) => string;
+    /** Decision 310: one extra is named in the singular. */
+    lead: (p: string | null, extras: string, count: number) => string;
   };
   /** A payment deadline that isn't known. */
   deadlineSoon: string;
@@ -209,6 +217,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     declined: {
       subject: (reference) => `Booking request update - ${reference}`,
       lead: (p) => `We couldn't accept your booking request for ${p ?? "our property"}.`,
+      cardHoldReleased: "Any authorization hold on your card has been released.",
     },
     pending: {
       subject: (reference) => `Your room is reserved pending payment - ${reference}`,
@@ -238,6 +247,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPayment: "We didn't receive your payment by the deadline, so the room is no longer held.",
       alreadySent: (p) =>
         `If you've already sent the money, please contact ${p ?? "our property"}.`,
+      nothingCharged: "Nothing has been charged.",
     },
     extrasConfirmed: {
       subject: (reference) => `Your extras are confirmed - ${reference}`,
@@ -246,8 +256,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `About your extras - ${reference}`,
-      lead: (p, extras) =>
-        `We can't offer these extras for your stay at ${p ?? "our property"}: ${extras}. Nothing has been charged.`,
+      lead: (p, extras, count) =>
+        `We can't offer ${count === 1 ? "this extra" : "these extras"} for your stay at ${p ?? "our property"}: ${extras}. Nothing has been charged.`,
     },
     deadlineSoon: "as soon as possible",
     bank: {
@@ -374,6 +384,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     declined: {
       subject: (reference) => `Zu Ihrer Buchungsanfrage - ${reference}`,
       lead: (p) => `Ihre Buchungsanfrage bei ${p ?? "uns"} konnten wir leider nicht annehmen.`,
+      cardHoldReleased: "Die Autorisierung auf Ihrer Karte wurde freigegeben.",
     },
     pending: {
       subject: (reference) => `Ihr Zimmer ist bis zur Zahlungsfrist reserviert - ${reference}`,
@@ -404,6 +415,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         "Ihre Zahlung ist nicht bis zum Ablauf der Frist eingegangen, daher ist das Zimmer nicht mehr reserviert.",
       alreadySent: (p) =>
         `Falls Sie bereits bezahlt haben, wenden Sie sich bitte an ${p ?? "das Hotel"}.`,
+      nothingCharged: "Es wurde nichts berechnet.",
     },
     extrasConfirmed: {
       subject: (reference) => `Ihre Zusatzleistungen sind bestätigt - ${reference}`,
@@ -412,8 +424,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Zu Ihren Zusatzleistungen - ${reference}`,
-      lead: (p, extras) =>
-        `Diese Zusatzleistungen können wir für Ihren Aufenthalt bei ${p ?? "uns"} leider nicht anbieten: ${extras}. Es wurde nichts berechnet.`,
+      lead: (p, extras, count) =>
+        `${count === 1 ? "Diese Zusatzleistung" : "Diese Zusatzleistungen"} können wir für Ihren Aufenthalt bei ${p ?? "uns"} leider nicht anbieten: ${extras}. Es wurde nichts berechnet.`,
     },
     deadlineSoon: "so bald wie möglich",
     bank: {
@@ -533,6 +545,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     declined: {
       subject: (reference) => `Sobre tu solicitud de reserva - ${reference}`,
       lead: (p) => `No hemos podido aceptar tu solicitud de reserva en ${p ?? "el alojamiento"}.`,
+      cardHoldReleased: "La retención de autorización en tu tarjeta ha sido liberada.",
     },
     pending: {
       subject: (reference) => `Tu habitación está reservada a la espera del pago - ${reference}`,
@@ -564,6 +577,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         "No hemos recibido tu pago antes de la fecha límite, así que la habitación ya no está reservada.",
       alreadySent: (p) =>
         `Si ya has enviado el dinero, ponte en contacto con ${p ?? "el alojamiento"}.`,
+      nothingCharged: "No se ha cobrado nada.",
     },
     extrasConfirmed: {
       subject: (reference) => `Tus extras están confirmados - ${reference}`,
@@ -572,8 +586,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Sobre tus extras - ${reference}`,
-      lead: (p, extras) =>
-        `No podemos ofrecer estos extras para tu estancia en ${p ?? "el alojamiento"}: ${extras}. No se ha cobrado nada.`,
+      lead: (p, extras, count) =>
+        `No podemos ofrecer ${count === 1 ? "este extra" : "estos extras"} para tu estancia en ${p ?? "el alojamiento"}: ${extras}. No se ha cobrado nada.`,
     },
     deadlineSoon: "lo antes posible",
     bank: {
@@ -702,6 +716,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       subject: (reference) => `Votre demande de réservation - ${reference}`,
       lead: (p) =>
         `Nous n’avons pas pu accepter votre demande de réservation pour ${p ?? "l’établissement"}.`,
+      cardHoldReleased: "L'autorisation de prélèvement sur votre carte a été levée.",
     },
     pending: {
       subject: (reference) => `Votre chambre est réservée en attente de paiement - ${reference}`,
@@ -732,6 +747,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         "Nous n’avons pas reçu votre paiement avant la date limite, la chambre n’est donc plus réservée.",
       alreadySent: (p) =>
         `Si vous avez déjà effectué le paiement, veuillez contacter ${p ?? "l’établissement"}.`,
+      nothingCharged: "Rien n’a été débité.",
     },
     extrasConfirmed: {
       subject: (reference) => `Vos suppléments sont confirmés - ${reference}`,
@@ -741,8 +757,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Au sujet de vos suppléments - ${reference}`,
-      lead: (p, extras) =>
-        `Nous ne pouvons pas proposer ces suppléments pour votre séjour à ${p ?? "l’établissement"} : ${extras}. Rien n’a été débité.`,
+      lead: (p, extras, count) =>
+        `Nous ne pouvons pas proposer ${count === 1 ? "ce supplément" : "ces suppléments"} pour votre séjour à ${p ?? "l’établissement"} : ${extras}. Rien n’a été débité.`,
     },
     deadlineSoon: "dès que possible",
     bank: {
@@ -874,6 +890,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       subject: (reference) => `Kabar tentang permintaan pemesanan Anda - ${reference}`,
       lead: (p) =>
         `Mohon maaf, kami tidak dapat menyetujui permintaan pemesanan Anda di ${p ?? "properti kami"}.`,
+      cardHoldReleased: "Otorisasi pada kartu Anda telah dilepaskan.",
     },
     pending: {
       subject: (reference) => `Kamar Anda ditahan sambil menunggu pembayaran - ${reference}`,
@@ -903,6 +920,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPayment:
         "Pembayaran Anda tidak masuk sebelum batas waktu, sehingga kamar tidak lagi ditahan.",
       alreadySent: (p) => `Jika Anda sudah membayar, silakan hubungi ${p ?? "properti kami"}.`,
+      nothingCharged: "Tidak ada biaya yang dibebankan.",
     },
     extrasConfirmed: {
       subject: (reference) => `Tambahan Anda telah dikonfirmasi - ${reference}`,
@@ -913,7 +931,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Tentang tambahan Anda - ${reference}`,
-      lead: (p, extras) =>
+      lead: (p, extras, count) =>
         `Mohon maaf, kami tidak dapat menyediakan tambahan ini untuk masa inap Anda di ${p ?? "properti kami"}: ${extras}. Tidak ada biaya yang dibebankan.`,
     },
     deadlineSoon: "secepatnya",
@@ -1041,6 +1059,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       subject: (reference) => `Over uw boekingsaanvraag - ${reference}`,
       lead: (p) =>
         `We konden uw boekingsaanvraag bij ${p ?? "onze accommodatie"} helaas niet accepteren.`,
+      cardHoldReleased: "Een eventueel gereserveerd bedrag op uw kaart is vrijgegeven.",
     },
     pending: {
       subject: (reference) => `Uw kamer is gereserveerd in afwachting van betaling - ${reference}`,
@@ -1072,6 +1091,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         "We hebben uw betaling niet vóór de uiterste datum ontvangen, dus de kamer is niet meer gereserveerd.",
       alreadySent: (p) =>
         `Hebt u het geld al overgemaakt? Neem dan contact op met ${p ?? "onze accommodatie"}.`,
+      nothingCharged: "Er is niets afgeschreven.",
     },
     extrasConfirmed: {
       subject: (reference) => `Uw extra’s zijn bevestigd - ${reference}`,
@@ -1081,8 +1101,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Over uw extra’s - ${reference}`,
-      lead: (p, extras) =>
-        `Deze extra’s kunnen we helaas niet aanbieden voor uw verblijf bij ${p ?? "onze accommodatie"}: ${extras}. Er is niets afgeschreven.`,
+      lead: (p, extras, count) =>
+        `${count === 1 ? "Deze extra" : "Deze extra’s"} kunnen we helaas niet aanbieden voor uw verblijf bij ${p ?? "onze accommodatie"}: ${extras}. Er is niets afgeschreven.`,
     },
     deadlineSoon: "zo snel mogelijk",
     bank: {

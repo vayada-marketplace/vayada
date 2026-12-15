@@ -187,6 +187,60 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     );
   });
 
+  it("adds decision 310's sentences in English too", async () => {
+    const lines = async (
+      kind: BookingLifecycleEmailInput["kind"],
+      booking: Partial<Booking>,
+      extra = {},
+    ) => {
+      let payload = "";
+      await enqueueBookingLifecycleEmailJob(
+        {
+          async query(text: string, values?: readonly unknown[]) {
+            if (text.includes("INSERT INTO platform.domain_events"))
+              return { rows: [{ eventId: "event" }] as never[] };
+            if (!text.includes("INSERT INTO platform.jobs")) return { rows: [] };
+            payload = String(values?.[8]);
+            return { rows: [{ jobId: "job", replay: false }] as never[] };
+          },
+        },
+        {
+          kind,
+          occurredAt: "2026-09-01T10:00:00.000Z",
+          booking: { ...full, bookingMetadata: {}, ...booking },
+          ...extra,
+        },
+      );
+      return (JSON.parse(payload) as { text: string }).text.split("\n\n");
+    };
+    expect((await lines("booking_rejected", { paymentMethod: "card" }))[1]).toBe(
+      "We couldn't accept your booking request for Hotel Alpenrose. Any authorization hold on your card has been released.",
+    );
+    expect((await lines("booking_rejected", { paymentMethod: "pay_at_property" }))[1]).toBe(
+      "We couldn't accept your booking request for Hotel Alpenrose.",
+    );
+    expect(
+      (await lines("booking_expired", { paymentMethod: "pay_at_property" })).slice(1, 3),
+    ).toEqual(["Your booking for Hotel Alpenrose has expired.", "Nothing has been charged."]);
+    expect(
+      (
+        await lines(
+          "extras_declined",
+          {},
+          {
+            extras: {
+              items: [{ name: "Late check-out", amountMinor: "0" }],
+              totalMinor: "0",
+              currency: "EUR",
+            },
+          },
+        )
+      )[1],
+    ).toBe(
+      "We can't offer this extra for your stay at Hotel Alpenrose: Late check-out. Nothing has been charged.",
+    );
+  });
+
   it("writes one adult and one child in the singular in English", async () => {
     const guests = async (adults: number, children: number) =>
       (await email(undefined, "final_confirmation", { adults, children })).text
@@ -337,11 +391,29 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
       "Falls Ihre Überweisung zu spät eingehen könnte, wenden Sie sich bitte an Hotel Alpenrose.",
     );
     const expired = await send("booking_expired");
-    expect(expired.text.split("\n\n").slice(1, 4)).toEqual([
+    expect(expired.text.split("\n\n").slice(1, 5)).toEqual([
       "Ihre Buchung bei Hotel Alpenrose ist abgelaufen.",
       "Ihre Zahlung ist nicht bis zum Ablauf der Frist eingegangen, daher ist das Zimmer nicht mehr reserviert.",
+      "Es wurde nichts berechnet.",
       "Falls Sie bereits bezahlt haben, wenden Sie sich bitte an Hotel Alpenrose.",
     ]);
+    // Decision 310: a request that simply ran out says so too; a declined card request says its hold is gone.
+    expect(
+      (
+        await send(
+          "booking_expired",
+          {},
+          { paymentMethod: "pay_at_property", bookingMetadata: { pageLanguage: "de" } },
+        )
+      ).text
+        .split("\n\n")
+        .slice(1, 3),
+    ).toEqual(["Ihre Buchung bei Hotel Alpenrose ist abgelaufen.", "Es wurde nichts berechnet."]);
+    expect(
+      (await send("booking_rejected", {}, { paymentMethod: "card" })).text.split("\n\n")[1],
+    ).toBe(
+      "Ihre Buchungsanfrage bei Hotel Alpenrose konnten wir leider nicht annehmen. Die Autorisierung auf Ihrer Karte wurde freigegeben.",
+    );
     const declined = await send("booking_rejected", { guestMessage: "Leider ausgebucht." });
     expect(declined.subject).toBe("Zu Ihrer Buchungsanfrage - VAY-001");
     expect(declined.text.split("\n\n").slice(1, 3)).toEqual([
@@ -364,6 +436,16 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
       "- Airport transfer: 250.000 IDR\n- Breakfast: 125,50 IDR",
       "Sie zahlen 250.125,50 IDR im Hotel. Es wurde nichts berechnet.",
     ]);
+    const oneExtra = await send("extras_declined", {
+      extras: {
+        items: [{ name: "Late check-out", amountMinor: "0" }],
+        totalMinor: "0",
+        currency: "IDR",
+      },
+    });
+    expect(oneExtra.text.split("\n\n")[1]).toBe(
+      "Diese Zusatzleistung können wir für Ihren Aufenthalt bei Hotel Alpenrose leider nicht anbieten: Late check-out. Es wurde nichts berechnet.",
+    );
     const extrasNo = await send("extras_declined", { ...extras, guestMessage: "Shuttle is full." });
     expect(extrasNo.text.split("\n\n").slice(1, 3)).toEqual([
       "Diese Zusatzleistungen können wir für Ihren Aufenthalt bei Hotel Alpenrose leider nicht anbieten: Airport transfer, Breakfast. Es wurde nichts berechnet.",

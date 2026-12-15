@@ -772,7 +772,11 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       subject: texts.extrasDeclined.subject(booking.bookingReference),
       text: [
         hi,
-        texts.extrasDeclined.lead(hotel, extras.items.map((item) => item.name).join(", ")),
+        texts.extrasDeclined.lead(
+          hotel,
+          extras.items.map((item) => item.name).join(", "),
+          extras.items.length,
+        ),
         ...(input.guestMessage ? [messageFromUs(input.guestMessage, texts)] : []),
         reference,
       ].join("\n\n"),
@@ -872,7 +876,10 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       subject: texts.declined.subject(booking.bookingReference),
       text: [
         hi,
-        texts.declined.lead(hotel),
+        // Decision 310: a card request's hold is released on decline (`declinedCardSubtitle`).
+        booking.paymentMethod === "card"
+          ? `${texts.declined.lead(hotel)} ${texts.declined.cardHoldReleased}`
+          : texts.declined.lead(hotel),
         ...(input.guestMessage ? [messageFromUs(input.guestMessage, texts)] : []),
         reference,
       ].join("\n\n"),
@@ -903,9 +910,9 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       text: [
         hi,
         texts.expired.lead(hotel),
-        ...(manualPricingPayment(booking)
-          ? [texts.expired.noPayment, texts.expired.alreadySent(hotel)]
-          : []),
+        ...(manualPricingPayment(booking) ? [texts.expired.noPayment] : []),
+        texts.expired.nothingCharged,
+        ...(manualPricingPayment(booking) ? [texts.expired.alreadySent(hotel)] : []),
         reference,
       ].join("\n\n"),
     };
