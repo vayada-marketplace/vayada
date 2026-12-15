@@ -463,10 +463,13 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     const derivedOption = channexDerivedOption({ markupPercent: markup, stopSell: true });
     // Noted once per run, before the first send; a send again is the same set.
     if (!found.matchesSent) {
+      let over = false;
       const noted = await write(
         lease,
         async (client) => {
-          if (!(await saveSelfServeCheckStep(client, run, { matchesSent: true }))) return;
+          // A run that's over sends nothing.
+          over = !(await saveSelfServeCheckStep(client, run, { matchesSent: true }));
+          if (over) return;
           await auditSelfServe(client, propertyId, system, "go_live_check_matches_sent", {
             ota,
             checkId: run.checkId,
@@ -476,6 +479,10 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
         { keep: true },
       );
       if (!noted) return "idle";
+      if (over) {
+        await write(lease, async () => undefined);
+        return "idle";
+      }
     }
     let lost: ChannexChannelError | null = null;
     try {

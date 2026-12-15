@@ -1133,6 +1133,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       );
       expect(await at.resume()).toEqual({ ok: false, code: "matches_incomplete" });
       expect(await at.channel()).toEqual({ phase: "matching", problem: null });
+      expect(await at.check()).toMatchObject({ status: "done", blockers: ["matches_incomplete"] });
     });
 
     it("no longer holds once prices, markup or the channel's rooms changed", async () => {
@@ -1822,6 +1823,26 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       // A check that runs can't be removed from under it; nor can a refused start retry imports.
       const other = await ready();
       await other.start();
+      const running = (
+        await db.query<{ connectedAt: Date; hotelId: string }>(
+          `SELECT created_at AS "connectedAt", ota_property_id AS "hotelId"
+             FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+          [other.id],
+        )
+      ).rows[0]!;
+      expect(
+        await createChannexSelfServeRemove({ pool: db, channex: other.channex })(
+          owner(other.user),
+          other.id,
+          "booking_com",
+          {
+            ota: "booking_com",
+            otaPropertyId: running.hotelId,
+            connectedAt: running.connectedAt.toISOString(),
+          },
+        ),
+      ).toEqual({ status: 409, body: { code: "channel_busy" } });
+      expect(other.state.deleted).toBe(false);
       expect(await other.check.start(owner(other.user), other.id, "booking_com")).toEqual({
         status: 409,
         body: { code: "channel_busy" },

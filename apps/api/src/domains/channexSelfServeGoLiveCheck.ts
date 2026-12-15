@@ -261,6 +261,12 @@ export async function resumeSelfServeCheck(
     return { ok: false, code: "nothing_to_retry" };
   const matches = await selfServeMatchesReady(client, propertyId, ota);
   if (matches !== "ready") {
+    // As when the check's own first step finds it: the check says why the channel went back.
+    await client.query(
+      `UPDATE pms.channex_self_serve_go_live_checks
+          SET blockers = '{matches_incomplete}', updated_at = clock_timestamp() WHERE id = $1::uuid`,
+      [check.checkId],
+    );
     await movePhase(client, propertyId, ota, selfServePhaseBefore(channel), null);
     return { ok: false, code: matches };
   }
