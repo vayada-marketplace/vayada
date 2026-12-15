@@ -396,7 +396,7 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
       step: "create_rates",
       progress: { roomTypes: { done: 1, total: 1 }, rates: { done: 0, total: 1 } },
     });
-    // Each rate and room type makes the step's limit longer: 3 h + 75 min + 45 min here.
+    // Each rate and room type makes the step's limit longer: 1 h + 10 min + 10 min here (VAY-2679).
     const waited = async (time: string) => {
       await db.query(
         "UPDATE pms.channex_self_serve_setups SET step_started_at=now()-$2::interval WHERE property_id=$1",
@@ -405,8 +405,8 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
       await setup.advance(id);
       return (await row(id)).status;
     };
-    expect(await waited("4 hours 50 minutes")).toBe("running");
-    expect(await waited("5 hours 10 minutes")).toBe("stopped");
+    expect(await waited("1 hour 10 minutes")).toBe("running");
+    expect(await waited("1 hour 30 minutes")).toBe("stopped");
     await setup.retry(context, id);
     const target = await activeRate(db, id, connection, room);
     await setup.advance(id);

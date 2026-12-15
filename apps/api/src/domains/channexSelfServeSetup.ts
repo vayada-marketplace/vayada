@@ -93,14 +93,14 @@ const STEP_LIMIT_MS: Readonly<Record<ChannexSelfServeStep, number>> = {
   create_property: 2 * 3_600_000,
   convert_claim: 2 * 3_600_000,
   create_room_types: 2 * 3_600_000,
-  create_rates: 3 * 3_600_000,
+  create_rates: 3_600_000,
   open_sales: 2 * 3_600_000,
   send: 6 * 3_600_000,
   ready: Number.POSITIVE_INFINITY,
 };
-/** The first closed prices go to Channex one night per request, 8 s apart (499 nights a rate), and
- * the free rooms about as slowly: creating the rates takes over an hour per rate. */
-const CREATE_RATES_EXTRA_MS = { rate: 75 * 60_000, roomType: 45 * 60_000 } as const;
+/** A rate's first closed prices and a room type's free rooms go to Channex in batches (VAY-2679): live,
+ * a rate was active about 2 minutes after the save. 10 minutes each leaves room for a slow day. */
+const CREATE_RATES_EXTRA_MS = { rate: 10 * 60_000, roomType: 10 * 60_000 } as const;
 const stepLimitMs = (step: ChannexSelfServeStep, progress: ChannexSelfServeProgress) =>
   STEP_LIMIT_MS[step] +
   (step === "create_rates"
