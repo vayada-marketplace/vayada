@@ -154,12 +154,18 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     const accepted = await email("de", "booking_accepted");
     expect(accepted.subject).toBe("Buchungsanfrage angenommen - VAY-001");
     const confirmed = (await email("de", "final_confirmation")).text.split("\n\n");
-    // The same details as "Booking confirmed", between its own opening and the reference.
+    // The same details and closing as "Booking confirmed", after its own opening.
     expect(accepted.text.split("\n\n")).toEqual([
       "Hallo Ana Silva,",
-      "Ihre Buchungsanfrage für Hotel Alpenrose wurde angenommen.",
-      ...confirmed.slice(2, -1),
+      "Ihre Buchungsanfrage für Hotel Alpenrose wurde angenommen. Ihre Buchung ist damit bestätigt.",
+      ...confirmed.slice(2),
     ]);
+    // Decision 308: English says so too, and ends as "Booking confirmed" does.
+    const english = (await email(undefined, "booking_accepted")).text.split("\n\n");
+    expect(english[1]).toBe(
+      "We've accepted your booking request for Hotel Alpenrose. Your booking is now confirmed.",
+    );
+    expect(english.at(-1)).toBe("We look forward to welcoming you!");
     // Indonesian keeps "received" apart from "accepted": both would be "diterima".
     expect((await email("id", "request_received")).subject).toBe(
       "Permintaan pemesanan terkirim - VAY-001",

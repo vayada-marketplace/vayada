@@ -50,6 +50,8 @@ export type GuestEmailTexts = {
   requestAccepted: {
     subject: (reference: string) => string;
     lead: (property: string | null) => string;
+    /** Decision 308: says the stay is now booked, after the lead. */
+    confirmedNow: string;
   };
   /** The confirmation page's cancellation line, by part (`confirmation.cancelLine`). */
   cancelLine: Readonly<Partial<Record<string, string>>>;
@@ -121,6 +123,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     requestAccepted: {
       subject: (reference) => `Booking request accepted - ${reference}`,
       lead: (property) => `We've accepted your booking request for ${property ?? "our property"}.`,
+      confirmedNow: "Your booking is now confirmed.",
     },
     cancelLine: {
       freeUntil: "Free cancellation until the end of {date}, hotel time.",
@@ -205,6 +208,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         property
           ? `Ihre Buchungsanfrage für ${property} wurde angenommen.`
           : "Ihre Buchungsanfrage wurde angenommen.",
+      confirmedNow: "Ihre Buchung ist damit bestätigt.",
     },
     cancelLine: {
       freeUntil: "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
@@ -289,6 +293,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         property
           ? `Hemos aceptado tu solicitud de reserva en ${property}.`
           : "Hemos aceptado tu solicitud de reserva.",
+      confirmedNow: "Tu reserva ya está confirmada.",
     },
     cancelLine: {
       freeUntil: "Cancelación gratuita hasta el final del {date}, hora local del hotel.",
@@ -375,6 +380,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         property
           ? `Nous avons accepté votre demande de réservation pour ${property}.`
           : "Nous avons accepté votre demande de réservation.",
+      confirmedNow: "Votre réservation est désormais confirmée.",
     },
     cancelLine: {
       freeUntil: "Annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
@@ -462,6 +468,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         property
           ? `Kami telah menyetujui permintaan pemesanan Anda di ${property}.`
           : "Kami telah menyetujui permintaan pemesanan Anda.",
+      confirmedNow: "Pemesanan Anda kini telah dikonfirmasi.",
     },
     cancelLine: {
       freeUntil: "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
@@ -546,6 +553,7 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
         property
           ? `We hebben uw boekingsaanvraag bij ${property} geaccepteerd.`
           : "We hebben uw boekingsaanvraag geaccepteerd.",
+      confirmedNow: "Uw boeking is nu bevestigd.",
     },
     cancelLine: {
       freeUntil: "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",

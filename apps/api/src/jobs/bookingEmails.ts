@@ -816,12 +816,13 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       subject: texts.requestAccepted.subject(booking.bookingReference),
       text: [
         texts.greeting(booking.guestName?.trim() || null),
-        texts.requestAccepted.lead(booking.propertyName || null),
+        `${texts.requestAccepted.lead(booking.propertyName || null)} ${texts.requestAccepted.confirmedNow}`,
         texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
         ...confirmationDetails(booking, texts),
         ...cancellationDetails(booking, input.occurredAt, texts),
         ...whereYoullStay(booking, texts),
         texts.line(texts.labels.reference, booking.bookingReference),
+        texts.closing,
       ].join("\n\n"),
     };
   }
