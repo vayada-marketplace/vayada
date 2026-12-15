@@ -2988,7 +2988,7 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     ).toEqual({ kind: "ready" });
     expect(create).not.toHaveBeenCalled();
   });
-  it("refuses to treat an active offer as current after its provider configuration changed", async () => {
+  it("keeps a live offer whose provider configuration changed on its rate, settled, with no new version", async () => {
     const f = await initialAriFixture();
     await seedCurrentAvailability(f);
     await seedCompletedInitialAri(f);
@@ -3001,9 +3001,10 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         meal: { kind: "breakfast", charge: { kind: "room", amountMinor: "0" } },
       })),
     }));
+    // VAY-2694: the delivery step closes it (changed meals); activation doesn't hold the hotel's other rates.
     expect(await activatePublishedChannexOffers(pool, f.input)).toEqual({
-      kind: "unavailable",
-      reason: "active_offer_configuration_changed",
+      kind: "all_targets_active",
+      count: 2,
     });
     expect(await activeTargetState(f)).toEqual(before);
   });
@@ -3154,6 +3155,12 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
         { offerId: "flex", status: "sealed", revision: 1, active: "1" },
         { offerId: "other", status: "sealed", revision: 1, active: "1" },
       ]);
+      expect(await activeTargetState(f)).toEqual(before);
+      // Settled as it is: the delivery step handles the change, and the hotel's other rates still open.
+      expect(await activatePublishedChannexOffers(pool, f.input)).toEqual({
+        kind: "all_targets_active",
+        count: 2,
+      });
       expect(await activeTargetState(f)).toEqual(before);
     },
   );

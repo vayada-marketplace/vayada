@@ -96,23 +96,27 @@ the Channex room stay the same (VAY-2694): the OTAs are mapped to the rate that 
 one would leave the old one on sale with its last prices. What the active rate gets instead
 (decision 300, `channexOfferChange`):
 
-| Change of the published offer                        | The active rate                                             | Reported as                          |
-| ---------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------ |
-| Meals                                                | `stop_sell: true` for every night, no prices                | `offer_closed_meals_changed`         |
-| Currency                                             | the same                                                    | `offer_closed_currency_changed`      |
-| Fewer guests than the rate sells                     | the same                                                    | `offer_closed_fewer_guests`          |
-| Another way of selling, or an unreadable stored rate | the same                                                    | `offer_closed_setting_changed`       |
-| More guests                                          | prices, rules and closed nights for the guest counts it has | `offer_more_guests_not_sold`         |
-| An offer Channex can't take (child prices)           | skipped: it keeps the last values it got                    | `active_offer_configuration_changed` |
+| Change of the published offer                        | The active rate                                                                                         | Reported as                                       |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Meals                                                | `stop_sell: true` for every night, no prices                                                            | `offer_closed_meals_changed`                      |
+| Currency                                             | the same                                                                                                | `offer_closed_currency_changed`                   |
+| Fewer guests than the rate sells                     | the same                                                                                                | `offer_closed_fewer_guests`                       |
+| Another way of selling, or an unreadable stored rate | the same                                                                                                | `offer_closed_setting_changed`                    |
+| More guests                                          | prices, rules and closed nights for the guest counts it has                                             | `offer_more_guests_not_sold`                      |
+| An offer Channex can't take (child prices)           | closed as above for currency, meals or fewer guests; otherwise skipped: it keeps the last values it got | as above, or `active_offer_configuration_changed` |
 
 `sales_state` isn't touched. When the published offer matches the rate again, the next sync sends its
-prices and opens it. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
+prices and opens it. Activation counts a bound live rate as settled whatever its offer looks like now,
+so a rate the hotel adds next to a changed one still opens. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
 instead, as in the last row, and still creates no new rate.
 
 Every row is in the job result's `skippedOfferTargets`, so the channel manager page shows the sync as
-partial. The hourly pricing check (`pricingPublicationFreshness.ts`) reads those hotels and emails
+partial. The hourly pricing check (`pricingPublicationFreshness.ts`) reads those hotels, and hotels
+whose price sync failed for good (`status = 'failed'`, not retried), and emails
 `PRICING_PUBLICATION_FRESHNESS_ALERT_EMAIL`: once a day while it lasts, and again the same day for a
-hotel the last email didn't name.
+hotel or a reason no email that day named. It leaves out our reserved test hotels and the staging
+sandbox (`RESERVED_TEST_CHANNEX_IDS`, migration 0432): test hotel 65f6b2fc has a failed sync since
+November on purpose. That read runs after the price lists with a 5 s statement timeout.
 
 ## Ownership
 

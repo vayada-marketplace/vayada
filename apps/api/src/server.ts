@@ -3739,16 +3739,18 @@ let activePricingFreshnessCheck: Promise<void> | undefined;
 const runPricingFreshnessCheck = () => {
   if (!pricingFreshnessPool || activePricingFreshnessCheck) return;
   const startedAt = Date.now();
-  activePricingFreshnessCheck = Promise.all([
-    readPricingPublicationFreshness(pricingFreshnessPool),
-    // VAY-2694: hotels whose offers don't reach Booking.com and Airbnb as published. If this read
-    // fails, the price lists are still checked.
-    readChannexOfferSyncProblems(pricingFreshnessPool).catch((error: unknown) => {
-      app.log.warn({ err: error }, "Channex offer sync check failed");
-      return [];
-    }),
-  ])
-    .then(async ([report, channexOffers]) => {
+  const freshnessPool = pricingFreshnessPool;
+  activePricingFreshnessCheck = readPricingPublicationFreshness(freshnessPool)
+    .then(async (report) => {
+      // VAY-2694: hotels whose offers don't reach Booking.com and Airbnb as published, read after the
+      // price lists on the one connection and bounded by statement_timeout. If it fails, the price
+      // lists are still reported.
+      const channexOffers = await readChannexOfferSyncProblems(freshnessPool).catch(
+        (error: unknown) => {
+          app.log.warn({ err: error }, "Channex offer sync check failed");
+          return [];
+        },
+      );
       const summary = summarizePricingPublicationFreshness(report, channexOffers);
       const level = summary.problems > 0 ? "warn" : "info";
       app.log[level](

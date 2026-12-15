@@ -471,10 +471,10 @@ export async function activatePublishedChannexOffers(
       room.offers.map((offer) => ({ roomTypeId: room.roomTypeId, offerId: offer.id })),
     ),
   );
-  // VAY-2108 D5: an active target stays current across publications while its provider
-  // configuration, binding and Channex room are unchanged; ongoing ARI then sends the price,
-  // restriction and closure differences. A changed configuration or binding is never
-  // re-activated here (no new version): it needs an audited reconfiguration.
+  // VAY-2108 D5: an active target stays current across publications while its binding and Channex
+  // room are unchanged; ongoing ARI then sends the price, restriction and closure differences.
+  // Nothing is re-activated here (no new version). A changed binding needs an audited
+  // reconfiguration; a changed offer is handled by the delivery step (VAY-2694).
   const readState = async () => {
     const rows = (
       await pool.query<{
@@ -519,25 +519,16 @@ export async function activatePublishedChannexOffers(
       )
     ).rows;
     let active = 0;
-    let changed: "active_offer_binding_changed" | "active_offer_configuration_changed" | undefined;
+    let changed: "active_offer_binding_changed" | undefined;
     for (const row of rows) {
       if (!row.targetId || row.configuration === null || row.pending) continue;
       if (!row.bound) {
         changed ??= "active_offer_binding_changed";
         continue;
       }
-      const room = current.publication.rooms.find((r) => r.roomTypeId === row.roomTypeId);
-      const plan =
-        room && row.primaryOccupancy !== null
-          ? planChannexOfferConfiguration(room, row.offerId, row.primaryOccupancy)
-          : null;
-      // Compared as JSON so an undefined optional plan key matches the bootstrap's JSONB equality.
-      if (
-        plan?.kind === "planned" &&
-        isDeepStrictEqual(JSON.parse(JSON.stringify(plan.configuration)), row.configuration)
-      )
-        active++;
-      else changed ??= "active_offer_configuration_changed";
+      // VAY-2694: a bound live rate is settled even when its offer changed since: it stays on its rate (no new
+      // version) and the delivery step closes, keeps or skips it and reports why. So the hotel's new rates still open.
+      active++;
     }
     return {
       expected: rows.length,
@@ -690,7 +681,8 @@ export async function readChannexOfferDesiredAri(
           : // The room takes fewer guests now than the rate's main guest count.
             plan.kind === "unavailable" && plan.reason === "invalid_primary_occupancy"
             ? ({ kind: "closed", reason: "fewer_guests" } as const)
-            : null;
+            : // An offer Channex can't take (a price for children): its meals or currency changed all the same.
+              channexUnplannedOfferChange(room, target.offerId, target.configuration);
     if (published && change?.kind === "more_guests")
       sold = new Set(
         channexRateConfiguration(published, target.configuration)!.options.map(
@@ -759,6 +751,37 @@ export async function readChannexOfferDesiredAri(
     through: desired.through,
     values,
   };
+}
+
+/** VAY-2694: an offer Channex can't take as it is now (a price for children) is closed when its currency, its meals
+ * or its guest counts (fewer) differ from its live rate; otherwise it's skipped and keeps its last values. */
+export function channexUnplannedOfferChange(
+  room: Readonly<{
+    currency: string;
+    capacity: Readonly<{ adults: number }>;
+    offers: readonly Readonly<{ id: string; meal: { kind: string } }>[];
+  }>,
+  offerId: string,
+  rate: unknown,
+) {
+  const offer = room.offers.find(({ id }) => id === offerId);
+  const stored = rate && typeof rate === "object" ? (rate as Record<string, unknown>) : null;
+  if (!offer || !stored) return null;
+  if (stored.currency !== room.currency)
+    return { kind: "closed", reason: "currency_changed" } as const;
+  const options = Array.isArray(stored.options) ? (stored.options as unknown[]) : [];
+  if (
+    options.some(
+      (option) =>
+        !option ||
+        typeof option !== "object" ||
+        !Number.isSafeInteger((option as { occupancy?: unknown }).occupancy) ||
+        (option as { occupancy: number }).occupancy > room.capacity.adults,
+    )
+  )
+    return { kind: "closed", reason: "fewer_guests" } as const;
+  if (stored.meal_type !== offer.meal.kind) return { kind: "meals" } as const;
+  return null;
 }
 
 /** Stored configurations are JSONB: compare the plan as JSON so an undefined optional key in the

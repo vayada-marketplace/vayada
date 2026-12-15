@@ -202,6 +202,15 @@ describe("api config", () => {
     expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_BATCH: "off" })).toThrow(
       "PMS_CHANNEX_SELF_SERVE_BATCH must be true or false",
     );
+    // VAY-2694: a live rate whose offer changed is closed unless the switch says no (then skipped).
+    expect(loadConfig(production).channexManagement.changedOfferClose).toBe(true);
+    expect(
+      loadConfig({ ...production, PMS_CHANNEX_CHANGED_OFFER_CLOSE: "false" }).channexManagement
+        .changedOfferClose,
+    ).toBe(false);
+    expect(() => loadConfig({ ...production, PMS_CHANNEX_CHANGED_OFFER_CLOSE: "off" })).toThrow(
+      "PMS_CHANNEX_CHANGED_OFFER_CLOSE must be true or false",
+    );
     // VAY-2684: free rooms before a new rate, for self-serve hotels unless set otherwise.
     expect(loadConfig(production).channexManagement.freeRoomsFirst).toBe("self_serve");
     for (const mode of ["all", "off"])
