@@ -931,7 +931,8 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
     },
     extrasDeclined: {
       subject: (reference) => `Tentang tambahan Anda - ${reference}`,
-      lead: (p, extras, count) =>
+      // Indonesian says "tambahan ini" for one extra and for several.
+      lead: (p, extras) =>
         `Mohon maaf, kami tidak dapat menyediakan tambahan ini untuk masa inap Anda di ${p ?? "properti kami"}: ${extras}. Tidak ada biaya yang dibebankan.`,
     },
     deadlineSoon: "secepatnya",
