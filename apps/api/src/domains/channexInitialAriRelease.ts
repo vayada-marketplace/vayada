@@ -17,6 +17,10 @@ type Receipt = {
 
 type Upload = {
   serviceDate: string;
+  /** VAY-2679: a batch's last night; null for a one-night upload. */
+  batchThrough: string | null;
+  /** VAY-2679: the sending job still waits out Channex's Retry-After (after a 429). */
+  rateLimitedUntil: Date | null;
   timeZone: string | null;
   createdAt: Date;
   senderLeaseUntil: Date | null;
@@ -42,6 +46,9 @@ type Upload = {
  * unresolved: the same body would only be refused again, and someone has to look at it. So does
  * a night already released MAX_UNANSWERED_REPLIES times after a reply without an answer: Channex
  * keeps failing it, and resending forever would hide that.
+ * VAY-2679: a batch follows the same rules by its first night, except that it has passed only with
+ * its last night, a 429 (which waits out Channex's Retry-After) doesn't count as a try, and only the
+ * releases of the current sync job count, so the next sync or Retry tries again.
  */
 export async function releaseUnansweredChannexInitialAri(
   pool: Pool,
@@ -78,6 +85,12 @@ export async function releaseUnansweredChannexInitialAri(
     const upload = (
       await client.query<Upload>(
         `SELECT a.service_date::text AS "serviceDate",l.timezone AS "timeZone",
+           (SELECT max(entry->>'date_to') FROM jsonb_array_elements(
+              CASE WHEN a.request_body->'values'->0 ? 'date_from' THEN a.request_body->'values'
+                ELSE '[]'::jsonb END) entry) AS "batchThrough",
+           (SELECT j.run_after FROM platform.job_attempts s JOIN platform.jobs j ON j.id=s.job_id
+             WHERE s.id=a.job_attempt_id AND j.status='pending' AND j.run_after>clock_timestamp())
+             AS "rateLimitedUntil",
            a.created_at AS "createdAt",clock_timestamp() AS now,
            (SELECT j.locked_at+interval '5 minutes' FROM platform.job_attempts s
               JOIN platform.jobs j ON j.id=s.job_id
@@ -95,11 +108,15 @@ export async function releaseUnansweredChannexInitialAri(
     ).rows[0]!;
     const today = channexPropertyLocalDate(upload.timeZone, upload.now);
     let reason: "night_passed" | "no_reply" | "reply_without_answer";
-    if (today && upload.serviceDate < today) reason = "night_passed";
+    // VAY-2679: a batch has passed only once its last night has: its other nights may be under way.
+    if (today && (upload.batchThrough ?? upload.serviceDate) < today) reason = "night_passed";
     else {
       const receipt = receipts[0];
+      const rateLimited = upload.batchThrough !== null && receipt?.httpStatus === 429;
       const settlesAt = receipt
-        ? seconds(receipt.capturedAt, 10)
+        ? rateLimited && upload.rateLimitedUntil
+          ? upload.rateLimitedUntil
+          : seconds(receipt.capturedAt, 10)
         : (upload.senderLeaseUntil ??
           (upload.senderFinishedAt
             ? seconds(upload.senderFinishedAt, 10)
@@ -109,17 +126,24 @@ export async function releaseUnansweredChannexInitialAri(
         return {
           kind: "unavailable" as const,
           reason: "ari_send_settling",
-          retryAfterMs: Math.min(301_000, Math.ceil(wait) + 1_000),
+          retryAfterMs: Math.min(rateLimited ? 901_000 : 301_000, Math.ceil(wait) + 1_000),
         };
-      if (receipt) {
+      // VAY-2679: a batch's 429 is no try: the job waited out Retry-After, and Channex took nothing.
+      if (receipt && !rateLimited) {
         const earlier = (
           await client.query<{ count: number }>(
             `SELECT count(*)::int AS count FROM pms.channex_offer_ari_attempts a
              JOIN pms.channex_offer_ari_attempts x ON x.external_property_id=a.external_property_id
                AND x.external_rate_plan_id=a.external_rate_plan_id AND x.service_date=a.service_date
              WHERE a.id=$1 AND x.state='released'
-               AND EXISTS (SELECT 1 FROM pms.channex_offer_ari_receipts r WHERE r.attempt_id=x.id)`,
-            [ariAttemptId],
+               AND EXISTS (SELECT 1 FROM pms.channex_offer_ari_receipts r WHERE r.attempt_id=x.id
+                 AND NOT (r.http_status=429 AND COALESCE(x.request_body->'values'->0 ? 'date_from',false)))
+               -- VAY-2679: a batch counts this job's tries only, so that the next sync or Retry tries
+               -- again (before, a night stuck this way was released only once it had passed).
+               AND (NOT COALESCE(a.request_body->'values'->0 ? 'date_from',false)
+                 OR EXISTS (SELECT 1 FROM platform.job_attempts j
+                   WHERE j.id=x.job_attempt_id AND j.job_id=$2::uuid))`,
+            [ariAttemptId, lease.jobId],
           )
         ).rows[0]!.count;
         if (earlier >= MAX_UNANSWERED_REPLIES) return unavailable("ari_release_limit");

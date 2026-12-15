@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import {
   ChannexAriTaskPendingError,
@@ -18,9 +17,10 @@ import {
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import {
   channexOfferAriValueSha256,
-  channexOfferAriValueWithoutDate,
+  collapseChannexOfferAriValues,
   type ChannexOfferAriValue,
 } from "./channexOfferDesiredAri.js";
+import { channexInitialAriNightsSql } from "./channexInitialAriBatch.js";
 import { lockChannexPricingPropertyAuthority } from "./channexPricingPropertyAuthority.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
 import {
@@ -62,37 +62,6 @@ const addDays = (date: string, days: number) => {
   next.setUTCDate(next.getUTCDate() + days);
   return next.toISOString().slice(0, 10);
 };
-
-/** Collapses the changed dates into Channex range entries: consecutive dates whose value without
- * its date is identical (and equally priced) share one `date_from`/`date_to` entry. Exported for
- * the unit test; the entry order follows the dates. */
-export function collapseChannexOfferAriValues(
-  values: readonly Readonly<{ date: string; priced: boolean; value: ChannexOfferAriValue }>[],
-) {
-  const entries: Array<Record<string, unknown> & { date_from: string; date_to: string }> = [];
-  let open: { from: string; to: string; priced: boolean; rest: Record<string, unknown> } | null =
-    null;
-  const flush = () => {
-    if (open) entries.push({ ...open.rest, date_from: open.from, date_to: open.to });
-    open = null;
-  };
-  for (const item of values) {
-    const rest = channexOfferAriValueWithoutDate(item.value) as Record<string, unknown>;
-    if (
-      open &&
-      addDays(open.to, 1) === item.date &&
-      open.priced === item.priced &&
-      isDeepStrictEqual(open.rest, rest)
-    ) {
-      open.to = item.date;
-      continue;
-    }
-    flush();
-    open = { from: item.date, to: item.date, priced: item.priced, rest };
-  }
-  flush();
-  return entries;
-}
 
 /** Reconciles every unresolved delivery of the owned hotel before new work. A delivery with an
  * accepted provider receipt is settled by Channex task readback (the task payload must equal the
@@ -608,11 +577,11 @@ async function readLastSent(
          AND d.binding_generation=$1::uuid AND d.external_property_id=$2 AND d.external_rate_plan_id=$3
          AND d.service_date BETWEEN $4::date AND $5::date
        UNION ALL
-       SELECT a.service_date::text,NULL,a.request_body->'values'->0,a.created_at
-       FROM pms.channex_offer_ari_attempts a
+       SELECT nights.service_date::text,NULL,nights.value,a.created_at
+       FROM pms.channex_offer_ari_attempts a CROSS JOIN ${channexInitialAriNightsSql("a")} nights
        WHERE a.state='reconciled' AND a.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
          AND a.binding_generation=$1::uuid AND a.external_property_id=$2 AND a.external_rate_plan_id=$3
-         AND a.service_date BETWEEN $4::date AND $5::date
+         AND nights.service_date BETWEEN $4::date AND $5::date
        ORDER BY 1,4 DESC`,
       [
         plan.bindingGeneration,

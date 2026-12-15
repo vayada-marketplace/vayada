@@ -1759,7 +1759,10 @@ const channexManagementProvider =
         },
         dispatchClosedUpload: channexUploadReconciliationPool
           ? (lease, ports) =>
-              dispatchNextChannexClosedUpload(channexUploadReconciliationPool, lease, ports)
+              dispatchNextChannexClosedUpload(channexUploadReconciliationPool, lease, ports, {
+                // VAY-2679: hotels that connected themselves send a new rate's nights in batches.
+                batchSelfServe: config.channexManagement.selfServeBatch === true,
+              })
           : undefined,
         advancePublishedOffers:
           channexUploadReconciliationPool &&

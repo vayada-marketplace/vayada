@@ -314,9 +314,12 @@ export function createPgConciergeStore(pool: pg.Pool): ConciergeStore {
       ]);
     },
     async noteSendFailed(id) {
+      // The Inbox's "Check guest" mark outlives a failed send: the next turn reads it.
       await pool.query(
         `UPDATE booking.concierge_conversations
-            SET status_reason = 'send_failed', version = version + 1, updated_at = now()
+            SET status_reason = CASE WHEN status_reason = 'check_guest' THEN status_reason
+                                     ELSE 'send_failed' END,
+                version = version + 1, updated_at = now()
           WHERE id = $1`,
         [id],
       );

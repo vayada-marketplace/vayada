@@ -32,6 +32,7 @@ const instagramThread = {
     teamActiveUntil: null as string | null,
     guestUsername: "sunny.traveller" as string | null,
     accountUsername: "alpine.hotel",
+    checkGuest: false,
   },
 };
 
@@ -185,6 +186,34 @@ for (const viewport of [
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Take over", exact: true })).toHaveCount(0);
     expect(takeOvers).toEqual([{}]);
+
+    const width = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(width).toBeLessThanOrEqual(viewport.width);
+  });
+}
+
+for (const viewport of [
+  { width: 1440, height: 1000 },
+  { width: 390, height: 844 },
+]) {
+  test(`a chat Concierge asked for dates says to check the guest isn't staying, until it's taken over, at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await mockInstagramInbox(page, ["pms.inbox.read", "pms.inbox.reply"], { checkGuest: true });
+    await page.goto("/inbox");
+
+    const row = page.getByRole("button", { name: /@sunny\.traveller, Instagram/ });
+    await expect(row.getByText("Check guest", { exact: true })).toBeVisible();
+    await expect(row.getByText("Concierge", { exact: true })).toHaveCount(0);
+
+    await row.click();
+    const line = page.getByText(
+      "Concierge asked for dates. Check this isn't a guest who's already staying.",
+    );
+    await expect(line).toBeVisible();
+    await page.getByRole("button", { name: "Take over", exact: true }).click();
+    await expect(line).toHaveCount(0);
 
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width).toBeLessThanOrEqual(viewport.width);

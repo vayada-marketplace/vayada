@@ -295,3 +295,121 @@ describe("what else a message says (VAY-2544)", () => {
     expect(parse(`${"a".repeat(10_000)} 12 to 15 December`).stay).toBeNull();
   });
 });
+
+// VAY-2692 (decision 301): which way a chat's first message goes. "concierge": Concierge answers as
+// before. "check": it answers, and the PMS Inbox marks the chat "Check guest". "team": a clear sign of
+// a booking that exists or a guest who is staying, so the team has it, with the hotel's alert.
+const FIRST_MESSAGES: Record<"concierge" | "check" | "team", string[]> = {
+  concierge: [
+    "Hi! Is a room free from 12 to 15 January for 2 people?",
+    "12-15 Jan, 2 adults",
+    "Is anything available?",
+    "How much is a villa?",
+    "What are your rates?",
+    "I'd like to book",
+    "Can we reserve a villa?",
+    "Do you have a villa with a pool?",
+    "How much is the villa with the pool?",
+    // A clear sign with a request is a request.
+    "I booked with you last year and want to come again, do you have a free villa?",
+    "We loved our stay in 2024 and want to come back, what are your rates now?",
+    "Airbnb cancelled our reservation last minute, do you have anything available??",
+    "I'd like to make my reservation directly with you",
+    "is bungalow 3 available in june?",
+    // An earlier stay, a booking elsewhere or none yet, and new dates or guests: a request.
+    "We booked with you last year! 12-15 January, 2 adults please",
+    "We booked with you in 2023, now 12-15 January with 2 kids please",
+    "My booking on Airbnb was cancelled, 12-15 January for 2 adults please",
+    "Do I get a booking confirmation by email? We want 12-15 January",
+    "Airbnb cancelled our booking, do you have a villa for 4 people from 2 to 6 January?",
+    "We already booked our flights, need a villa 12-15 January, 2 adults",
+    "I haven't booked yet, is 12-15 January still free for 2?",
+    "I'd like to make my reservation for 12-15 January directly with you",
+    "Can we have a reservation for 3 nights from 5 February, 2 adults",
+    "I have a booking in January, but my friends need a room too, 12-15 January for 2",
+    "Do we get the key on arrival if we book for late evening?",
+    // Nights or guests next to a room's number or another sign.
+    "Villa 2 for 2 adults or 4 adults?",
+    "How much for 3 nights in room 2?",
+    "Is villa 2 still open for 3 nights?",
+    "Our villa got cancelled, could you take us tonight?",
+    "Your website isn't working, can I reserve the villa here?",
+    // Dates or guests with a sign of a stay, not of a booking.
+    "We are 2 adults in villa 3 and the shower is cold",
+  ],
+  check: [
+    "Can we bring our dog to the villa?",
+    "How was the villa built?",
+    "The villa looks amazing 😍",
+    "Is the villa close to the beach?",
+    "How much is breakfast?",
+    "Do you have room service?",
+    "Arriving on 13 December, is the villa near the beach?",
+    "We loved the 3 nights at your villa",
+    // Dates the reader names no stay from are dates too: never straight to the team for "villa 2".
+    "Villa 2 from the 10th to the 14th of February please",
+    "Villa 3, arriving 20/12 please",
+    "Villa 3 from tomorrow please",
+    "Villa 3 on 24 December please",
+    "Is room 3 quiet? We'd come Friday to Sunday",
+    // Not a guest who is staying: somebody else's villa, the way there, the website.
+    "We're in the villa next door and love your place",
+    "We just arrived in Bali and love your villa",
+    "Your website isn't working, we'd love to see the villa",
+    // Wants to come back: answered, and marked, because a goodbye can say it too.
+    "We booked with you before and would like to come again in August",
+    "We loved our stay! Can we come back in June?",
+    "We booked with you in May and would love to come back in August",
+  ],
+  team: [
+    "We're at the villa, how do we get the key?",
+    "We’re at the villa, how do we get the key?",
+    "What time is check-out?",
+    "Is late check-out possible in the villa?",
+    "We're at the villa, nobody is here",
+    "We just arrived, the villa is locked",
+    "Our villa has no towels",
+    "The villa's lamp is broken",
+    "Which room has the key?",
+    "We enjoyed our stay in the villa",
+    "We've been here 2 nights and the shower in our room is broken",
+    "We're here for 3 nights and the key doesn't work",
+    "Thank you for our lovely stay, we hope to come back soon!",
+    "We left my phone in the villa, can we come back to get it?",
+    "The air con in our room isn't working",
+    "Room 4 here, no hot water",
+    "We left a charger in the room",
+    "Good night from villa 3",
+    "Can I change my booking?",
+    "I booked a villa on Airbnb, can you confirm?",
+    "My booking number is 4471",
+    "I have a reservation under Smith",
+    "I have a confirmed booking for 12-15 January, can I pay by card?",
+    "Booking.com reservation 12-15 January, 2 adults, can we arrive late?",
+    "Booked on Agoda, can you confirm the villa?",
+    "Thank you for our stay!",
+    "We loved our stay!",
+    "Wifi password for the villa?",
+    // A booking that exists, also with dates or guests.
+    "I booked for 12 to 15 January, can we bring a dog?",
+    "Can I move my reservation from 5 to 12 February?",
+    "My husband booked a villa for 2 adults on 10 January, do we need to pay a deposit?",
+    "We have a reservation from 12 to 15 January. Can you arrange an airport pickup?",
+    "Please cancel the booking for 12-15 January",
+    "Can you send me the booking details for my stay from 20 December?",
+  ],
+};
+
+describe("which first messages Concierge answers, and which it marks (VAY-2692)", () => {
+  it.each(Object.entries(FIRST_MESSAGES))("%s", (way, messages) => {
+    for (const text of messages) {
+      const { bookingIntent, doubtful } = parse(text);
+      const got = !bookingIntent ? "team" : doubtful ? "check" : "concierge";
+      expect(got, text).toBe(way);
+    }
+  });
+
+  it("marks only a message Concierge answers", () => {
+    for (const text of FIRST_MESSAGES.team) expect(parse(text).doubtful, text).toBe(false);
+  });
+});

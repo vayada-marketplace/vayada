@@ -29,6 +29,7 @@ import {
   channexCutOffClosedDates,
   readChannexPropertyCutOff,
 } from "../integrations/channexPropertyCutOff.js";
+import { channexInitialAriNightsSql } from "./channexInitialAriBatch.js";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import type { ChannexSelfServeReadinessReader } from "./channexSelfServeReadiness.js";
 import { enqueuePmsChannexManagementCommandInTransaction } from "./pmsChannexManagementCommandStore.js";
@@ -762,7 +763,18 @@ async function sendProgress(
            AND target.sales_state = 'open' AND version.binding_generation = $3::uuid),
        rate_dates AS (
          SELECT rates.*, day::date AS service_date
-         FROM rates CROSS JOIN generate_series($6::date, $5::date, interval '1 day') day)
+         FROM rates CROSS JOIN generate_series($6::date, $5::date, interval '1 day') day),
+       -- VAY-2679: the nights the rates' first uploads prove, expanded once (one upload may prove
+       -- many nights, as readLastSent counts them), then looked up by hash.
+       proven AS MATERIALIZED (
+         SELECT attempt.target_id, attempt.external_rate_plan_id, nights.service_date
+         FROM pms.channex_offer_ari_attempts attempt
+         JOIN rates ON rates.target_id = attempt.target_id
+         CROSS JOIN ${channexInitialAriNightsSql("attempt")} nights
+         WHERE attempt.state = 'reconciled'
+           AND attempt.reconciliation_evidence->>'completionBasis' = 'finished_task_fifo'
+           AND attempt.binding_generation = $3::uuid
+           AND nights.service_date BETWEEN $6::date AND $5::date)
        SELECT
          (SELECT count(*) FROM nights)::integer AS nights,
          (SELECT count(*) FROM nights JOIN sends ON sends.external_room_type_id = nights.external_room_type_id
@@ -780,13 +792,8 @@ async function sendProgress(
               AND day.binding_generation = $3::uuid
               AND day.external_rate_plan_id = rate_dates.external_rate_plan_id
               AND day.service_date = rate_dates.service_date)
-          OR EXISTS (
-            SELECT 1 FROM pms.channex_offer_ari_attempts attempt
-            WHERE attempt.target_id = rate_dates.target_id AND attempt.state = 'reconciled'
-              AND attempt.reconciliation_evidence->>'completionBasis' = 'finished_task_fifo'
-              AND attempt.binding_generation = $3::uuid
-              AND attempt.external_rate_plan_id = rate_dates.external_rate_plan_id
-              AND attempt.service_date = rate_dates.service_date))::integer AS delivered,
+          OR (rate_dates.target_id, rate_dates.external_rate_plan_id, rate_dates.service_date)
+            IN (SELECT target_id, external_rate_plan_id, service_date FROM proven))::integer AS delivered,
          EXISTS (SELECT 1 FROM platform.jobs job WHERE job.property_id = $1::uuid
            AND job.queue_name = 'pms.channex.management' AND job.job_type = 'channex.sync_ari'
            AND job.status = 'succeeded' AND job.created_at > $7::timestamptz

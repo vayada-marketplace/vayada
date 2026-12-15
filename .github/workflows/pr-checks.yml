@@ -888,11 +888,12 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://vayada_test:vayada_test@localhost:5432/vayada_api_test
 
-      - name: Verify Concierge's chats (VAY-2690)
+      - name: Verify Concierge's chats and their Inbox (VAY-2690, VAY-2692)
         if: matrix.shard == 'pms'
         run: >-
           npm --workspace vayada-api run test -- --no-file-parallelism
           src/concierge/store.integration.test.ts
+          src/concierge/inbox.integration.test.ts
         env:
           TEST_DATABASE_URL: postgresql://vayada_test:vayada_test@localhost:5432/vayada_api_test
 

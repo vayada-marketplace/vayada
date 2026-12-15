@@ -257,6 +257,17 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    reviewed SQL (Start, enable and attach all refuse the released claim).
 7. Batched sends of a self-serve hotel (VAY-2679): its free rooms go to Channex in batches (up to 100
    date ranges per POST, VAY-2565) because its active claim is `self_serve`; nobody maintains a list.
+   A new rate's first closed prices go in batches too: one `channex_offer_ari_attempts` row per POST,
+   its nights as date ranges in `request_body`, every night read back on its own. Evidence
+   (`schemaVersion` 2) names the nights it does not prove: `unconfirmed` ones go out again, `passed`
+   ones (gone before the read) never do. A night Channex doesn't take three times in one sync job
+   stops that job with `initial_night_refused <date>`; the rate stays closed, and the next sync or
+   Retry tries again with a fresh count; a batch Channex never answers usably counts its releases per
+   job the same way. Rollback: an older image can't read a batch row. For a rate that isn't active
+   yet it stops there (an open batch as `ari_attempt_unavailable`, a settled one as
+   `ari_reconciliation_required`), so a hotel in the middle of a set-up waits with its rate closed
+   until roll-forward. Rates that are already active are safe; the old code at most sends some closed
+   nights again.
    `PMS_CHANNEX_SELF_SERVE_BATCH=false` goes back to one night per POST without a release; an open
    batch is settled first. It doesn't depend on `PMS_CHANNEX_SELF_SERVE`: with that off, connected
    hotels keep syncing in batches. While it is on, the worker refuses to start without the batch

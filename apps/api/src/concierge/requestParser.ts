@@ -28,8 +28,13 @@ export type ParsedRequest = {
   ages: number[];
   /** The party is named in words ("2 adults", "4 people", "2 kids"), not only a loose "for 2". */
   partyNamed: boolean;
-  /** The message looks like a booking request (dates, guests, or words like free or price). */
+  /** The message looks like a booking request (dates, guests, or words like free or price), and
+   * shows no clear sign of a booking that exists already or a guest who is staying (VAY-2692). */
   bookingIntent: boolean;
+  /** A booking request only by a broad word ("villa", "night", "check-in"), not by dates, guests or
+   * an ask for a free room, a price or a booking: the PMS Inbox asks the team to check it isn't a
+   * guest who is already staying (VAY-2692). */
+  doubtful: boolean;
   /** The whole message is a plain yes. */
   yes: boolean;
   /** The guest asks for a person ("Can I talk to someone?", "Please call me back"). */
@@ -383,6 +388,134 @@ function findGuests(text: string) {
 
 const INTENT =
   /\b(free|availab|vacanc|book|reserv|price|prices|cost|rate|rates|how\s+much|stay|room|rooms|villa|villas|night|nights|check-?in|check-?out)/i;
+// VAY-2692: clear signs that a first message without dates or guests comes from a guest who has
+// booked or is staying (design page "Concierge first messages", decision 301). Such a chat goes to the
+// team, with the holding line and the hotel's alert, unless the message also asks for a free room, a
+// price or a booking. Narrow on purpose: a missed sign still gets the Inbox's "Check guest" mark.
+// A booking exists. It counts even when the message names dates or guests ("can I move my reservation
+// from 5 to 12 February?").
+const BOOKED = [
+  String.raw`(?<!\b(?:make|making|do|doing|place|placing)\s+)\b(?:my|our|existing|current)\s+(?:\w+\s+)?(?:bookings?|reservations?)\b(?!\s+(?:at|elsewhere|request|with\s+another)\b)`,
+  String.raw`\b(?:i|we|(?:my|our)\s+(?:husband|wife|partner|boyfriend|girlfriend|friends?|mom|mum|mother|dad|father|parents|sister|brother|son|daughter|company|agent))(?:'ve|\s+have|\s+has|\s+had)?\s+(?:already\s+|just\s+)?(?:booked|reserved)\b(?!\s+(?:(?:my|our|the|some|a|an|another)\s+)?(?:flights?|tickets?|holidays?|trip|vacation|honeymoon|wedding|car|time\s+off|nothing|hotel|place|other|different)\b)`,
+  String.raw`(?<!\b(?:can|could|may|shall|should|if)\s+)\b(?:i|we)(?:'ve)?\s+(?:(?:already|just)\s+)?(?:have|had|got|made)\s+(?:already\s+)?(?:a|the)\s+(?:[\w.]+\s+)?(?:booking|reservation)\b(?!\s+(?:at|elsewhere|request|with\s+another)\b)`,
+  String.raw`(?<!\ban?\s+)\b(?:booking|reservation)\s+(?:number|no|id|code|reference|confirmation|details)\b`,
+  String.raw`\b(?:cancel|change|move|modify|reschedule)\s+(?:the|a)\s+(?:booking|reservation)\b`,
+  String.raw`\bbooked\s+(?:on|via|through|with)\s+(?:airbnb|booking\.com|agoda|expedia|traveloka|trip\.com)\b|\b(?:airbnb|booking\.com|agoda|expedia|traveloka|trip\.com)\s+(?:booking|reservation)\b`,
+].join("|");
+const BOOKED_SIGN = new RegExp(BOOKED, "i");
+// The booking was for an earlier stay: new dates next to it are a request.
+const EARLIER =
+  /\b(?:last\s+(?:year|time|summer|winter|spring|autumn|stay|visit|trip|booking)|years?\s+ago|a\s+while\s+(?:ago|back)|previously|stayed|booked\s+(?:\w+\s+){0,4}before(?=\W*$|\s*[.,!?]|\s+(?:and|but)\b)|cancell?ed|had\s+(?:booked|(?:a|the)\s+(?:booking|reservation)))\b/i;
+// The guest wants to come again: always a request.
+const AGAIN =
+  /\b(?:(?<!\bhop(?:e|ing)\s+)to|(?:can|could|may)\s+(?:i|we))\s+(?:return|(?:come|be)\s+back|(?:come|stay|book|be)\s+(?:[\w']+\s+){0,3}again)\b(?!\s+(?:to\s+(?:get|pick|collect|take|find)|late|at\s+(?:night|midnight)|in\s+the\s+(?:morning|evening|afternoon)))/i;
+// Dates the reader names no stay from ("from the 10th to the 14th", "in June", "next weekend").
+const LOOSE_DATES = new RegExp(
+  String.raw`\b(?:(?:from|to|until|till)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:in|for|next|this|over|at|during|around|of)\s+(?:(?:early|mid|late|next|this|the)\s+)?(?:weekend|week|month|summer|winter|spring|autumn|season|easter|christmas|xmas|new\s+year|${MONTH})|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH}|${MONTH}\s+\d{1,2}(?:st|nd|rd|th)?|(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+(?:to|until|till)\s+\w+day|(?:from|starting)\s+(?:tomorrow|today|tonight|\w+day)|\d{1,2}/\d{1,2})\b`,
+  "i",
+);
+const CLEAR_SIGN = new RegExp(
+  [
+    BOOKED,
+    // Staying now.
+    String.raw`\b(?:we'?re|we\s+are|i'?m|i\s+am)\s+(?:now\s+)?(?:at|in)\s+(?:the|your)\s+(?:villa|hotel|reception|lobby|room|resort|property|gate|entrance)\b(?!\s+next\s+door)`,
+    String.raw`\b(?:we|i)(?:'ve|\s+have)?\s+(?:just\s+)?arrived\b(?!\s+(?:early\s+)?in\s+(?!the\b|your\b|our\b))`,
+    String.raw`\b(?:our|my)\s+(?:room|villa|bungalow|suite|apartment|cottage|cabin)\b`,
+    String.raw`\b(?:room|villa|bungalow|suite)\s+(?:no\.?\s*|number\s+)?\d{1,4}\b(?!\s*(?:-|–|to)\s*\d)`,
+    String.raw`\b(?:the|a|our|my)\s+(?:room\s+|villa\s+|door\s+)?keys?\b`,
+    String.raw`\bwi-?fi\s+(?:password|code)\b`,
+    String.raw`\b(?:what\s+time\s+is\s+)?check-?\s?out\s+time\b|\bwhat\s+time\s+is\s+check-?\s?out\b`,
+    String.raw`\b(?:late\s+check-?\s?out|early\s+check-?\s?in)\b`,
+    // Something wrong.
+    String.raw`(?<!\b(?:website|site|link|page|calendar|form)\b[^.,!?]{0,30})\b(?:(?:not|isn'?t|doesn'?t|don'?t|aren'?t|stopped)\s+work(?:ing|s)?|broken)\b|\bno\s+hot\s+water\b`,
+    String.raw`\b(?:left|forgot|lost)\s+(?:my|our|a|the)\s+[\w' -]{1,30}?\s+(?:in|at)\s+(?:the|our|my)\s+(?:room|villa)\b`,
+    // After the stay.
+    String.raw`\b(?:thank\s+you|thanks)\s+(?:so\s+much\s+)?for\s+(?:our|the|a)\s+(?:lovely\s+|wonderful\s+|great\s+|amazing\s+)?stay\b`,
+    String.raw`\b(?:loved|enjoyed)\s+(?:our|the|my)\s+stay\b`,
+  ].join("|"),
+  "i",
+);
+
+// VAY-2692, the stricter check: does a message without dates or guests ask for a free room, a price
+// or a booking? Concierge still answers what INTENT finds (a word list that sends real requests to
+// the team costs bookings); when this check says no, the PMS Inbox asks the team to make sure it isn't
+// a guest who is already staying. Measured on labelled first messages: it marks about 1 in 7 booking
+// chats and 9 in 10 of the others Concierge answers.
+const PLACE = String.raw`(?:rooms?|villas?|suites?|bungalows?|apartments?|cottages?|cabins?|huts?|lofts?|tents?|treehouses?|chalets?|studios?|houses?|units?|acc?omm?odations?|places?(?:\s+to\s+stay)?)\b(?!\s+(?:service|keys?|number|card|entrance|owners?|for\s+(?:\w+\s+)?(?:luggage|bags?|surfboards?|negotiation|improvement|sale))\b)`;
+// Other things a guest asks the price or the times of, or books, and what others write about: the
+// team's.
+const OTHER_WORDS = String.raw`\b(?:breakfasts?|brunch|lunch(?:es)?|dinners?|meals?|food|menus?|restaurants?|tables?|bar|drinks?|minibar|wi-?fi|internet|password|parking|park|pools?|spa|massages?|gym|sauna|yoga|class(?:es)?|courses?|lessons?|surf\w*|div(?:e|es|ing)|tours?|(?:day|boat|snorkel\w*|island)\s+trips?|excursions?|boats?|ferry|flights?|bikes?|bicycles?|scooters?|motorbikes?|cars?|tax(?:i|is|es)|drivers?|transfers?|shuttles?|pick-?\s?ups?|airport|laundry|towels?|cots?|cribs?|sunbeds?|umbrellas?|keys?|luggage|bags?|cleaning|housekeeping|babysitters?|air\s?-?con\w*|beach(?:es)?|deposits?|refunds?|invoices?|bill|owe|tips?|paid|pay|charged|events?|weddings?|vouchers?|gifts?|exchange|room\s+service|late\s+check-?\s?out|early\s+check-?\s?in|jobs?|hiring|work|vacanc(?:y|ies)\s+(?:for|in)\s+(?:an?|the)\s+(?!room|villa)|owners?|manag(?:e|er)|followers|marketing|seo|websites?|agency|collab\w*|content|photograph\w*|shoot|invest\w*)\b`;
+const OTHER = new RegExp(OTHER_WORDS, "i");
+// With the usual misspellings ("availabilty", "avaliable").
+const AVAILABLE = String.raw`(?:\b(?:free(?!\s+(?:of|to|day|time)\b)|avai\w*|avalia\w*|vacanc(?:y|ies)|vacant|(?:are|r)\s+(?:you|u)\s+(?:\w+\s+){0,2}(?:booked|full|sold)(?:\s+(?:out|up))?|(?:any|have|still|got)\s+(?:space|openings?|capacity|a\s+spot)|anything\s+(?:open|left|cheaper)|(?:have|got)\s+anything(?=\W*$|\s*[?!.,]|\s+(?:for|in)\b))\b|^\W*fully\s+booked\b)`;
+const RATES = String.raw`\b(?:pricing|rates?(?!\s+(?:my|our|your|this|us|it|service)\b)|your\s+prices?|per\s+(?:night|nyt))\b`;
+// "How much?", "how much is it", "how much for next weekend", not "how much is a coffee".
+const PRICE = String.raw`(?:${RATES}|\bprices?\b|\bquote\b|\bhow\s+much\b(?=\W*$|\s*[?!.,/]|\s+(?:pls|please|u|it|you|would|(?:to|2)\s+(?:stay|book|rent)|(?:a|per|one|each)\s+night|in|for\s+(?:\d+\s+(?:nights?|weeks?)|a\s+(?:week|month|night|couple|family)|next|this|the\s+(?:week|month|night|summer|holidays?)|tonight|new|christmas|easter|${MONTH}))|\s+(?:is|are|does|do|for|would)\s+(?:it|this|that|one|you|u|they|a\s+night|to\s+stay)\b)|\bcosts?\b(?=\W*$|\s*[?!,]|\s+(?:(?:to|2)\s+(?:stay|book|rent)|per|a\s+night|for|in)\b))`;
+// "book" as a verb ("my book" is none, "we'll book again" is a goodbye), or a booking or
+// reservation the guest wants to make. Booking something else needs its own name ("a table").
+const BOOK_VERB = String.raw`(?:(?<!(?:\b(?:a|the|my|our|your|his|her|this|that|what|nice|will|would|definitely)|'ll)\s+)\bbook|(?<!\bnature\s+)\breserve)\b`;
+const BOOK_STAY = String.raw`${BOOK_VERB}(?!\s+(?:(?:me|us|you)\s+)?(?:an?|the|some|one|two|\d)\s+(?!stay|nights?|weeks?|weekend|few|couple|vacation|holiday|trip|getaway|honeymoon|date))`;
+const BOOK = String.raw`(?:${BOOK_STAY}|\b(?:make|making|do|take|accept|place|want|need|like|with|request)\s+(?:an?\s+(?:new\s+)?|my\s+|our\s+)?(?:booking|reservation)s?\b|\b(?:interested\s+in|thinking\s+(?:of|about))\s+booking\b|(?:^\W*(?:(?:hi|hello|hey|hiya)(?:\s+there)?\W+)?|\b(?:room|villa)\s+)(?:a\s+)?(?:booking|reservation)\b(?!\.com\b|\s+(?:under|for\s+(?:mr|mrs|ms)\b|made|confirm\w*|number|no|id|code|\w*\d)))`;
+// "I'd like to stay with you", "can we stay at your place", not "stay longer" or "our stay".
+const STAY = String.raw`\b(?:(?:want(?:ing)?|like|love|need|hop(?:e|ing)|plan(?:ning)?|look(?:ing)?|possible|how)\s+to\s+(?:come\s+(?:and\s+)?)?|wanna\s+(?:come\s+(?:and\s+)?)?|(?:can|could|may)\s+(?:i|we)\s+(?:come\s+(?:and\s+)?)?)stay\b(?!\s+(?:longer|later|until|till|another|one|but|ahead|anonymous|in\s+(?:touch|(?:the|our|my)\s)|a\s+(?:bit|little)|for\s+(?:another|one\s+more)))|\b(?:interested\s+in|thinking\s+(?:of|about)|about|enquir\w+\s+about)\s+(?:coming\s+to\s+stay|staying|a\s+stay)\b|\b(?:a\s+)?few\s+nights\b|\b(?:can|could)\s+you\s+(?:take|host|fit|accommodate)\s+(?:us|me|\d)\b(?!\s+to\b)`;
+// The words between an ask and its room ("a big", "cheapest"): none that ends the ask ("a
+// hairdryer in the room", "help with our villa"), and no other thing.
+const WORDS = String.raw`(?:(?!${OTHER_WORDS}|\b(?:in|at|to|of|on|for|with|about|near|behind|my|our|me|us|we|anyone|someone|problem|different|another|other)\b)[\w'-]+\s+){0,3}`;
+const COUNTED = String.raw`(?:(?:an?|any|some|one|two|\d)\s+)?`;
+// An ask about the room itself counts even when the message also names something else ("a villa
+// with a pool"). Who looks for "the villa" or "your villa" is on the way there.
+const ROOM_ASK = new RegExp(
+  [
+    String.raw`(?:\b(?:do\s+(?:you|u|ya)(?:\s+guys)?\s+(?:still\s+)?(?:have|got)|(?:have\s+)?(?:you|u)\s+got|(?:is|are)\s+there|any|need|want|(?:would|'d)\s+like|(?:can|could|may)\s+(?:i|we|you)\s+(?:have|get|hold)|rent)|${BOOK_VERB})\s+(?:(?:the|your|me|us)\s+)?${COUNTED}${WORDS}${PLACE}`,
+    String.raw`\b(?:(?:look|search|hunt|seek|request)\w*(?:\s+(?:for|4))?|on\s+the\s+lookout\s+for|interested\s+in|i'm\s+after)\s+(?!the\b|your\b)${COUNTED}(?!the\b|your\b)${WORDS}${PLACE}`,
+    String.raw`\b(?:how\s+much\s+(?:is|are|for|does|do|would)|what'?s|(?:prices?|rates?|cost|quote)\s+(?:of|for|is|are)|price\s+list\s+for)\s+(?:(?:an?|the|your|one)\s+)?${WORDS}${PLACE}(?!\s+(?:like|address))`,
+    String.raw`\b(?:how\s+much|prices?|rates?|cost)\s+(?:(?:is|are|for|it|the|a|one|does|do|you)\s+){0,3}(?:per\s+)?night\b`,
+    String.raw`\b${PLACE}\s+${WORDS}${AVAILABLE}`,
+    String.raw`${AVAILABLE}\s+${PLACE}`,
+    String.raw`\bis\s+(?:it|the\s+(?:whole\s+)?${PLACE})\s+(?:already\s+)?(?:booked|taken|full)\b`,
+    String.raw`^\W*(?:an?|one|two|\d)\s+${PLACE}\s+(?:please|pls)\b`,
+  ].join("|"),
+  "i",
+);
+const ASK = new RegExp([AVAILABLE, PRICE, BOOK, STAY].join("|"), "i");
+// An ask that stands on its own after a question about something else ("Is breakfast included? Any
+// availability in March?"). Not "How much?" there: it can mean the something else.
+const OWN_ASK = new RegExp([AVAILABLE, RATES, BOOK, STAY].join("|"), "i");
+// "free" and "available" that aren't about a room: "free parking", "smoke-free", "feel free", "are
+// you free for a call?", "is the manager available?".
+const NOT_VACANT = new RegExp(
+  [
+    String.raw`\bfeel\s+free\b`,
+    String.raw`\bfree\s+(?:and\s+)?(?=${OTHER_WORDS}|quote|audit|signals?|upgrade)`,
+    String.raw`\w+-free\b|\b(?:for|gluten|sugar)\s+free\b`,
+    String.raw`\b(?:free|avai\w*)\s+(?:for\s+(?:an?\s+)?(?:\w+\s+)?(?:call|chat|meeting|guests?)|on\s+spotify|to\s+buy)\b`,
+    String.raw`\b(?:is|are)\s+(?:(?:the|this|that|these|your)\s+(?:(?!${PLACE}|week\w*|nights?|dates?)[a-z'-]+\s+){1,4}|(?:anyone|any\s+one|coffee|water)\s+(?:[a-z]+\s+){0,3})(?:free|avai\w*)\b`,
+  ].join("|"),
+  "gi",
+);
+// The guest has a booking already: the team's, unless another part of the message asks.
+const HAS_BOOKING = new RegExp(
+  `${BOOKED}|\\babout\\s+(?:a|the)\\s+(?:booking|reservation)\\b`,
+  "i",
+);
+
+/** Asks for a free room, a price or a booking, without naming dates or guests. */
+function asksToBook(text: string): boolean {
+  // The ask stands early; a longer text only costs time.
+  const asked = text.slice(0, 1000).replace(NOT_VACANT, " ");
+  // "Do we get the key on arrival if we book?": not booked yet.
+  if (/\bif\s+(?:i|we)\s+(?:book|reserve)\b/i.test(asked)) return true;
+  const booked = HAS_BOOKING.test(asked);
+  if (ROOM_ASK.test(asked) && !booked) return true;
+  if (!booked && !OTHER.test(asked)) return ASK.test(asked);
+  let other = booked;
+  for (const part of asked.split(/(?:\.(?!com\b)|[,;:!?\n])+|\b(?:and|also|but)\b/i)) {
+    if (OTHER.test(part) || HAS_BOOKING.test(part)) other = true;
+    else if ((other ? OWN_ASK : ASK).test(part) || (booked && ROOM_ASK.test(part))) return true;
+  }
+  return false;
+}
+
 const YES =
   /^\s*(?:yes|yeah|yep|yup|sure|ok|okay|please\s+do|sounds\s+good|go\s+ahead|send\s+it|send\s+the\s+offer)(?:[\s,]+(?:please|send\s+it|send\s+the\s+offer|thanks|thank\s+you))*[\s.!]*[\p{Extended_Pictographic}\u{FE0F}\s]*$/iu;
 
@@ -489,7 +622,21 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
     childAges = null;
   }
 
-  return {
+  const plain = clean.replace(/[\u2018\u2019\u02BC\u00B4\u0060\uFF07]/g, "'");
+  // Dates or guests the message names.
+  const named =
+    built !== null || stays.length > 0 || adults !== null || total !== null || children !== null;
+  const pastNights =
+    /\b(?:stayed|spent|loved|enjoyed|(?:been|we'?re|we\s+are|i'?m)\s+here)\b[^.,!?]*\bnights?\b/i.test(
+      plain,
+    );
+  const pastYear = (plain.match(/\b20\d\d\b/g) ?? []).some((year) => year < today.slice(0, 4));
+  // With dates or guests only a booking that exists is a clear sign, and not one of an earlier stay.
+  const sign =
+    named || unclear || (nightsFound.length > 0 && !pastNights) || LOOSE_DATES.test(plain)
+      ? BOOKED_SIGN.test(plain) && !EARLIER.test(plain) && !pastYear
+      : CLEAR_SIGN.test(plain);
+  const parsed: ParsedRequest = {
     stay: unclear ? null : built,
     nights: unclear || built ? null : nights,
     checkIn: unclear || built ? null : checkIn,
@@ -499,15 +646,23 @@ export function parseGuestText(text: string, today: string): ParsedRequest {
     childAges,
     ages: guests.answers,
     partyNamed: guests.named,
+    // A clear sign counts only when the message asks for nothing to book ("I booked with you last
+    // year, do you have a free villa?" is a request).
     bookingIntent:
-      built !== null ||
-      stays.length > 0 ||
-      adults !== null ||
-      total !== null ||
-      children !== null ||
-      INTENT.test(clean),
+      (named || INTENT.test(clean)) && !(sign && !AGAIN.test(plain) && !asksToBook(plain)),
+    doubtful: false,
     yes: YES.test(clean),
-    wantsPerson: PERSON.test(clean.replace(/[\u2018\u2019\u02BC\u00B4\u0060\uFF07]/g, "'")),
+    wantsPerson: PERSON.test(plain),
     unclear,
   };
+  // The stricter check, as measured: an arrival day alone or past nights name no stay to book.
+  const strict =
+    named ||
+    (starts.length > 0 &&
+      (!/\b(?:arriv|check-?\s?in)/i.test(clean) ||
+        /\b(?:check-?\s?out|leav\w*|depart\w*)\W+(?:on\s+)?(?:the\s+)?\d/i.test(clean))) ||
+    (nightsFound.length > 0 && !pastNights) ||
+    unclear ||
+    asksToBook(plain);
+  return { ...parsed, doubtful: parsed.bookingIntent && !strict };
 }

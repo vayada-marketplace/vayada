@@ -26,6 +26,20 @@ export function selectNextChannexInitialAriDate(
   completed: readonly string[],
   anchorDate?: string,
 ) {
+  const open = openChannexInitialAriDates(timeZone, now, completed, anchorDate, 1);
+  if (open.kind !== "open") return open;
+  const { dates, ...window } = open;
+  return { ...window, kind: "selected" as const, date: dates[0] ?? null };
+}
+
+/** VAY-2679: the window's nights still to send, in order (at most `limit`). */
+export function openChannexInitialAriDates(
+  timeZone: unknown,
+  now: Date,
+  completed: readonly string[],
+  anchorDate?: string,
+  limit = Infinity,
+) {
   const window = initialAriWindow(timeZone, now, anchorDate);
   if (window.kind !== "window") return window;
   const covered = new Set(completed);
@@ -34,11 +48,16 @@ export function selectNextChannexInitialAriDate(
   const today = channexPropertyLocalDate(timeZone, now)!;
   const start = today > window.propertyLocalDate ? today : window.propertyLocalDate;
   const cursor = new Date(`${start}T00:00:00.000Z`);
-  for (let date = start; date <= window.through; date = cursor.toISOString().slice(0, 10)) {
-    if (!covered.has(date)) return { ...window, kind: "selected" as const, date };
+  const dates: string[] = [];
+  for (
+    let date = start;
+    date <= window.through && dates.length < limit;
+    date = cursor.toISOString().slice(0, 10)
+  ) {
+    if (!covered.has(date)) dates.push(date);
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
-  return { ...window, kind: "selected" as const, date: null };
+  return { ...window, kind: "open" as const, dates };
 }
 
 function initialAriWindow(timeZone: unknown, now: Date, anchorDate?: string) {
