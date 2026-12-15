@@ -44,6 +44,45 @@ describe("PMS localization catalogs", () => {
     expect(missingGerman).toEqual([]);
   });
 
+  // VAY-2703: the German PMS speaks to the hotel with "Sie", everywhere. "ihr" is left out: it is also "her",
+  // "its" and "their" ("in ihr Zimmer"), and "Sie" also means "it" or "they".
+  it('addresses the hotel with "Sie" in every German text', () => {
+    const verbs =
+      "Wähle|Lass|Gib|Leg|Lege|Mach|Mache|Speichere|Stell|Stelle|Prüfe|Öffne|Füge|Trag|Trage|Klicke|Klick|Wechsle|Lies|Nimm|Setz|Setze|Lade|Entferne|Erstelle|Aktiviere|Bearbeite|Schreibe|Schreib|Warte|Ändere|Aktualisiere|Schalte|Versuche|Verschiebe|Sende|Verwirf|Brich|Gehe|Geh|Wende|Teile|Kopiere|Achte|Hole|Hol|Sieh|Schau|Tippe|Melde|Ergänze|Lösche|Wiederhole|Bestätige|Verbinde|Richte|Behalte|Schließe|Storniere";
+    const informal = [
+      /\b(du|dich|dir|dein\w*|euch|euer\w*)\b/i,
+      // An informal command opening a sentence, a quote or a bracket ("Lass mindestens einen Tarif an.")…
+      new RegExp(`(?:^|[.!?:;]\\s+|„|\\(|—\\s+)(?:${verbs})\\b`, "u"),
+      // …or joined to one ("und speichere erneut").
+      new RegExp(`\\b(?:und|oder|dann)\\s+(?:${verbs.toLowerCase()})\\b`, "u"),
+    ];
+    const offenders = Object.entries(deMessages as Record<string, string>)
+      .filter(([, text]) => informal.some((pattern) => pattern.test(text)))
+      .map(([key, text]) => `${key}: ${text}`);
+    expect(offenders).toEqual([]);
+    // The rule itself still catches what it should.
+    for (const text of [
+      "Lass mindestens einen Tarif an.",
+      "Welche Unterkunft möchtest du verwalten?",
+      "Deine Änderungen bleiben erhalten.",
+      "Prüfe, ob der Gast nicht schon bei euch wohnt.",
+      "Wähle Karte und speichere erneut.",
+    ])
+      expect(
+        informal.some((pattern) => pattern.test(text)),
+        text,
+      ).toBe(true);
+    for (const text of [
+      "Wie Gäste in ihr Zimmer kommen.",
+      "Versuch {attempt} von {total}",
+      "Sie hat 1 bevorstehende Buchung.",
+    ])
+      expect(
+        informal.some((pattern) => pattern.test(text)),
+        text,
+      ).toBe(false);
+  });
+
   it("uses German umlauts without corrupting legitimate vowel pairs", () => {
     const copy = Object.values(deMessages).join("\n");
     expect(copy).not.toMatch(/Gaeste|Ankuenfte|Ueber|Aenderungen|groesse|fuer|waehlen|Loeschen/);
