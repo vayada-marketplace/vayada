@@ -201,7 +201,7 @@ test("checks and goes live on Booking.com, then shows it live above the page, on
     screen.getByText("Every night until December 11, 2027 reads back right from Channex."),
   ).toBeVisible();
   await expect(
-    screen.getByText("Deluxe Room, March 1, 2027: your price IDR", { exact: false }),
+    screen.getByText("Deluxe Room, March 1, 2027, for 2 guests: your price IDR", { exact: false }),
   ).toBeVisible();
   await expectNoSidewaysScroll(page);
 
