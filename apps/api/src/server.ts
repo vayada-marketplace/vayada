@@ -1718,6 +1718,7 @@ const channexSelfServeSetup =
         ownershipChanged: async () => {
           await channexOwnedHotels?.refresh();
         },
+        nightByNight: !config.channexManagement.selfServeBatch,
       })
     : undefined;
 // VAY-2657 (screens 3-4): Booking.com and Airbnb, their rooms and the matches. Airbnb sends the owner back to

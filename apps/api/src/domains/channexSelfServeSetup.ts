@@ -89,24 +89,36 @@ const SETUP_COLUMNS = `property_id::text AS "propertyId", step, status, failure_
   created_at AS "createdAt", updated_at AS "updatedAt", clock_timestamp() AS now`;
 
 /** How long a step may wait for the worker or the syncs before it stops (step_timed_out). */
-const STEP_LIMIT_MS: Readonly<Record<ChannexSelfServeStep, number>> = {
+const STEP_LIMIT_MS: Readonly<Record<Exclude<ChannexSelfServeStep, "create_rates">, number>> = {
   create_property: 2 * 3_600_000,
   convert_claim: 2 * 3_600_000,
   create_room_types: 2 * 3_600_000,
-  create_rates: 3 * 3_600_000,
   open_sales: 2 * 3_600_000,
   send: 6 * 3_600_000,
   ready: Number.POSITIVE_INFINITY,
 };
-/** The first closed prices go to Channex one night per request, 8 s apart (499 nights a rate), and
- * the free rooms about as slowly: creating the rates takes over an hour per rate. */
-const CREATE_RATES_EXTRA_MS = { rate: 75 * 60_000, roomType: 45 * 60_000 } as const;
-const stepLimitMs = (step: ChannexSelfServeStep, progress: ChannexSelfServeProgress) =>
-  STEP_LIMIT_MS[step] +
-  (step === "create_rates"
-    ? (progress.rates?.total ?? 0) * CREATE_RATES_EXTRA_MS.rate +
-      (progress.roomTypes?.total ?? 0) * CREATE_RATES_EXTRA_MS.roomType
-    : 0);
+/** Creating the rates: a base, plus a share per published rate and per room type. */
+const CREATE_RATES_LIMIT_MS = {
+  // VAY-2679: a rate's first closed prices and a room type's free rooms go to Channex in batches. Live,
+  // a rate was active about 2 minutes after the save; 10 minutes each leaves room for a slow day.
+  batched: { base: 3_600_000, rate: 10 * 60_000, roomType: 10 * 60_000 },
+  // PMS_CHANNEX_SELF_SERVE_BATCH=false, the way back: one night per request, 8 s apart (499 nights a
+  // rate), and the free rooms about as slowly, so over an hour per rate.
+  nightByNight: { base: 3 * 3_600_000, rate: 75 * 60_000, roomType: 45 * 60_000 },
+} as const;
+const stepLimitMs = (
+  step: ChannexSelfServeStep,
+  progress: ChannexSelfServeProgress,
+  nightByNight: boolean,
+) => {
+  if (step !== "create_rates") return STEP_LIMIT_MS[step];
+  const limit = CREATE_RATES_LIMIT_MS[nightByNight ? "nightByNight" : "batched"];
+  return (
+    limit.base +
+    (progress.rates?.total ?? 0) * limit.rate +
+    (progress.roomTypes?.total ?? 0) * limit.roomType
+  );
+};
 const FAILED_JOB = ["dead_lettered", "failed", "canceled"];
 const WAITING_JOB = ["pending", "running"];
 
@@ -119,6 +131,9 @@ export type ChannexSelfServeSetupDependencies = Readonly<{
   channexGet: (path: string) => Promise<unknown>;
   /** Called after a claim became self-serve, so the hotel is owned before the next worker claim. */
   ownershipChanged?: () => Promise<void>;
+  /** The worker sends new rates one night per request (PMS_CHANNEX_SELF_SERVE_BATCH off), so the rates
+   * step gets its old, longer limit (VAY-2679). */
+  nightByNight?: boolean;
 }>;
 
 export function createChannexSelfServeSetup(dependencies: ChannexSelfServeSetupDependencies) {
@@ -297,7 +312,11 @@ export function createChannexSelfServeSetup(dependencies: ChannexSelfServeSetupD
           if (next.kind === "wait") {
             if (
               row.now.getTime() - row.stepStartedAt.getTime() >
-              stepLimitMs(row.step, { ...row.progress, ...next.progress })
+              stepLimitMs(
+                row.step,
+                { ...row.progress, ...next.progress },
+                dependencies.nightByNight === true,
+              )
             )
               await stop(client, row, "step_timed_out");
             await client.query("COMMIT");
