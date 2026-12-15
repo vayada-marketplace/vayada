@@ -794,31 +794,35 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       ].join("\n\n"),
     };
   }
+  // VAY-2707: the guest's request emails speak the saved page language too.
   if (input.kind === "request_received") {
+    const texts = guestEmailTexts(booking);
     return {
       template: "booking_request_received",
-      subject: `Booking request received - ${booking.bookingReference}`,
+      subject: texts.requestReceived.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We've received your booking request for ${property}.`,
-        `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
-        "We'll review it and let you know as soon as possible.",
-        `Booking reference: ${booking.bookingReference}`,
+        texts.greeting(booking.guestName?.trim() || null),
+        texts.requestReceived.lead(booking.propertyName || null),
+        texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
+        texts.requestReceived.next,
+        texts.line(texts.labels.reference, booking.bookingReference),
       ].join("\n\n"),
     };
   }
   if (input.kind === "booking_accepted") {
+    const texts = guestEmailTexts(booking);
     return {
       template: "booking_accepted",
-      subject: `Booking request accepted - ${booking.bookingReference}`,
+      subject: texts.requestAccepted.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We've accepted your booking request for ${property}.`,
-        `Stay: ${stayDate(booking.checkIn)} to ${stayDate(booking.checkOut)}`,
-        ...confirmationDetails(booking),
-        ...cancellationDetails(booking, input.occurredAt),
-        ...whereYoullStay(booking),
-        `Booking reference: ${booking.bookingReference}`,
+        texts.greeting(booking.guestName?.trim() || null),
+        `${texts.requestAccepted.lead(booking.propertyName || null)} ${texts.requestAccepted.confirmedNow}`,
+        texts.stay(stayDate(booking.checkIn, texts.dates), stayDate(booking.checkOut, texts.dates)),
+        ...confirmationDetails(booking, texts),
+        ...cancellationDetails(booking, input.occurredAt, texts),
+        ...whereYoullStay(booking, texts),
+        texts.line(texts.labels.reference, booking.bookingReference),
+        texts.closing,
       ].join("\n\n"),
     };
   }
