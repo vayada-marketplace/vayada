@@ -674,32 +674,6 @@ export async function readChannexOfferClosedEverywhere(
     if (open.rowCount) return { kind: "closed_everywhere" as const, closed: false };
     const closed = await closedPlan(client, lease, targetId);
     if (closed.kind !== "closed") return closed;
-    // A night whose newest send isn't verified (answered but not confirmed, or released without an answer: a
-    // worker may have stopped after posting it) may hold that send's value on Channex, whatever was verified
-    // before it: not proven closed. The rate then stays closed and reported until a verified send follows.
-    const unverified = await client.query(
-      `SELECT 1 FROM pms.channex_offer_ari_delivery_dates d
-       JOIN pms.channex_offer_ari_deliveries x ON x.id=d.delivery_id
-       WHERE d.binding_generation=$1::uuid AND d.external_property_id=$2 AND d.external_rate_plan_id=$3
-         AND d.service_date BETWEEN $4::date AND $5::date
-         AND (x.state='released' OR x.reconciliation_evidence->>'completionBasis'='unverified')
-         AND x.created_at > COALESCE((
-           SELECT max(y.created_at) FROM pms.channex_offer_ari_delivery_dates e
-           JOIN pms.channex_offer_ari_deliveries y ON y.id=e.delivery_id
-           WHERE e.binding_generation=d.binding_generation AND e.external_property_id=d.external_property_id
-             AND e.external_rate_plan_id=d.external_rate_plan_id AND e.service_date=d.service_date
-             AND y.state='reconciled' AND y.reconciliation_evidence->>'completionBasis'='finished_task_fifo'),
-           '-infinity'::timestamptz)
-       LIMIT 1`,
-      [
-        closed.bindingGeneration,
-        closed.externalPropertyId,
-        closed.externalRatePlanId,
-        closed.from,
-        closed.through,
-      ],
-    );
-    if (unverified.rowCount) return { kind: "closed_everywhere" as const, closed: false };
     const last = await readLastSent(client, closed);
     return {
       kind: "closed_everywhere" as const,
@@ -708,8 +682,14 @@ export async function readChannexOfferClosedEverywhere(
   });
 }
 
-/** Last accepted value per date for the key: the latest task-verified delivery date or initial
- * ARI attempt, by write time. Unverified and rejected deliveries contribute nothing. */
+/** What Channex has per date for the key: the value of the newest send, by write time, when Channex confirmed it
+ * (task-verified delivery date or initial ARI attempt). VAY-2702: when the newest send wasn't confirmed (answered
+ * but unverified, or released without an answer) Channex may hold either value, so the date is unknown and is sent
+ * again, even if the wanted value went back to the last confirmed one. A send Channex refused (4xx) changed
+ * nothing there and is passed over. */
+/** Never equal to a value's sha256: a date whose newest send wasn't confirmed is sent again. */
+const UNCONFIRMED = "unconfirmed";
+
 async function readLastSent(
   client: PoolClient,
   plan: {
@@ -721,17 +701,27 @@ async function readLastSent(
   },
 ) {
   const rows = (
-    await client.query<{ date: string; sha: string | null; value: unknown; sentAt: Date }>(
-      `SELECT d.service_date::text AS date,d.value_sha256 AS sha,NULL::jsonb AS value,x.created_at AS "sentAt"
+    await client.query<{
+      date: string;
+      sha: string | null;
+      value: unknown;
+      sentAt: Date;
+      confirmed: boolean;
+    }>(
+      `SELECT d.service_date::text AS date,d.value_sha256 AS sha,NULL::jsonb AS value,x.created_at AS "sentAt",
+         COALESCE(x.reconciliation_evidence->>'completionBasis'='finished_task_fifo',false) AS confirmed
        FROM pms.channex_offer_ari_delivery_dates d
        JOIN pms.channex_offer_ari_deliveries x ON x.id=d.delivery_id
-       WHERE x.state='reconciled' AND x.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
+       WHERE (x.state='released' OR (x.state='reconciled'
+           AND x.reconciliation_evidence->>'completionBasis' IN ('finished_task_fifo','unverified')))
          AND d.binding_generation=$1::uuid AND d.external_property_id=$2 AND d.external_rate_plan_id=$3
          AND d.service_date BETWEEN $4::date AND $5::date
        UNION ALL
-       SELECT nights.service_date::text,NULL,nights.value,a.created_at
+       SELECT nights.service_date::text,NULL,nights.value,a.created_at,
+         COALESCE(a.reconciliation_evidence->>'completionBasis'='finished_task_fifo',false)
        FROM pms.channex_offer_ari_attempts a CROSS JOIN ${channexInitialAriNightsSql("a")} nights
-       WHERE a.state='reconciled' AND a.reconciliation_evidence->>'completionBasis'='finished_task_fifo'
+       WHERE (a.state='released' OR (a.state='reconciled'
+           AND a.reconciliation_evidence->>'completionBasis' IN ('finished_task_fifo','unverified')))
          AND a.binding_generation=$1::uuid AND a.external_property_id=$2 AND a.external_rate_plan_id=$3
          AND nights.service_date BETWEEN $4::date AND $5::date
        ORDER BY 1,4 DESC`,
@@ -747,7 +737,12 @@ async function readLastSent(
   const last = new Map<string, string>();
   for (const row of rows) {
     if (last.has(row.date)) continue;
-    last.set(row.date, row.sha ?? channexOfferAriValueSha256(row.value as ChannexOfferAriValue));
+    last.set(
+      row.date,
+      row.confirmed
+        ? (row.sha ?? channexOfferAriValueSha256(row.value as ChannexOfferAriValue))
+        : UNCONFIRMED,
+    );
   }
   return last;
 }

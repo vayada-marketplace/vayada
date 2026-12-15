@@ -139,6 +139,7 @@ import {
 } from "./replacementPricingOfferOwners.js";
 import {
   prepareNextChannexOfferAriDelivery,
+  readChannexOfferClosedEverywhere,
   reconcilePendingChannexOfferAriDeliveries,
 } from "./channexOfferAriDelivery.js";
 import {
@@ -11809,6 +11810,105 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       targetCount: 2,
       skipped: [{ targetId: lost.targetId, reason: "provider_rejected" }],
     });
+  });
+  it("sends a night again when its newest send wasn't confirmed, even after the wanted value went back (VAY-2702)", async () => {
+    const f = await deliveryFixture();
+    // Both rates confirmed closed on every night.
+    for (let turn = 0; turn < 2; turn++) {
+      await f.send(f.accepted());
+      expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    }
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    const target = f.claim.targetId;
+    const { roomTypeId, offerId } = f.selection;
+    const sales = (state: "open" | "closed") =>
+      pool.query(
+        "UPDATE pms.channex_offer_targets SET sales_state=$2,sales_state_changed_at=now() WHERE id=$1",
+        [target, state],
+      );
+    const stopSells = (posted: unknown[]) =>
+      (posted[0] as { values: { stop_sell?: unknown }[] }).values.map((value) => value.stop_sell);
+
+    // An open send whose answer was lost may have reached Channex. When the rate closes again, its
+    // nights go out again although the wanted value equals the last confirmed one.
+    await sales("open");
+    const lost = await f.send(null);
+    expect(lost.targetId).toBe(target);
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect((await f.deliveries()).rows.at(-1)).toMatchObject({ basis: "unverified" });
+    await sales("closed");
+    const resent = await f.send(f.accepted());
+    expect(resent.targetId).toBe(target);
+    expect(new Set(stopSells(resent.posted))).toEqual(new Set([true]));
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect(await f.next()).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+
+    // The meals update (VAY-2675) waits until Channex has every night closed. The offer switched off
+    // (VAY-2698) sends exactly that closed plan; once confirmed, every night counts as closed.
+    const closedEverywhere = async (lease = f.input) => {
+      const read = await readChannexOfferClosedEverywhere(pool, lease, target);
+      if (read.kind !== "closed_everywhere") throw new Error(JSON.stringify(read));
+      return read.closed;
+    };
+    await sales("open");
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "not_sold"), 2);
+    await f.send(f.accepted());
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect(await closedEverywhere()).toBe(true);
+    // On again, and its open prices' answer is lost; then off again. The closed plan equals the last
+    // confirmed one, but the open one may be on Channex: not proven closed until it is sent again.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId), 3);
+    const lostOpen = await f.send(null);
+    expect(lostOpen.targetId).toBe(target);
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "not_sold"), 4);
+    expect(await closedEverywhere()).toBe(false);
+    const closedAgain = await f.send(f.accepted());
+    expect(closedAgain.targetId).toBe(target);
+    expect(new Set(stopSells(closedAgain.posted))).toEqual(new Set([true]));
+    expect(await f.reconcile()).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect(await closedEverywhere()).toBe(true);
+
+    // A claim released without an answer counts the same: it may have been posted.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId), 5);
+    const claimed = await f.next();
+    if (claimed.kind !== "prepared") throw new Error("prepared required");
+    expect(claimed.targetId).toBe(target);
+    await pool.query(
+      "UPDATE platform.job_attempts SET status='failed',finished_at=now() WHERE job_id=$1 AND attempt_number=1",
+      [f.input.jobId],
+    );
+    await pool.query(
+      `UPDATE platform.jobs SET attempts_count=2,locked_at=clock_timestamp() WHERE id=$1`,
+      [f.input.jobId],
+    );
+    await pool.query(
+      "INSERT INTO platform.job_attempts(job_id,attempt_number,worker_id) VALUES($1,2,'reader-test')",
+      [f.input.jobId],
+    );
+    const lease = { ...f.input, attemptNumber: 2 };
+    expect(await f.reconcile(lease)).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect((await f.deliveries()).rows.at(-1)).toMatchObject({ state: "released", receipts: 0 });
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "not_sold"), 6);
+    expect(await closedEverywhere(lease)).toBe(false);
+    const again = await f.send(f.accepted(), lease);
+    expect(again.targetId).toBe(target);
+    expect(new Set(stopSells(again.posted))).toEqual(new Set([true]));
+    expect(await f.reconcile(lease)).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    expect(await f.next(lease)).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    expect(await closedEverywhere(lease)).toBe(true);
+
+    // A 4xx refusal changed nothing on Channex: going back to closed sends nothing, as before.
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId), 7);
+    const refused = await f.send(
+      new Response(JSON.stringify({ errors: { title: "Unprocessable" } }), { status: 422 }),
+      lease,
+    );
+    expect(refused.targetId).toBe(target);
+    expect(await f.reconcile(lease)).toEqual({ kind: "pending_deliveries_reconciled", count: 1 });
+    await publishRevisionTwo(f, offerSale(roomTypeId, offerId, "not_sold"), 8);
+    expect(await f.next(lease)).toEqual({ kind: "offer_ari_current", targetCount: 2, skipped: [] });
+    expect(await closedEverywhere(lease)).toBe(true);
   });
   it("sends the same prices after a room type was added without prices (VAY-2686)", async () => {
     const f = await deliveryFixture();
