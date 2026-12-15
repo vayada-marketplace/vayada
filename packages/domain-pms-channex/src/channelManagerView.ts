@@ -122,3 +122,19 @@ export type ChannelManagerView = Readonly<{
   sync: ChannelManagerSync;
   problems: readonly ChannelManagerProblem[];
 }>;
+
+/**
+ * VAY-2694: GET /properties/:propertyId/channel-manager/sold-offers. The hotel's offers on sale on Booking.com or
+ * Airbnb, from stored state (Channex isn't asked), with what their rates in Channex are made for. A published
+ * offer that no longer fits its rate is closed there, so the PMS asks before a save does that. An offer is one
+ * of one room type, as in the published prices.
+ */
+export type ChannelSoldOffer = Readonly<{
+  roomTypeId: string;
+  offerId: string;
+  /** The rate's meals ("breakfast"), currency, and the most adults it has a price for. Null: not known. */
+  meals: string | null;
+  currency: string | null;
+  maxAdults: number | null;
+}>;
+export type ChannelSoldOffersResponse = Readonly<{ offers: readonly ChannelSoldOffer[] }>;

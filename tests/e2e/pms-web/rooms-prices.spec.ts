@@ -304,6 +304,69 @@ test("prices a room in its Prices tab and publishes the other rooms unchanged", 
   await assertHealthy();
 });
 
+// VAY-2694: an offer that no longer fits its rate in Channex is closed on Booking.com and Airbnb.
+test("asks before saving meals that close an offer on Booking.com and Airbnb, on a phone", async ({
+  page,
+}, testInfo) => {
+  const assertHealthy = watchPageHealth(page, testInfo);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPms(page);
+  const breakfast = { kind: "breakfast", charge: { kind: "room", amountMinor: "1500" } };
+  const suite = pricedRoom(SUITE, "12000", 3);
+  const pricing = await mockPricing(
+    page,
+    publicationOf(3, [
+      {
+        ...suite,
+        offers: (suite.offers as Room[]).map((offer) => ({ ...offer, meal: breakfast })),
+      },
+    ]),
+  );
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/sold-offers`,
+    (route) =>
+      route.fulfill({
+        json: {
+          offers: [
+            {
+              roomTypeId: SUITE,
+              offerId: "flex",
+              meals: "breakfast",
+              currency: "EUR",
+              maxAdults: 2,
+            },
+          ],
+        },
+      }),
+  );
+  await page.goto(`/rooms/${SUITE}?tab=prices`);
+  const window = page.locator('[role="dialog"]:visible');
+  await main(page)
+    .getByRole("button", { name: /^Edit / })
+    .first()
+    .click();
+  await window.locator("summary").filter({ hasText: "Meal plan" }).first().click();
+  await window.getByRole("button", { name: "Change meal plan" }).click();
+  await window.getByLabel(/^Meal plan for /).selectOption("room_only");
+  await window.getByLabel(/^Replace the meal plan and charges for /).check();
+  await window.getByRole("button", { name: "Apply meal plan" }).click();
+  await window.getByRole("button", { name: "Done", exact: true }).click();
+
+  const save = main(page).getByRole("button", { name: "Save and publish" });
+  await save.click();
+  await expect(window).toContainText(
+    "Saving closes this offer on Booking.com and Airbnb until vayada updates it. We're alerted automatically. To reopen it right away, change the meals back.",
+  );
+  // Cancel saves nothing and keeps the change; the next press asks again.
+  await window.getByRole("button", { name: "Cancel" }).click();
+  expect(pricing.publishes).toHaveLength(0);
+  await save.click();
+  await window.getByRole("button", { name: "Save anyway" }).click();
+  await expect(main(page).getByText("Prices saved.", { exact: false })).toBeVisible();
+  expect(pricing.publishes).toHaveLength(1);
+  await assertHealthy();
+});
+
 test("keeps this room's edits over a reload when someone else published another room meanwhile", async ({
   page,
 }) => {

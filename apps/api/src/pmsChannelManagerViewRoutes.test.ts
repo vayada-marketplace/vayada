@@ -8,6 +8,7 @@ import type { PropertyAccessRepository } from "@vayada/backend-authorization";
 import {
   CHANNEL_MANAGER_VIEW_CONTRACT_VERSION,
   type ChannelManagerView,
+  type ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -40,6 +41,14 @@ const view: ChannelManagerView = {
     bookings: { status: "never", lastCheckedAt: null, latest: null },
   },
   problems: [],
+};
+
+const SOLD: ChannelSoldOffer = {
+  roomTypeId: "26060000-0000-4000-8000-0000000000b1",
+  offerId: "flex",
+  meals: "breakfast",
+  currency: "EUR",
+  maxAdults: 2,
 };
 
 type Access = {
@@ -193,6 +202,65 @@ describe("Channel manager view route (VAY-2606)", () => {
     expect(Object.keys(connection.json())).toEqual(["channels"]);
   });
 
+  // VAY-2694: read right before prices are saved, so it needs what saving them needs.
+  describe("sold offers", () => {
+    const soldUrl = `${url}/sold-offers`;
+    it("lets whoever saves prices read the rates channels sell, uncached", async () => {
+      for (const access of [
+        { roleKey: "hotel_owner", permissions: ACCOUNT_ADMIN },
+        {
+          roleKey: "hotel_manager",
+          permissions: ["pms.rooms_rates.read", "pms.rooms_rates.manage"],
+        },
+      ] satisfies Access[]) {
+        const harness = await testApp(access);
+        app = harness.app;
+        const response = await app.inject({ method: "GET", url: soldUrl, headers });
+        expect(response.statusCode, access.roleKey).toBe(200);
+        expect(response.headers["cache-control"]).toBe("private, no-store");
+        expect(response.json()).toEqual({
+          offers: [SOLD],
+        });
+        expect(harness.listChannelSoldOffers).toHaveBeenCalledWith(propertyId);
+        await app.close();
+        app = null;
+      }
+    });
+
+    it.each([
+      ["signed out", { signedIn: false }, 401],
+      ["who only reads prices", { permissions: ["pms.rooms_rates.read"] }, 403],
+      ["who only reads the Channel manager", { permissions: AGENCY_MANAGER }, 403],
+      [
+        "of another hotel",
+        {
+          permissions: ["pms.rooms_rates.manage"],
+          scope: { mode: "assigned", propertyIds: [otherPropertyId] },
+        },
+        403,
+      ],
+    ] satisfies Array<[string, Access, number]>)(
+      "refuses staff %s",
+      async (_label, access, code) => {
+        const harness = await testApp({ roleKey: "hotel_manager", ...access });
+        app = harness.app;
+        expect((await app.inject({ method: "GET", url: soldUrl, headers })).statusCode).toBe(code);
+        expect(harness.listChannelSoldOffers).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses a malformed property id, and answers 503 when it isn't wired", async () => {
+      let harness = await testApp({ permissions: ACCOUNT_ADMIN });
+      app = harness.app;
+      const malformed = "/api/pms/properties/not-a-uuid/channel-manager/sold-offers";
+      expect((await app.inject({ method: "GET", url: malformed, headers })).statusCode).toBe(400);
+      await app.close();
+      harness = await testApp({ permissions: ACCOUNT_ADMIN }, false);
+      app = harness.app;
+      expect((await app.inject({ method: "GET", url: soldUrl, headers })).statusCode).toBe(503);
+    });
+  });
+
   it("answers 503 when the view isn't wired", async () => {
     const harness = await testApp({ permissions: ACCOUNT_ADMIN }, false);
     app = harness.app;
@@ -223,13 +291,14 @@ async function testApp(
 ) {
   const roleKey = access.roleKey ?? "hotel_owner";
   const getChannelManagerView = vi.fn().mockResolvedValue(view);
+  const listChannelSoldOffers = vi.fn().mockResolvedValue([SOLD]);
   const acknowledgeAlert = vi.fn().mockResolvedValue(true);
   const repository: PmsChannexManagementReadRepository = {
     getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
     getAlerts: vi.fn().mockResolvedValue([]),
     acknowledgeAlert,
-    ...(wired ? { getChannelManagerView } : {}),
+    ...(wired ? { getChannelManagerView, listChannelSoldOffers } : {}),
   };
   const identityRepository: IdentityRepository = {
     async findUserByProviderUserId() {
@@ -328,5 +397,5 @@ async function testApp(
       },
     },
   });
-  return { app, getChannelManagerView, acknowledgeAlert };
+  return { app, getChannelManagerView, listChannelSoldOffers, acknowledgeAlert };
 }

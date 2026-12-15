@@ -1,4 +1,4 @@
-import type { ChannelManagerView } from "@vayada/domain-pms-channex";
+import type { ChannelManagerView, ChannelSoldOffersResponse } from "@vayada/domain-pms-channex";
 
 import {
   pmsOperationsClient,
@@ -11,6 +11,7 @@ export type {
   ChannelManagerProblem,
   ChannelManagerRoom,
   ChannelManagerView,
+  ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
 
 const base = (propertyId: string) => `/api/pms/properties/${encodeURIComponent(propertyId)}`;
@@ -21,6 +22,16 @@ export function getChannelManagerView(propertyId: string, signal?: AbortSignal) 
     ...pmsOperationsRequestOptions,
     signal,
   });
+}
+
+/** VAY-2694: the offers on sale on Booking.com or Airbnb and what their rates are made for (stored state; Channex
+ * isn't asked). Needs what saving prices needs: it is read right before a save that could close one. */
+export async function getChannelSoldOffers(propertyId: string) {
+  const answer = await pmsOperationsClient.get<ChannelSoldOffersResponse>(
+    `${base(propertyId)}/channel-manager/sold-offers`,
+    pmsOperationsRequestOptions,
+  );
+  return answer.offers;
 }
 
 /** Marks a problem as seen (account admins only). It doesn't fix it; the problem stays until it's resolved. */

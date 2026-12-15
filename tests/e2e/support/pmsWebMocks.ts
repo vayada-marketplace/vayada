@@ -958,6 +958,11 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
     `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/self-serve`,
     (route) => route.fulfill({ json: { available: false, owner: true, canStart: false } }),
   );
+  // VAY-2694: nothing is on sale on Booking.com or Airbnb, so no save asks before closing an offer there.
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/sold-offers`,
+    (route) => route.fulfill({ json: { offers: [] } }),
+  );
   let inboxThread = { ...pmsWebInboxThread };
   let providerActionAccepted = false;
   let inboxTimeline: Array<Record<string, unknown>> = [

@@ -12,6 +12,9 @@ import { amountInput, baseAmounts, editedSnapshot, errorText, type MessageKey, p
 import { financeNotReady, noPricingAccess, pricingSave, pricingSaveError } from "./savePricing";
 import type { NewRoomPrices } from "./newRoomPrices";
 import type { KeptNewRoomPrices } from "./keptNewRoomPrices";
+import { ChannelClosingDialog, type NamedClosingOffer } from "./ChannelClosingDialog";
+import { closingOffers, soldOffersOrNull, type ClosingOffer } from "./channelClosing";
+import { getChannelSoldOffers, type ChannelSoldOffer } from "@/services/channelManager";
 import { FirstPricingSetup, type SetupRoom, type firstPricingInput } from "./FirstPricingSetup";
 import { PricingTerms } from "./PricingTerms";
 import { PricingCardReadinessProvider, PricingManualMethodsProvider, PricingNotSellingProvider, useLoadedPricingCardReadiness, useLoadedPricingManualMethods, useLoadedPricingNotSelling } from "./pricingManualMethods";
@@ -69,7 +72,7 @@ type NewRoom = { take: MutableRefObject<(() => NewRoomPrices | null) | null>; ac
  * exactly as read. `onAttention`: a leave confirmation is waiting, so the page should show this tab;
  * `onPublished`: prices were published; a new `refresh` reloads unless this room has unsaved work; `staleShown`: the
  * page already warns that the prices need saving again, so the editor does not repeat it. */
-export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus, date, onAttention, onPublished, refresh = 0, newRoom, kept, onHandover, staleShown = false }: { client: Client; roomNames?: Record<string, string>; setup?: { propertyId: string; rooms: readonly SetupRoom[] }; roomTypeId: string; date?: string; onAttention?: () => void; onPublished?: () => void; refresh?: number; newRoom?: NewRoom; kept?: KeptNewRoomPrices; onHandover?: (kept: boolean) => void; staleShown?: boolean }) {
+export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus, date, onAttention, onPublished, refresh = 0, newRoom, kept, onHandover, staleShown = false, readSoldOffers = getChannelSoldOffers }: { client: Client; roomNames?: Record<string, string>; setup?: { propertyId: string; rooms: readonly SetupRoom[] }; roomTypeId: string; date?: string; onAttention?: () => void; onPublished?: () => void; refresh?: number; newRoom?: NewRoom; kept?: KeptNewRoomPrices; onHandover?: (kept: boolean) => void; staleShown?: boolean; readSoldOffers?: (propertyId: string) => Promise<readonly ChannelSoldOffer[]> }) {
   const manualMethods = useLoadedPricingManualMethods(client);
   const cardReadiness = useLoadedPricingCardReadiness(client);
   const onPrices = newRoom?.onPrices;
@@ -102,6 +105,9 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
   const [empty, setEmpty] = useState(false);
   const [current, setCurrent] = useState<PricingSnapshot | null>(null), [baseRevision, setBaseRevision] = useState(0), [stale, setStale] = useState(false);
   const loadedRooms = useRef<readonly Room[]>([]);
+  // A save that closes offers on Booking.com and Airbnb, waiting for the person's word (VAY-2694).
+  const [closing, setClosing] = useState<{ offers: NamedClosingOffer[]; known: boolean; save: () => void } | null>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
   // The rates guests can't book now (VAY-2304), read again with each publication the editor loads.
   const notSelling = useLoadedPricingNotSelling(client, baseRevision);
   const [guestDisplay, setGuestDisplay] = useState<PricingGuestDisplay | null>(null);
@@ -289,8 +295,32 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
     try { edited = editedSnapshot(current, inputs); } catch (e) { setError(e); return; }
     publish(edited, Object.values(policyEdits));
   }
-  /** Publishes `edited` with these terms (see `pricingSave`); the room's first prices go through it straight away. */
+  /** Publishes `edited`; asks first when that closes offers on sale on Booking.com or Airbnb (VAY-2694). */
   function publish(edited: PricingSnapshot, terms: PricingTermsInput[]) {
+    const before = loadedRooms.current, save = () => publishNow(edited, terms);
+    // Most saves can't close anything and ask nobody.
+    if (!closingOffers(before, edited.rooms, null).length) { save(); return; }
+    if (locked.current) return;
+    // Named as the hotel knows them now; another room's with that room.
+    const nameOf = ({ roomTypeId, offerId }: ClosingOffer) => {
+      const room = before.find((value) => value.roomTypeId === roomTypeId), name = room && optionNames(room, roomTypeId === focus ? optionTerms : {}, t)[offerId];
+      return !name ? null : roomTypeId === focus ? name : `${name} (${roomNames[roomTypeId] ?? ""})`;
+    };
+    locked.current = true; setBusy(true); setError(null);
+    void soldOffersOrNull(readSoldOffers, edited.rooms[0]!.propertyId).then((sold) => {
+      locked.current = false;
+      if (!alive.current) return;
+      setBusy(false);
+      const offers = closingOffers(before, edited.rooms, sold);
+      if (!offers.length) { save(); return; }
+      // This room's only offer, or all of them, need no names.
+      const all = before.find((value) => value.roomTypeId === focus)?.offers.length ?? 0;
+      const named = offers.length < all || offers.some((offer) => offer.roomTypeId !== focus);
+      setClosing({ offers: offers.map((offer) => ({ ...offer, name: named ? nameOf(offer) : null })), known: sold !== null, save });
+    });
+  }
+  /** Publishes `edited` with these terms (see `pricingSave`); the room's first prices go through it straight away. */
+  function publishNow(edited: PricingSnapshot, terms: PricingTermsInput[]) {
     const step = pricingSave(client, { snapshot: edited, baseRevision, terms });
     void run(async () => {
       const attached = await step();
@@ -626,11 +656,14 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
       <button type="button" className={ui.actionBarButton} disabled={loading || busy || retry} onClick={() => { if (keepsOnReload) reloadKeepingRoom(); else if (leaveRisk) setReloading(true); else void load(); }}>{t(cancels ? "pricing.bar.discard" : "pricing.editor.reload")}</button>
       {!loading && editing && done && <button type="button" className={ui.actionBarButton} onClick={() => void load()}>{t("pricing.room.editAgain")}</button>}
       {!loading && editing && (retry ? <button type="button" className={ui.actionBarPrimary} aria-describedby={declarationId} disabled={busy} onClick={() => void run()}>{t("pricing.editor.retry")}</button>
-        : <button type="button" disabled={disabled || hasPendingEntries || !(dirty || stale)} className={ui.actionBarPrimary} aria-describedby={declarationId} onClick={save}>{t(busy ? "pricing.editor.saving" : "pricing.editor.save")}</button>)}
+        : <button ref={saveButton} type="button" disabled={disabled || hasPendingEntries || !(dirty || stale)} className={ui.actionBarPrimary} aria-describedby={declarationId} onClick={save}>{t(busy ? "pricing.editor.saving" : "pricing.editor.save")}</button>)}
       {firstForm && <button type="submit" form={firstFormId} disabled={disabled || firstMethods === undefined} className={ui.actionBarPrimary} aria-describedby={declarationId}>{t("pricing.editor.save")}</button>}
     </div>}
     {/* Last, so they open above an option's window. */}
     {reloading && <ConfirmDialog title={t(cancels ? "pricing.steps.discardTitle" : "pricing.reloadTitle")} message={t(cancels ? "pricing.steps.discardMessage" : "pricing.reloadMessage")} confirmLabel={t(cancels ? "pricing.steps.discardConfirm" : "pricing.reloadConfirm")} cancelLabel={t("common.cancel")} variant="danger" onConfirm={() => { setReloading(false); void load(); }} onCancel={() => setReloading(false)} />}
+    {closing && <ChannelClosingDialog offers={closing.offers} known={closing.known} onSave={() => { setClosing(null); closing.save(); }}
+      // Save was off while the offers were read, which dropped the focus: back to it.
+      onCancel={() => { setClosing(null); setTimeout(() => saveButton.current?.focus(), 0); }} />}
     {leave && <ConfirmDialog title={t("pricing.leaveTitle")} message={t("pricing.leaveMessage")} confirmLabel={t("pricing.leaveConfirm")} cancelLabel={t("common.cancel")} variant="danger" onConfirm={() => { leaving.current = true; setLeave(null); leave(); }} onCancel={() => setLeave(null)} />}
   </section></PricingNotSellingProvider></PricingCardReadinessProvider></PricingManualMethodsProvider>;
 }
