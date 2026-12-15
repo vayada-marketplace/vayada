@@ -406,7 +406,7 @@ export function createAiProvider(config: AiProviderConfig): AiProvider {
         abortSignal: options.abortSignal
           ? AbortSignal.any([options.abortSignal, timeout])
           : timeout,
-        providerOptions: { anthropic: { effort: setting.effort } },
+        ...modelOptions(setting),
         // Guest data must never reach traces.
         telemetry: { recordInputs: false, recordOutputs: false, functionId: `ai.${task}` },
       });
@@ -487,7 +487,7 @@ export function createAiProvider(config: AiProviderConfig): AiProvider {
         abortSignal: options.abortSignal
           ? AbortSignal.any([options.abortSignal, timeout])
           : timeout,
-        providerOptions: { anthropic: { effort: setting.effort } },
+        ...modelOptions(setting),
         // Guest data must never reach traces.
         telemetry: { recordInputs: false, recordOutputs: false, functionId: `ai.${task}` },
         // The SDK's default prints the error, and a provider error can quote the whole request.
@@ -546,6 +546,14 @@ export function createAiProvider(config: AiProviderConfig): AiProvider {
       return { result: { ok: false, reason: "failed" }, settlement };
     }
   }
+}
+
+/** The job's effort and temperature, each only when it sets one (Haiku 4.5 refuses effort). */
+function modelOptions(setting: TaskSetting) {
+  return {
+    ...(setting.temperature !== undefined ? { temperature: setting.temperature } : {}),
+    ...(setting.effort ? { providerOptions: { anthropic: { effort: setting.effort } } } : {}),
+  };
 }
 
 /** As `inputTokenBound`, for a whole conversation with its tool definitions. */

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 
 import pg from "pg";
 
+import type { AiSwitches } from "../ai/limits/aiSwitches.js";
+import { createAiProvider } from "../ai/provider/aiProvider.js";
+import type { AiProviderName } from "../ai/provider/catalog.js";
+import { createPgAiBudget } from "../ai/usage/budgetGate.js";
 import { createAwsFinanceFolioKms } from "../domains/financeFolioKms.js";
 import { createPgLiveStaySearch, type LiveStaySearch } from "../domains/liveStaySearch.js";
 import type { PricingPaymentSwitches } from "../domains/pricingRatePayability.js";
@@ -14,6 +18,7 @@ import {
 } from "./bookingConfirmations.js";
 import type { OutboundMessage } from "./channel.js";
 import { createPgConciergeConnections } from "./connections.js";
+import { AI_SORTING_LIMITS, createAiSorting, createPgAiSortingSources } from "./aiSorting.js";
 import { createConnectStateSigner } from "./connectState.js";
 import { createConciergeCore } from "./core.js";
 import { createPgConciergeInbox } from "./inbox.js";
@@ -81,6 +86,12 @@ export function loadConciergeConfig(env: NodeJS.ProcessEnv) {
     redirect.hash
   )
     throw new Error("Invalid Concierge Meta configuration");
+  // VAY-2695: the hotels whose first messages Claude sorts. None until a test is switched on.
+  // Only Concierge's hotels; any other id is left out (a mistake here never stops the API).
+  const aiSortingPropertyIds = (env.CONCIERGE_AI_SORTING_PROPERTY_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim().toLowerCase())
+    .filter((id) => propertyIds.includes(id));
   return {
     appId,
     appSecret,
@@ -88,6 +99,7 @@ export function loadConciergeConfig(env: NodeJS.ProcessEnv) {
     redirectUri: redirect.toString(),
     redirectOrigin: redirect.origin,
     propertyIds,
+    aiSortingPropertyIds,
     kms: { currentKeyArn, allowedKeyArns, region },
   };
 }
@@ -114,6 +126,13 @@ export function createConciergeRuntime(options: {
   };
   /** VAY-2549: the booking confirmations sweep runs where background workers run. */
   backgroundWorkers: boolean;
+  /** VAY-2695: AI_PROVIDERS_ENABLED and the default monthly AI budget, for the AI sorting. */
+  ai: {
+    enabledProviders: readonly AiProviderName[];
+    defaultMonthlyLimitMicroUsd: number;
+    /** Staff's AI switches: "all AI" off stops the sorting too. */
+    switches: Pick<AiSwitches, "allOn">;
+  };
   /** VAY-2552: the hotel's emails (handover, connection lost, reconnect); none without it. */
   emailDelivery?: Pick<BookingEmailDelivery, "send">;
   fetcher?: typeof fetch;
@@ -168,9 +187,34 @@ export function createConciergeRuntime(options: {
     store,
     channels: [instagram],
     openToken,
-    // VAY-2544, rules first: strict reading, the live stay search and offer links; no AI.
-    // Only while the hotel is live.
-    responder: createRulesResponder({ hotelName, search, offers, ...rulesSources }),
+    // VAY-2544, rules first: strict reading, the live stay search and offer links. Only while the
+    // hotel is live. VAY-2695: Claude may sort a chat's first message (listed hotels only).
+    responder: createRulesResponder({
+      hotelName,
+      search,
+      offers,
+      ...rulesSources,
+      sortFirstMessage: createAiSorting({
+        provider: createAiProvider({
+          enabledProviders: options.ai.enabledProviders,
+          budget: createPgAiBudget({
+            pool,
+            defaultMonthlyLimitMicroUsd: options.ai.defaultMonthlyLimitMicroUsd,
+          }),
+          // Its own few places, so first messages never wait behind other AI features' calls.
+          maxConcurrentCalls: 4,
+          callWaitMs: 500,
+          timeoutMs: AI_SORTING_LIMITS.timeoutMs,
+          log: options.log,
+        }),
+        propertyIds: new Set(config.aiSortingPropertyIds),
+        sources: {
+          ...createPgAiSortingSources(pool),
+          aiOn: (organizationId) => options.ai.switches.allOn(organizationId),
+        },
+        log: options.log,
+      }),
+    }),
     async connectionLost(connection) {
       try {
         if (await connections.lose(connection, new Date()))

@@ -2241,6 +2241,11 @@ const conciergeRuntime = config.concierge
         error: (fields, message) => app.log.error(fields, message),
       },
       backgroundWorkers: config.backgroundWorkersEnabled,
+      ai: {
+        enabledProviders: enabledAiProvidersFromEnv(process.env),
+        defaultMonthlyLimitMicroUsd: config.aiDefaultMonthlyBudgetMicroUsd,
+        switches: aiSwitches,
+      },
       ...(config.bookingEmailDelivery
         ? { emailDelivery: createResendBookingEmailDelivery(config.bookingEmailDelivery) }
         : {}),

@@ -142,7 +142,7 @@ describe("createAiProvider", () => {
       },
       // 1,000 x 110 + 2,000 x 11 + 500 x 220 + 300 x 550 nano-dollars
       costMicroUsd: 407,
-      priceTableVersion: "2026-11-20",
+      priceTableVersion: "2026-12-15",
       latencyMs: 250,
     });
     expect(ledger.reservations).toEqual([
@@ -150,7 +150,7 @@ describe("createAiProvider", () => {
         task: "inbox_translate",
         context: OPTIONS.context,
         route: HAIKU,
-        priceTableVersion: "2026-11-20",
+        priceTableVersion: "2026-12-15",
         // (41 + 34 bytes + 2 x 64) x 220 + 4,096 x 550 nano-dollars: every byte a cache-write token
         reservedMicroUsd: 2_298,
         holdMs: 60_000,
@@ -371,6 +371,37 @@ describe("createAiProvider", () => {
 
     expect(result).toMatchObject({ ok: true, route: HAIKU });
     expect(network.calls[0]!.url).toContain("/model/eu.anthropic.claude-haiku-5-5/");
+  });
+
+  it("sends Concierge's sorting to Haiku 4.5 without effort, at temperature 0 (VAY-2695)", async () => {
+    const network = fakeFetch(() => anthropicReply("NEW", { input_tokens: 600, output_tokens: 2 }));
+    const ledger = fakeBudget();
+    const provider = createAiProvider({
+      enabledProviders: ["bedrock"],
+      budget: ledger.budget,
+      fetch: network.fetch,
+      awsCredentials: CREDENTIALS,
+    });
+
+    const result = await provider.run("concierge_understand", INPUT, {
+      ...OPTIONS,
+      context: { ...OPTIONS.context, userId: null, surface: "concierge" },
+    });
+
+    expect(network.calls[0]!.url).toBe(
+      "https://bedrock-runtime.eu-west-1.amazonaws.com/model/eu.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke",
+    );
+    // Haiku 4.5 refuses an effort, and has no thinking unless asked.
+    expect(network.calls[0]!.body).not.toHaveProperty("output_config");
+    expect(network.calls[0]!.body).not.toHaveProperty("thinking");
+    expect(network.calls[0]!.body).toMatchObject({ max_tokens: 8, temperature: 0 });
+    // 600 x 1,100 + 2 x 5,500 nano-dollars
+    expect(result).toMatchObject({ ok: true, text: "NEW", costMicroUsd: 671 });
+    // The most it can cost: every input byte as a cache write, plus 8 output tokens.
+    const bound = Buffer.byteLength(INPUT.instructions + INPUT.messages[0]!.content) + 64 * 2;
+    expect(ledger.reservations[0]!.reservedMicroUsd).toBe(
+      Math.ceil((bound * 2_200 + 8 * 5_500) / 1_000),
+    );
   });
 
   it("sends customer data only to routes cleared for it", async () => {
