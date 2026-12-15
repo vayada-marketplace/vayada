@@ -9,8 +9,10 @@ import { monthStart } from "../ai/usage/budgetGate.js";
  * VAY-2695 (decision 305): Claude sorts a chat's first message, so Concierge answers stay requests
  * and the team gets the rest (guests who booked already, other questions). Off until
  * CONCIERGE_AI_SORTING_PROPERTY_IDS names the hotel. The VAY-2692 rules decide whenever the AI
- * doesn't: the hotel isn't on, it has no account, the day's sorts are used up, AI is off or over
- * budget, busy, failed, slower than the time limit, refused, or answered something else.
+ * doesn't: the hotel isn't on, it has no account, staff's "all AI" switch is off for it, the day's
+ * sorts are used up, AI is off or over budget, busy, failed, slower than the time limit, refused,
+ * or answered something else. A message the rules give the team that names dates or guests stays
+ * with the team: Claude could turn it into an offer without a "Check guest" mark.
  * One log line per first message, without its text.
  */
 export const AI_SORTING_LIMITS = {
@@ -32,6 +34,8 @@ export type SortFirstMessage = (input: {
   text: string;
   /** What the rules make of the message. */
   rules: FirstMessageSort;
+  /** Whether the message names dates or guests. */
+  named: boolean;
 }) => Promise<FirstMessageSort>;
 
 type Word = "NEW" | "BOOKED" | "OTHER";
@@ -67,12 +71,16 @@ export type AiSortingSources = {
   accountOf(propertyId: string): Promise<string | null>;
   /** The AI sorts started for the hotel since `since`, whatever became of them. */
   sortsSince(organizationId: string, propertyId: string, since: Date): Promise<number>;
+  /** Whether staff's "all AI" switch lets AI run for the account (VAY-2510). */
+  aiOn(organizationId: string): Promise<boolean>;
 };
 
 type NotUsed =
   | "off"
   | "no_text"
   | "no_account"
+  | "names_dates"
+  | "switched_off"
   | "daily_cap"
   | "time_limit"
   | "unclear"
@@ -101,6 +109,7 @@ export function createAiSorting(deps: {
     try {
       const organizationId = await deps.sources.accountOf(input.propertyId);
       if (!organizationId) return { reason: "no_account" };
+      if (!(await deps.sources.aiOn(organizationId))) return { reason: "switched_off" };
       const at = now();
       const dayStart = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
       // shortcut: counted before the call and not locked, so first messages sorted at the same
@@ -108,6 +117,8 @@ export function createAiSorting(deps: {
       // budget is the hard cap; this one stops a flood from spending it in a day.
       const sorts = await deps.sources.sortsSince(organizationId, input.propertyId, dayStart);
       if (sorts >= AI_SORTING_LIMITS.sortsPerHotelDay) return { reason: "daily_cap" };
+      // Past the time limit already (slow reads): no call, no reservation.
+      if (signal.aborted) return { reason: "time_limit" };
       const message = wrapGuestText("concierge_message", input.text)!;
       const result = await deps.provider.run(
         "concierge_understand",
@@ -164,7 +175,9 @@ export function createAiSorting(deps: {
       ? { reason: "off" }
       : !input.text.trim()
         ? { reason: "no_text" }
-        : await withinTimeLimit(input);
+        : input.rules === "team" && input.named
+          ? { reason: "names_dates" }
+          : await withinTimeLimit(input);
     const sort = "word" in outcome ? combine(input.rules, outcome.word) : input.rules;
     deps.log.info(
       {
@@ -196,7 +209,8 @@ const SORTS_SQL = `
    WHERE organization_id = $1::uuid AND budget_month = $2::date AND property_id = $3::uuid
      AND surface = 'concierge' AND task = 'concierge_understand' AND reserved_at >= $4::timestamptz`;
 
-export function createPgAiSortingSources(pool: pg.Pool): AiSortingSources {
+/** The account and the day's count; staff's switch comes from the API's AI switches. */
+export function createPgAiSortingSources(pool: pg.Pool): Omit<AiSortingSources, "aiOn"> {
   return {
     async accountOf(propertyId) {
       const { rows } = await pool.query<{ id: string | null }>(ACCOUNT_SQL, [

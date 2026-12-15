@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import pg from "pg";
 
+import type { AiSwitches } from "../ai/limits/aiSwitches.js";
 import { createAiProvider } from "../ai/provider/aiProvider.js";
 import type { AiProviderName } from "../ai/provider/catalog.js";
 import { createPgAiBudget } from "../ai/usage/budgetGate.js";
@@ -86,13 +87,11 @@ export function loadConciergeConfig(env: NodeJS.ProcessEnv) {
   )
     throw new Error("Invalid Concierge Meta configuration");
   // VAY-2695: the hotels whose first messages Claude sorts. None until a test is switched on.
+  // Only Concierge's hotels; any other id is left out (a mistake here never stops the API).
   const aiSortingPropertyIds = (env.CONCIERGE_AI_SORTING_PROPERTY_IDS ?? "")
     .split(",")
-    .filter(Boolean);
-  if (!aiSortingPropertyIds.every((id) => propertyIds.includes(id)))
-    throw new Error(
-      "CONCIERGE_AI_SORTING_PROPERTY_IDS must name hotels from CONCIERGE_PROPERTY_IDS",
-    );
+    .map((id) => id.trim().toLowerCase())
+    .filter((id) => propertyIds.includes(id));
   return {
     appId,
     appSecret,
@@ -128,7 +127,12 @@ export function createConciergeRuntime(options: {
   /** VAY-2549: the booking confirmations sweep runs where background workers run. */
   backgroundWorkers: boolean;
   /** VAY-2695: AI_PROVIDERS_ENABLED and the default monthly AI budget, for the AI sorting. */
-  ai: { enabledProviders: readonly AiProviderName[]; defaultMonthlyLimitMicroUsd: number };
+  ai: {
+    enabledProviders: readonly AiProviderName[];
+    defaultMonthlyLimitMicroUsd: number;
+    /** Staff's AI switches: "all AI" off stops the sorting too. */
+    switches: Pick<AiSwitches, "allOn">;
+  };
   /** VAY-2552: the hotel's emails (handover, connection lost, reconnect); none without it. */
   emailDelivery?: Pick<BookingEmailDelivery, "send">;
   fetcher?: typeof fetch;
@@ -204,7 +208,10 @@ export function createConciergeRuntime(options: {
           log: options.log,
         }),
         propertyIds: new Set(config.aiSortingPropertyIds),
-        sources: createPgAiSortingSources(pool),
+        sources: {
+          ...createPgAiSortingSources(pool),
+          aiOn: (organizationId) => options.ai.switches.allOn(organizationId),
+        },
         log: options.log,
       }),
     }),

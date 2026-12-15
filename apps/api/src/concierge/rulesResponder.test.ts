@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { LiveStaySearchResult } from "../domains/liveStaySearch.js";
-import type { FirstMessageSort, SortFirstMessage } from "./aiSorting.js";
+import { createAiSorting, type FirstMessageSort, type SortFirstMessage } from "./aiSorting.js";
 import type { ChannelEvent } from "./channel.js";
 import type { ConciergeTurn } from "./core.js";
 import {
@@ -241,6 +241,7 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       propertyId: "p1",
       text: "12 to 15 December, 2 adults, we arrive late",
       rules: "answer",
+      named: true,
     });
     expect(textOf(booked)).toBe(`${GREETING}\n${RULES_TEXTS.holding}`);
     expect(booked?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
@@ -251,7 +252,7 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
       conversation: conversation(),
       event: message("Do you do weddings?"),
     });
-    expect(toCheck).toHaveBeenCalledWith(expect.objectContaining({ rules: "team" }));
+    expect(toCheck).toHaveBeenCalledWith(expect.objectContaining({ rules: "team", named: false }));
     expect(textOf(asked)).toBe(`${GREETING}\n${RULES_TEXTS.askBoth}`);
     expect(asked?.update).toMatchObject({ status: "asking", statusReason: CHECK_GUEST });
 
@@ -263,6 +264,22 @@ describe("Concierge's rules-first replies (VAY-2544)", () => {
     });
     expect(toAnswer).toHaveBeenCalledWith(expect.objectContaining({ rules: "check" }));
     expect(plain?.update).toMatchObject({ status: "asking", statusReason: null });
+
+    // A booked guest naming dates: the rules give it to the team and Claude isn't asked, as an
+    // offer would carry no "Check guest" mark (review).
+    const run = vi.fn();
+    const sorting = createAiSorting({
+      provider: { run },
+      propertyIds: new Set(["p1"]),
+      sources: { accountOf: async () => "o1", sortsSince: async () => 0, aiOn: async () => true },
+      log: { info: () => {} },
+    });
+    const moved = await setup(result(), sorting).responder.respond({
+      conversation: conversation(),
+      event: message("Can I move my reservation to 12 to 15 January 2027? 2 adults"),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(moved?.update).toMatchObject({ status: "handed_over", statusReason: "not_a_request" });
   });
 
   it("asks the AI sorting about first messages only, and not when the guest asks for a person (VAY-2695)", async () => {

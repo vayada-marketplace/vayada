@@ -39,6 +39,7 @@ function setup(
   const sorts = {
     accountOf: vi.fn(async () => ACCOUNT as string | null),
     sortsSince: vi.fn(async () => 0),
+    aiOn: vi.fn(async () => true),
     ...sources,
   };
   const sort = createAiSorting({
@@ -54,7 +55,7 @@ function setup(
 const input = (
   rules: Parameters<SortFirstMessage>[0]["rules"] = "answer",
   overrides: Partial<Parameters<SortFirstMessage>[0]> = {},
-) => ({ conversationId: "c1", propertyId: HOTEL, text: TEXT, rules, ...overrides });
+) => ({ conversationId: "c1", propertyId: HOTEL, text: TEXT, rules, named: false, ...overrides });
 const logged = (log: { info: ReturnType<typeof vi.fn> }) => log.info.mock.calls[0]![0] as object;
 
 afterEach(() => {
@@ -154,6 +155,26 @@ describe("Concierge's AI sorting of first messages (VAY-2695)", () => {
     ]);
   });
 
+  it("keeps a message for the team that names dates or guests with the team, without a call", async () => {
+    // "Can we move our stay to 12 to 15 January? 2 adults": an offer would carry no mark.
+    const { sort, provider, sources, log } = setup();
+    expect(await sort(input("team", { named: true }))).toBe("team");
+    expect(provider.run).not.toHaveBeenCalled();
+    expect(sources.accountOf).not.toHaveBeenCalled();
+    expect(logged(log)).toMatchObject({ source: "rules", reason: "names_dates", sort: "team" });
+    // A doubtful request with dates still gets Claude's word.
+    expect(await sort(input("check", { named: true }))).toBe("check");
+    expect(provider.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves it to the rules while staff's 'all AI' switch is off for the account", async () => {
+    const { sort, provider, sources, log } = setup(undefined, { aiOn: async () => false });
+    expect(await sort(input("team"))).toBe("team");
+    expect(provider.run).not.toHaveBeenCalled();
+    expect(sources.sortsSince).not.toHaveBeenCalled();
+    expect(logged(log)).toMatchObject({ source: "rules", reason: "switched_off" });
+  });
+
   it("leaves it to the rules without an account or once the hotel's day is used up", async () => {
     const none = setup(undefined, { accountOf: async () => null });
     expect(await none.sort(input("team"))).toBe("team");
@@ -220,6 +241,16 @@ describe("Concierge's AI sorting of first messages (VAY-2695)", () => {
     expect(await slow.sort(input("team"))).toBe("team");
     expect(slow.provider.run).not.toHaveBeenCalled();
     expect(logged(slow.log)).toMatchObject({ reason: "time_limit" });
+
+    // A count that answers after the time limit: no call and no reservation afterwards.
+    let counted: (sorts: number) => void = () => {};
+    const late = setup(undefined, {
+      sortsSince: () => new Promise<number>((resolve) => (counted = resolve)),
+    });
+    expect(await late.sort(input("answer"))).toBe("answer");
+    counted(0);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(late.provider.run).not.toHaveBeenCalled();
   });
 });
 
@@ -240,8 +271,13 @@ describe("CONCIERGE_AI_SORTING_PROPERTY_IDS (VAY-2695)", () => {
     expect(loadConciergeConfig(env())?.aiSortingPropertyIds).toEqual([]);
     expect(loadConciergeConfig(env(""))?.aiSortingPropertyIds).toEqual([]);
     expect(loadConciergeConfig(env(HOTEL))?.aiSortingPropertyIds).toEqual([HOTEL]);
-    expect(() => loadConciergeConfig(env(`${HOTEL},00000000-0000-4000-8000-0000000000ff`))).toThrow(
-      "CONCIERGE_AI_SORTING_PROPERTY_IDS must name hotels from CONCIERGE_PROPERTY_IDS",
-    );
+    expect(loadConciergeConfig(env(` ${HOTEL.toUpperCase()} `))?.aiSortingPropertyIds).toEqual([
+      HOTEL,
+    ]);
+    // Another hotel is left out; a mistake here never stops the API.
+    expect(
+      loadConciergeConfig(env(`${HOTEL},00000000-0000-4000-8000-0000000000ff`))
+        ?.aiSortingPropertyIds,
+    ).toEqual([HOTEL]);
   });
 });

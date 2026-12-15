@@ -110,6 +110,33 @@ describe("staff's switch for AI changes (VAY-2528, migration 0563)", () => {
     expect(switchedOn([...open, account("changes", "off")], "mcp", HOTEL)).toBe(true);
   });
 
+  it("lets Concierge's sorting run only where the 'all AI' switch does (VAY-2695)", async () => {
+    let rows: AiSwitchRow[] = open;
+    let fail = false;
+    const switches = createCachedAiSwitches({
+      load: async () => {
+        if (fail) throw new Error("57P01");
+        return rows;
+      },
+      ttlMs: 0,
+      retryMs: 0,
+    });
+    expect(await switches.allOn(HOTEL)).toBe(true);
+    // The assistant's and MCP's own switches don't matter here.
+    rows = [every("all", "on"), every("in_app", "off"), every("mcp", "off")];
+    expect(await switches.allOn(HOTEL)).toBe(true);
+    rows = [every("all", "off")];
+    expect(await switches.allOn(HOTEL)).toBe(false);
+    rows = [every("all", "on"), account("all", "off")];
+    expect(await switches.allOn(HOTEL)).toBe(false);
+    rows = [every("all", "listed")];
+    expect(await switches.allOn(HOTEL)).toBe(false);
+    rows = [every("all", "listed"), account("all", "listed")];
+    expect(await switches.allOn(HOTEL)).toBe(true);
+    fail = true;
+    expect(await switches.allOn(HOTEL)).toBe(false);
+  });
+
   it("reads 'unknown' while the switches can't be read", async () => {
     let fail = false;
     const switches = createCachedAiSwitches({

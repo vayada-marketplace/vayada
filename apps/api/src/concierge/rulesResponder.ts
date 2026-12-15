@@ -459,6 +459,7 @@ export function createRulesResponder(deps: RulesResponderDeps): ConciergeRespond
               propertyId: conversation.propertyId,
               text,
               rules,
+              named: !!next.stay || next.adults !== undefined || next.total !== undefined,
             })
           : rules;
         // Not a booking request: the holding reply, and the team has the chat (decision 248).

@@ -2238,6 +2238,7 @@ const conciergeRuntime = config.concierge
       ai: {
         enabledProviders: enabledAiProvidersFromEnv(process.env),
         defaultMonthlyLimitMicroUsd: config.aiDefaultMonthlyBudgetMicroUsd,
+        switches: aiSwitches,
       },
       ...(config.bookingEmailDelivery
         ? { emailDelivery: createResendBookingEmailDelivery(config.bookingEmailDelivery) }

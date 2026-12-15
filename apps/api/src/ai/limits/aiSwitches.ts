@@ -83,6 +83,11 @@ export type AiSwitches = {
   isOn(surface: AiSurface, organizationId: string): Promise<boolean>;
   /** Whether an AI may ask for changes for this account here, or "unknown" (VAY-2528). */
   changesState(surface: AiSurface, organizationId: string): Promise<AiSwitchReading>;
+  /**
+   * Whether the "all AI" switch lets AI run for this account; false whenever the switches can't
+   * be read. For Concierge's sorting (VAY-2695), which has no switch of its own.
+   */
+  allOn(organizationId: string): Promise<boolean>;
   /** Reads the table again at the next call (after a staff change in this task). */
   invalidate(): void;
 };
@@ -166,6 +171,10 @@ export function createCachedAiSwitches(config: {
       const rows = await current();
       if (rows === null) return "unknown";
       return changesSwitchedOn(rows, surface, organizationId) ? "on" : "off";
+    },
+    async allOn(organizationId) {
+      const rows = await current();
+      return rows !== null && scopesOn(rows, ["all"], organizationId);
     },
     invalidate() {
       generation += 1;
