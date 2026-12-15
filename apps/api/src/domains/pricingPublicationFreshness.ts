@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 import { lockBookingPricingTermsSource } from "./bookingPricingOfferTerms.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
-import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoomSource.js";
+import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import { readCurrentPricingSnapshot } from "./replacementPricingSnapshot.js";
 
 const SOURCES = ["room", "terms", "finance"] as const;
@@ -39,18 +39,19 @@ export async function readPricingPublicationFreshness(
         report.push({ propertyId: id, error: "unreadable" });
         continue;
       }
+      // VAY-2696: the rooms by the booking page's rule, so a changed guest limit isn't "stale": the room sells
+      // the guest counts it still has prices for. Only prices that no room sells any more are.
+      const selling = await lockPublishedPricingRooms(client, id, stored);
       const current = {
-        room: await lockPmsReplacementPricingRoomSource(client, id, {
-          revision: stored.revision,
-          roomTypeIds: stored.rooms.map((room) => room.roomTypeId),
-        }),
         terms: await lockBookingPricingTermsSource(client, id),
         finance: await lockFinanceReplacementPricingSource(client, id),
       };
       report.push({
         propertyId: id,
         revision: stored.revision,
-        stale: SOURCES.filter((key) => stored.sources[key] !== current[key]),
+        stale: SOURCES.filter((key) =>
+          key === "room" ? !selling?.rooms.length : stored.sources[key] !== current[key],
+        ),
       });
     } catch (error) {
       if ((error as { code?: unknown }).code !== "55P03") throw error;

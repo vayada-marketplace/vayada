@@ -269,6 +269,44 @@ describe.skipIf(!url)("re-publishing prices after a payment change", () => {
     }
   });
 
+  it("publishes again after a room's guest limit was lowered; the room sells the guests it still takes (VAY-2696)", async () => {
+    const f = await fixture(["pay_at_property"]),
+      id = f.propertyId;
+    expect(await (await f.save(0))()).toEqual({ revision: 1, replayed: false });
+    await pool.query(
+      `UPDATE pms.room_types SET occupancy_limits='{"total":1,"adults":1,"children":0}' WHERE property_id=$1`,
+      [id],
+    );
+    // Not stale: the room goes on selling, for one guest now.
+    expect(await readPricingPublicationFreshness(pool, id)).toEqual([
+      { propertyId: id, revision: 1, stale: [] },
+    ]);
+    const one = { total: 1, adults: 1, children: 0 };
+    expect((await f.served())?.publication.rooms.map((room) => room.capacity)).toEqual([one]);
+
+    await pool.query(
+      "UPDATE finance.payment_settings SET accepted_methods=ARRAY['pay_at_property','paypal'] WHERE property_id=$1",
+      [id],
+    );
+    expect(await republishPricingAfterPaymentChange(pool, id)).toEqual({
+      propertyId: id,
+      outcome: "republished",
+      from: 1,
+      revision: 2,
+    });
+    expect(await readPricingPublicationFreshness(pool, id)).toEqual([
+      { propertyId: id, revision: 2, stale: [] },
+    ]);
+    expect((await f.served())?.publication).toMatchObject({
+      revision: 2,
+      rooms: [{ capacity: one }],
+    });
+    // The copy keeps the prices as the hotel saved them; only what sells is cut.
+    expect(await rooms(id, 2)).toEqual(
+      (await rooms(id, 1)).map((room) => ({ ...room, revision: 2 })),
+    );
+  });
+
   it("leaves it to the hotel when rooms or rate terms changed too, and writes nothing", async () => {
     const f = await fixture(["pay_at_property"]),
       id = f.propertyId;
