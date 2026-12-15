@@ -104,7 +104,9 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       xendit: "Xendit",
       other: "Other",
     },
-    party: (adults, children) => `${adults} adults, ${children} children`,
+    // Always says the children, as before; one of each is singular.
+    party: (adults, children) =>
+      `${adults} ${adults === 1 ? "adult" : "adults"}, ${children} ${children === 1 ? "child" : "children"}`,
     noAddons: "None",
     theProperty: "The property",
     room: "Room",

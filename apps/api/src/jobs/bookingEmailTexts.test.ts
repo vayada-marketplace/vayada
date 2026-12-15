@@ -166,6 +166,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
       "We've accepted your booking request for Hotel Alpenrose. Your booking is now confirmed.",
     );
     expect(english.at(-1)).toBe("We look forward to welcoming you!");
+
     // Indonesian keeps "received" apart from "accepted": both would be "diterima".
     expect((await email("id", "request_received")).subject).toBe(
       "Permintaan pemesanan terkirim - VAY-001",
@@ -173,6 +174,16 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     expect((await email("id", "booking_accepted")).subject).toBe(
       "Permintaan pemesanan disetujui - VAY-001",
     );
+  });
+
+  it("writes one adult and one child in the singular in English", async () => {
+    const guests = async (adults: number, children: number) =>
+      (await email(undefined, "final_confirmation", { adults, children })).text
+        .split("\n\n")
+        .find((line) => line.startsWith("Guests: "));
+    expect(await guests(1, 1)).toBe("Guests: 1 adult, 1 child");
+    expect(await guests(2, 0)).toBe("Guests: 2 adults, 0 children");
+    expect(await guests(3, 2)).toBe("Guests: 3 adults, 2 children");
   });
 
   it("leaves no English line in any other language, with and without the optional parts", async () => {
@@ -224,7 +235,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
         "Paid by card: 200 EUR",
         "Due at the hotel: 400 EUR",
         "Payment method: Card",
-        "Guests: 2 adults, 1 children",
+        "Guests: 2 adults, 1 child",
         "Rooms: 2",
         "Accommodation: Double + Beach Villa",
         "Included with your offer: Welcome drink",
