@@ -9031,8 +9031,14 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
     configureTerms?: TermsSetup,
     enableCard = false,
   ) {
-    const f = await publicFixture(true, configure, policy, configureTerms, enableCard),
-      owner = await f.readPublic();
+    const f = await publicFixture(true, configure, policy, configureTerms, enableCard);
+    // VAY-2696: the rooms take the guests their prices are saved for, as a hotel's rooms do.
+    for (const room of f.snapshot.rooms)
+      await pool.query("UPDATE pms.room_types SET occupancy_limits=$2::jsonb WHERE id=$1", [
+        room.roomTypeId,
+        room.capacity,
+      ]);
+    const owner = await f.readPublic();
     if (!owner) throw new Error("published owner required");
     const bindings = publicPricingOfferBindings(owner);
     const selection = {

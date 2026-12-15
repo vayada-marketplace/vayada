@@ -29,8 +29,10 @@ export async function lockPublishedPricingRooms(
   const rooms: PricingConfiguration[] = [],
     cut: string[] = [];
   for (const room of published.rooms) {
-    const limits = await lockPmsPricingRoomLimits(client, propertyId, room.roomTypeId);
-    const selling = limits && pricingConfigurationWithinLimits(room, limits);
+    const active = await lockPmsPricingRoomLimits(client, propertyId, room.roomTypeId);
+    // A room without usable limits sells its saved prices as before; the Channex send refuses it (capacity check).
+    const selling =
+      active && (active.limits ? pricingConfigurationWithinLimits(room, active.limits) : room);
     if (selling) rooms.push(selling);
     if (selling && selling !== room) cut.push(room.roomTypeId);
   }
