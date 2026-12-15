@@ -44,6 +44,7 @@ export type SelfServeCheckResult = Partial<
 /** The runner's notes (channexSelfServeCheck.ts): what Channex confirmed, and when the bookings were asked for and
  * loaded, by the database's clock (the booking jobs it compares with are stamped by it). */
 export type SelfServeCheckNotes = Readonly<{
+  matchesSent?: true;
   matchesHeld?: true;
   bookingsAskedAt?: string;
   bookingsLoadedAt?: string;
@@ -87,6 +88,20 @@ export async function readRunningSelfServeCheck(
     [propertyId, ota],
   );
   return rows[0] ?? null;
+}
+
+/** Locks this run of the check for the caller's transaction. False: this run is over, and nothing should be written
+ * for it. */
+export async function holdSelfServeCheckRun(
+  client: Db,
+  { checkId, run }: SelfServeCheckRun,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM pms.channex_self_serve_go_live_checks
+      WHERE id = $1::uuid AND started_at = $2::timestamptz AND status = 'running' FOR UPDATE`,
+    [checkId, run],
+  );
+  return rowCount === 1;
 }
 
 /** Notes the database's time under `note` in a running check. False: this run is over. */

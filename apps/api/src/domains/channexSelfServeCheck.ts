@@ -58,6 +58,7 @@ import {
 import { storable } from "./channexSelfServeConnect.js";
 import {
   finishSelfServeCheck,
+  holdSelfServeCheckRun,
   readRunningSelfServeCheck,
   readSelfServeCheck,
   rebaseSelfServeCheck,
@@ -126,9 +127,14 @@ export type ChannexSelfServeCheckDependencies = Readonly<{
   freshness: (propertyId: string) => Promise<PricingPublicationFreshness | null>;
   /** The pilot list: a hotel taken off it stops moving (its check stays as it is). */
   pilotIds: () => readonly string[];
-  /** The Channel manager's Retry import, as the owner, for the hotel's bookings that couldn't be placed: a new check
-   * tries them again (the contract's "Check again"). Absent where this API can't import bookings. */
-  recoverBookings?: (context: RequestContext, propertyId: string) => Promise<void>;
+  /** The Channel manager's Retry import, as the owner, for the channel's bookings that couldn't be placed
+   * (`readSelfServeUnplacedBookingAlerts`): a new check tries them again (the contract's "Check again"). Absent
+   * where this API can't import bookings. */
+  recoverBookings?: (
+    context: RequestContext,
+    propertyId: string,
+    ota: ChannelManagerOta,
+  ) => Promise<void>;
 }>;
 
 export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckDependencies) {
@@ -211,6 +217,11 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
           return await stop("listings_read_failed", "rooms_unusable");
         let turn: SelfServeCheckTurn = "moved";
         const written = await write(lease, async (client) => {
+          // A run that's over (a pause or a Retry since) writes nothing, not even the rooms.
+          if (!(await holdSelfServeCheckRun(client, run))) {
+            turn = "idle";
+            return;
+          }
           await replaceSelfServeChannelRooms(client, propertyId, ota, rooms);
           const ready = await selfServeMatchesReady(client, propertyId, ota);
           if (ready !== "ready") {
@@ -243,7 +254,7 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       }
 
       // 2. The matches, sent to the channel while it's off, and read back.
-      if (current === "matches") return await sendMatches(lease, run, system);
+      if (current === "matches") return await sendMatches(lease, run, system, found);
 
       // 3. The channel's upcoming bookings, in the PMS.
       if (current === "bookings") {
@@ -374,6 +385,7 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     lease: SelfServeLease,
     run: Parameters<typeof saveSelfServeCheckStep>[1],
     system: { system: string },
+    found: SelfServeCheckResult,
   ): Promise<SelfServeCheckTurn> {
     const { propertyId, ota, channexChannelId: channelId, otaPropertyId: hotelId } = lease.row;
     const stop = async (reason: string) => {
@@ -449,17 +461,22 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       return "done";
     }
     const derivedOption = channexDerivedOption({ markupPercent: markup, stopSell: true });
-    const noted = await write(
-      lease,
-      (client) =>
-        auditSelfServe(client, propertyId, system, "go_live_check_matches_sent", {
-          ota,
-          checkId: run.checkId,
-          mappings: planned.ratePlans.length,
-        }),
-      { keep: true },
-    );
-    if (!noted) return "idle";
+    // Noted once per run, before the first send; a send again is the same set.
+    if (!found.matchesSent) {
+      const noted = await write(
+        lease,
+        async (client) => {
+          if (!(await saveSelfServeCheckStep(client, run, { matchesSent: true }))) return;
+          await auditSelfServe(client, propertyId, system, "go_live_check_matches_sent", {
+            ota,
+            checkId: run.checkId,
+            mappings: planned.ratePlans.length,
+          });
+        },
+        { keep: true },
+      );
+      if (!noted) return "idle";
+    }
     let lost: ChannexChannelError | null = null;
     try {
       await channex.updateBookingCom(channel, planned.ratePlans, derivedOption);
@@ -496,9 +513,9 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
   }
 
   /**
-   * Before a check of a channel that doesn't sell: the bookings an earlier check couldn't place are imported again
-   * (Retry import, as the owner), so the new check's bookings step waits for them and judges them anew. Only while
-   * the channel is connected and nothing of it runs; a failure leaves them as they are, and the check names them.
+   * After a check of a channel that doesn't sell started: the bookings an earlier check couldn't place are imported
+   * again (Retry import, as the owner), so its bookings step waits for them and judges them anew. A failure leaves
+   * them as they are, and the check names them.
    */
   async function recoverBookings(
     context: RequestContext,
@@ -507,12 +524,8 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
   ) {
     if (!dependencies.recoverBookings) return;
     const channel = await readSelfServeChannel(pool, propertyId, ota);
-    if (
-      channel.selling ||
-      !["matching", "ready_to_go_live", "paused", "checking"].includes(channel.phase)
-    )
-      return;
-    await dependencies.recoverBookings(context, propertyId).catch((error: unknown) => {
+    if (channel.selling || channel.phase !== "checking") return;
+    await dependencies.recoverBookings(context, propertyId, ota).catch((error: unknown) => {
       console.warn("Self-serve go-live check could not retry the bookings it couldn't place.", {
         propertyId,
         error: error instanceof Error ? error.message.slice(0, 200) : "unknown",
@@ -727,7 +740,6 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     ): Promise<SelfServeAnswer<SelfServeGoLiveCheckResponse>> {
       if (ota !== "booking_com") return { status: 404, body: { code: "self_serve_unavailable" } };
       const actor = selfServeUser(context);
-      await recoverBookings(context, propertyId, ota);
       const started = await transaction(async (client) => {
         const answer = await startSelfServeCheck(client, { propertyId, ota, startedBy: actor });
         if (answer.ok)
@@ -737,9 +749,11 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
           });
         return answer;
       });
-      return started.ok
-        ? { status: 202, body: { check: started.check } }
-        : refuseSelfServe(started.code);
+      if (!started.ok) return refuseSelfServe(started.code);
+      // Only for a check that started: each alert has 3 rounds, which the Channel manager's button shares. The
+      // bookings step waits for these imports (it needs a whole feed read after its own).
+      await recoverBookings(context, propertyId, ota);
+      return { status: 202, body: { check: started.check } };
     },
 
     /** GET …/go-live-check: the channel's last check; null before the first. */
@@ -758,10 +772,6 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       ota: ChannelManagerOta,
     ): Promise<SelfServeAnswer<SelfServeChannelResponse>> {
       const actor = selfServeUser(context);
-      const stopped = await readSelfServeChannel(pool, propertyId, ota);
-      if (stopped.phase !== "checking" || !stopped.problem)
-        return refuseSelfServe("nothing_to_retry");
-      await recoverBookings(context, propertyId, ota);
       const resumed = await transaction(async (client) => {
         const answer = await resumeSelfServeCheck(client, propertyId, ota);
         if (answer.ok || answer.code !== "nothing_to_retry")
@@ -773,6 +783,7 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       });
       if (!resumed.ok && resumed.code === "nothing_to_retry")
         return refuseSelfServe("nothing_to_retry");
+      if (resumed.ok) await recoverBookings(context, propertyId, ota);
       return { status: 202, body: { channel: await readSelfServeChannel(pool, propertyId, ota) } };
     },
 

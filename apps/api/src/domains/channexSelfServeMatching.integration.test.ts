@@ -23,6 +23,7 @@ import {
   selfServeMatchesReady,
 } from "./channexSelfServeMatching.js";
 import { createChannexSelfServeCheck } from "./channexSelfServeCheck.js";
+import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
 import { bookingComChannelRef, selfServeChannelTitle } from "./channexSelfServeLease.js";
 import {
   ChannexChannelError,
@@ -1369,6 +1370,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         recovered: [] as string[],
         /** The freshness read fails. */
         freshnessFails: false,
+        deleted: false,
         rooms: channelRooms,
         /** Free rooms Channex shows, per room and night. */
         free: { deluxe: 2, villa: 1 },
@@ -1444,6 +1446,24 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         },
         loadFutureReservations: async () => {
           state.loads += 1;
+        },
+        // What "Remove this connection" asks.
+        channels: async () => [
+          {
+            id: channelId,
+            ota: "booking_com" as const,
+            otaPropertyId: hotelId,
+            active: state.active,
+            shared: false,
+            title: selfServeChannelTitle(
+              "Self-serve matching",
+              bookingComChannelRef(at.id, hotelId),
+            ),
+          },
+        ],
+        channelExists: async () => !state.deleted,
+        deleteChannel: async () => {
+          state.deleted = true;
         },
       };
       const freshness = { stale: [] as ("room" | "terms" | "finance")[] };
@@ -1661,6 +1681,8 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         blockers: ["check_failed"],
       });
       expect(await at.check.running()).toEqual([]);
+      // Retry imports again what an earlier check couldn't place: once, for the check that runs again.
+      at.state.recovered = [];
       const retried = await at.check.retry(owner(at.user), at.id, "booking_com");
       expect(retried).toMatchObject({
         status: 202,
@@ -1670,6 +1692,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         status: 409,
         body: { code: "nothing_to_retry" },
       });
+      expect(at.state.recovered).toEqual([at.id]);
       expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
       await at.pulled();
       expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
@@ -1774,6 +1797,36 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         problem: "matches_write_failed",
       });
       expect(other.state.puts).toBe(0);
+    });
+
+    it("lets the owner remove a connection whose check stopped, when it never went live", async () => {
+      const at = await ready();
+      await at.start();
+      at.state.put = "refused";
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.channel()).problem).toBe("matches_write_failed");
+      const remove = createChannexSelfServeRemove({ pool: db, channex: at.channex });
+      const { rows } = await db.query<{ connectedAt: Date; hotelId: string }>(
+        `SELECT created_at AS "connectedAt", ota_property_id AS "hotelId"
+           FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+        [at.id],
+      );
+      const answer = await remove(owner(at.user), at.id, "booking_com", {
+        ota: "booking_com",
+        otaPropertyId: rows[0]!.hotelId,
+        connectedAt: rows[0]!.connectedAt.toISOString(),
+      });
+      expect(answer).toMatchObject({ status: 200, body: { channel: { phase: "not_connected" } } });
+      expect(at.state.deleted).toBe(true);
+      expect(await at.result()).toEqual({ check: null });
+      // A check that runs can't be removed from under it; nor can a refused start retry imports.
+      const other = await ready();
+      await other.start();
+      expect(await other.check.start(owner(other.user), other.id, "booking_com")).toEqual({
+        status: 409,
+        body: { code: "channel_busy" },
+      });
+      expect(other.state.recovered).toEqual([other.id]);
     });
 
     it("sends the channel back to matching when Channex can't map what was matched", async () => {

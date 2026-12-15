@@ -221,6 +221,7 @@ import {
   createChannexSelfServeGet,
   createChannexSelfServeSetup,
 } from "./domains/channexSelfServeSetup.js";
+import { readSelfServeUnplacedBookingAlerts } from "./domains/channexSelfServeBookingsStep.js";
 import { createChannexSelfServeChannelsPort } from "./domains/channexSelfServeChannelsPort.js";
 import { createChannexSelfServeChannelClient } from "./integrations/channexSelfServeChannelClient.js";
 import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
@@ -1755,7 +1756,7 @@ const channexSelfServeChannels =
           (await readPricingPublicationFreshness(channexSelfServePool, propertyId))[0] ?? null,
         // The Channel manager's Retry import of the bookings an earlier check couldn't place, as the alert route
         // offers it to owned hotels (VAY-2622): the claimed booking worker imports them.
-        recoverBookings: async (context, propertyId) => {
+        recoverBookings: async (context, propertyId, ota) => {
           const recover = pmsChannexManagementCommandPort?.recoverAlert;
           if (
             !recover ||
@@ -1763,16 +1764,12 @@ const channexSelfServeChannels =
             !channexOwnedIds(channexOwnedIdsLive)?.includes(propertyId)
           )
             return;
-          const { rows } = await channexSelfServePool.query<{ id: string; round: number }>(
-            `SELECT alert.id::text AS id, alert.recovery_round AS round
-               FROM pms.channel_operational_alerts alert
-               JOIN pms.channel_connections connection ON connection.id = alert.connection_id
-                AND connection.binding_generation = alert.binding_generation
-              WHERE alert.property_id = $1::uuid AND alert.event_type = 'booking_not_imported'
-                AND alert.resolved_at IS NULL AND alert.recovery_round < 3`,
-            [propertyId],
-          );
-          for (const alert of rows) await recover(context, propertyId, alert.id, alert.round);
+          for (const alert of await readSelfServeUnplacedBookingAlerts(
+            channexSelfServePool,
+            propertyId,
+            ota,
+          ))
+            await recover(context, propertyId, alert.id, alert.round);
         },
       })
     : undefined;
