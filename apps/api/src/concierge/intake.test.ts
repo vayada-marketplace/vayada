@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+
+import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelEvent, GuestProfile } from "./channel.js";
 import type { EventOutcome } from "./core.js";
 import type { InboxMessage } from "./inbox.js";
 import { createConciergeIntake } from "./intake.js";
+import { closeConciergeOnShutdown, stopConcierge } from "./runtime.js";
 import type { ActiveConnection } from "./store.js";
 
 // VAY-2540: from Meta's webhook into the Inbox and to Concierge.
@@ -45,6 +49,8 @@ function setup(
     /** One per read, the last one repeating. */
     profiles?: Array<GuestProfile | null>;
     nameRetryMs?: number;
+    /** How long recording a message in the Inbox takes. */
+    recordMs?: number;
   } = {},
 ) {
   const recorded: InboxMessage[] = [];
@@ -65,6 +71,7 @@ function setup(
       record: async (message) => {
         const refused = options.refuse?.(message);
         if (refused) throw refused;
+        if (options.recordMs) await new Promise((resolve) => setTimeout(resolve, options.recordMs));
         recorded.push(message);
         return { threadId: "thread-1", threadCreated: recorded.length === 1 };
       },
@@ -246,5 +253,105 @@ describe("Concierge intake (VAY-2540)", () => {
       { errorName: "Error", errorCode: "23514" },
       "Concierge could not handle an Instagram event",
     );
+  });
+});
+
+describe("Concierge on shutdown (VAY-2691)", () => {
+  const slowly = (ms: number) => async (): Promise<EventOutcome> => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return replied();
+  };
+
+  it("answers what it took, then refuses new deliveries so Meta sends them again", async () => {
+    const { intake, handled } = setup(slowly(20));
+    await intake.accept([guest("m1")]);
+    await intake.close();
+    expect(handled).toHaveBeenCalledTimes(1);
+    await expect(handled.mock.results[0]!.value).resolves.toEqual(await replied());
+    await expect(intake.accept([guest("m2")])).rejects.toMatchObject({ name: "Closing" });
+    expect(handled).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a delivery still being taken, its answer and its echo", async () => {
+    const { intake, handled, recorded } = setup(
+      async (event) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return event.kind === "team_reply"
+          ? { outcome: "team_took_over", conversationId: "c" }
+          : replied();
+      },
+      { recordMs: 20, echoDelayMs: 60_000 },
+    );
+    const taking = intake.accept([guest("m1"), team("t1")]);
+    await intake.close();
+    await taking;
+    expect(recorded.map((message) => message.messageId)).toEqual(["m1", "t1"]);
+    expect(handled.mock.calls.map(([event]) => event.messageId)).toEqual(["m1", "t1"]);
+  });
+
+  it("finishes before the database connections close, as the server shuts down", async () => {
+    let open = true;
+    const answered: string[] = [];
+    const { intake } = setup(async (event) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!open) throw new Error("Cannot use a pool after calling end on the pool");
+      answered.push(event.messageId);
+      return replied();
+    });
+    const app = Fastify();
+    closeConciergeOnShutdown(app, { stop: () => intake.close(), close: async () => {} });
+    // As in server.ts: the pools' hook comes later and so runs first among the onClose hooks.
+    app.addHook("onClose", async () => {
+      open = false;
+    });
+    await app.ready();
+
+    await intake.accept([guest("m1")]);
+    await app.close();
+    expect(answered).toEqual(["m1"]);
+    expect(open).toBe(false);
+  });
+
+  it("stops the workers before the intake, so a reminder's echo isn't read as the team's", async () => {
+    const steps: string[] = [];
+    const worker = (name: string, ms: number) => ({
+      close: async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        steps.push(name);
+      },
+    });
+    await stopConcierge([worker("reminders", 15), null, worker("confirmations", 5)], {
+      close: async () => void steps.push("intake"),
+    });
+    expect(steps).toEqual(["confirmations", "reminders", "intake"]);
+  });
+
+  it("goes on with the shutdown when Concierge doesn't stop in time", async () => {
+    const app = Fastify();
+    const warn = vi.spyOn(app.log, "warn");
+    const close = vi.fn(async () => {});
+    let stopped = false;
+    closeConciergeOnShutdown(
+      app,
+      { stop: () => new Promise(() => void (stopped = true)), close: async () => {} },
+      20,
+    );
+    app.addHook("onClose", close);
+    await app.ready();
+    await app.close();
+    expect(stopped).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      { limitMs: 20 },
+      "Concierge did not stop in time; the shutdown goes on",
+    );
+  });
+
+  it("is wired into the API's shutdown, and not closed after the pools", () => {
+    const server = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
+    expect(server).toContain(
+      "if (conciergeRuntime) closeConciergeOnShutdown(app, conciergeRuntime);",
+    );
+    expect(server).not.toMatch(/conciergeRuntime\??\.(close|stop)\(/);
   });
 });

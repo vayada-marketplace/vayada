@@ -24,7 +24,7 @@ import { externalBookingChanges } from "./integrations/externalBookingChanges.js
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
 import { airbnbImportPrepare, createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
 import { createPgConciergeGuestDeletion } from "./concierge/guestDeletion.js";
-import { createConciergeRuntime } from "./concierge/runtime.js";
+import { closeConciergeOnShutdown, createConciergeRuntime } from "./concierge/runtime.js";
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
 import { createPgPreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
 import {
@@ -3214,8 +3214,8 @@ app.addHook("onReady", async () => {
 app.addHook("onClose", async () => {
   await airbnbImportRuntime?.close();
   await channexOwnedHotels?.close();
-  await conciergeRuntime?.close();
 });
+if (conciergeRuntime) closeConciergeOnShutdown(app, conciergeRuntime);
 app.addHook("onClose", async () => {
   stopPostgresTelemetry();
   await postgresRuntime.close();

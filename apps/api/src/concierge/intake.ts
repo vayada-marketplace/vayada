@@ -44,6 +44,9 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
   const lookups = new Set<Promise<void>>();
   const nameRetryMs = deps.nameRetryMs ?? 10 * 60 * 1000;
   const lastNameLookup = new Map<string, number>();
+  /** Webhook deliveries still being taken; `idle()` waits for them too. */
+  const accepting = new Set<Promise<void>>();
+  let closing = false;
 
   /** At most one profile read per chat in `nameRetryMs`; old entries are dropped as it grows. */
   function nameLookupDue(chat: string): boolean {
@@ -70,7 +73,7 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
     return next;
   }
 
-  return {
+  const taker = {
     /** Resolves once guest messages are in the Inbox; the answers follow in the background. */
     async accept(events: readonly ChannelEvent[]): Promise<void> {
       for (const event of events) {
@@ -164,14 +167,50 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
         });
       }
     },
+  };
 
-    /** Handles waiting echoes now and waits for all queued work (tests and shutdown). */
-    async idle(): Promise<void> {
+  // A delivery being taken can add echoes and chat work while this waits: each round runs them.
+  async function idle(): Promise<void> {
+    for (;;) {
       for (const [timer, run] of waitingEchoes) {
         clearTimeout(timer);
         run();
       }
-      while (chats.size > 0 || lookups.size > 0) await Promise.all([...chats.values(), ...lookups]);
+      if (accepting.size === 0 && chats.size === 0 && lookups.size === 0) return;
+      await Promise.all([...accepting, ...chats.values(), ...lookups]);
+    }
+  }
+
+  return {
+    /**
+     * Resolves once guest messages are in the Inbox; the answers follow in the background. Once
+     * closing, refuses: the webhook answers 503 and Meta delivers the events again (to a task that
+     * runs on).
+     */
+    async accept(events: readonly ChannelEvent[]): Promise<void> {
+      if (closing)
+        throw Object.assign(new Error("Concierge is shutting down"), { name: "Closing" });
+      const taking = taker.accept(events);
+      // Tracked without its error: the webhook route answers that one.
+      const tracked = taking.then(
+        () => {},
+        () => {},
+      );
+      accepting.add(tracked);
+      void tracked.then(() => accepting.delete(tracked));
+      await taking;
+    },
+
+    /** Handles waiting echoes now and waits for all queued work (tests and shutdown). */
+    idle,
+
+    /**
+     * VAY-2691, for shutdown before the database connections close: takes no new events, then
+     * finishes the deliveries being taken, their answers, waiting echoes and name reads.
+     */
+    async close(): Promise<void> {
+      closing = true;
+      await idle();
     },
   };
 }
