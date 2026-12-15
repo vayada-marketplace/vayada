@@ -18,6 +18,9 @@ import { PricingEditor } from "./PricingEditor";
 import { StepFirstPrices } from "./StepFirstPrices";
 import { AddOptionButton } from "./StepOptions";
 
+// Nothing is on sale on Booking.com or Airbnb; a save reads that for its notice (VAY-2710).
+vi.mock("@/services/channelManager", () => ({ getChannelSoldOffers: async () => [] }));
+
 // VAY-2147: the New room page's Prices tab, for a room that does not exist yet.
 const temporary = "61000000-0000-4000-8000-0000000000aa";
 const capacity = { total: 2, adults: 2, children: 2 };

@@ -550,7 +550,7 @@ describe("Self-serve screen 2: set-up in Channex (VAY-2659)", () => {
     expect(text(root)).toContain("Ihre Zimmer werden in Channex eingerichtet");
     expect(text(root)).toContain("2 von 5 · Einrichten");
     expect(rows(root).slice(-2)[0]).toBe(
-      "Preise: Läuft· 2 von 4 Raten, aus Ihren veröffentlichten Preisen",
+      "Preise: Läuft· 2 von 4 Tarifen, aus Ihren veröffentlichten Preisen",
     );
   });
 });

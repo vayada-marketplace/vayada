@@ -72,6 +72,8 @@ type NewRoom = { take: MutableRefObject<(() => NewRoomPrices | null) | null>; ac
  * exactly as read. `onAttention`: a leave confirmation is waiting, so the page should show this tab;
  * `onPublished`: prices were published; a new `refresh` reloads unless this room has unsaved work; `staleShown`: the
  * page already warns that the prices need saving again, so the editor does not repeat it. */
+/** What channels sold when a save was checked for offers it closes (VAY-2694), and those offers (VAY-2710). */
+type SoldRead = { sold: readonly ChannelSoldOffer[] | null; closing: readonly ClosingOffer[] };
 export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus, date, onAttention, onPublished, refresh = 0, newRoom, kept, onHandover, staleShown = false, readSoldOffers = getChannelSoldOffers }: { client: Client; roomNames?: Record<string, string>; setup?: { propertyId: string; rooms: readonly SetupRoom[] }; roomTypeId: string; date?: string; onAttention?: () => void; onPublished?: () => void; refresh?: number; newRoom?: NewRoom; kept?: KeptNewRoomPrices; onHandover?: (kept: boolean) => void; staleShown?: boolean; readSoldOffers?: (propertyId: string) => Promise<readonly ChannelSoldOffer[]> }) {
   const manualMethods = useLoadedPricingManualMethods(client);
   const cardReadiness = useLoadedPricingCardReadiness(client);
@@ -119,6 +121,8 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
   }, [client]);
   const [inputs, setInputs] = useState<Record<string, string>>({}), [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null), [notice, setNotice] = useState<MessageKey | "">("");
+  // VAY-2710: after a save, whether channels sell this room ("sold"), sell nothing of this hotel ("none"), or neither is known.
+  const [channels, setChannels] = useState<"sold" | "none" | null>(null), channelReads = useRef(0);
   const [needsReload, setNeedsReload] = useState(false), [done, setDone] = useState(false), [retry, setRetry] = useState(false);
   const editableFailure = useRef<((error: unknown) => boolean) | null>(null);
   const action = useRef<(() => Promise<void>) | null>(null), locked = useRef(false), alive = useRef(true);
@@ -297,7 +301,7 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
   }
   /** Publishes `edited`; asks first when that closes offers on sale on Booking.com or Airbnb (VAY-2694). */
   function publish(edited: PricingSnapshot, terms: PricingTermsInput[]) {
-    const before = loadedRooms.current, save = () => publishNow(edited, terms);
+    const before = loadedRooms.current, save = (read?: SoldRead) => publishNow(edited, terms, read);
     // Most saves can't close anything and ask nobody.
     if (!closingOffers(before, edited.rooms, null).length) { save(); return; }
     if (locked.current) return;
@@ -312,21 +316,32 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
       if (!alive.current) return;
       setBusy(false);
       const offers = closingOffers(before, edited.rooms, sold);
-      if (!offers.length) { save(); return; }
+      if (!offers.length) { save({ sold, closing: [] }); return; }
       // This room's only offer, or all of them, need no names.
       const all = before.find((value) => value.roomTypeId === focus)?.offers.length ?? 0;
       const named = offers.length < all || offers.some((offer) => offer.roomTypeId !== focus);
-      setClosing({ offers: offers.map((offer) => ({ ...offer, name: named ? nameOf(offer) : null })), known: sold !== null, save });
+      setClosing({ offers: offers.map((offer) => ({ ...offer, name: named ? nameOf(offer) : null })), known: sold !== null, save: () => save({ sold, closing: offers }) });
     });
   }
-  /** Publishes `edited` with these terms (see `pricingSave`); the room's first prices go through it straight away. */
-  function publishNow(edited: PricingSnapshot, terms: PricingTermsInput[]) {
+  /** Publishes `edited` with these terms (see `pricingSave`); the room's first prices go through it straight away.
+   * `read`: what channels sold when the save was checked for closing offers, and the offers it closes. */
+  function publishNow(edited: PricingSnapshot, terms: PricingTermsInput[], read?: SoldRead) {
     const step = pricingSave(client, { snapshot: edited, baseRevision, terms });
     void run(async () => {
+      // Read alongside the save (unless the closing check just read it), for its notice: no read, or a failed one,
+      // says only that the prices were saved. An offer this save closes doesn't count as sold.
+      const reading = ++channelReads.current, propertyId = edited.rooms[0]?.propertyId;
+      const sold = read ? Promise.resolve(read.sold) : propertyId ? soldOffersOrNull(readSoldOffers, propertyId) : Promise.resolve(null);
+      const closes = (offer: ChannelSoldOffer) => !!read?.closing.some((value) => value.roomTypeId === offer.roomTypeId && value.offerId === offer.offerId);
+      setChannels(null);
       const attached = await step();
       if (!alive.current) return;
       // Shows the saved prices, then re-reads them, so editing goes on from the new revision (VAY-2305: saved and live).
       setCurrent(attached.snapshot); setDone(true); setDirty(false); setInputs({}); setPolicyEdits({}); setNotice("pricing.editor.noticeSaved");
+      void sold.then((offers) => {
+        if (!alive.current || reading !== channelReads.current) return;
+        setChannels(offers?.some((offer) => offer.roomTypeId === focus && !closes(offer)) ? "sold" : offers?.length === 0 ? "none" : null);
+      });
       callbacks.current.onPublished?.();
       await load({ published: attached.baseRevision + 1 });
     }, financeNotReady);
@@ -448,7 +463,7 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
     {error === null && firstForm && paymentDefaults?.notReady && <p role="status" className={ui.warningBanner}>{t("pricing.editor.financeNotReadyBefore")}</p>}
     {relabelFrom && pricingCurrency && <div role="status" className={ui.warningBanner}><p className="font-semibold">{t("pricing.currencyChanged.title", { code: pricingCurrency })}</p>
       <p>{t("pricing.currencyChanged.body", { before: money("10000", relabelFrom), after: money("10000", pricingCurrency) })}{thisRoomOnly && ` ${t("pricing.currencyChanged.thisRoomOnly", { code: pricingCurrency })}`}</p></div>}
-    {notice && !(staleShown && notice === "pricing.room.noticeStale") && <p role="status" className={warning ? ui.warningBanner : ui.successBanner}>{t(notice)}</p>}
+    {notice && !(staleShown && notice === "pricing.room.noticeStale") && <p role="status" className={warning ? ui.warningBanner : ui.successBanner}>{t(notice !== "pricing.editor.noticeSaved" || !channels ? notice : channels === "sold" ? "pricing.editor.noticeSavedChannels" : "pricing.editor.noticeSavedNoChannels")}</p>}
     {loading && <p role="status" className={ui.text}>{t("pricing.editor.loading")}</p>}
     {!loading && (display || empty) && !editing && <div className={setup && roomSetup.length ? "space-y-4" : ui.card}>
       {/* The first-price form says itself that the room has no price (VAY-2188). */}
