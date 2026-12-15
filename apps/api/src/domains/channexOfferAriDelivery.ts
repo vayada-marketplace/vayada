@@ -264,11 +264,15 @@ export async function prepareNextChannexOfferAriDelivery(
     /** VAY-2694 (decision 300): `close` closes a changed offer's rate (or with more guests keeps its own
      * guest counts) and reports it; `skip`, the default, skips it as before. */
     changedOffers?: "close" | "skip";
+    /** VAY-2675: whether PMS_CHANNEX_OFFER_AUTO_UPDATE covers the hotel: a rate closed because its meals
+     * changed is then reported as being updated, not as closed. */
+    mealsUpdate?: (propertyId: string) => Promise<boolean>;
   }> = {},
 ) {
   const lease = { ...input };
   const current = await readPublishedPricingForChannexJob(pool, lease);
   if (current.kind !== "available") return current;
+  const mealsUpdating = (await options.mealsUpdate?.(current.authority.lease.propertyId)) === true;
   const targets = (
     await pool.query<{ id: string }>(
       `SELECT t.id::text AS id FROM pms.channex_offer_targets t
@@ -279,7 +283,13 @@ export async function prepareNextChannexOfferAriDelivery(
   ).rows;
   const skipped: ChannexOfferDeliverySkip[] = [];
   for (const target of targets) {
-    const claimed = await claimDelivery(pool, lease, target.id, options.changedOffers);
+    const claimed = await claimDelivery(
+      pool,
+      lease,
+      target.id,
+      options.changedOffers,
+      mealsUpdating,
+    );
     if (claimed.kind === "current") {
       // VAY-2694: Channex has what it should, but not what the hotel published: the sync shows it.
       if (claimed.report) skipped.push({ targetId: target.id, reason: claimed.report });
@@ -321,12 +331,13 @@ async function claimDelivery(
   lease: ChannexPricingJobLeaseInput,
   targetId: string,
   changedOffers: "close" | "skip" = "skip",
+  mealsUpdating = false,
 ) {
   return withSerializable(pool, async (client) => {
     const leased = await lockChannexPricingJobLease(client, lease);
     if (!leased) return unavailable("lease_unavailable");
     await lockPmsInventoryMutationScope(client, leased.propertyId);
-    const planned = await resolvePlan(client, lease, targetId, changedOffers);
+    const planned = await resolvePlan(client, lease, targetId, changedOffers, mealsUpdating);
     if (planned.kind !== "plan") return planned;
     const plan = planned.plan;
     const report = planned.report;
@@ -454,7 +465,18 @@ async function resolvePlan(
   lease: ChannexPricingJobLeaseInput,
   targetId: string,
   changedOffers: "close" | "skip",
+  mealsUpdating: boolean,
 ) {
+  // VAY-2675: while a meals change is open, or after one that may have left Channex with other meals than the live
+  // version, the rate stays closed whatever the prices ask, so going back to the old meals can't open it on the
+  // new ones.
+  const held = await mealsHold(client, targetId, mealsUpdating);
+  if (held) {
+    const closed = await closedPlan(client, lease, targetId);
+    return closed.kind === "closed"
+      ? { kind: "plan" as const, plan: closed as DeliveryPlan, report: held }
+      : closed;
+  }
   const desired = await readChannexOfferDesiredAri(client, { ...lease, targetId }, undefined, {
     changedOffers,
   });
@@ -473,7 +495,10 @@ async function resolvePlan(
       ? {
           kind: "plan" as const,
           plan: closed as DeliveryPlan,
-          report: `offer_closed_${desired.closedBecause}`,
+          report:
+            desired.closedBecause === "meals_changed"
+              ? await mealsReport(client, targetId)
+              : `offer_closed_${desired.closedBecause}`,
         }
       : closed;
   }
@@ -505,6 +530,62 @@ async function resolvePlan(
   return closed.kind === "closed"
     ? { kind: "plan" as const, plan: closed as DeliveryPlan }
     : closed;
+}
+
+const failedReport = (failure: string | null) =>
+  `offer_update_failed_${/^[a-z_]{1,40}$/.test(failure ?? "") ? failure : "unknown"}`;
+
+/**
+ * VAY-2675: the reason a rate is held closed for its meals, or null. Held while a meals change is open, and after
+ * a failed one that may have left Channex with other meals than the live version's: it was sent, or found the rate
+ * changed, and Channex wasn't last seen with the live version's meals. Only a later try of the same live version
+ * that saw Channex with the live meals lifts that; a try that never read Channex doesn't. Otherwise the rate stays
+ * closed with the reason until it is set up again (a new version).
+ */
+async function mealsHold(client: PoolClient, targetId: string, updating: boolean) {
+  const open = await client.query(
+    `SELECT 1 FROM pms.channex_offer_target_intents
+     WHERE target_id=$1 AND status='pending' AND proposal->>'kind'='meals_update'`,
+    [targetId],
+  );
+  // A change left open while the switch is off is only read back: the rate is plainly closed meanwhile.
+  if (open.rowCount) return updating ? "offer_meals_updating" : "offer_closed_meals_changed";
+  const unsure = (
+    await client.query<{ failure: string | null }>(
+      `SELECT i.result_evidence->>'failure' AS failure
+       FROM pms.channex_offer_target_intents i
+       JOIN pms.channex_offer_targets t ON t.id=i.target_id
+       JOIN pms.channex_offer_target_versions v ON v.target_id=t.id AND v.version=t.active_version
+       WHERE i.target_id=$1 AND i.status='failed' AND i.proposal->>'kind'='meals_update'
+         AND i.proposal->>'expectedActiveVersion'=t.active_version::text
+         AND (i.result_evidence->'sent'='true'::jsonb OR i.result_evidence->>'failure'='rate_changed')
+         AND (i.result_evidence->>'seen') IS DISTINCT FROM (v.configuration->>'meal_type')
+         AND NOT EXISTS (SELECT 1 FROM pms.channex_offer_target_intents j
+           WHERE j.target_id=i.target_id AND j.proposal->>'kind'='meals_update'
+             AND j.proposal->>'expectedActiveVersion'=i.proposal->>'expectedActiveVersion'
+             AND j.version>i.version AND j.result_evidence->>'seen'=v.configuration->>'meal_type')
+       ORDER BY i.version DESC LIMIT 1`,
+      [targetId],
+    )
+  ).rows[0];
+  return unsure ? failedReport(unsure.failure) : null;
+}
+
+/** VAY-2675: why a rate whose meals changed is closed: its newest meals change failed (and why), or it is plainly
+ * closed (no change under way: the switch is off, the offer can't be planned, or none has begun yet). */
+async function mealsReport(client: PoolClient, targetId: string) {
+  const last = (
+    await client.query<{ status: string; failure: string | null }>(
+      `SELECT i.status,i.result_evidence->>'failure' AS failure
+       FROM pms.channex_offer_target_intents i
+       JOIN pms.channex_offer_targets t ON t.id=i.target_id
+       WHERE i.target_id=$1 AND i.proposal->>'kind'='meals_update'
+         AND i.proposal->>'expectedActiveVersion'=t.active_version::text
+       ORDER BY i.version DESC LIMIT 1`,
+      [targetId],
+    )
+  ).rows[0];
+  return last?.status === "failed" ? failedReport(last.failure) : "offer_closed_meals_changed";
 }
 
 type ClosedPlan = Readonly<{
@@ -572,6 +653,59 @@ async function closedPlan(
     through,
     values,
   };
+}
+
+/** VAY-2675: whether Channex has every night of the target's rate closed, task-verified, with no send of it still
+ * open. Only then may its meals change in place: no night can then sell the old price under the new meals. */
+export async function readChannexOfferClosedEverywhere(
+  pool: Pool,
+  lease: ChannexPricingJobLeaseInput,
+  targetId: string,
+) {
+  return withSerializable(pool, async (client) => {
+    if (!(await lockChannexPricingJobLease(client, { ...lease })))
+      return unavailable("lease_unavailable");
+    const open = await client.query(
+      `SELECT 1 FROM pms.channex_offer_ari_deliveries WHERE target_id=$1 AND state='unresolved'
+       UNION ALL
+       SELECT 1 FROM pms.channex_offer_ari_attempts WHERE target_id=$1 AND state='unresolved' LIMIT 1`,
+      [targetId],
+    );
+    if (open.rowCount) return { kind: "closed_everywhere" as const, closed: false };
+    const closed = await closedPlan(client, lease, targetId);
+    if (closed.kind !== "closed") return closed;
+    // A night whose newest send isn't verified (answered but not confirmed, or released without an answer: a
+    // worker may have stopped after posting it) may hold that send's value on Channex, whatever was verified
+    // before it: not proven closed. The rate then stays closed and reported until a verified send follows.
+    const unverified = await client.query(
+      `SELECT 1 FROM pms.channex_offer_ari_delivery_dates d
+       JOIN pms.channex_offer_ari_deliveries x ON x.id=d.delivery_id
+       WHERE d.binding_generation=$1::uuid AND d.external_property_id=$2 AND d.external_rate_plan_id=$3
+         AND d.service_date BETWEEN $4::date AND $5::date
+         AND (x.state='released' OR x.reconciliation_evidence->>'completionBasis'='unverified')
+         AND x.created_at > COALESCE((
+           SELECT max(y.created_at) FROM pms.channex_offer_ari_delivery_dates e
+           JOIN pms.channex_offer_ari_deliveries y ON y.id=e.delivery_id
+           WHERE e.binding_generation=d.binding_generation AND e.external_property_id=d.external_property_id
+             AND e.external_rate_plan_id=d.external_rate_plan_id AND e.service_date=d.service_date
+             AND y.state='reconciled' AND y.reconciliation_evidence->>'completionBasis'='finished_task_fifo'),
+           '-infinity'::timestamptz)
+       LIMIT 1`,
+      [
+        closed.bindingGeneration,
+        closed.externalPropertyId,
+        closed.externalRatePlanId,
+        closed.from,
+        closed.through,
+      ],
+    );
+    if (unverified.rowCount) return { kind: "closed_everywhere" as const, closed: false };
+    const last = await readLastSent(client, closed);
+    return {
+      kind: "closed_everywhere" as const,
+      closed: closed.values.every((night) => last.get(night.date) === night.valueSha256),
+    };
+  });
 }
 
 /** Last accepted value per date for the key: the latest task-verified delivery date or initial

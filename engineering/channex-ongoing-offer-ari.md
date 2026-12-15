@@ -33,7 +33,9 @@ open-sales|close-sales` commands, which run through the reviewed platform runner
 database only. Opening re-sends every date once, because the initial values carry `stop_sell: true`.
 An open state always has `sales_state_changed_at`. Moving `active_version` (a new version or binding)
 resets the state to `closed` (trigger from 0521), so a new provider configuration never opens
-without a new command.
+without a new command. The one exception (0587, VAY-2675): a version that changes only the meals of the
+same Channex rate, room and binding, made by a meals update for exactly that move, keeps the state as it
+was (see "Meals changed in place" below).
 The database does not stop the API login from writing the column; no API code does. On the delivery
 tables 0520 leaves the API login only SELECT (a guarded revoke of the VAY-2054 default writes); the
 platform's protected-table pattern for them ships first, so its product-DML preflight expects that.
@@ -111,6 +113,50 @@ so a rate the hotel adds next to a changed one still opens. A rate whose sales a
 gets the close on every night even where the table says skipped, so the rollback's wait for the
 stop-sell ends. `PMS_CHANNEX_CHANGED_OFFER_CLOSE=false` (default true) skips every changed offer
 instead, as in the last row, and still creates no new rate.
+
+### Meals changed in place (VAY-2675)
+
+With `PMS_CHANNEX_OFFER_AUTO_UPDATE` covering the hotel (`off` by default; `self_serve`: hotels that
+connected themselves; `all`), a live rate whose meals alone changed gets them on the same rate, so the OTAs
+keep their mapping (`channexOfferMealsUpdate.ts`, run by the create step):
+
+1. The delivery step closes every night, as in the table above.
+2. Once Channex has every night closed (task-verified, no send of the rate open, and no newer unverified
+   send of any night), the step records a `meals_update` intent and reads the rate. It must still be the
+   live one (selling mode, currency, old meals, guest counts). Right before sending it checks again that the
+   prices still ask for these meals on a sold offer (else the try ends as `superseded`, nothing sent) and that
+   every night is still closed. Then it sends `PUT /api/v1/rate_plans/{id}` with `{"rate_plan":
+{"meal_type": ...}}` only; the provider port rebuilds that body from the meals and refuses anything else.
+   At most one such PUT goes out per turn. If Channex already has the new meals and nothing else changed (a
+   change that landed late), the version follows it without a PUT.
+3. It reads the rate back: the new meals, and nothing else changed (a hash over every attribute but the
+   meals and times). Then the intent's version, with the same external ids and the live setting with the
+   new meals, becomes active. 0587 keeps `sales_state` as it was.
+4. The next delivery sends every night's new price, and each night opens in the same entry. A rate whose
+   sales were closed stays closed.
+
+A failed try reports `offer_update_failed_<code>`: `switched_off` (the switch went off before it was sent),
+`superseded` (the prices no longer ask for it, nothing sent), `rate_changed` (Channex had something else
+before the change), `invalid_meals`, `refused` (a 4xx answer, nothing changed), `not_applied` (no change seen
+after the send; an unanswered or 5xx-answered send is read again for two minutes first), `readback_mismatch`
+(something besides the meals changed), `rate_unreadable` (a 4xx other than 408/425/429) or `rate_moved`. Each
+failure keeps the meals Channex was last seen with (`seen`, null when it wasn't read). An answer that never
+came is settled by a later read-back, never by sending again. One try per price save and live version
+(`operation_key` `meals:<revision>:<version>`), so the next try comes with the next price save.
+
+**Held closed.** While a meals change is open, the delivery closes the rate whatever the prices ask, so
+changing the meals back can't open it on Channex's new meals. It reports `offer_meals_updating`, which the
+hourly email leaves out like `initial_ari_uploading` (with the switch off: `offer_closed_meals_changed`). The
+job comes back every minute while a change is open (without using up its tries), so a change waiting for a
+late answer or for Channex to be readable again finishes without another edit. After a failed try that was
+sent, or found the rate changed, and didn't see Channex with the live version's meals, the rate stays closed
+with that reason. Only a later try of the same live version that saw Channex with the live meals lifts it; a
+try that never read Channex (`superseded`, `switched_off`, an unread `rate_unreadable`) doesn't. Otherwise an
+operator checks the rate in Channex and sets the offer up again (a new version). Turning the switch off ends
+open changes that weren't sent yet and only reads back sent ones (never a PUT). After turning it on, a rate
+closed for its meals is picked up by the hotel's next sync (any edit or booking, at the latest its next local
+midnight). A conflict, a lost lease or a busy delivery in this step makes the job try again; it never fails the
+job for good.
 
 Every row is in the job result's `skippedOfferTargets`, so the channel manager page shows the sync as
 partial. The hourly pricing check (`pricingPublicationFreshness.ts`) reads those hotels, and hotels

@@ -5,6 +5,15 @@ import {
   planChannexOfferConfiguration,
   verifyChannexOfferRoom,
 } from "../integrations/channexOfferConfiguration.js";
+import {
+  advanceChannexOfferMealsUpdate,
+  CHANNEX_MEALS_UPDATE,
+  hasOpenChannexOfferMealsUpdate,
+  settleChannexOfferMealsUpdates,
+  type ChannexOfferMealsBudget,
+  type ChannexOfferMealsPorts,
+  type ChannexOfferMealsWanted,
+} from "./channexOfferMealsUpdate.js";
 import { retireSupersededChannexOfferIntent } from "./channexSupersededOfferIntent.js";
 import {
   prepareChannexOfferDispatch,
@@ -23,12 +32,42 @@ export async function advancePublishedChannexOfferCreates(
       request: { method: "POST"; path: "/api/v1/rate_plans"; body: unknown },
       signal: AbortSignal,
     ): Promise<Response>;
+    /** VAY-2675: PUT /api/v1/rate_plans/{id}, for a live rate's meals only. */
+    update?: ChannexOfferMealsPorts["update"];
   },
+  options: Readonly<{
+    /** VAY-2675: whether PMS_CHANNEX_OFFER_AUTO_UPDATE covers the hotel. */
+    mealsUpdate?: (propertyId: string) => Promise<boolean>;
+  }> = {},
 ) {
   const current = await readPublishedPricingForChannexJob(pool, lease);
   if (current.kind !== "available") return current;
   const propertyId = current.authority.lease.propertyId;
   const connectionId = current.authority.connectionId;
+  // VAY-2675: a live rate's meals change in place, on its own rate (channexOfferMealsUpdate.ts).
+  const mealsPorts =
+    ports.update && (await options.mealsUpdate?.(propertyId)) === true
+      ? { get: ports.get, update: ports.update }
+      : null;
+  // The meals the current prices ask of an offer, when it is sold and can be planned.
+  const mealsWanted: ChannexOfferMealsWanted = ({ roomTypeId, offerId, primaryOccupancy }) => {
+    const room = current.publication.rooms.find((row) => row.roomTypeId === roomTypeId);
+    const offer = room?.offers.find((row) => row.id === offerId);
+    if (!room || !offer || offer.sale === "not_sold") return null;
+    const plan = planChannexOfferConfiguration(room, offerId, primaryOccupancy);
+    return plan.kind === "planned" ? plan.configuration.meal_type : null;
+  };
+  const mealsBudget: ChannexOfferMealsBudget = { sends: 1 };
+  // Open changes go on even with the switch off: one not sent yet then ends, a sent one is only read back.
+  const settled = await settleChannexOfferMealsUpdates(
+    pool,
+    lease,
+    { propertyId, connectionId },
+    mealsPorts ?? { get: ports.get, update: null },
+    mealsWanted,
+    mealsBudget,
+  );
+  if (settled.kind === "unavailable") return settled;
   const pendingIntents = await pool.query<{
     id: string;
     targetId: string;
@@ -41,6 +80,7 @@ export async function advancePublishedChannexOfferCreates(
      FROM pms.channex_offer_target_intents i
      JOIN pms.channex_offer_targets t ON t.id=i.target_id
      WHERE t.property_id=$1 AND t.connection_id=$2 AND i.status='pending'
+       AND i.proposal->>'kind' IS DISTINCT FROM '${CHANNEX_MEALS_UPDATE}'
      ORDER BY i.id LIMIT 101`,
     [propertyId, connectionId],
   );
@@ -122,6 +162,7 @@ export async function advancePublishedChannexOfferCreates(
     activeConfiguration: unknown;
     activePrimaryOccupancy: number | null;
     pending: boolean;
+    pendingMeals: boolean;
     hasAttempt: boolean;
     hasUnconfiguredAttempt: boolean;
     pendingOperationKey: string | null;
@@ -138,6 +179,8 @@ export async function advancePublishedChannexOfferCreates(
        (i.proposal->>'primaryOccupancy')::int AS "activePrimaryOccupancy",
        EXISTS (SELECT 1 FROM pms.channex_offer_target_intents i
          WHERE i.target_id=t.id AND i.status='pending') AS pending,
+       EXISTS (SELECT 1 FROM pms.channex_offer_target_intents i WHERE i.target_id=t.id
+         AND i.status='pending' AND i.proposal->>'kind'='${CHANNEX_MEALS_UPDATE}') AS "pendingMeals",
        EXISTS (SELECT 1 FROM pms.channex_offer_create_attempts a
          JOIN pms.channex_offer_target_intents i ON i.id=a.intent_id
          WHERE i.target_id=t.id AND i.status='pending' AND a.state<>'released') AS "hasAttempt",
@@ -188,15 +231,40 @@ export async function advancePublishedChannexOfferCreates(
       // Channex room are unchanged; ongoing ARI sends the new values. Creating a replacement rate
       // here would move it off the rate the OTAs are mapped to. VAY-2694: also when its meals, guests
       // or currency changed: the delivery step closes or keeps that rate (decision 300), never a new
-      // one in its place.
+      // one in its place. VAY-2675: with the switch on, a closed rate whose meals alone changed gets them in place.
       if (
         target?.activeVersion &&
         !target.pending &&
         target.activeBindingGeneration === generation &&
         target.activeExternalPropertyId === current.authority.externalPropertyId &&
         target.activeExternalRoomTypeId === mapping.externalRoomTypeId
-      )
+      ) {
+        const plan =
+          mealsPorts && target.activePrimaryOccupancy !== null
+            ? planChannexOfferConfiguration(room, offer.id, target.activePrimaryOccupancy)
+            : null;
+        // An offer switched off in the PMS sells nowhere: its rate stays closed with the meals it has (VAY-2698).
+        if (mealsPorts && plan?.kind === "planned" && offer.sale !== "not_sold") {
+          const updated = await advanceChannexOfferMealsUpdate(
+            pool,
+            lease,
+            {
+              propertyId,
+              connectionId,
+              targetId: target.targetId,
+              publicationRevision: current.publication.revision,
+              published: plan.configuration,
+            },
+            mealsPorts,
+            mealsWanted,
+            mealsBudget,
+          );
+          if (updated.kind === "unavailable") return updated;
+        }
         continue;
+      }
+      // VAY-2675: a live rate whose meals are being changed in place (settled above) gets no new rate.
+      if (target?.pendingMeals) continue;
       if (target?.pending && target.hasAttempt) {
         pendingReconciliation ||= target.hasUnconfiguredAttempt;
         continue;
@@ -257,7 +325,11 @@ export async function advancePublishedChannexOfferCreates(
       return prepared.dispatch({ getRoom: ports.get, create: ports.create });
     }
   }
-  return pendingReconciliation
-    ? { kind: "unavailable" as const, reason: "creation_batch_pending" }
-    : { kind: "offer_creates_current" as const };
+  if (pendingReconciliation)
+    return { kind: "unavailable" as const, reason: "creation_batch_pending" };
+  // VAY-2675: a meals change still open (an answer that may land late, Channex not readable now) holds its rate
+  // closed; the job comes back to finish it rather than waiting for the next change of the hotel.
+  if (await hasOpenChannexOfferMealsUpdate(pool, { propertyId, connectionId }))
+    return { kind: "unavailable" as const, reason: "meals_update_pending" };
+  return { kind: "offer_creates_current" as const };
 }

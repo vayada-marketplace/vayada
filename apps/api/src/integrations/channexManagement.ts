@@ -865,18 +865,62 @@ export function createChannexManagementProvider(config: {
                   redirect: "error",
                 });
               },
+              // VAY-2675: one rate's meals, and nothing else of it. The body sent is rebuilt from the meals alone.
+              update: async (request, signal) => {
+                const body = request.body as Record<string, unknown> | null;
+                const fields = body?.rate_plan as Record<string, unknown> | null | undefined;
+                const meals = fields?.meal_type;
+                if (
+                  request.method !== "PUT" ||
+                  !/^\/api\/v1\/rate_plans\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                    request.path,
+                  ) ||
+                  !body ||
+                  typeof body !== "object" ||
+                  Object.keys(body).join() !== "rate_plan" ||
+                  !fields ||
+                  typeof fields !== "object" ||
+                  Object.keys(fields).join() !== "meal_type" ||
+                  typeof meals !== "string" ||
+                  !/^[a-z_]{1,40}$/.test(meals)
+                )
+                  throw new Error("Invalid Channex rate update scope.");
+                signal.throwIfAborted();
+                return fetcher(new URL(request.path, apiBaseUrl), {
+                  method: "PUT",
+                  headers: { "user-api-key": apiKey, "content-type": "application/json" },
+                  body: JSON.stringify({ rate_plan: { meal_type: meals } }),
+                  signal,
+                  redirect: "error",
+                });
+              },
             },
           );
           if (result.kind === "retained" || result.kind === "receipt_pending") {
             if (result.kind === "receipt_pending") await result.persist();
             return { ok: false, code: "offer_create_retained", attemptId: result.attemptId };
           }
+          // VAY-2675: a meals change still open comes back in a minute, without using up the job's tries.
+          if (result.kind === "unavailable" && result.reason === "meals_update_pending")
+            return {
+              ...failure(
+                "provider_unavailable",
+                new Error("A Channex rate's meals change is still open (meals_update_pending)."),
+              ),
+              retryAfterMs: 60_000,
+              inProgress: true,
+            };
           if (result.kind !== "offer_creates_current")
             return failure(
               result.kind === "unavailable" &&
-                ["creation_reconciliation_required", "creation_batch_pending"].includes(
-                  result.reason,
-                )
+                [
+                  "creation_reconciliation_required",
+                  "creation_batch_pending",
+                  // VAY-2675: the meals step lost its lease or met a busy delivery; the next try goes on.
+                  "lease_unavailable",
+                  "delivery_contention",
+                  "meals_update_unavailable",
+                ].includes(result.reason)
                 ? "provider_unavailable"
                 : "invalid_state",
               // The fixed reason code names the refusing step in the job's last error (VAY-2108).

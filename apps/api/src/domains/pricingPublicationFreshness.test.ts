@@ -32,8 +32,15 @@ describe("readChannexOfferSyncProblems", () => {
     const [sql, values] = query.mock.calls[2]!;
     expect(sql).toContain("status.status = 'failed'");
     expect(sql).toContain("status.last_error_code = 'offer_targets_skipped'");
-    // A new rate's upload alone is not a problem.
-    expect(sql).toContain("status.last_error_message NOT LIKE '%: initial_ari_uploading'");
+    // A new rate's upload, or a live rate's meals being changed (VAY-2675), is not a problem when that's all.
+    const transient = new RegExp(/last_error_message !~\s*'([^']+)'/.exec(sql)![1]!);
+    const skipped = (reasons: string) => `2 offer target(s) not delivered: ${reasons}`;
+    expect(transient.test(skipped("initial_ari_uploading"))).toBe(true);
+    expect(transient.test(skipped("offer_meals_updating"))).toBe(true);
+    expect(transient.test(skipped("initial_ari_uploading, offer_meals_updating"))).toBe(true);
+    expect(transient.test(skipped("offer_closed_meals_changed, offer_meals_updating"))).toBe(false);
+    expect(transient.test(skipped("offer_update_failed_refused"))).toBe(false);
+    expect(transient.test(skipped("initial_ari_uploading, provider_rejected"))).toBe(false);
     expect(sql).toContain("NOT (status.property_id::text = ANY($1::text[]))");
     expect(sql).toContain("NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))");
     expect(values).toEqual([[...RESERVED_TEST_CHANNEX_IDS]]);

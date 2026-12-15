@@ -221,6 +221,16 @@ describe("api config", () => {
     expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_FREE_ROOMS_FIRST: "true" })).toThrow(
       "PMS_CHANNEX_FREE_ROOMS_FIRST must be self_serve, all or off",
     );
+    // VAY-2675: changed meals in place only once switched on.
+    expect(loadConfig(production).channexManagement.offerAutoUpdate).toBe("off");
+    for (const mode of ["self_serve", "all"])
+      expect(
+        loadConfig({ ...selfServeEnv, PMS_CHANNEX_OFFER_AUTO_UPDATE: mode }).channexManagement
+          .offerAutoUpdate,
+      ).toBe(mode);
+    expect(() => loadConfig({ ...selfServeEnv, PMS_CHANNEX_OFFER_AUTO_UPDATE: "true" })).toThrow(
+      "PMS_CHANNEX_OFFER_AUTO_UPDATE must be off, self_serve or all",
+    );
     // The pilot list: only with self-serve on, never a listed owned hotel or a reserved test identity.
     const pilot = "26560000-0000-4000-8000-000000000001";
     expect(loadConfig(selfServeEnv).channexManagement.selfServePropertyIds).toEqual([]);
