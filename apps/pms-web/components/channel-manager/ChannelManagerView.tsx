@@ -335,6 +335,7 @@ function Rooms({ view }: { view: View }) {
   const { t, locale } = useTranslation();
   const closed = view.rooms.filter((room) => room.notSellingReason === "sales_closed");
   const noNights = view.rooms.filter((room) => room.notSellingReason === "no_open_nights");
+  const switchedOff = view.rooms.filter((room) => room.notSellingReason === "switched_off");
   const names = (rooms: typeof view.rooms) =>
     listText(Array.from(new Set(rooms.map((room) => room.roomTypeName))), locale);
   const plural = (rooms: typeof view.rooms) =>
@@ -405,6 +406,15 @@ function Rooms({ view }: { view: View }) {
       {closed.length > 0 && (
         <p className="pt-2 text-xs leading-[18px] text-gray-500">
           {t(`channelManager.rooms.salesClosed.${plural(closed)}`, { rooms: names(closed) })}
+        </p>
+      )}
+      {/* VAY-2705: counted by rate, since one room can have one rate switched off and another on sale. */}
+      {switchedOff.length > 0 && (
+        <p className="pt-2 text-xs leading-[18px] text-gray-500">
+          {t(`channelManager.rooms.switchedOff.${switchedOff.length === 1 ? "one" : "other"}`, {
+            count: switchedOff.length,
+            rooms: names(switchedOff),
+          })}
         </p>
       )}
     </Card>

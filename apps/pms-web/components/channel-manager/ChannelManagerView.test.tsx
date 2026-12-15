@@ -182,6 +182,43 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     expect(page).not.toMatch(/Sync now|Enable connection|Open channel settings/);
   });
 
+  it("says which rates are turned off in Rooms & Rates (VAY-2705)", () => {
+    const off = (targetId: string, roomTypeName: string) => ({
+      ...connected.rooms[0]!,
+      targetId,
+      roomTypeName,
+      selling: false,
+      notSellingReason: "switched_off" as const,
+    });
+    const one = text(
+      section(
+        render({ ...connected, rooms: [...connected.rooms, off("t4", "Garden Room")] }),
+        "Rooms on Booking.com and Airbnb",
+      ),
+    );
+    expect(one).toContain(
+      "A rate of Garden Room is turned off in Rooms & Rates, so Booking.com and Airbnb don't sell it. Turn it on to sell it there again.",
+    );
+    // Counted by rate: two of the same room.
+    const two = text(
+      section(
+        render({
+          ...connected,
+          rooms: [...connected.rooms, off("t4", "Garden Room"), off("t5", "Garden Room")],
+        }),
+        "Rooms on Booking.com and Airbnb",
+      ),
+    );
+    expect(two).toContain(
+      "2 rates of Garden Room are turned off in Rooms & Rates, so Booking.com and Airbnb don't sell them. Turn them on to sell them there again.",
+    );
+    // Not one of the other notes.
+    expect(two).not.toContain("isn't on sale there yet");
+    expect(text(section(render(connected), "Rooms on Booking.com and Airbnb"))).not.toContain(
+      "turned off",
+    );
+  });
+
   it("words problems plainly and lets an account admin mark one as seen", () => {
     const onMarkSeen = vi.fn();
     const root = render(withProblems, true, onMarkSeen);
