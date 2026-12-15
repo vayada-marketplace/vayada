@@ -169,7 +169,7 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     expect(page).toContain("Every night until December 11, 2027 reads back right from Channex.");
     expect(page).toContain("2 of 3 (1 not sold)");
     expect(page).toContain(
-      "Deluxe Room, March 1, 2027: your price IDR 1,600,000 → Booking.com IDR 1,840,000 (+15%)",
+      "Deluxe Room, March 1, 2027, for 2 guests: your price IDR 1,600,000 → Booking.com IDR 1,840,000 (+15%)",
     );
     expect(button(renderer.root, "Go live on Booking.com").props.disabled).toBe(true);
     await tick(renderer.root);
@@ -367,6 +367,94 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     expect(onRetry).toHaveBeenCalled();
   });
 
+  it("follows the same check from its first step again after Retry", async () => {
+    const stopped = {
+      ...passed,
+      priceExample: null,
+      canGoLive: false,
+      blockers: ["check_failed" as const],
+    };
+    const again = {
+      ...stopped,
+      status: "running" as const,
+      finishedAt: null,
+      blockers: [],
+      bookings: { status: "pending" as const, imported: 0, notPlaced: [] },
+      availability: {
+        status: "pending" as const,
+        nights: { done: 0, total: 0 },
+        through: null,
+        mismatchedNights: 0,
+      },
+    };
+    let now: SelfServeGoLiveCheck = stopped;
+    const goLiveActions = actions({ getCheck: vi.fn(async () => now) });
+    const { renderer, rerender } = await render({
+      channel: channel({ phase: "checking", problem: "prices_check_failed" }),
+      actions: goLiveActions,
+    });
+    expect(text(renderer.root)).toContain("Price example: needs a fix");
+    // Retry's answer: the channel without its problem, and the check running from the start.
+    now = again;
+    await rerender({
+      channel: channel({ phase: "checking", problem: null, updatedAt: "2026-12-12T11:00:00.000Z" }),
+    });
+    expect(text(renderer.root)).toContain("Free rooms: checking");
+    expect(text(renderer.root)).toContain("Price example: checking");
+    expect(text(renderer.root)).not.toContain("needs a fix");
+    // It finishes under the same id: the channels are read again.
+    now = passed;
+    await rerender({
+      channel: channel({
+        phase: "ready_to_go_live",
+        problem: null,
+        updatedAt: "2026-12-12T11:05:00.000Z",
+      }),
+    });
+    expect(goLiveActions.refreshChannels).toHaveBeenCalled();
+    expect(text(renderer.root)).toContain("for 2 guests: your price");
+  });
+
+  it("says what existing Booking.com bookings come in without, only when some came in", async () => {
+    const missing = "without the guest's email, phone number, address and card";
+    const shown = async (ota: "booking_com" | "airbnb", imported: number) =>
+      text(
+        (
+          await render({
+            channel: channel({ ota }),
+            actions: actions({
+              getCheck: vi.fn(async () => ({
+                ...passed,
+                bookings: { status: "ok" as const, imported, notPlaced: [] },
+              })),
+            }),
+          })
+        ).renderer.root,
+      );
+    expect(await shown("booking_com", 3)).toContain(missing);
+    expect(await shown("booking_com", 0)).not.toContain(missing);
+    expect(await shown("airbnb", 3)).not.toContain(missing);
+  });
+
+  it("marks the price row when the prices couldn't be checked, without advice that doesn't help", async () => {
+    const { renderer } = await render({
+      channel: channel({ phase: "checking", problem: "prices_check_failed" }),
+      actions: actions({
+        getCheck: vi.fn(async () => ({
+          ...passed,
+          priceExample: null,
+          canGoLive: false,
+          blockers: ["check_failed" as const],
+        })),
+      }),
+    });
+    const page = text(renderer.root);
+    expect(page).toContain("Your prices couldn't be checked.");
+    expect(page).toContain("Price example: needs a fix");
+    expect(page).not.toContain("publish");
+    expect(buttons(renderer.root)).toEqual(["Back to your channels", "Retry"]);
+  });
+
   it("says when the send runs, and goes back to the cards once the channel is live", async () => {
     const { renderer, props, rerender } = await render({
       channel: channel({ phase: "going_live" }),
@@ -417,6 +505,149 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     expect(text(renderer.root)).toContain("2 nights in Channex don't show your free rooms.");
   });
 
+  it("names the rooms or the price that keep the channel from going live, and the way out", async () => {
+    const blocked = (overrides: Partial<SelfServeGoLiveCheck>) =>
+      render({
+        channel: channel({ phase: "matching" }),
+        actions: actions({
+          getCheck: vi.fn(async () => ({ ...passed, canGoLive: false, ...overrides })),
+        }),
+      });
+    const links = (root: ReactTestInstance) =>
+      root.findAll((node) => node.type === "a").map((node) => [text(node), node.props.href]);
+
+    const nothing = await blocked({ blockers: ["prices_not_published"] });
+    expect(text(nothing.renderer.root)).toContain(
+      "Your prices aren't published, or something changed since.",
+    );
+    expect(links(nothing.renderer.root)).toEqual([["Set prices", "/rooms"]]);
+
+    const rooms = await blocked({
+      blockers: ["prices_not_published"],
+      roomsWithoutPrice: ["Deluxe Room", "Garden Villa"],
+    });
+    expect(text(rooms.renderer.root)).toContain(
+      "At least one rate of Deluxe Room and Garden Villa has no published price to send.",
+    );
+    expect(text(rooms.renderer.root)).not.toContain(
+      "Your prices aren't published, or something changed since.",
+    );
+
+    // Each alone marks the row and keeps Go live away, also when the check sent an example.
+    for (const blocker of [
+      "prices_not_published",
+      "offer_changed",
+      "price_below_minimum",
+    ] as const) {
+      const { renderer } = await blocked({ blockers: [blocker] });
+      expect(text(renderer.root), blocker).toContain("Price example: needs a fix");
+      expect(buttons(renderer.root), blocker).not.toContain("Go live on Booking.com");
+    }
+
+    // Two at once: each is said, and the example isn't shown as if all was well.
+    const both = await blocked({
+      blockers: ["price_below_minimum", "offer_changed"],
+      roomsWithChangedOffer: ["Garden Villa"],
+      priceBelowMinimum: {
+        roomTypeName: "Deluxe Room",
+        date: "2027-05-01",
+        adults: 1,
+        price: "57500",
+        currency: "IDR",
+      },
+    });
+    const said = text(both.renderer.root);
+    expect(said).toContain("Garden Villa: the meals, guests or currency changed");
+    expect(said).toContain(
+      "Deluxe Room, May 1, 2027, for 1 guest: IDR 57,500 on Booking.com. Booking.com accepts no price below about 5 EUR.",
+    );
+    expect(said).not.toContain("your price");
+    expect(links(both.renderer.root).map(([label]) => label)).toEqual([
+      "Set prices",
+      "Contact the vayada team",
+    ]);
+  });
+
+  it("never rounds a price on screen that it calls exact", async () => {
+    // Forints are priced with two decimals, which Intl drops by itself.
+    const { renderer } = await render({
+      actions: actions({
+        getCheck: vi.fn(async () => ({
+          ...passed,
+          priceExample: {
+            ...passed.priceExample!,
+            currency: "HUF",
+            channelCurrency: "HUF",
+            price: "1005.00",
+            channelPrice: "1155.75",
+          },
+        })),
+      }),
+    });
+    expect(text(renderer.root)).toContain("your price HUF 1,005 → Booking.com HUF 1,155.75 (+15%)");
+  });
+
+  it("says when the channel uses another currency, or may", async () => {
+    const shown = async (channelCurrency: string | null, overrides = {}) =>
+      text(
+        (
+          await render({
+            actions: actions({
+              getCheck: vi.fn(async () => ({
+                ...passed,
+                priceExample: { ...passed.priceExample!, channelCurrency },
+                ...overrides,
+              })),
+            }),
+          })
+        ).renderer.root,
+      );
+    expect(await shown("IDR")).not.toContain("convert");
+    // An exact price stays exact: only its currency changes on the way.
+    expect(await shown("EUR")).toContain(
+      "Booking.com IDR 1,840,000 (+15%) Booking.com gets it converted to EUR.",
+    );
+    expect(await shown(null)).toContain(
+      "If your Booking.com account uses another currency, the price is converted.",
+    );
+    // No exchange rate to compare with: the owner is asked, and can still go live.
+    const unchecked = await shown("IDR", {
+      lowestPriceUnchecked: {
+        roomTypeName: "Garden Villa",
+        date: "2027-05-01",
+        adults: 1,
+        price: "57500",
+        currency: "IDR",
+      },
+    });
+    expect(unchecked).toContain(
+      "Your lowest price on Booking.com is IDR 57,500 (Garden Villa, May 1, 2027, for 1 guest). We couldn't compare it",
+    );
+    expect(unchecked).toContain("Go live on Booking.com");
+    expect(unchecked).toContain("for 2 guests: your price");
+  });
+
+  it("says about for a price Channex may round differently, and how many guests it's for", async () => {
+    const check = {
+      ...passed,
+      priceExample: {
+        ...passed.priceExample!,
+        adults: 1,
+        channelPrice: "1938720",
+        channelPriceExact: false,
+        markupPercent: "21.17",
+      },
+    };
+    const shown = await render({ actions: actions({ getCheck: vi.fn(async () => check) }) });
+    expect(text(shown.renderer.root)).toContain(
+      "Deluxe Room, March 1, 2027, for 1 guest: your price IDR 1,600,000 → Booking.com about IDR 1,938,720 (+21.17%)",
+    );
+    i18n.lang = "de";
+    const de = await render({ actions: actions({ getCheck: vi.fn(async () => check) }) });
+    expect(text(de.renderer.root)).toContain(", für 1 Gast: Ihr Preis ");
+    expect(text(de.renderer.root)).toContain(" → Booking.com ca. ");
+  });
+
   it("shows a price it can't format as the API sent it, instead of failing", async () => {
     const { renderer } = await render({
       actions: actions({
@@ -426,7 +657,9 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
         })),
       }),
     });
-    expect(text(renderer.root)).toContain("Deluxe Room, not-a-date: your price ?? 1600000");
+    expect(text(renderer.root)).toContain(
+      "Deluxe Room, not-a-date, for 2 guests: your price ?? 1600000",
+    );
     const odd = await render({
       actions: actions({
         getCheck: vi.fn(async () => ({

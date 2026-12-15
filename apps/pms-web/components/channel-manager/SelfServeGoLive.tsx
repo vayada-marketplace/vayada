@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeftIcon, ArrowPathIcon } from "@heroicons/react/24/outline";
-import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import type { ChannelManagerOta, SelfServeLowestPrice } from "@vayada/domain-pms-channex";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -9,7 +9,7 @@ import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import type { SelfServeChannel, SelfServeGoLiveCheck } from "@/services/channelManager/selfServe";
 
-import { stayText } from "./channelManagerText";
+import { listText, stayText } from "./channelManagerText";
 import {
   ChannelProblem,
   ContactLink,
@@ -36,17 +36,19 @@ export type GoLiveActions = {
   refreshChannels: () => Promise<void>;
 };
 
-/** Whole amounts without decimals ("IDR 1,600,000"), others with the currency's own; an amount or
- * currency it can't format shows as the API sent it. */
+/** Whole amounts without decimals ("IDR 1,600,000"), others with the decimals the API sent, never rounded
+ * here (a forint price can have two); an amount or currency it can't format shows as the API sent it. */
 function money(amount: string, currency: string, locale: string) {
   const value = Number(amount);
   if (!Number.isFinite(value)) return `${currency} ${amount}`;
+  const decimals = Number.isInteger(value) ? 0 : (amount.split(".")[1]?.length ?? 0);
   try {
     return new Intl.NumberFormat(locale, {
       style: "currency",
       currency,
       currencyDisplay: "code",
-      ...(Number.isInteger(value) ? { maximumFractionDigits: 0 } : {}),
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
     }).format(value);
   } catch {
     return `${currency} ${amount}`;
@@ -67,10 +69,11 @@ function longDate(date: string, locale: string) {
 }
 
 /** The check row a stopped channel step belongs to. */
-const STEP_ROW: Partial<Record<string, "rooms" | "bookings" | "nights">> = {
+const STEP_ROW: Partial<Record<string, "rooms" | "bookings" | "nights" | "price">> = {
   matches_write_failed: "rooms",
   bookings_import_failed: "bookings",
   availability_check_failed: "nights",
+  prices_check_failed: "price",
 };
 
 /**
@@ -262,6 +265,7 @@ export function GoLive({
       )}
       {check && (
         <CheckRows
+          ota={ota}
           check={check}
           running={running}
           stopped={problem ? STEP_ROW[problem] : undefined}
@@ -402,16 +406,18 @@ export function GoLive({
 }
 
 function CheckRows({
+  ota,
   check,
   running,
   stopped,
   name,
   locale,
 }: {
+  ota: ChannelManagerOta;
   check: SelfServeGoLiveCheck;
   running: boolean;
   /** The row whose step stopped (the channel's problem), marked until Retry. */
-  stopped?: "rooms" | "bookings" | "nights";
+  stopped?: "rooms" | "bookings" | "nights" | "price";
   name: string;
   locale: string;
 }) {
@@ -435,11 +441,34 @@ function CheckRows({
         : "done";
   const roomsState: RowState =
     stopped === "rooms" || blockers.includes("matches_incomplete") ? "stopped" : "done";
-  const priceState: RowState = blockers.includes("prices_not_published")
-    ? "stopped"
-    : price
-      ? "done"
-      : pending;
+  // Each has its own way out, and more than one can hold.
+  const priceProblems = (
+    ["prices_not_published", "offer_changed", "price_below_minimum"] as const
+  ).filter((blocker) => blockers.includes(blocker));
+  const priceState: RowState =
+    stopped === "price" || priceProblems.length ? "stopped" : price ? "done" : pending;
+  const guests = (adults: number) =>
+    t(`${K}.goLive.price.guests.${one(adults)}`, { count: number(adults) });
+  const lowPrice = (low: SelfServeLowestPrice) => ({
+    room: low.roomTypeName,
+    date: longDate(low.date, locale),
+    guests: guests(low.adults),
+    price: money(low.price, low.currency, locale),
+    channel: name,
+  });
+  const priceProblem = {
+    prices_not_published: check.roomsWithoutPrice.length
+      ? t(`${K}.goLive.price.noPrice`, { rooms: listText(check.roomsWithoutPrice, locale) })
+      : t(`${K}.goLive.price.notPublished`),
+    offer_changed: t(`${K}.goLive.price.offerChanged`, {
+      rooms: check.roomsWithChangedOffer.length
+        ? listText(check.roomsWithChangedOffer, locale)
+        : t(`${K}.goLive.price.someRoom`),
+    }),
+    price_below_minimum: check.priceBelowMinimum
+      ? t(`${K}.goLive.price.belowMinimum`, lowPrice(check.priceBelowMinimum))
+      : t(`${K}.goLive.price.belowMinimumUnnamed`, { channel: name }),
+  };
   const reason = (code: string) => {
     const key = `${K}.goLive.bookings.reason.${code}`;
     return t(key) === key ? t(`${K}.goLive.bookings.reason.booking_not_imported`) : t(key);
@@ -461,6 +490,10 @@ function CheckRows({
               { count: number(bookings.imported) },
             )}
           </p>
+        )}
+        {/* Channex brings existing Booking.com bookings in without these. */}
+        {ota === "booking_com" && bookings.imported > 0 && (
+          <p>{t(`${K}.goLive.bookings.missingDetails`, { channel: name })}</p>
         )}
         {bookings.notPlaced.length > 0 && (
           <div className="flex flex-col gap-1 text-amber-800">
@@ -520,19 +553,28 @@ function CheckRows({
         )}
       </Row>
       <Row state={priceState} title={t(`${K}.goLive.price.title`)}>
-        {priceState === "stopped" ? (
-          <div className="flex flex-col gap-1 text-amber-800">
-            <p>{t(`${K}.goLive.price.notPublished`)}</p>
+        {priceProblems.length > 0 ? (
+          <div className="flex flex-col gap-1 text-amber-800 [overflow-wrap:anywhere]">
+            {priceProblems.map((blocker) => (
+              <p key={blocker}>{priceProblem[blocker]}</p>
+            ))}
             <FixLink href="/rooms">{t(`${K}.checks.setPrices`)}</FixLink>
+            {priceProblems.includes("offer_changed") && <ContactLink />}
           </div>
         ) : price ? (
           <p className="[overflow-wrap:anywhere]">
             {t(`${K}.goLive.price.example`, {
               room: price.roomTypeName,
               date: longDate(price.date, locale),
+              guests: guests(price.adults),
               price: money(price.price, price.currency, locale),
               channel: name,
-              channelPrice: money(price.channelPrice, price.currency, locale),
+              // Channex adds the markup and doesn't say how it rounds.
+              channelPrice: price.channelPriceExact
+                ? money(price.channelPrice, price.currency, locale)
+                : t(`${K}.goLive.price.about`, {
+                    price: money(price.channelPrice, price.currency, locale),
+                  }),
             })}
             {Number(price.markupPercent) > 0 &&
               ` ${t(`${K}.goLive.price.markup`, {
@@ -540,6 +582,16 @@ function CheckRows({
                   Number(price.markupPercent),
                 ),
               })}`}
+            {/* Channex converts to the channel's currency; unknown, it may. */}
+            {price.channelCurrency !== price.currency &&
+              ` ${
+                price.channelCurrency
+                  ? t(`${K}.goLive.price.converted`, {
+                      channel: name,
+                      currency: price.channelCurrency,
+                    })
+                  : t(`${K}.goLive.price.maybeConverted`, { channel: name })
+              }`}
           </p>
         ) : (
           // A check that stopped (a failed step, a pause) never got to the price: the row says "not
@@ -547,6 +599,12 @@ function CheckRows({
           check.status === "done" &&
           !blockers.includes("check_failed") &&
           !blockers.includes("check_stopped") && <p>{t(`${K}.goLive.price.none`)}</p>
+        )}
+        {/* It doesn't block going live: the owner judges the number. */}
+        {check.lowestPriceUnchecked && (
+          <p className="text-amber-800 [overflow-wrap:anywhere]">
+            {t(`${K}.goLive.price.unchecked`, lowPrice(check.lowestPriceUnchecked))}
+          </p>
         )}
       </Row>
     </ul>
