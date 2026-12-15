@@ -13,24 +13,26 @@ import { lockPmsReplacementPricingRoomSource } from "./pmsReplacementPricingRoom
  *   it has prices for;
  * - a room whose limits were lowered sells its saved prices cut to them: the same prices for the guest counts it
  *   still takes (`pricingConfigurationWithinLimits`). If they can't be cut, it sells nothing.
- * `source` is the rooms' fingerprint now, which the booking page's publication names. Null only for an invalid
- * property. Saving prices is stricter: it looks at every room the hotel has.
+ * `source` is the rooms' fingerprint now, which the booking page's publication names; `cut` the rooms sold cut to a
+ * lowered limit. Null only for an invalid property. Saving prices is stricter: it looks at every room the hotel has.
  */
 export async function lockPublishedPricingRooms(
   client: PoolClient,
   propertyId: string,
   published: Readonly<{ revision: number; rooms: readonly PricingConfiguration[] }>,
-): Promise<{ source: string; rooms: PricingConfiguration[] } | null> {
+): Promise<{ source: string; rooms: PricingConfiguration[]; cut: string[] } | null> {
   const source = await lockPmsReplacementPricingRoomSource(client, propertyId, {
     revision: published.revision,
     roomTypeIds: published.rooms.map((room) => room.roomTypeId),
   });
   if (!source) return null;
-  const rooms: PricingConfiguration[] = [];
+  const rooms: PricingConfiguration[] = [],
+    cut: string[] = [];
   for (const room of published.rooms) {
     const limits = await lockPmsPricingRoomLimits(client, propertyId, room.roomTypeId);
     const selling = limits && pricingConfigurationWithinLimits(room, limits);
     if (selling) rooms.push(selling);
+    if (selling && selling !== room) cut.push(room.roomTypeId);
   }
-  return { source, rooms };
+  return { source, rooms, cut };
 }

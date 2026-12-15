@@ -39,8 +39,8 @@ export async function readPricingPublicationFreshness(
         report.push({ propertyId: id, error: "unreadable" });
         continue;
       }
-      // VAY-2696: the rooms by the booking page's rule, so a changed guest limit isn't "stale": the room sells
-      // the guest counts it still has prices for. Only prices that no room sells any more are.
+      // VAY-2696: the rooms by the booking page's rule. A changed guest limit, or a room switched off, leaves the
+      // others selling and isn't fixed by saving prices, so it isn't "stale": the email asks for "Save prices".
       const selling = await lockPublishedPricingRooms(client, id, stored);
       const current = {
         terms: await lockBookingPricingTermsSource(client, id),
@@ -50,7 +50,7 @@ export async function readPricingPublicationFreshness(
         propertyId: id,
         revision: stored.revision,
         stale: SOURCES.filter((key) =>
-          key === "room" ? !selling?.rooms.length : stored.sources[key] !== current[key],
+          key === "room" ? !selling : stored.sources[key] !== current[key],
         ),
       });
     } catch (error) {

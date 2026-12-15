@@ -5104,6 +5104,37 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       },
     };
   }
+  it("makes no new Channex rate for a room type whose guest limit was lowered, and makes it once it fits (VAY-2696)", async () => {
+    const f = await creationFixture();
+    const room = providerRoom(f);
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    const limit = (total: number) =>
+      pool.query(
+        "UPDATE pms.room_types SET occupancy_limits=jsonb_build_object('total',$2::int) WHERE id=$1",
+        [f.selection.roomTypeId, total],
+      );
+    // Its prices are for 2 guests, the room takes 1: Channex isn't asked, and the sync goes on.
+    await limit(1);
+    expect(await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).toEqual({
+      kind: "offer_creates_current",
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    // Raised again: its rate is made as usual.
+    await limit(3);
+    expect((await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).kind).toBe(
+      "retained",
+    );
+    expect(create).toHaveBeenCalledOnce();
+  });
   it("bootstraps each mapped published offer through retained creation receipts", async () => {
     const f = await creationFixture();
     const room = providerRoom(f);
