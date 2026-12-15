@@ -70,6 +70,58 @@ export type GuestEmailTexts = {
     "fullRefund" | "partialRefund" | "noRefund" | "noPaymentToRefund" | "unpaidCancellationFee",
     string
   >;
+  /** VAY-2707: the rest of the guest's emails. `p` is the hotel's name; null only in theory. */
+  declined: {
+    subject: (reference: string) => string;
+    lead: (p: string | null) => string;
+    /** Decision 310: a card request's hold, as the confirmation page words it (`declinedCardSubtitle`). */
+    cardHoldReleased: string;
+  };
+  pending: {
+    subject: (reference: string) => string;
+    leadBank: (p: string | null) => string;
+    leadPaypal: (p: string | null) => string;
+    amountDue: string;
+    paypalTo: (email: string) => string;
+    deadline: string;
+    addReference: string;
+    confirmsOnArrival: string;
+  };
+  reminder: {
+    subject: (reference: string) => string;
+    lead: (p: string | null) => string;
+    makeSure: string;
+    contactIfLate: (p: string | null) => string;
+  };
+  expired: {
+    subject: (reference: string) => string;
+    lead: (p: string | null) => string;
+    noPayment: string;
+    alreadySent: (p: string | null) => string;
+    /** Decision 310: every expired booking says so. */
+    nothingCharged: string;
+  };
+  extrasConfirmed: {
+    subject: (reference: string) => string;
+    lead: (p: string | null) => string;
+    payAtHotel: (total: string) => string;
+  };
+  extrasDeclined: {
+    subject: (reference: string) => string;
+    /** Decision 310: one extra is named in the singular. */
+    lead: (p: string | null, extras: string, count: number) => string;
+  };
+  /** A payment deadline that isn't known. */
+  deadlineSoon: string;
+  /** The bank details added when the email is sent; the hotel's own details stay as typed. */
+  bank: {
+    title: string;
+    accountHolder: string;
+    bank: string;
+    iban: string;
+    accountNumber: string;
+    swift: string;
+  };
   /** The confirmation page's cancellation line, by part (`confirmation.cancelLine`). */
   cancelLine: Readonly<Partial<Record<string, string>>>;
 };
@@ -161,6 +213,60 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPaymentToRefund: "No payment was collected, so there is nothing to refund.",
       unpaidCancellationFee:
         "No payment was collected, so there is nothing to refund. Under your booking terms, the property may charge a cancellation fee of {amount}.",
+    },
+    declined: {
+      subject: (reference) => `Booking request update - ${reference}`,
+      lead: (p) => `We couldn't accept your booking request for ${p ?? "our property"}.`,
+      cardHoldReleased: "Any authorization hold on your card has been released.",
+    },
+    pending: {
+      subject: (reference) => `Your room is reserved pending payment - ${reference}`,
+      leadBank: (p) =>
+        `We've reserved your room at ${p ?? "our property"} while we wait for your bank transfer.`,
+      leadPaypal: (p) =>
+        `We've reserved your room at ${p ?? "our property"} while we wait for your PayPal payment.`,
+      amountDue: "Amount due",
+      paypalTo: (email) => `Please send it by PayPal to ${email}.`,
+      deadline: "Payment deadline",
+      addReference: "Please add your booking reference to the payment",
+      confirmsOnArrival:
+        "The hotel confirms your booking once your payment has arrived. If we don't receive it by the deadline, the booking expires and the room is released.",
+    },
+    reminder: {
+      subject: (reference) => `Reminder: your bank transfer is due - ${reference}`,
+      lead: (p) =>
+        `Your room at ${p ?? "our property"} is still reserved, but we haven't received your bank transfer yet.`,
+      makeSure:
+        "Please make sure it reaches the hotel before the deadline: bank transfers can take a few days. If it doesn't arrive by then, the booking is released.",
+      contactIfLate: (p) =>
+        `If your transfer might arrive late, please contact ${p ?? "our property"}.`,
+    },
+    expired: {
+      subject: (reference) => `Booking expired - ${reference}`,
+      lead: (p) => `Your booking for ${p ?? "our property"} has expired.`,
+      noPayment: "We didn't receive your payment by the deadline, so the room is no longer held.",
+      alreadySent: (p) =>
+        `If you've already sent the money, please contact ${p ?? "our property"}.`,
+      nothingCharged: "Nothing has been charged.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Your extras are confirmed - ${reference}`,
+      lead: (p) => `We've confirmed your extras for your stay at ${p ?? "our property"}:`,
+      payAtHotel: (total) => `You pay ${total} at the hotel. Nothing has been charged.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `About your extras - ${reference}`,
+      lead: (p, extras, count) =>
+        `We can't offer ${count === 1 ? "this extra" : "these extras"} for your stay at ${p ?? "our property"}: ${extras}. Nothing has been charged.`,
+    },
+    deadlineSoon: "as soon as possible",
+    bank: {
+      title: "Bank transfer instructions",
+      accountHolder: "Account holder",
+      bank: "Bank",
+      iban: "IBAN",
+      accountNumber: "Account number",
+      swift: "SWIFT/BIC",
     },
     cancelLine: {
       freeUntil: "Free cancellation until the end of {date}, hotel time.",
@@ -275,6 +381,61 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       unpaidCancellationFee:
         "Es wurde keine Zahlung eingezogen, daher gibt es nichts zu erstatten. Gemäß Ihren Buchungsbedingungen kann die Unterkunft eine Stornogebühr von {amount} berechnen.",
     },
+    declined: {
+      subject: (reference) => `Zu Ihrer Buchungsanfrage - ${reference}`,
+      lead: (p) => `Ihre Buchungsanfrage bei ${p ?? "uns"} konnten wir leider nicht annehmen.`,
+      cardHoldReleased: "Die Autorisierung auf Ihrer Karte wurde freigegeben.",
+    },
+    pending: {
+      subject: (reference) => `Ihr Zimmer ist bis zur Zahlungsfrist reserviert - ${reference}`,
+      leadBank: (p) =>
+        `Ihr Zimmer bei ${p ?? "uns"} ist für Sie reserviert, während wir auf Ihre Überweisung warten.`,
+      leadPaypal: (p) =>
+        `Ihr Zimmer bei ${p ?? "uns"} ist für Sie reserviert, während wir auf Ihre PayPal-Zahlung warten.`,
+      amountDue: "Zu zahlender Betrag",
+      paypalTo: (email) => `Bitte senden Sie den Betrag per PayPal an ${email}.`,
+      deadline: "Zahlungsfrist",
+      addReference: "Bitte geben Sie bei der Zahlung Ihre Buchungsreferenz an",
+      confirmsOnArrival:
+        "Das Hotel bestätigt Ihre Buchung, sobald Ihre Zahlung eingegangen ist. Geht sie nicht bis zum Ablauf der Frist ein, verfällt die Buchung und das Zimmer wird wieder freigegeben.",
+    },
+    reminder: {
+      subject: (reference) => `Erinnerung: Ihre Überweisung ist fällig - ${reference}`,
+      lead: (p) =>
+        `Ihr Zimmer bei ${p ?? "uns"} ist weiterhin reserviert, aber Ihre Überweisung ist noch nicht eingegangen.`,
+      makeSure:
+        "Bitte sorgen Sie dafür, dass Ihre Überweisung vor Ablauf der Frist beim Hotel eingeht: Überweisungen können einige Tage dauern. Geht sie bis dahin nicht ein, verfällt die Buchung.",
+      contactIfLate: (p) =>
+        `Falls Ihre Überweisung zu spät eingehen könnte, wenden Sie sich bitte an ${p ?? "das Hotel"}.`,
+    },
+    expired: {
+      subject: (reference) => `Buchung abgelaufen - ${reference}`,
+      lead: (p) => `Ihre Buchung bei ${p ?? "uns"} ist abgelaufen.`,
+      noPayment:
+        "Ihre Zahlung ist nicht bis zum Ablauf der Frist eingegangen, daher ist das Zimmer nicht mehr reserviert.",
+      alreadySent: (p) =>
+        `Falls Sie bereits bezahlt haben, wenden Sie sich bitte an ${p ?? "das Hotel"}.`,
+      nothingCharged: "Es wurde nichts berechnet.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Ihre Zusatzleistungen sind bestätigt - ${reference}`,
+      lead: (p) => `Ihre Zusatzleistungen für Ihren Aufenthalt bei ${p ?? "uns"} sind bestätigt:`,
+      payAtHotel: (total) => `Sie zahlen ${total} im Hotel. Es wurde nichts berechnet.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `Zu Ihren Zusatzleistungen - ${reference}`,
+      lead: (p, extras, count) =>
+        `${count === 1 ? "Diese Zusatzleistung" : "Diese Zusatzleistungen"} können wir für Ihren Aufenthalt bei ${p ?? "uns"} leider nicht anbieten: ${extras}. Es wurde nichts berechnet.`,
+    },
+    deadlineSoon: "so bald wie möglich",
+    bank: {
+      title: "Angaben für die Überweisung",
+      accountHolder: "Kontoinhaber",
+      bank: "Bank",
+      iban: "IBAN",
+      accountNumber: "Kontonummer",
+      swift: "SWIFT/BIC",
+    },
     cancelLine: {
       freeUntil: "Kostenlose Stornierung bis Ende {date}, Ortszeit des Hotels.",
       freeUntilAfter: "Bei einer späteren Stornierung zahlen Sie den Gesamtbetrag ({amount}).",
@@ -380,6 +541,62 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPaymentToRefund: "No se cobró ningún pago, por lo que no hay nada que reembolsar.",
       unpaidCancellationFee:
         "No se cobró ningún pago, por lo que no hay nada que reembolsar. Según las condiciones de tu reserva, el alojamiento puede cobrar un cargo por cancelación de {amount}.",
+    },
+    declined: {
+      subject: (reference) => `Sobre tu solicitud de reserva - ${reference}`,
+      lead: (p) => `No hemos podido aceptar tu solicitud de reserva en ${p ?? "el alojamiento"}.`,
+      cardHoldReleased: "La retención de autorización en tu tarjeta ha sido liberada.",
+    },
+    pending: {
+      subject: (reference) => `Tu habitación está reservada a la espera del pago - ${reference}`,
+      leadBank: (p) =>
+        `Hemos reservado tu habitación en ${p ?? "el alojamiento"} mientras esperamos tu transferencia bancaria.`,
+      leadPaypal: (p) =>
+        `Hemos reservado tu habitación en ${p ?? "el alojamiento"} mientras esperamos tu pago por PayPal.`,
+      amountDue: "Importe a pagar",
+      paypalTo: (email) => `Envíalo por PayPal a ${email}.`,
+      deadline: "Fecha límite de pago",
+      addReference: "Indica tu referencia de reserva en el concepto del pago",
+      confirmsOnArrival:
+        "El hotel confirmará tu reserva cuando llegue tu pago. Si no lo recibimos antes de la fecha límite, la reserva caduca y la habitación queda libre.",
+    },
+    reminder: {
+      subject: (reference) =>
+        `Recordatorio: tu transferencia bancaria está pendiente - ${reference}`,
+      lead: (p) =>
+        `Tu habitación en ${p ?? "el alojamiento"} sigue reservada, pero aún no hemos recibido tu transferencia bancaria.`,
+      makeSure:
+        "Asegúrate de que tu transferencia llegue al hotel antes de la fecha límite: las transferencias pueden tardar unos días. Si no llega a tiempo, la reserva caduca.",
+      contactIfLate: (p) =>
+        `Si crees que tu transferencia llegará tarde, ponte en contacto con ${p ?? "el alojamiento"}.`,
+    },
+    expired: {
+      subject: (reference) => `Reserva caducada - ${reference}`,
+      lead: (p) => `Tu reserva en ${p ?? "el alojamiento"} ha caducado.`,
+      noPayment:
+        "No hemos recibido tu pago antes de la fecha límite, así que la habitación ya no está reservada.",
+      alreadySent: (p) =>
+        `Si ya has enviado el dinero, ponte en contacto con ${p ?? "el alojamiento"}.`,
+      nothingCharged: "No se ha cobrado nada.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Tus extras están confirmados - ${reference}`,
+      lead: (p) => `Hemos confirmado tus extras para tu estancia en ${p ?? "el alojamiento"}:`,
+      payAtHotel: (total) => `Pagas ${total} en el hotel. No se ha cobrado nada.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `Sobre tus extras - ${reference}`,
+      lead: (p, extras, count) =>
+        `No podemos ofrecer ${count === 1 ? "este extra" : "estos extras"} para tu estancia en ${p ?? "el alojamiento"}: ${extras}. No se ha cobrado nada.`,
+    },
+    deadlineSoon: "lo antes posible",
+    bank: {
+      title: "Datos para la transferencia",
+      accountHolder: "Titular de la cuenta",
+      bank: "Banco",
+      iban: "IBAN",
+      accountNumber: "Número de cuenta",
+      swift: "SWIFT/BIC",
     },
     cancelLine: {
       freeUntil: "Cancelación gratuita hasta el final del {date}, hora local del hotel.",
@@ -494,6 +711,63 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPaymentToRefund: "Aucun paiement n’a été encaissé, il n’y a donc rien à rembourser.",
       unpaidCancellationFee:
         "Aucun paiement n’a été encaissé, il n’y a donc rien à rembourser. Selon les conditions de votre réservation, l’établissement peut facturer des frais d’annulation de {amount}.",
+    },
+    declined: {
+      subject: (reference) => `Votre demande de réservation - ${reference}`,
+      lead: (p) =>
+        `Nous n’avons pas pu accepter votre demande de réservation pour ${p ?? "l’établissement"}.`,
+      cardHoldReleased: "L'autorisation de prélèvement sur votre carte a été levée.",
+    },
+    pending: {
+      subject: (reference) => `Votre chambre est réservée en attente de paiement - ${reference}`,
+      leadBank: (p) =>
+        `Nous avons réservé votre chambre à ${p ?? "l’établissement"} en attendant votre virement bancaire.`,
+      leadPaypal: (p) =>
+        `Nous avons réservé votre chambre à ${p ?? "l’établissement"} en attendant votre paiement PayPal.`,
+      amountDue: "Montant à payer",
+      paypalTo: (email) => `Veuillez l’envoyer par PayPal à ${email}.`,
+      deadline: "Date limite de paiement",
+      addReference: "Veuillez indiquer votre référence de réservation lors du paiement",
+      confirmsOnArrival:
+        "L’hôtel confirme votre réservation dès réception de votre paiement. S’il ne nous parvient pas avant la date limite, la réservation expire et la chambre est libérée.",
+    },
+    reminder: {
+      subject: (reference) => `Rappel : votre virement bancaire est attendu - ${reference}`,
+      lead: (p) =>
+        `Votre chambre à ${p ?? "l’établissement"} est toujours réservée, mais nous n’avons pas encore reçu votre virement bancaire.`,
+      makeSure:
+        "Veillez à ce que votre virement parvienne à l’hôtel avant la date limite : cela peut prendre quelques jours. S’il n’arrive pas à temps, la réservation expire.",
+      contactIfLate: (p) =>
+        `Si votre virement risque d’arriver en retard, veuillez contacter ${p ?? "l’établissement"}.`,
+    },
+    expired: {
+      subject: (reference) => `Réservation expirée - ${reference}`,
+      lead: (p) => `Votre réservation à ${p ?? "l’établissement"} a expiré.`,
+      noPayment:
+        "Nous n’avons pas reçu votre paiement avant la date limite, la chambre n’est donc plus réservée.",
+      alreadySent: (p) =>
+        `Si vous avez déjà effectué le paiement, veuillez contacter ${p ?? "l’établissement"}.`,
+      nothingCharged: "Rien n’a été débité.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Vos suppléments sont confirmés - ${reference}`,
+      lead: (p) =>
+        `Nous avons confirmé vos suppléments pour votre séjour à ${p ?? "l’établissement"} :`,
+      payAtHotel: (total) => `Vous payez ${total} à l’hôtel. Rien n’a été débité.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `Au sujet de vos suppléments - ${reference}`,
+      lead: (p, extras, count) =>
+        `Nous ne pouvons pas proposer ${count === 1 ? "ce supplément" : "ces suppléments"} pour votre séjour à ${p ?? "l’établissement"} : ${extras}. Rien n’a été débité.`,
+    },
+    deadlineSoon: "dès que possible",
+    bank: {
+      title: "Coordonnées pour le virement",
+      accountHolder: "Titulaire du compte",
+      bank: "Banque",
+      iban: "IBAN",
+      accountNumber: "Numéro de compte",
+      swift: "SWIFT/BIC",
     },
     cancelLine: {
       freeUntil: "Annulation gratuite jusqu’à la fin du {date}, heure locale de l’hôtel.",
@@ -612,6 +886,64 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       unpaidCancellationFee:
         "Tidak ada pembayaran yang dibebankan, jadi tidak ada yang perlu dikembalikan. Sesuai ketentuan pemesanan Anda, properti dapat mengenakan biaya pembatalan sebesar {amount}.",
     },
+    declined: {
+      subject: (reference) => `Kabar tentang permintaan pemesanan Anda - ${reference}`,
+      lead: (p) =>
+        `Mohon maaf, kami tidak dapat menyetujui permintaan pemesanan Anda di ${p ?? "properti kami"}.`,
+      cardHoldReleased: "Otorisasi pada kartu Anda telah dilepaskan.",
+    },
+    pending: {
+      subject: (reference) => `Kamar Anda ditahan sambil menunggu pembayaran - ${reference}`,
+      leadBank: (p) =>
+        `Kami telah menahan kamar Anda di ${p ?? "properti kami"} sambil menunggu transfer bank Anda.`,
+      leadPaypal: (p) =>
+        `Kami telah menahan kamar Anda di ${p ?? "properti kami"} sambil menunggu pembayaran PayPal Anda.`,
+      amountDue: "Jumlah yang harus dibayar",
+      paypalTo: (email) => `Silakan kirim pembayaran melalui PayPal ke ${email}.`,
+      deadline: "Batas waktu pembayaran",
+      addReference: "Mohon cantumkan referensi pemesanan Anda pada keterangan pembayaran",
+      confirmsOnArrival:
+        "Hotel akan mengonfirmasi pemesanan Anda setelah pembayaran Anda masuk. Jika pembayaran tidak masuk sebelum batas waktu, pemesanan kedaluwarsa dan kamar dilepaskan.",
+    },
+    reminder: {
+      subject: (reference) => `Pengingat: transfer bank Anda jatuh tempo - ${reference}`,
+      lead: (p) =>
+        `Kamar Anda di ${p ?? "properti kami"} masih ditahan, tetapi kami belum menerima transfer bank Anda.`,
+      makeSure:
+        "Pastikan transfer Anda sampai ke hotel sebelum batas waktu: transfer bank bisa memakan waktu beberapa hari. Jika belum masuk sampai batas waktu, pemesanan kedaluwarsa.",
+      contactIfLate: (p) =>
+        `Jika transfer Anda mungkin terlambat, silakan hubungi ${p ?? "properti kami"}.`,
+    },
+    expired: {
+      subject: (reference) => `Pemesanan kedaluwarsa - ${reference}`,
+      lead: (p) => `Pemesanan Anda di ${p ?? "properti kami"} telah kedaluwarsa.`,
+      noPayment:
+        "Pembayaran Anda tidak masuk sebelum batas waktu, sehingga kamar tidak lagi ditahan.",
+      alreadySent: (p) => `Jika Anda sudah membayar, silakan hubungi ${p ?? "properti kami"}.`,
+      nothingCharged: "Tidak ada biaya yang dibebankan.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Tambahan Anda telah dikonfirmasi - ${reference}`,
+      lead: (p) =>
+        `Kami telah mengonfirmasi tambahan untuk masa inap Anda di ${p ?? "properti kami"}:`,
+      payAtHotel: (total) =>
+        `Anda membayar ${total} di hotel. Tidak ada biaya yang dibebankan sekarang.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `Tentang tambahan Anda - ${reference}`,
+      // Indonesian says "tambahan ini" for one extra and for several.
+      lead: (p, extras) =>
+        `Mohon maaf, kami tidak dapat menyediakan tambahan ini untuk masa inap Anda di ${p ?? "properti kami"}: ${extras}. Tidak ada biaya yang dibebankan.`,
+    },
+    deadlineSoon: "secepatnya",
+    bank: {
+      title: "Rincian transfer bank",
+      accountHolder: "Nama pemilik rekening",
+      bank: "Bank",
+      iban: "IBAN",
+      accountNumber: "Nomor rekening",
+      swift: "SWIFT/BIC",
+    },
     cancelLine: {
       freeUntil: "Pembatalan gratis hingga akhir {date}, waktu setempat hotel.",
       freeUntilAfter: "Jika Anda membatalkan setelah itu, Anda membayar jumlah penuh ({amount}).",
@@ -723,6 +1055,64 @@ export const GUEST_EMAIL_TEXTS: Readonly<Record<BookingPageLanguage, GuestEmailT
       noPaymentToRefund: "Er is niets betaald, dus er valt niets terug te betalen.",
       unpaidCancellationFee:
         "Er is niets betaald, dus er valt niets terug te betalen. Volgens uw boekingsvoorwaarden kan de accommodatie {amount} annuleringskosten in rekening brengen.",
+    },
+    declined: {
+      subject: (reference) => `Over uw boekingsaanvraag - ${reference}`,
+      lead: (p) =>
+        `We konden uw boekingsaanvraag bij ${p ?? "onze accommodatie"} helaas niet accepteren.`,
+      cardHoldReleased: "Een eventueel gereserveerd bedrag op uw kaart is vrijgegeven.",
+    },
+    pending: {
+      subject: (reference) => `Uw kamer is gereserveerd in afwachting van betaling - ${reference}`,
+      leadBank: (p) =>
+        `We hebben uw kamer bij ${p ?? "onze accommodatie"} gereserveerd in afwachting van uw bankoverschrijving.`,
+      leadPaypal: (p) =>
+        `We hebben uw kamer bij ${p ?? "onze accommodatie"} gereserveerd in afwachting van uw PayPal-betaling.`,
+      amountDue: "Te betalen bedrag",
+      paypalTo: (email) => `Maak het bedrag via PayPal over naar ${email}.`,
+      deadline: "Uiterste betaaldatum",
+      addReference: "Vermeld uw boekingsnummer bij de betaling",
+      confirmsOnArrival:
+        "Het hotel bevestigt uw boeking zodra uw betaling binnen is. Ontvangen we die niet vóór de uiterste datum, dan vervalt de boeking en komt de kamer weer vrij.",
+    },
+    reminder: {
+      subject: (reference) =>
+        `Herinnering: uw bankoverschrijving moet nog binnenkomen - ${reference}`,
+      lead: (p) =>
+        `Uw kamer bij ${p ?? "onze accommodatie"} is nog gereserveerd, maar we hebben uw bankoverschrijving nog niet ontvangen.`,
+      makeSure:
+        "Zorg dat het bedrag vóór de uiterste datum bij het hotel is: een overschrijving kan enkele dagen duren. Komt het niet op tijd binnen, dan vervalt de boeking.",
+      contactIfLate: (p) =>
+        `Komt uw overschrijving mogelijk te laat binnen? Neem dan contact op met ${p ?? "onze accommodatie"}.`,
+    },
+    expired: {
+      subject: (reference) => `Boeking verlopen - ${reference}`,
+      lead: (p) => `Uw boeking bij ${p ?? "onze accommodatie"} is verlopen.`,
+      noPayment:
+        "We hebben uw betaling niet vóór de uiterste datum ontvangen, dus de kamer is niet meer gereserveerd.",
+      alreadySent: (p) =>
+        `Hebt u het geld al overgemaakt? Neem dan contact op met ${p ?? "onze accommodatie"}.`,
+      nothingCharged: "Er is niets afgeschreven.",
+    },
+    extrasConfirmed: {
+      subject: (reference) => `Uw extra’s zijn bevestigd - ${reference}`,
+      lead: (p) =>
+        `We hebben uw extra’s voor uw verblijf bij ${p ?? "onze accommodatie"} bevestigd:`,
+      payAtHotel: (total) => `U betaalt ${total} in het hotel. Er is niets afgeschreven.`,
+    },
+    extrasDeclined: {
+      subject: (reference) => `Over uw extra’s - ${reference}`,
+      lead: (p, extras, count) =>
+        `${count === 1 ? "Deze extra" : "Deze extra’s"} kunnen we helaas niet aanbieden voor uw verblijf bij ${p ?? "onze accommodatie"}: ${extras}. Er is niets afgeschreven.`,
+    },
+    deadlineSoon: "zo snel mogelijk",
+    bank: {
+      title: "Gegevens voor de overschrijving",
+      accountHolder: "Rekeninghouder",
+      bank: "Bank",
+      iban: "IBAN",
+      accountNumber: "Rekeningnummer",
+      swift: "SWIFT/BIC",
     },
     cancelLine: {
       freeUntil: "Gratis annuleren tot en met {date} (lokale tijd van het hotel).",

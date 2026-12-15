@@ -1459,7 +1459,7 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
         expect(await sentTo("email.booking-extras-accepted")).toEqual([
           expect.objectContaining({
             to: "jane@example.test",
-            text: expect.stringContaining("You pay 133.00 EUR at the hotel"),
+            text: expect.stringContaining("You pay 133 EUR at the hotel"),
           }),
         ]);
         // Accepted extras stay listed, to charge at check-in, and can't be asked for twice.

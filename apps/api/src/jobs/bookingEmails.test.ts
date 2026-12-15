@@ -100,7 +100,7 @@ describe("booking lifecycle email jobs", () => {
     expect(host.text).toContain("Accepting doesn't change the booking's total");
     const accepted = await sent("extras_accepted", "guest");
     expect(accepted.subject).toContain("Your extras are confirmed");
-    expect(accepted.text).toContain("You pay 49.00 USD at the hotel. Nothing has been charged.");
+    expect(accepted.text).toContain("You pay 49 USD at the hotel. Nothing has been charged.");
     const declined = await sent("extras_declined", "guest", "The shuttle is full that day.");
     expect(declined.text).toContain("We can't offer these extras for your stay");
     expect(declined.text).toContain("Airport transfer, Breakfast");

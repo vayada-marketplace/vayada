@@ -208,6 +208,58 @@ describe("booking email delivery", () => {
     expect(queries.some((sql) => sql.includes("status = 'succeeded'"))).toBe(false);
   });
 
+  // VAY-2707: the bank details are labelled in the language recorded with the job.
+  it.each([
+    ["de", "Angaben für die Überweisung:", "Kontoinhaber"],
+    [undefined, "Bank transfer instructions:", "Account holder"],
+  ])("adds the bank details in the guest's language (%s)", async (language, title, holder) => {
+    const pool = {
+      query: vi.fn(async (text: string) => {
+        if (text.includes("RETURNING job.id::text AS id"))
+          return {
+            rows: [
+              {
+                id: "33333333-3333-4333-8333-333333333333",
+                jobKey: "email.booking-reserved-pending-payment:booking-1:v1",
+                attemptsCount: 1,
+                workerId: "worker-1",
+                payload: {
+                  to: "guest@example.test",
+                  subject: "S",
+                  text: "Body",
+                  notificationType: "reserved_pending_payment",
+                  requiresBankTransferInstructions: true,
+                  ...(language ? { guestLanguage: language } : {}),
+                },
+              },
+            ],
+          };
+        if (text.includes("FOR SHARE OF booking"))
+          return { rows: [{ unverified: false, due: true }] };
+        if (text.includes("RETURNING id::text AS id")) return { rows: [{ id: "audit-1" }] };
+        return { rows: [{ id: "33333333-3333-4333-8333-333333333333" }] };
+      }),
+    };
+    const send = vi.fn(async () => undefined);
+    const email = vi.fn(async () => "DETAILS");
+    await runBookingEmailDeliveryJobs(
+      "postgres://unused",
+      { send },
+      {
+        pool: { ...pool, connect: async () => ({ query: pool.query, release: vi.fn() }) } as never,
+        limit: 1,
+        workerId: "worker-1",
+        bankTransfers: { email } as never,
+      },
+    );
+    expect(email).toHaveBeenCalledWith(
+      expect.objectContaining({ labels: expect.objectContaining({ accountHolder: holder }) }),
+    );
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ text: `Body\n\n${title}\nDETAILS` }),
+    );
+  });
+
   it("retries or dead-letters provider failures", async () => {
     const queries: string[] = [];
     const queryValues: (readonly unknown[])[] = [];

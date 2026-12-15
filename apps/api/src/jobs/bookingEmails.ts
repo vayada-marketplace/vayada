@@ -4,7 +4,11 @@ import {
   type BookedStayCancellation,
 } from "@vayada/domain-booking/replacement-pricing";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
-import { isBookingPageLanguage, paymentMethodLabelKey } from "@vayada/locale-constants";
+import {
+  isBookingPageLanguage,
+  paymentMethodLabelKey,
+  type BookingPageLanguage,
+} from "@vayada/locale-constants";
 import { createHash } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { bookedAddonLinesSql, groupBookedAddonLines } from "../domains/bookedAddonLines.js";
@@ -196,16 +200,20 @@ export async function enqueueBookingLifecycleEmailJob(
     );
   const keyHash = sha256(jobKey);
   const copy = emailCopy(input);
+  const requiresBankTransferInstructions =
+    recipientRole === "guest" &&
+    input.booking.paymentMethod === "bank_transfer" &&
+    ["request_received", "reserved_pending_payment", "payment_reminder"].includes(input.kind);
+  // VAY-2707: the bank details added when sent are labelled in the guest's language.
+  const bankLanguage = requiresBankTransferInstructions ? guestEmailLanguage(input.booking) : null;
   const payload = {
     emailProduct: "booking",
     to,
     ...copy,
     bookingReference: input.booking.bookingReference,
     paymentDeadlineAt: input.paymentDeadlineAt ?? null,
-    requiresBankTransferInstructions:
-      recipientRole === "guest" &&
-      input.booking.paymentMethod === "bank_transfer" &&
-      ["request_received", "reserved_pending_payment", "payment_reminder"].includes(input.kind),
+    requiresBankTransferInstructions,
+    ...(bankLanguage ? { guestLanguage: bankLanguage } : {}),
     recipientRole,
     notificationType: input.kind,
     transition,
@@ -697,10 +705,20 @@ const EN = GUEST_EMAIL_TEXTS.en;
 /** VAY-2680: the words for a guest's email: the booking page's language saved with the booking, once
  * GUEST_EMAIL_LANGUAGES_ENABLED is on; English otherwise. */
 function guestEmailTexts(booking: BookingLifecycleEmailInput["booking"]): GuestEmailTexts {
+  const language = guestEmailLanguage(booking);
+  return language ? GUEST_EMAIL_TEXTS[language] : EN;
+}
+
+/** The saved page language the guest's emails use, or null for English. */
+function guestEmailLanguage(
+  booking: BookingLifecycleEmailInput["booking"],
+): BookingPageLanguage | null {
   const language = record(booking.bookingMetadata)["pageLanguage"];
-  return process.env["GUEST_EMAIL_LANGUAGES_ENABLED"] === "true" && isBookingPageLanguage(language)
-    ? GUEST_EMAIL_TEXTS[language]
-    : EN;
+  return process.env["GUEST_EMAIL_LANGUAGES_ENABLED"] === "true" &&
+    isBookingPageLanguage(language) &&
+    language !== "en"
+    ? language
+    : null;
 }
 
 function emailCopy(input: BookingLifecycleEmailInput) {
@@ -721,27 +739,46 @@ function emailCopy(input: BookingLifecycleEmailInput) {
         `Booking reference: ${booking.bookingReference}`,
       ].join("\n\n"),
     };
+  // VAY-2707: every guest email below speaks the saved page language; hotel emails stay English.
+  const texts = guestEmailTexts(booking);
+  const hi = texts.greeting(booking.guestName?.trim() || null);
+  const hotel = booking.propertyName || null;
+  const reference = texts.line(texts.labels.reference, booking.bookingReference);
+  const due = texts.line(
+    texts.pending.amountDue,
+    money(booking.balanceAmount ?? booking.totalAmount, booking.currency, texts.dates),
+  );
+  const deadline = texts.line(
+    texts.pending.deadline,
+    deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone, texts),
+  );
   if (extras && input.kind === "extras_accepted")
     return {
       template: "booking_extras_accepted",
-      subject: `Your extras are confirmed - ${booking.bookingReference}`,
+      subject: texts.extrasConfirmed.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We've confirmed your extras for your stay at ${property}:`,
-        extrasList(extras),
-        `You pay ${minorMoney(extras.totalMinor, extras.currency)} at the hotel. Nothing has been charged.`,
-        `Booking reference: ${booking.bookingReference}`,
+        hi,
+        texts.extrasConfirmed.lead(hotel),
+        extrasList(extras, texts),
+        texts.extrasConfirmed.payAtHotel(
+          minorMoney(extras.totalMinor, extras.currency, texts.dates),
+        ),
+        reference,
       ].join("\n\n"),
     };
   if (extras && input.kind === "extras_declined")
     return {
       template: "booking_extras_declined",
-      subject: `About your extras - ${booking.bookingReference}`,
+      subject: texts.extrasDeclined.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We can't offer these extras for your stay at ${property}: ${extras.items.map((item) => item.name).join(", ")}. Nothing has been charged.`,
-        ...(input.guestMessage ? [`Message from us:\n${input.guestMessage}`] : []),
-        `Booking reference: ${booking.bookingReference}`,
+        hi,
+        texts.extrasDeclined.lead(
+          hotel,
+          extras.items.map((item) => item.name).join(", "),
+          extras.items.length,
+        ),
+        ...(input.guestMessage ? [messageFromUs(input.guestMessage, texts)] : []),
+        reference,
       ].join("\n\n"),
     };
   if (input.kind === "reserved_pending_payment" && manualPricingPayment(booking)) {
@@ -752,15 +789,15 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       : null;
     return {
       template: "booking_reserved_pending_payment",
-      subject: `Your room is reserved pending payment - ${booking.bookingReference}`,
+      subject: texts.pending.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We've reserved your room at ${property} while we wait for your ${paypal ? "PayPal payment" : "bank transfer"}.`,
-        `Amount due: ${money(booking.balanceAmount ?? booking.totalAmount, booking.currency)}`,
-        ...(paypalEmail ? [`Please send it by PayPal to ${paypalEmail}.`] : []),
-        `Payment deadline: ${deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone)}`,
-        `Please add your booking reference to the payment: ${booking.bookingReference}`,
-        "The hotel confirms your booking once your payment has arrived. If we don't receive it by the deadline, the booking expires and the room is released.",
+        hi,
+        (paypal ? texts.pending.leadPaypal : texts.pending.leadBank)(hotel),
+        due,
+        ...(paypalEmail ? [texts.pending.paypalTo(paypalEmail)] : []),
+        deadline,
+        texts.line(texts.pending.addReference, booking.bookingReference),
+        texts.pending.confirmsOnArrival,
       ].join("\n\n"),
     };
   }
@@ -769,34 +806,27 @@ function emailCopy(input: BookingLifecycleEmailInput) {
     // details are added when sent.
     return {
       template: "booking_payment_reminder",
-      subject: `Reminder: your bank transfer is due - ${booking.bookingReference}`,
+      subject: texts.reminder.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `Your room at ${property} is still reserved, but we haven't received your bank transfer yet.`,
-        `Amount due: ${money(booking.balanceAmount ?? booking.totalAmount, booking.currency)}`,
-        `Payment deadline: ${deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone)}`,
-        `Please add your booking reference to the payment: ${booking.bookingReference}`,
-        "Please make sure it reaches the hotel before the deadline: bank transfers can take a few days. If it doesn't arrive by then, the booking is released.",
-        `If your transfer might arrive late, please contact ${property}.`,
+        hi,
+        texts.reminder.lead(hotel),
+        due,
+        deadline,
+        texts.line(texts.pending.addReference, booking.bookingReference),
+        texts.reminder.makeSure,
+        texts.reminder.contactIfLate(hotel),
       ].join("\n\n"),
     };
   }
   if (input.kind === "reserved_pending_payment") {
     return {
       template: "booking_reserved_pending_payment",
-      subject: `Your room is reserved pending payment - ${booking.bookingReference}`,
-      text: [
-        `Hi ${name},`,
-        `We've reserved your room at ${property} while we wait for your bank transfer.`,
-        `Amount due: ${money(booking.balanceAmount ?? booking.totalAmount, booking.currency)}`,
-        `Payment deadline: ${deadlineText(input.paymentDeadlineAt, booking.propertyTimeZone)}`,
-        `Booking reference: ${booking.bookingReference}`,
-      ].join("\n\n"),
+      subject: texts.pending.subject(booking.bookingReference),
+      text: [hi, texts.pending.leadBank(hotel), due, deadline, reference].join("\n\n"),
     };
   }
   // VAY-2707: the guest's request emails speak the saved page language too.
   if (input.kind === "request_received") {
-    const texts = guestEmailTexts(booking);
     return {
       template: "booking_request_received",
       subject: texts.requestReceived.subject(booking.bookingReference),
@@ -810,7 +840,6 @@ function emailCopy(input: BookingLifecycleEmailInput) {
     };
   }
   if (input.kind === "booking_accepted") {
-    const texts = guestEmailTexts(booking);
     return {
       template: "booking_accepted",
       subject: texts.requestAccepted.subject(booking.bookingReference),
@@ -827,7 +856,6 @@ function emailCopy(input: BookingLifecycleEmailInput) {
     };
   }
   if (input.kind === "booking_updated") {
-    const texts = guestEmailTexts(booking);
     return {
       template: "booking_updated",
       subject: texts.updated.subject(booking.bookingReference),
@@ -845,17 +873,19 @@ function emailCopy(input: BookingLifecycleEmailInput) {
   if (input.kind === "booking_rejected") {
     return {
       template: "booking_rejected",
-      subject: `Booking request update - ${booking.bookingReference}`,
+      subject: texts.declined.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `We couldn't accept your booking request for ${property}.`,
-        ...(input.guestMessage ? [`Message from us:\n${input.guestMessage}`] : []),
-        `Booking reference: ${booking.bookingReference}`,
+        hi,
+        // Decision 310: a card request's hold is released on decline (`declinedCardSubtitle`).
+        booking.paymentMethod === "card"
+          ? `${texts.declined.lead(hotel)} ${texts.declined.cardHoldReleased}`
+          : texts.declined.lead(hotel),
+        ...(input.guestMessage ? [messageFromUs(input.guestMessage, texts)] : []),
+        reference,
       ].join("\n\n"),
     };
   }
   if (input.kind === "booking_canceled") {
-    const texts = guestEmailTexts(booking);
     const message = input.guestMessage?.replace(/\r\n?/g, "\n").trim();
     const byGuest = input.transition?.reason === "guest_cancellation";
     return {
@@ -876,17 +906,14 @@ function emailCopy(input: BookingLifecycleEmailInput) {
   if (input.kind === "booking_expired") {
     return {
       template: "booking_expired",
-      subject: `Booking expired - ${booking.bookingReference}`,
+      subject: texts.expired.subject(booking.bookingReference),
       text: [
-        `Hi ${name},`,
-        `Your booking for ${property} has expired.`,
-        ...(manualPricingPayment(booking)
-          ? [
-              "We didn't receive your payment by the deadline, so the room is no longer held.",
-              `If you've already sent the money, please contact ${property}.`,
-            ]
-          : []),
-        `Booking reference: ${booking.bookingReference}`,
+        hi,
+        texts.expired.lead(hotel),
+        ...(manualPricingPayment(booking) ? [texts.expired.noPayment] : []),
+        texts.expired.nothingCharged,
+        ...(manualPricingPayment(booking) ? [texts.expired.alreadySent(hotel)] : []),
+        reference,
       ].join("\n\n"),
     };
   }
@@ -983,7 +1010,6 @@ function emailCopy(input: BookingLifecycleEmailInput) {
       ].join("\n\n"),
     };
   }
-  const texts = guestEmailTexts(booking);
   return {
     template: "booking_final_confirmation",
     subject: texts.subject(booking.bookingReference),
@@ -1397,10 +1423,16 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/** "- Airport transfer: 25.00 USD", one line per extra. */
-function extrasList(extras: NonNullable<BookingLifecycleEmailInput["extras"]>): string {
+/** "- Airport transfer: 25.00 USD", one line per extra; with the guest's words, in their language's style. */
+function extrasList(
+  extras: NonNullable<BookingLifecycleEmailInput["extras"]>,
+  texts?: GuestEmailTexts,
+): string {
+  const line = texts?.line ?? ((label: string, value: string) => `${label}: ${value}`);
   return extras.items
-    .map((item) => `- ${item.name}: ${minorMoney(item.amountMinor, extras.currency)}`)
+    .map(
+      (item) => `- ${line(item.name, minorMoney(item.amountMinor, extras.currency, texts?.dates))}`,
+    )
     .join("\n");
 }
 
@@ -1435,12 +1467,17 @@ function manualPricingPayment(booking: {
   );
 }
 
-/** "Tue, 10 Nov 2026, 12:00 CET": 24-hour, in the hotel's time zone (UTC when it isn't known). */
-function deadlineText(value: string | null | undefined, timeZone?: string | null): string {
+/** "Tue, 10 Nov 2026, 12:00 CET": 24-hour, in the hotel's time zone (UTC when it isn't known), in the email's
+ * language. */
+function deadlineText(
+  value: string | null | undefined,
+  timeZone?: string | null,
+  texts: GuestEmailTexts = EN,
+): string {
   const at = value ? new Date(value) : null;
-  if (!at || !Number.isFinite(at.getTime())) return "as soon as possible";
+  if (!at || !Number.isFinite(at.getTime())) return texts.deadlineSoon;
   const format = (zone: string) =>
-    new Intl.DateTimeFormat("en-GB", {
+    new Intl.DateTimeFormat(texts.dates, {
       weekday: "short",
       day: "numeric",
       month: "short",

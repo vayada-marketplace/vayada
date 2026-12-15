@@ -5,6 +5,7 @@ import {
 } from "@vayada/locale-constants";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatBankTransferInstructions } from "../domains/financeBankTransferBooking.js";
 import { GUEST_EMAIL_TEXTS } from "./bookingEmailTexts.js";
 import {
   enqueueBookingLifecycleEmailJob,
@@ -20,6 +21,10 @@ const TRANSLATED = [
   "booking_accepted",
   "booking_canceled",
   "booking_updated",
+  "booking_rejected",
+  "booking_expired",
+  "reserved_pending_payment",
+  "payment_reminder",
 ] as const;
 const free = {
   kind: "flexible",
@@ -182,6 +187,60 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     );
   });
 
+  it("adds decision 310's sentences in English too", async () => {
+    const lines = async (
+      kind: BookingLifecycleEmailInput["kind"],
+      booking: Partial<Booking>,
+      extra = {},
+    ) => {
+      let payload = "";
+      await enqueueBookingLifecycleEmailJob(
+        {
+          async query(text: string, values?: readonly unknown[]) {
+            if (text.includes("INSERT INTO platform.domain_events"))
+              return { rows: [{ eventId: "event" }] as never[] };
+            if (!text.includes("INSERT INTO platform.jobs")) return { rows: [] };
+            payload = String(values?.[8]);
+            return { rows: [{ jobId: "job", replay: false }] as never[] };
+          },
+        },
+        {
+          kind,
+          occurredAt: "2026-09-01T10:00:00.000Z",
+          booking: { ...full, bookingMetadata: {}, ...booking },
+          ...extra,
+        },
+      );
+      return (JSON.parse(payload) as { text: string }).text.split("\n\n");
+    };
+    expect((await lines("booking_rejected", { paymentMethod: "card" }))[1]).toBe(
+      "We couldn't accept your booking request for Hotel Alpenrose. Any authorization hold on your card has been released.",
+    );
+    expect((await lines("booking_rejected", { paymentMethod: "pay_at_property" }))[1]).toBe(
+      "We couldn't accept your booking request for Hotel Alpenrose.",
+    );
+    expect(
+      (await lines("booking_expired", { paymentMethod: "pay_at_property" })).slice(1, 3),
+    ).toEqual(["Your booking for Hotel Alpenrose has expired.", "Nothing has been charged."]);
+    expect(
+      (
+        await lines(
+          "extras_declined",
+          {},
+          {
+            extras: {
+              items: [{ name: "Late check-out", amountMinor: "0" }],
+              totalMinor: "0",
+              currency: "EUR",
+            },
+          },
+        )
+      )[1],
+    ).toBe(
+      "We can't offer this extra for your stay at Hotel Alpenrose: Late check-out. Nothing has been charged.",
+    );
+  });
+
   it("writes one adult and one child in the singular in English", async () => {
     const guests = async (adults: number, children: number) =>
       (await email(undefined, "final_confirmation", { adults, children })).text
@@ -256,6 +315,177 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     );
   });
 
+  it("writes the payment, expiry, decline and extras emails in the saved language (VAY-2707)", async () => {
+    vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
+    const send = async (
+      kind: BookingLifecycleEmailInput["kind"],
+      extra: object = {},
+      booking: Partial<Booking> = {},
+    ) => {
+      let payload = "";
+      await enqueueBookingLifecycleEmailJob(
+        {
+          async query(text: string, values?: readonly unknown[]) {
+            if (text.includes("INSERT INTO platform.domain_events"))
+              return { rows: [{ eventId: "event" }] as never[] };
+            if (!text.includes("INSERT INTO platform.jobs")) return { rows: [] };
+            payload = String(values?.[8]);
+            return { rows: [{ jobId: "job", replay: false }] as never[] };
+          },
+        },
+        {
+          kind,
+          occurredAt: "2026-09-01T10:00:00.000Z",
+          booking: {
+            ...full,
+            totalAmount: "4500000.00",
+            balanceAmount: "4500000.00",
+            currency: "IDR",
+            propertyTimeZone: "Asia/Makassar",
+            paymentMethod: "bank_transfer",
+            bookingMetadata: { pageLanguage: "de", targetSource: "pricing_quote_draft" },
+            ...booking,
+          },
+          ...extra,
+        },
+      );
+      return JSON.parse(payload) as Record<string, unknown> & { subject: string; text: string };
+    };
+    const pending = await send("reserved_pending_payment", {
+      paymentDeadlineAt: "2026-09-03T04:00:00.000Z",
+    });
+    expect(pending).toMatchObject({
+      subject: "Ihr Zimmer ist bis zur Zahlungsfrist reserviert - VAY-001",
+      guestLanguage: "de",
+      requiresBankTransferInstructions: true,
+      text: [
+        "Hallo Ana Silva,",
+        "Ihr Zimmer bei Hotel Alpenrose ist für Sie reserviert, während wir auf Ihre Überweisung warten.",
+        "Zu zahlender Betrag: 4.500.000 IDR",
+        "Zahlungsfrist: Do., 3. Sept. 2026, 12:00 GMT+8",
+        "Bitte geben Sie bei der Zahlung Ihre Buchungsreferenz an: VAY-001",
+        "Das Hotel bestätigt Ihre Buchung, sobald Ihre Zahlung eingegangen ist. Geht sie nicht bis zum Ablauf der Frist ein, verfällt die Buchung und das Zimmer wird wieder freigegeben.",
+      ].join("\n\n"),
+    });
+    const paypal = await send(
+      "reserved_pending_payment",
+      {},
+      {
+        paymentMethod: "paypal",
+        bookingMetadata: {
+          pageLanguage: "de",
+          targetSource: "pricing_quote_draft",
+          paymentInstructions: { paypalEmail: "pay@hotel.test" },
+        },
+      },
+    );
+    expect(paypal.text).toContain("auf Ihre PayPal-Zahlung warten.\n\nZu zahlender Betrag");
+    expect(paypal.text).toContain("Bitte senden Sie den Betrag per PayPal an pay@hotel.test.");
+    expect(paypal.text).toContain("Zahlungsfrist: so bald wie möglich");
+    expect(paypal).not.toHaveProperty("guestLanguage");
+    const reminder = await send("payment_reminder", {
+      paymentDeadlineAt: "2026-09-03T04:00:00.000Z",
+    });
+    expect(reminder.subject).toBe("Erinnerung: Ihre Überweisung ist fällig - VAY-001");
+    expect(reminder.text.split("\n\n").at(-1)).toBe(
+      "Falls Ihre Überweisung zu spät eingehen könnte, wenden Sie sich bitte an Hotel Alpenrose.",
+    );
+    const expired = await send("booking_expired");
+    expect(expired.text.split("\n\n").slice(1, 5)).toEqual([
+      "Ihre Buchung bei Hotel Alpenrose ist abgelaufen.",
+      "Ihre Zahlung ist nicht bis zum Ablauf der Frist eingegangen, daher ist das Zimmer nicht mehr reserviert.",
+      "Es wurde nichts berechnet.",
+      "Falls Sie bereits bezahlt haben, wenden Sie sich bitte an Hotel Alpenrose.",
+    ]);
+    // Decision 310: a request that simply ran out says so too; a declined card request says its hold is gone.
+    expect(
+      (
+        await send(
+          "booking_expired",
+          {},
+          { paymentMethod: "pay_at_property", bookingMetadata: { pageLanguage: "de" } },
+        )
+      ).text
+        .split("\n\n")
+        .slice(1, 3),
+    ).toEqual(["Ihre Buchung bei Hotel Alpenrose ist abgelaufen.", "Es wurde nichts berechnet."]);
+    expect(
+      (await send("booking_rejected", {}, { paymentMethod: "card" })).text.split("\n\n")[1],
+    ).toBe(
+      "Ihre Buchungsanfrage bei Hotel Alpenrose konnten wir leider nicht annehmen. Die Autorisierung auf Ihrer Karte wurde freigegeben.",
+    );
+    const declined = await send("booking_rejected", { guestMessage: "Leider ausgebucht." });
+    expect(declined.subject).toBe("Zu Ihrer Buchungsanfrage - VAY-001");
+    expect(declined.text.split("\n\n").slice(1, 3)).toEqual([
+      "Ihre Buchungsanfrage bei Hotel Alpenrose konnten wir leider nicht annehmen.",
+      "Nachricht von uns:\nLeider ausgebucht.",
+    ]);
+    const extras = {
+      extras: {
+        items: [
+          { name: "Airport transfer", amountMinor: "25000000" },
+          { name: "Breakfast", amountMinor: "12550" },
+        ],
+        totalMinor: "25012550",
+        currency: "IDR",
+      },
+    };
+    const extrasOk = await send("extras_accepted", extras);
+    expect(extrasOk.text.split("\n\n").slice(1, 4)).toEqual([
+      "Ihre Zusatzleistungen für Ihren Aufenthalt bei Hotel Alpenrose sind bestätigt:",
+      "- Airport transfer: 250.000 IDR\n- Breakfast: 125,50 IDR",
+      "Sie zahlen 250.125,50 IDR im Hotel. Es wurde nichts berechnet.",
+    ]);
+    const oneExtra = await send("extras_declined", {
+      extras: {
+        items: [{ name: "Late check-out", amountMinor: "0" }],
+        totalMinor: "0",
+        currency: "IDR",
+      },
+    });
+    expect(oneExtra.text.split("\n\n")[1]).toBe(
+      "Diese Zusatzleistung können wir für Ihren Aufenthalt bei Hotel Alpenrose leider nicht anbieten: Late check-out. Es wurde nichts berechnet.",
+    );
+    const extrasNo = await send("extras_declined", { ...extras, guestMessage: "Shuttle is full." });
+    expect(extrasNo.text.split("\n\n").slice(1, 3)).toEqual([
+      "Diese Zusatzleistungen können wir für Ihren Aufenthalt bei Hotel Alpenrose leider nicht anbieten: Airport transfer, Breakfast. Es wurde nichts berechnet.",
+      "Nachricht von uns:\nShuttle is full.",
+    ]);
+    // English bank transfer jobs carry no language: the bank details stay English when sent.
+    vi.unstubAllEnvs();
+    expect(await send("reserved_pending_payment")).not.toHaveProperty("guestLanguage");
+  });
+
+  it("labels the hotel's bank details in the guest's language; the details stay as typed", () => {
+    const details = {
+      accountHolder: "Villa Kelapa PT",
+      bankName: "Bank Mandiri",
+      accountType: "account_number",
+      accountNumber: "1234567890",
+      bicSwift: "BMRIIDJA",
+      instructions: "Please add your booking reference.",
+    } as never;
+    const { bank, line } = GUEST_EMAIL_TEXTS.fr;
+    expect(formatBankTransferInstructions(details, { ...bank, line })).toBe(
+      [
+        "Titulaire du compte : Villa Kelapa PT",
+        "Banque : Bank Mandiri",
+        "Numéro de compte : 1234567890",
+        "SWIFT/BIC : BMRIIDJA",
+        "Please add your booking reference.",
+      ].join("\n"),
+    );
+    expect(formatBankTransferInstructions(details, GUEST_EMAIL_TEXTS.en.bank)).toBe(
+      [
+        "Account holder: Villa Kelapa PT",
+        "Bank: Bank Mandiri",
+        "Account number: 1234567890",
+        "SWIFT/BIC: BMRIIDJA",
+        "Please add your booking reference.",
+      ].join("\n"),
+    );
+  });
+
   it("leaves no English line in any other language, with and without the optional parts", async () => {
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
     const bare: Partial<Booking> = {
@@ -284,7 +514,7 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
           `${kind} ${language}`,
         ).toEqual(
           ["es", "id"].includes(language) &&
-            !["request_received", "booking_canceled"].includes(kind)
+            ["final_confirmation", "booking_accepted", "booking_updated"].includes(kind)
             ? ["Total: 600 EUR"]
             : [],
         );
@@ -352,14 +582,14 @@ describe("the guest's confirmation email in the booking page's language (VAY-268
     ]);
   });
 
-  it("keeps every other email in English, the hotel's and the guest's", async () => {
+  it("keeps the hotel's emails in English", async () => {
     const kinds = [
-      "booking_rejected",
-      "booking_expired",
-      "reserved_pending_payment",
-      "payment_reminder",
       "host_new_booking",
       "host_review_required",
+      "host_payment_pending",
+      "host_payment_expired",
+      "host_booking_canceled",
+      "host_request_expired",
     ] as const;
     const before = await Promise.all(kinds.map((kind) => email(undefined, kind)));
     vi.stubEnv("GUEST_EMAIL_LANGUAGES_ENABLED", "true");
