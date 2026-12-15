@@ -690,12 +690,22 @@ describe("Self-serve: removing a connection that never went live (VAY-2657)", ()
     expect(offered(wrong({ phase: "ready_to_go_live" }))).toBe(true);
     // Stuck while connecting: this is the way out.
     expect(offered(wrong({ phase: "connecting", problem: "channel_create_failed" }))).toBe(true);
+    // Its go-live check stopped with a problem: Retry would stop the same way.
+    expect(offered(wrong({ phase: "checking", problem: "listings_read_failed" }))).toBe(true);
     expect(offered(wrong(), false)).toBe(false);
     for (const overrides of [
       { liveSince: "2026-12-12T11:00:00.000Z", phase: "paused" },
       { selling: true, phase: "live" },
       { phase: "checking" },
+      // A check of changes to a channel that sold: it's paused instead.
+      {
+        phase: "checking",
+        problem: "listings_read_failed",
+        liveSince: "2026-12-12T11:00:00.000Z",
+        selling: true,
+      },
       { phase: "going_live" },
+      { phase: "going_live", problem: "activation_failed" },
       { phase: "not_connected", connectedAt: null },
       { connectedAt: null },
       // An API that doesn't send the field yet.

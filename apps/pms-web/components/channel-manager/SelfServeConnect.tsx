@@ -311,7 +311,12 @@ function RemoveConnection({
     Boolean(connectedAt) &&
     channel.liveSince === null &&
     !channel.selling &&
-    (phase === "connecting" || phase === "matching" || phase === "ready_to_go_live");
+    (phase === "connecting" ||
+      phase === "matching" ||
+      phase === "ready_to_go_live" ||
+      // A go-live check that stopped with a problem, for example the channel gone from Channex: Retry would stop the
+      // same way, and the matches can't be changed while it's checking (VAY-2658, #4632).
+      (phase === "checking" && Boolean(channel.problem)));
   // Removed, or past removing (a check runs): an open question is over, it must not greet the next connection.
   useEffect(() => {
     if (!removable) setAsked(null);
