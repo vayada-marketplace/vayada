@@ -1734,6 +1734,14 @@ const channexClaimedBookingRecovery =
 const channexSelfServePmsOrigin = config.authSession?.authSurfaceOrigins["pms-web"];
 if (channexSelfServePool && !channexSelfServePmsOrigin)
   throw new Error("PMS_CHANNEX_SELF_SERVE needs AUTH_PMS_WEB_ORIGIN");
+// VAY-2712: without the ops address, a pause that stops reaches nobody but the log.
+if (
+  channexSelfServePool &&
+  !(config.pricingPublicationFreshnessAlertEmail && config.bookingEmailDelivery)
+)
+  console.warn(
+    "PMS_CHANNEX_SELF_SERVE: no ops email (PRICING_PUBLICATION_FRESHNESS_ALERT_EMAIL and email delivery), so a stopped pause is only logged",
+  );
 const channexSelfServeChannels =
   channexSelfServePool && channexSelfServePmsOrigin
     ? createChannexSelfServeChannelsPort({

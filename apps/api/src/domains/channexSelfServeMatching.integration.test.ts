@@ -2408,7 +2408,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         expect(await closedOnChannel()).toEqual(["r2/c"]);
         await at.going.goLive(owner(at.user), at.id, "booking_com", await at.pass());
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
-        // Still mapped, every guest count with no sales and without the markup; the deluxe rates sell.
+        // Still mapped, every guest count with no sales; the deluxe rates sell.
         expect(villa(at.state.ratePlans)).toHaveLength(4);
         expect(mappingRules(villa(at.state.ratePlans))).toEqual(
           new Set([JSON.stringify({ stop_sell: [["set", true]] })]),
@@ -2465,7 +2465,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
           ],
         });
         await at.pass();
-        // Every mapping has no sales before go live; the villa's rate stays mapped, without the markup.
+        // Every mapping has no sales before go live; the villa's rate stays mapped.
         expect(at.state.ratePlans).toHaveLength(8);
         const villa = (
           at.state.ratePlans as { settings: { room_type_code: string; derived_option: unknown } }[]

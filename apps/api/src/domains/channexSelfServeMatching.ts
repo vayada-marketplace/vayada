@@ -380,7 +380,9 @@ async function matchingAnswer(
       ...room,
       rates: room.rates.map((rate) => ({
         ...rate,
-        closedOnChannel: closed.has(rateKey(room.externalRoomId, rate.externalRateId)),
+        // A derived rate may not take "no sales" on Booking.com: the safe side is to say it may sell.
+        closedOnChannel:
+          !rate.readonly && closed.has(rateKey(room.externalRoomId, rate.externalRateId)),
       })),
     })),
     vayadaRooms,

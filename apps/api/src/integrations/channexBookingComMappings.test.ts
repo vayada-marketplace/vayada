@@ -222,7 +222,7 @@ describe("VAY-2712 dropped Booking.com mappings", () => {
     const kept = result.ratePlans.filter((plan) => plan.settings.rate_plan_code === 16385047);
     expect(kept).toEqual([
       {
-        rate_plan_id: "old-16385047-1",
+        rate_plan_id: "rate-1",
         settings: {
           room_type_code: 586818903,
           rate_plan_code: 16385047,
@@ -234,7 +234,7 @@ describe("VAY-2712 dropped Booking.com mappings", () => {
         },
       },
       expect.objectContaining({
-        rate_plan_id: "old-16385047-2",
+        rate_plan_id: "rate-2",
         settings: expect.objectContaining({ occupancy: 2, primary_occ: true }),
       }),
     ]);
@@ -285,6 +285,61 @@ describe("VAY-2712 dropped Booking.com mappings", () => {
       [2, true],
     ]);
     expect(result.closed).toEqual([{ externalRoomId: "586818903", externalRateId: "999" }]);
+  });
+
+  it("points a kept rate of a room that still sells at that room's rate ids, so the room sends one count", () => {
+    // Rate 16385047 was mapped to another room type's rates (old-…); its room now sells at flex's rates only.
+    const result = keepDroppedBookingComMappings({
+      planned,
+      current: [old(586818903, 16385047, 1, false), old(586818903, 16385047, 2, true)],
+      channelRates,
+    });
+    expect(
+      result.ratePlans
+        .filter((plan) => plan.settings.rate_plan_code === 16385047)
+        .map((plan) => [plan.rate_plan_id, plan.settings.occupancy, plan.settings.primary_occ]),
+    ).toEqual([
+      ["rate-1", 1, false],
+      ["rate-2", 2, true],
+    ]);
+    // A guest count the room doesn't sell any more has no rate there: that one isn't kept.
+    const three = keepDroppedBookingComMappings({
+      planned,
+      current: [old(586818903, 16385047, 3, true)],
+      channelRates: [rate(), rate({ externalRateId: "16385047", occupancies: [1, 2, 3] })],
+    });
+    expect(three).toEqual({ ratePlans: planned, closed: [] });
+  });
+
+  it("keeps only the guest counts Booking.com has now, and one mapping for a rate with one price", () => {
+    const other = (externalRateId: string, values: Partial<BookingComRateDetails>) =>
+      rate({ externalRoomId: "7", externalRateId, ...values });
+    const result = keepDroppedBookingComMappings({
+      planned: [],
+      current: [
+        old(7, 1, 1, false),
+        old(7, 1, 2, false),
+        old(7, 1, 3, true),
+        old(7, 2, 1, false),
+        old(7, 2, 2, true),
+      ],
+      channelRates: [
+        other("1", { occupancies: [1, 2] }),
+        other("2", { pricingType: "Standard", occupancies: [], maxPersons: 2 }),
+      ],
+    });
+    expect(
+      result.ratePlans.map(({ settings }) => [
+        settings.rate_plan_code,
+        settings.occupancy,
+        settings.primary_occ,
+        settings.pricing_type,
+      ]),
+    ).toEqual([
+      [1, 1, false, "OBP"],
+      [1, 2, true, "OBP"],
+      [2, 2, true, "Standard"],
+    ]);
   });
 
   it("keeps nothing when the channel has nothing mapped", () => {

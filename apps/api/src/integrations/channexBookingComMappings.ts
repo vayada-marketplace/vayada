@@ -133,7 +133,8 @@ export type BookingComRateKey = Readonly<{ externalRoomId: string; externalRateI
  * `planned` leaves out, kept with "no sales". Booking.com keeps its own values for a rate Channex doesn't map: left
  * out, the rate would go on selling at the last prices Channex sent, on the free rooms Channex sends now. Only a rate
  * Booking.com still has (`channelRates`) is kept; one it removed can't sell. A rate `planned` maps keeps only the guest
- * counts `planned` gives it. Each kept rate keeps its guest counts and our rate ids, with one primary.
+ * counts `planned` gives it. A kept rate keeps the guest counts Booking.com still has for it, with one primary; in a
+ * room `planned` still sells, it takes that room's rate ids (the same free rooms), else it keeps the ids it had.
  */
 export function keepDroppedBookingComMappings(
   input: Readonly<{
@@ -177,10 +178,35 @@ export function keepDroppedBookingComMappings(
       entry.held.push({ ratePlanId, occupancy, primary: settings.primary_occ === true });
     dropped.set(rate, entry);
   }
+  // A Booking.com room that still sells maps to one room type: a rate of it kept closed takes that room type's rate
+  // ids for its guest counts, so all of the room's rates send the same free rooms.
+  const roomNow = new Map<string, Map<number, string>>();
+  for (const { rate_plan_id, settings } of input.planned) {
+    const room = String(settings.room_type_code);
+    const byGuests = roomNow.get(room) ?? new Map<number, string>();
+    if (!byGuests.has(settings.occupancy)) byGuests.set(settings.occupancy, rate_plan_id);
+    roomNow.set(room, byGuests);
+  }
   const kept: BookingComMapping[] = [];
   const closed: BookingComRateKey[] = [];
   const derivedOption = channexDerivedOption({ markupPercent: "0", stopSell: true });
-  for (const { channel, held } of dropped.values()) {
+  for (const { channel, held: before } of dropped.values()) {
+    const now = roomNow.get(channel.externalRoomId);
+    // Only the guest counts Booking.com has now (a rate with one price takes one mapping), as for a planned rate.
+    let held = before
+      .filter((one) => !channel.occupancies.length || channel.occupancies.includes(one.occupancy))
+      .flatMap((one) => {
+        if (!now) return [one];
+        const ratePlanId = now.get(one.occupancy);
+        return ratePlanId ? [{ ...one, ratePlanId }] : [];
+      });
+    if (channel.pricingType === ONE_PRICE && held.length > 1) {
+      const most = channel.maxPersons ?? Math.max(...held.map((one) => one.occupancy));
+      const fits = held.filter((one) => one.occupancy <= most);
+      held = fits.length ? [fits.reduce((a, b) => (b.occupancy > a.occupancy ? b : a))] : [];
+    }
+    // Nothing fits any more: it can't be kept, and is left to Booking.com like a rate never mapped.
+    if (!held.length) continue;
     const primaries = held.filter((one) => one.primary);
     const primary =
       primaries.length === 1

@@ -245,7 +245,7 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
       const matches = await savedMatches(row);
       const notes = await readSelfServeGoLiveNotes(pool, propertyId, ota);
       // 4's open send went out, and the channel is still on: Booking.com may sell already. A Retry sends it again
-      // rather than closing first; the bookings and prices were ready before it went out.
+      // rather than closing first; the bookings were placed before it went out, the prices are checked again.
       const reopen = !!notes.openSentAt && channel.active;
       if (!row.selling && !reopen) {
         // 1. Switched on, with "no sales" everywhere.
@@ -309,10 +309,8 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
 
       // 3. The mapped rates' prices are in Channex.
       problem = "send_failed";
-      if (!reopen) {
-        const offers = await offersReady(propertyId, matches);
-        if (offers !== "ready") return await wait(`waiting_for_${offers}`);
-      }
+      const offers = await offersReady(propertyId, matches);
+      if (offers !== "ready") return await wait(`waiting_for_${offers}`);
 
       // 4. Last: no "no sales" any more.
       const open = await planSelfServeMappings({
