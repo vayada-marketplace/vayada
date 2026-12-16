@@ -302,13 +302,28 @@ describe("VAY-2712 dropped Booking.com mappings", () => {
       ["rate-1", 1, false],
       ["rate-2", 2, true],
     ]);
-    // A guest count the room doesn't sell any more has no rate there: that one isn't kept.
+    // Mapped only at a guest count the room doesn't sell any more: still kept closed, once, at a count Booking.com
+    // has, on one of the room's ids (its price doesn't matter).
     const three = keepDroppedBookingComMappings({
       planned,
       current: [old(586818903, 16385047, 3, true)],
       channelRates: [rate(), rate({ externalRateId: "16385047", occupancies: [1, 2, 3] })],
     });
-    expect(three).toEqual({ ratePlans: planned, closed: [] });
+    expect(three.closed).toEqual([{ externalRoomId: "586818903", externalRateId: "16385047" }]);
+    expect(
+      three.ratePlans
+        .filter((plan) => plan.settings.rate_plan_code === 16385047)
+        .map((plan) => [plan.rate_plan_id, plan.settings.occupancy, plan.settings.primary_occ]),
+    ).toEqual([["rate-1", 3, true]]);
+    // Booking.com no longer has its only guest count, and the room isn't sold: its old id, at a count it has.
+    const gone = keepDroppedBookingComMappings({
+      planned: [],
+      current: [old(7, 9, 3, true)],
+      channelRates: [rate({ externalRoomId: "7", externalRateId: "9", occupancies: [1, 2] })],
+    });
+    expect(gone.ratePlans.map((plan) => [plan.rate_plan_id, plan.settings.occupancy])).toEqual([
+      ["old-9-3", 2],
+    ]);
   });
 
   it("keeps only the guest counts Booking.com has now, and one mapping for a rate with one price", () => {

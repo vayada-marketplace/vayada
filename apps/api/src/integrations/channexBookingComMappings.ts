@@ -205,8 +205,18 @@ export function keepDroppedBookingComMappings(
       const fits = held.filter((one) => one.occupancy <= most);
       held = fits.length ? [fits.reduce((a, b) => (b.occupancy > a.occupancy ? b : a))] : [];
     }
-    // Nothing fits any more: it can't be kept, and is left to Booking.com like a rate never mapped.
-    if (!held.length) continue;
+    // Nothing fits any more (the room sells other guest counts now, or Booking.com changed the rate's): it's closed,
+    // so its price doesn't matter. One mapping at the most guests Booking.com takes now, on any of the room's ids.
+    if (!held.length) {
+      const counts = channel.occupancies.length
+        ? channel.occupancies
+        : [channel.maxPersons ?? Math.max(...before.map((one) => one.occupancy))];
+      const occupancy = Math.max(...counts);
+      const ratePlanId = now
+        ? (now.get(occupancy) ?? [...now.values()][0]!)
+        : (before.find((one) => one.occupancy === occupancy) ?? before[0]!).ratePlanId;
+      held = [{ ratePlanId, occupancy, primary: true }];
+    }
     const primaries = held.filter((one) => one.primary);
     const primary =
       primaries.length === 1
