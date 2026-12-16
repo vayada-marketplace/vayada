@@ -256,11 +256,32 @@ function ChannelProblem({
 }
 
 /** Whether the owner can pause now: what POST pause accepts, as the API's `pausable` says (#4634). That's also a go
- * live whose open mappings went out, before Channex shows the channel selling, and never a pause that runs. An answer
- * from before the field reads as before: selling, and not going live. */
+ * live whose open mappings went out, before Channex shows the channel selling. An answer from before the field reads
+ * as before: selling, and not going live. Never while pausing: the API also accepts a pause that stopped, but there
+ * its problem card's Retry runs the same pause, and two buttons for it would only confuse. */
 export const pausableNow = (channel: SelfServeChannel) =>
   channel.phase !== "pausing" &&
   (channel.pausable ?? (channel.selling && channel.phase !== "going_live"));
+
+/** A go live that stopped before Booking.com could sell (nothing sells, the open mappings never went out): the API
+ * starts a new check from it, which sends every match with "no sales" again (#4634). `pausable` false says exactly
+ * that there; an answer from before the field offers nothing new, as before. */
+export const checkAgainNow = (channel: SelfServeChannel) =>
+  channel.phase === "going_live" && channel.problem !== null && channel.pausable === false;
+
+/** What a pause also ends, for its question: a step that runs. A stopped step says so in its problem card. */
+export const pauseEnds = (channel: SelfServeChannel): PauseEnds => {
+  if (channel.problem) return null;
+  if (channel.phase === "checking") return "check";
+  if (channel.phase === "going_live") return channel.selling ? "send" : "goLive";
+  return null;
+};
+type PauseEnds = "check" | "goLive" | "send" | null;
+const PAUSE_ENDS = {
+  check: "pauseEndsCheck",
+  goLive: "pauseEndsGoLive",
+  send: "pauseEndsSend",
+} as const;
 
 /** Pause, after the owner says so: the channel stops selling; bookings already made keep arriving. */
 export function PauseSelling({
@@ -272,8 +293,8 @@ export function PauseSelling({
   name: string;
   /** What POST pause accepts now (`pausable`). Otherwise only a refusal's reason shows. */
   available: boolean;
-  /** A check or a go live runs: pausing ends it. */
-  ends: "check" | "goLive" | null;
+  /** A step that runs, which pausing ends (`pauseEnds`). */
+  ends: PauseEnds;
   onPause: () => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -328,8 +349,7 @@ export function PauseSelling({
             className="text-[13px] leading-5 text-gray-800 focus:outline-none"
           >
             {t(`${K}.live.pauseConfirm`, { channel: name })}
-            {ends &&
-              ` ${t(`${K}.live.${ends === "check" ? "pauseEndsCheck" : "pauseEndsGoLive"}`)}`}
+            {ends && ` ${t(`${K}.live.${PAUSE_ENDS[ends]}`)}`}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <button

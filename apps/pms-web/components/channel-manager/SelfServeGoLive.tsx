@@ -23,6 +23,7 @@ import {
   StateIcon,
   Stepper,
   channelErrorKey,
+  checkAgainNow,
   pausableNow,
   primaryButton,
   secondaryButton,
@@ -146,6 +147,8 @@ export function GoLive({
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<"check" | "go" | null>(null);
   const [error, setError] = useRefusal(`${phase}:${problem}:${check?.checkId}`);
+  // Which press the error is from: "That didn't work" from Go live while it goes live is a lost answer.
+  const [failedPress, setFailedPress] = useState<"check" | "go" | null>(null);
   // The check the owner ticked the box for: another check asks again.
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   // A check go live refused as outdated (a price or room changed elsewhere): only a new check helps.
@@ -231,7 +234,10 @@ export function GoLive({
           : undefined;
       // An outdated check says so in its own note, which stays when the channel moves.
       if (what === "go" && code === "check_outdated" && check) setOutdatedFor(check.checkId);
-      else setError(channelErrorKey(failure));
+      else {
+        setError(channelErrorKey(failure));
+        setFailedPress(what);
+      }
     } finally {
       setBusy(null);
     }
@@ -242,6 +248,9 @@ export function GoLive({
       latest.current += 1;
       setLoadFailed(false);
       setCheck(next);
+      // Out of a stopped go live: until the channel reads `checking`, the stopped view (and its buttons) would stay,
+      // and nothing follows a check under a problem. Starting… shows until then.
+      if (problem) await actionsRef.current.refreshChannels();
     });
 
   const going = phase === "going_live";
@@ -338,15 +347,14 @@ export function GoLive({
 
       {problem && <ChannelProblem channel={channel} owner={owner} onRetry={onRetry} />}
       {/* VAY-2658 (#4634): a go live that stopped. Once its open mappings went out Booking.com may sell, and Pause is
-          the way out; before that, a first go live can be left with "Check again", which sends every match with
-          "no sales" again. */}
+          the way out; before that (nothing sells), it can be left with "Check again", which sends every match with
+          "no sales" again. The card opens this screen for it. */}
       {owner && going && problem && pausableNow(channel) ? (
-        <PauseSelling name={name} available ends="goLive" onPause={onPause} />
+        // The stopped go live says so in its problem card: the question adds nothing it ends.
+        <PauseSelling name={name} available ends={null} onPause={onPause} />
       ) : (
         owner &&
-        going &&
-        problem &&
-        channel.liveSince === null && (
+        checkAgainNow(channel) && (
           <button
             type="button"
             onClick={() => void startCheck()}
@@ -500,8 +508,8 @@ export function GoLive({
           </>
         )
       )}
-      {/* "That didn't work" while it goes live is a lost answer: the press did work. */}
-      {error && !(going && error === `${K}.error.other`) && (
+      {/* "That didn't work" from Go live while it goes live is a lost answer: the press did work. */}
+      {error && !(going && failedPress === "go" && error === `${K}.error.other`) && (
         <p role="alert" className="text-[13px] leading-5 text-red-700">
           {t(error)}
         </p>

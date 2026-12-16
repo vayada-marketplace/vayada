@@ -28,7 +28,9 @@ import {
   secondaryButton,
   useRefusal,
   PauseSelling,
+  checkAgainNow,
   pausableNow,
+  pauseEnds,
 } from "./selfServeParts";
 
 export { channelErrorKey };
@@ -531,14 +533,17 @@ function ConnectedDetail({
           }`}
       </p>
       {note && <p className="text-[13px] leading-5 text-gray-600">{note}</p>}
-      {!problem && (showGoLive || showMatch) && (
+      {/* A stopped step's card has Retry; a go live that stopped before Booking.com could sell also opens screen 5,
+          where the owner can leave it with "Check again" (#4634). */}
+      {(!problem || (owner && checkAgainNow(channel))) && (showGoLive || showMatch) && (
         <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           {showGoLive && (
             <button
               ref={goLiveButton}
               type="button"
               onClick={() => onOpen({ ota, screen: "goLive" })}
-              className={`${owner ? primaryButton : secondaryButton} w-full sm:w-fit`}
+              // Beside a stopped step's Retry, Retry leads.
+              className={`${owner && !problem ? primaryButton : secondaryButton} w-full sm:w-fit`}
             >
               {t(`${K}.goLive.${owner ? "open" : "openStaff"}`)}
             </button>
@@ -561,7 +566,7 @@ function ConnectedDetail({
         <PauseSelling
           name={name}
           available={canPause}
-          ends={phase === "checking" ? "check" : phase === "going_live" ? "goLive" : null}
+          ends={pauseEnds(channel)}
           onPause={() => actions.pause(ota)}
         />
       )}
