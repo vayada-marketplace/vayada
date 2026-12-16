@@ -170,6 +170,7 @@ async function render(overrides: Partial<Props> = {}) {
     owner: true,
     actions: actions(),
     onRetry: vi.fn(async () => undefined),
+    onPause: vi.fn(async () => undefined),
     onBack: vi.fn(),
     onChangeMatches: vi.fn(),
     ...overrides,
@@ -631,6 +632,74 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
         ],
       }),
     ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all" }]);
+  });
+
+  it("lets the owner leave a go live that stopped: Check again before its send, Pause after it (VAY-2658)", async () => {
+    const LIVE = "2026-12-12T10:10:00.000Z";
+    const stopped = { phase: "going_live" as const, problem: "send_failed" as const };
+    // Before the open mappings went out (nothing sells): Check again sends every match with "no sales" again, and
+    // shows Starting… until the channel reads `checking`.
+    const before = channel({ ...stopped, pausable: false });
+    const { renderer, props } = await render({ channel: before });
+    expect(buttons(renderer.root)).toEqual(["Back to your channels", "Retry", "Check again"]);
+    await press(renderer.root, "Check again");
+    expect(props.actions.startCheck).toHaveBeenCalledWith("booking_com");
+    expect(props.actions.refreshChannels).toHaveBeenCalledTimes(1);
+    // A paused channel's go live too: the API's rule is that nothing sells, not that it never did.
+    const paused = await render({
+      channel: channel({ ...stopped, liveSince: LIVE, pausable: false }),
+    });
+    expect(buttons(paused.renderer.root)).toContain("Check again");
+    // After it Booking.com may sell: Pause, after the owner says so. The stopped go live isn't called running.
+    const after = await render({ channel: channel({ ...stopped, pausable: true }) });
+    expect(buttons(after.renderer.root)).toEqual([
+      "Back to your channels",
+      "Retry",
+      "Pause selling",
+    ]);
+    await press(after.renderer.root, "Pause selling");
+    expect(text(after.renderer.root)).toContain("Pause selling on Booking.com?");
+    expect(text(after.renderer.root)).not.toContain("stops too.");
+    await press(after.renderer.root, "Pause selling now");
+    expect(after.props.onPause).toHaveBeenCalledTimes(1);
+    // Staff see the problem only, either way.
+    for (const pausable of [false, true]) {
+      const staff = await render({ channel: channel({ ...stopped, pausable }), owner: false });
+      expect(buttons(staff.renderer.root)).toEqual(["Back to your channels"]);
+    }
+    // A channel that sells: Pause as the API allows it, never Check again.
+    expect(
+      buttons(
+        (
+          await render({
+            channel: channel({ ...stopped, selling: true, liveSince: LIVE, pausable: true }),
+          })
+        ).renderer.root,
+      ),
+    ).toEqual(["Back to your channels", "Retry", "Pause selling"]);
+    // An answer from before `pausable`: as before, only Retry.
+    for (const old of [channel(stopped), channel({ ...stopped, selling: true, liveSince: LIVE })])
+      expect(buttons((await render({ channel: old })).renderer.root)).toEqual([
+        "Back to your channels",
+        "Retry",
+      ]);
+  });
+
+  it("says when Check again out of a stopped go live didn't work", async () => {
+    const stopped = channel({ phase: "going_live", problem: "send_failed", pausable: false });
+    const failed = await render({
+      channel: stopped,
+      actions: actions({ startCheck: vi.fn(async () => Promise.reject(new Error("offline"))) }),
+    });
+    await press(failed.renderer.root, "Check again");
+    expect(text(failed.renderer.root)).toContain("That didn't work.");
+    expect(buttons(failed.renderer.root)).toContain("Check again");
+    const busy = await render({
+      channel: stopped,
+      actions: actions({ startCheck: vi.fn(async () => Promise.reject(refused("channel_busy"))) }),
+    });
+    await press(busy.renderer.root, "Check again");
+    expect(text(busy.renderer.root)).toContain("Another step is running for this channel.");
   });
 
   it("says a live channel is up to date with its last check", async () => {

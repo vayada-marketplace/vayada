@@ -4152,6 +4152,8 @@
   "channelManager.selfServe.live.pause": "Pause selling",
   "channelManager.selfServe.live.pauseConfirm": "Pause selling on {channel}? It stops selling these rooms. Bookings already made keep arriving and can be changed or cancelled. To sell again, you check and go live.",
   "channelManager.selfServe.live.pauseEndsCheck": "The check that's running stops too.",
+  "channelManager.selfServe.live.pauseEndsGoLive": "Going live stops too.",
+  "channelManager.selfServe.live.pauseEndsSend": "Sending your changes stops too.",
   "channelManager.selfServe.live.pauseYes": "Pause selling now",
   "channelManager.selfServe.live.keep": "Keep selling",
   "channelManager.selfServe.live.pausing": "Pausing…",

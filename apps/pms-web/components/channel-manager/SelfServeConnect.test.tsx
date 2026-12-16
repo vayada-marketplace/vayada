@@ -464,7 +464,7 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
       "Your changes are being checked. The channel keeps selling meanwhile.",
     );
     expect(buttons(booking)).toEqual(["Check and go live", "Pause selling"]);
-    // No Pause while the send runs (the API refuses it then).
+    // An answer from before `pausable`: no Pause while the send runs, as before.
     const sending = render([
       connected({ phase: "going_live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" }),
     ]);
@@ -511,6 +511,60 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     const booking = card(renderer, "Booking.com");
     await press(booking, "Pause selling");
     expect(text(booking)).toContain("The check that's running stops too.");
+  });
+
+  it("offers Pause as the API's pausable says: also a go live whose open mappings went out (#4634)", async () => {
+    const pause = vi.fn(async () => undefined);
+    const LIVE = "2026-12-12T11:00:00.000Z";
+    const offered = (one: SelfServeChannel) =>
+      buttons(card(render([one]), "Booking.com")).includes("Pause selling");
+    // A first go live past its send: Booking.com may sell before Channex shows it.
+    const first = render(
+      [connected({ phase: "going_live", selling: false, pausable: true })],
+      actions({ pause }),
+    );
+    const booking = card(first, "Booking.com");
+    await press(booking, "Pause selling");
+    expect(text(booking)).toContain("Going live stops too.");
+    await press(booking, "Pause selling now");
+    expect(pause).toHaveBeenCalledWith("booking_com");
+    // Before that send there's nothing to pause.
+    expect(offered(connected({ phase: "going_live", selling: false, pausable: false }))).toBe(
+      false,
+    );
+    // A channel that sells: the pause overtakes the send of its changes, and says so.
+    const sending = render([
+      connected({ phase: "going_live", selling: true, liveSince: LIVE, pausable: true }),
+    ]);
+    await press(card(sending, "Booking.com"), "Pause selling");
+    expect(text(card(sending, "Booking.com"))).toContain("Sending your changes stops too.");
+    expect(text(card(sending, "Booking.com"))).not.toContain("Going live stops too.");
+    // The API says no.
+    expect(
+      offered(connected({ phase: "live", selling: true, liveSince: LIVE, pausable: false })),
+    ).toBe(false);
+  });
+
+  it("leads out of a go live that stopped: screen 5 before its send, Pause after it (#4634)", async () => {
+    const stopped = { phase: "going_live" as const, problem: "send_failed" as const };
+    // Before the send nothing sells: the card's Retry, and screen 5 for "Check again".
+    const before = render([connected({ ...stopped, pausable: false })]);
+    expect(buttons(card(before, "Booking.com"))).toEqual(["Check and go live", "Retry"]);
+    await press(card(before, "Booking.com"), "Check and go live");
+    expect(buttons(before.root)).toContain("Check again");
+    // After it: Pause, whose question doesn't call the stopped go live running.
+    const after = render([connected({ ...stopped, pausable: true })]);
+    expect(buttons(card(after, "Booking.com"))).toEqual(["Pause selling", "Retry"]);
+    await press(card(after, "Booking.com"), "Pause selling");
+    expect(text(card(after, "Booking.com"))).toContain("Pause selling on Booking.com?");
+    expect(text(card(after, "Booking.com"))).not.toContain("stops too.");
+    // Staff see the problem only; an answer from before `pausable` stays as it was.
+    expect(
+      buttons(
+        card(render([connected({ ...stopped, pausable: false })], actions(), false), "Booking.com"),
+      ),
+    ).toEqual([]);
+    expect(buttons(card(render([connected(stopped)]), "Booking.com"))).toEqual(["Retry"]);
   });
 
   it("says why a pause was refused", async () => {
@@ -690,12 +744,22 @@ describe("Self-serve: removing a connection that never went live (VAY-2657)", ()
     expect(offered(wrong({ phase: "ready_to_go_live" }))).toBe(true);
     // Stuck while connecting: this is the way out.
     expect(offered(wrong({ phase: "connecting", problem: "channel_create_failed" }))).toBe(true);
+    // Its go-live check stopped with a problem: Retry would stop the same way.
+    expect(offered(wrong({ phase: "checking", problem: "listings_read_failed" }))).toBe(true);
     expect(offered(wrong(), false)).toBe(false);
     for (const overrides of [
       { liveSince: "2026-12-12T11:00:00.000Z", phase: "paused" },
       { selling: true, phase: "live" },
       { phase: "checking" },
+      // A check of changes to a channel that sold: it's paused instead.
+      {
+        phase: "checking",
+        problem: "listings_read_failed",
+        liveSince: "2026-12-12T11:00:00.000Z",
+        selling: true,
+      },
       { phase: "going_live" },
+      { phase: "going_live", problem: "activation_failed" },
       { phase: "not_connected", connectedAt: null },
       { connectedAt: null },
       // An API that doesn't send the field yet.
