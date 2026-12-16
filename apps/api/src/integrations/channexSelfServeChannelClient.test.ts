@@ -73,7 +73,13 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
               max_children: 0,
               rates: [
                 { id: 16385046, title: "standard rate", max_persons: 2, occupancies: [1, 2] },
-                { id: 16385047, title: "special rate", max_persons: null, occupancies: [1, 2, 3] },
+                {
+                  id: 16385047,
+                  title: "special rate",
+                  max_persons: null,
+                  occupancies: [1, 2, 3],
+                  readonly: true,
+                },
               ],
             },
             { id: "586818904", title: null, rates: [{ id: 1, title: "", max_persons: null }] },
@@ -81,7 +87,8 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         },
       }),
     );
-    const rate = { mealPlan: null, refundable: null };
+    // VAY-2712: a derived rate is read-only on Booking.com.
+    const rate = { mealPlan: null, refundable: null, readonly: false };
     expect(await channex.bookingComRooms("5868189")).toEqual([
       {
         externalRoomId: "586818903",
@@ -89,7 +96,7 @@ describe("Channex channel calls for self-serve (VAY-2657)", () => {
         maxGuests: 3,
         rates: [
           { externalRateId: "16385046", name: "standard rate", ...rate },
-          { externalRateId: "16385047", name: "special rate", ...rate },
+          { externalRateId: "16385047", name: "special rate", ...rate, readonly: true },
         ],
       },
       {
