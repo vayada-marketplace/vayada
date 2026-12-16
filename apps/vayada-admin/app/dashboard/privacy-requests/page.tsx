@@ -12,7 +12,7 @@ import {
 } from "@/services/api/conciergeGuestChats";
 import { DeleteGuestChatDialog, type DeleteResult } from "./DeleteGuestChatDialog";
 
-type Found = { username: string; chats: GuestChat[] };
+type Found = { username: string; chats: GuestChat[]; unnamed: number };
 /** A chat that went in this search: deleted now, or gone already (a colleague, the 12-month rule). */
 type Gone = { conversationId: string; hotel: string; already: boolean };
 
@@ -46,8 +46,8 @@ export default function PrivacyRequestsPage() {
     setFound(null);
     setGone([]);
     try {
-      const { chats } = await guestChatsService.search(username);
-      setFound({ username, chats });
+      const { chats, unnamed } = await guestChatsService.search(username);
+      setFound({ username, chats, unnamed });
     } catch (failure) {
       const problem = problemOf(failure);
       setError(
@@ -87,8 +87,8 @@ export default function PrivacyRequestsPage() {
       if (username)
         guestChatsService
           .search(username)
-          .then(({ chats }) =>
-            setFound((was) => (was?.username === username ? { username, chats } : was)),
+          .then(({ chats, unnamed }) =>
+            setFound((was) => (was?.username === username ? { username, chats, unnamed } : was)),
           )
           .catch(() => {});
     }
@@ -170,6 +170,11 @@ export default function PrivacyRequestsPage() {
 
       {found && (
         <section className="mt-4">
+          {found.unnamed > 0 && (
+            <p className="mb-3 text-[13px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              {`${found.unnamed} open ${found.unnamed === 1 ? "chat has" : "chats have"} no Instagram username yet, so no search can find ${found.unnamed === 1 ? "it" : "them"}. If the number doesn't go down when you search again, ask the Concierge team.`}
+            </p>
+          )}
           {found.chats.length === 0 ? (
             <div className="bg-white border border-gray-200 rounded-xl p-6 text-[13px] text-gray-600">
               <p className="font-medium text-gray-900">{`No chat with @${found.username}.`}</p>

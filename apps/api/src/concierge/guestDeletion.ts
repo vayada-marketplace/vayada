@@ -43,8 +43,11 @@ export type GuestDeletionAudit = {
 };
 
 export type ConciergeGuestDeletion = {
-  /** The chats with this Instagram username, at every hotel; anonymous ones are gone already. */
-  find(username: string): Promise<GuestChat[]>;
+  /**
+   * The chats with this Instagram username, at every hotel; anonymous ones are gone already.
+   * `unnamed`: open chats that still have no username, so the search can't see them (VAY-2714).
+   */
+  find(username: string): Promise<{ chats: GuestChat[]; unnamed: number }>;
   /** Null: no such conversation, or it is anonymous already. */
   erase(conversationId: string, audit: GuestDeletionAudit): Promise<{ propertyId: string } | null>;
   close(): Promise<void>;
@@ -72,6 +75,10 @@ const FIND = `
    WHERE c.anonymised_at IS NULL AND lower(c.guest_username) = $1
    ORDER BY c.last_guest_message_at DESC NULLS LAST
    LIMIT 50`;
+
+const UNNAMED = `
+  SELECT count(*)::int AS n FROM booking.concierge_conversations
+   WHERE anonymised_at IS NULL AND guest_username IS NULL`;
 
 // Both locked first, so the Inbox can't add a message the erase doesn't see (concierge/inbox.ts
 // locks the thread too). Instagram threads are named '<hotel account id>:<guest id>'.
@@ -153,6 +160,11 @@ export function createPgConciergeGuestDeletion(config: {
   connectionString: string;
   max?: number;
   pool?: pg.Pool;
+  /**
+   * VAY-2714: reads the missing usernames from Meta before a search (concierge/guestNames.ts);
+   * none while Concierge is off.
+   */
+  nameMissingGuests?: () => Promise<unknown>;
 }): ConciergeGuestDeletion {
   const pool =
     config.pool ?? new pg.Pool({ connectionString: config.connectionString, max: config.max });
@@ -203,8 +215,14 @@ export function createPgConciergeGuestDeletion(config: {
 
   return {
     async find(username) {
+      try {
+        await config.nameMissingGuests?.();
+      } catch {
+        // The search still runs; `unnamed` says what it can't see.
+      }
       const { rows } = await pool.query<GuestChat>(FIND, [username]);
-      return rows;
+      const unnamed = await pool.query<{ n: number }>(UNNAMED);
+      return { chats: rows, unnamed: unnamed.rows[0]?.n ?? 0 };
     },
 
     async erase(conversationId, audit) {

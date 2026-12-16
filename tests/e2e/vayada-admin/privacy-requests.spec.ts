@@ -34,7 +34,7 @@ const chats = [
 async function openPage(
   page: Page,
   baseURL: string | undefined,
-  answers: { search?: number; delete?: number } = {},
+  answers: { search?: number; delete?: number; unnamed?: number } = {},
 ) {
   const { adminBaseURL, origin } = await signIn(page, baseURL);
   const searches: unknown[] = [];
@@ -45,7 +45,10 @@ async function openPage(
     searches.push(body);
     if (answers.search) return fulfillJson(route, origin, { code: "forbidden" }, answers.search);
     const left = chats.filter((chat) => !deletes.includes(chat.conversationId));
-    return fulfillJson(route, origin, { chats: body.username === "mara.travels" ? left : [] });
+    return fulfillJson(route, origin, {
+      chats: body.username === "mara.travels" ? left : [],
+      unnamed: answers.unnamed ?? 0,
+    });
   });
   await page.route(api("/api/platform/admin/concierge/guest-chats/[^/]+/delete"), (route) => {
     if (route.request().method() === "OPTIONS") return fulfillJson(route, origin, {});
@@ -172,6 +175,20 @@ test("says when no chat matches, and checks the username before searching", asyn
   await find(page, "@mara.travel");
   await expect(page.getByText("No chat with @mara.travel.")).toBeVisible();
   await expect(page.getByText(/Chats older than 12 months are anonymous already/)).toBeVisible();
+  await expect(page.getByText(/no Instagram username yet/)).toHaveCount(0);
+});
+
+test("says when open chats have no username yet, so the search can't see them (VAY-2714)", async ({
+  page,
+  baseURL,
+}) => {
+  await openPage(page, baseURL, { unnamed: 2 });
+  await find(page, "@mara.travel");
+  await expect(
+    page.getByText(
+      "2 open chats have no Instagram username yet, so no search can find them. If the number doesn't go down when you search again, ask the Concierge team.",
+    ),
+  ).toBeVisible();
 });
 
 test("staff who aren't platform admins can search but not delete", async ({ page, baseURL }) => {

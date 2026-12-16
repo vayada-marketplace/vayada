@@ -40,7 +40,7 @@ export async function registerPlatformConciergeGuestChatRoutes(
         code: "invalid_instagram_username",
         detail: "Provide the guest's Instagram username: letters, digits, dots and underscores.",
       });
-    return { chats: await options.deletion.find(username) };
+    return options.deletion.find(username);
   });
 
   app.post("/concierge/guest-chats/:conversationId/delete", async (request, reply) => {

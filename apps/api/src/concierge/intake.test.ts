@@ -156,6 +156,27 @@ describe("Concierge intake (VAY-2540)", () => {
     ]);
   });
 
+  it("reads the name again at once after a deletion, but waits after a failed read (VAY-2714)", async () => {
+    const { intake, profiles } = setup(replied);
+    await intake.accept([guest("m1")]);
+    await settle(intake);
+    expect(profiles).toHaveLength(1);
+    // A deletion request makes the conversation anonymous: the next message starts a new chat.
+    profiles.length = 0;
+    await intake.accept([guest("m2")]);
+    await settle(intake);
+    expect(profiles).toEqual([
+      { guest: base.guestExternalId, profile: { name: "Ana", username: "ana.travels" } },
+    ]);
+
+    const failing = setup(replied, { profiles: [null, { name: "Ana", username: "ana.travels" }] });
+    await failing.intake.accept([guest("m1")]);
+    await settle(failing.intake);
+    await failing.intake.accept([guest("m2")]); // within 10 minutes of the failed read
+    await settle(failing.intake);
+    expect(failing.profiles).toEqual([]);
+  });
+
   it("answers one message at a time per chat", async () => {
     let running = 0;
     let most = 0;
