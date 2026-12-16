@@ -182,6 +182,21 @@ const BALANCE = `
   ) pending ON pending.payment_id = l.payment_id
   WHERE l.livemode = $1`;
 
+// A hotel whose saved payout account waits for staff's approval shows in the live list before its
+// first card payment too, with nothing owed yet in its own currency, so staff can approve it
+// ahead of the first Monday payout. Test mode lists only hotels with test money.
+const AWAITING_APPROVAL = `
+  UNION ALL
+  SELECT d.property_id::text, p.display_name, trim(s.default_currency), '0', '0'
+  FROM finance.payout_destinations d
+  JOIN hotel_catalog.properties p ON p.id = d.property_id
+  JOIN finance.payment_settings s ON s.property_id = d.property_id
+  WHERE $1 AND d.enabled AND d.approved_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM finance.hotel_payout_ledger l
+      WHERE l.property_id = d.property_id AND l.livemode
+    )`;
+
 const PAYOUT_COLUMNS = `h.id::text, trim(h.currency) AS currency, h.amount_minor::text AS "amountMinor",
   h.cutoff::text, h.payout_destination_id::text AS "destinationId", d.account_last4 AS "accountLast4",
   to_char(h.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "startedAt",
@@ -284,7 +299,8 @@ export function createVayadaPaymentPayoutRepository(connectionString: string, co
       }>(
         `WITH balance AS (${BALANCE}
            ${input.propertyId ? "AND l.property_id = $3::uuid" : ""}
-           GROUP BY 1, 2, 3)
+           GROUP BY 1, 2, 3
+           ${input.propertyId ? "" : AWAITING_APPROVAL})
          SELECT balance.*, d.id::text AS "destinationId", d.revision, d.account_last4 AS "accountLast4",
            d.country_code AS "countryCode",
            to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "savedAt",

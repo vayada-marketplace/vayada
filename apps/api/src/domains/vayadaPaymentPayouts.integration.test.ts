@@ -419,3 +419,60 @@ it.skipIf(!url)(
     ).rejects.toMatchObject({ code: "55000" });
   },
 );
+
+it.skipIf(!url)(
+  "lists a hotel whose payout account waits for approval before its first card payment",
+  async () => {
+    const waiting = randomUUID(),
+      approved = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id,public_id,display_name)
+       VALUES ($1,$1::uuid::text,'Waiting Lodge'),($2,$2::uuid::text,'Approved Lodge')`,
+      [waiting, approved],
+    );
+    await admin.query(
+      `INSERT INTO finance.payment_settings (property_id,default_currency)
+       VALUES ($1,'LKR'),($2,'IDR')`,
+      [waiting, approved],
+    );
+    await admin.query(
+      `INSERT INTO finance.payout_destinations
+         (property_id,revision,state_version,ciphertext,key_arn,account_last4,country_code)
+       VALUES ($1,1,1,$3,'key','4321','LK'),($2,1,1,$3,'key','8765','ID')`,
+      [waiting, approved, Buffer.alloc(40, 1)],
+    );
+    await admin.query(
+      `UPDATE finance.payout_destinations
+       SET approved_at = now(), approved_by_user_id = $2, approved_via = 'payout_account'
+       WHERE property_id = $1`,
+      [approved, actorId],
+    );
+    const live = await repository.list({ livemode: true, cutoff });
+    expect(live.find((row) => row.propertyId === waiting)).toEqual({
+      propertyId: waiting,
+      name: "Waiting Lodge",
+      currency: "LKR",
+      payableMinor: "0",
+      payNowMinor: "0",
+      upcomingMinor: "0",
+      destination: expect.objectContaining({
+        accountLast4: "4321",
+        countryCode: "LK",
+        approved: false,
+        approvedAt: null,
+      }),
+      sending: null,
+      lastPayout: null,
+    });
+    // Nothing to do for an approved account with no money yet, and test mode shows only test money.
+    expect(live.some((row) => row.propertyId === approved)).toBe(false);
+    const test = await repository.list({ livemode: false, cutoff });
+    expect(test.some((row) => row.propertyId === waiting)).toBe(false);
+    // A hotel with live money is listed once, by its money (Payout Villa waits for approval too).
+    expect(live.filter((row) => row.propertyId === hotel)).toHaveLength(1);
+    // Its own page shows no money line yet, only the account to approve.
+    const detail = await repository.detail({ propertyId: waiting, livemode: true, cutoff });
+    expect(detail?.balances).toEqual([]);
+    expect(detail?.destination).toEqual(expect.objectContaining({ approved: false }));
+  },
+);
