@@ -27,6 +27,8 @@
     "partner:register-app": "tsx src/cli/registerPartnerApp.ts",
     "partner:register-app:dist": "node dist/cli/registerPartnerApp.js",
     "partner:secret-to-keychain": "tsx src/cli/copyPartnerSecretToKeychain.ts",
+    "partner:set-webhook": "tsx src/cli/setPartnerWebhook.ts",
+    "partner:set-webhook:dist": "node dist/cli/setPartnerWebhook.js",
     "pretypecheck": "npm run build:backend-packages",
     "typecheck": "tsc --noEmit"
   },

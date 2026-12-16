@@ -57,9 +57,12 @@ function readCredentials(text: string): Array<{ account: string; value: string }
   if (Object.keys(record).some((key) => !SETTINGS.some((s) => s.key === key)))
     throw new PartnerSecretHandoverError("The secret holds unexpected keys");
   const credentials: Array<{ account: string; value: string }> = [];
+  // A webhook address set later (VAY-2441) hands over only the new webhook signing secret.
+  const webhookOnly = record["clientSecret"] === undefined && "webhookSigningSecret" in record;
   for (const { key, account, shape } of SETTINGS) {
     const value = record[key];
     if (value === undefined && key === "webhookSigningSecret") continue;
+    if (value === undefined && key === "clientSecret" && webhookOnly) continue;
     if (typeof value !== "string" || !shape.test(value))
       throw new PartnerSecretHandoverError(`The secret's ${key} is missing or malformed`);
     credentials.push({ account, value });
@@ -79,6 +82,14 @@ export async function copyPartnerSecretToKeychain({
   if (!PARTNER_SECRET_NAME.test(secretName))
     throw new PartnerSecretHandoverError("--secret-name must look like partner-apps/prod/<app>");
   const credentials = readCredentials(await source.read(secretName));
+  // A webhook secret alone belongs next to its own app's client id and secret, never another app's.
+  if (!credentials.some((c) => c.account === "VAYADA_CLIENT_SECRET")) {
+    const clientId = credentials.find((c) => c.account === "VAYADA_CLIENT_ID")!.value;
+    if ((await keychain.read("VAYADA_CLIENT_ID")) !== clientId)
+      throw new PartnerSecretHandoverError(
+        "This webhook secret is for an app whose client id isn't in the Keychain; the secret was kept",
+      );
+  }
   // Say what this overwrites, and which setting an earlier app left that this app doesn't replace.
   const replaced: string[] = [];
   const leftOver: string[] = [];

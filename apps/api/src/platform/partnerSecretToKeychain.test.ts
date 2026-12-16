@@ -55,6 +55,52 @@ describe("copying a partner app's credentials into the Keychain (VAY-2441)", () 
     expect(JSON.stringify(result)).not.toContain(credentials.clientSecret);
   });
 
+  it("hands over a webhook secret alone next to its own app's client id and secret (VAY-2441)", async () => {
+    const text = JSON.stringify({ clientId: credentials.clientId, webhookSigningSecret });
+    const own = fakes(text, {
+      before: {
+        VAYADA_CLIENT_ID: credentials.clientId,
+        VAYADA_CLIENT_SECRET: credentials.clientSecret,
+      },
+    });
+    expect(
+      await copyPartnerSecretToKeychain({
+        secretName: NAME,
+        source: own.source,
+        keychain: own.keychain,
+      }),
+    ).toEqual({
+      clientId: credentials.clientId,
+      stored: ["VAYADA_CLIENT_ID", "VAYADA_WEBHOOK_SECRET"],
+      replaced: [],
+      leftOver: ["VAYADA_CLIENT_SECRET"],
+    });
+    expect(Object.fromEntries(own.store)).toEqual({
+      VAYADA_CLIENT_ID: credentials.clientId,
+      VAYADA_CLIENT_SECRET: credentials.clientSecret,
+      VAYADA_WEBHOOK_SECRET: webhookSigningSecret,
+    });
+    expect(own.deleted).toEqual([NAME]);
+
+    // Another app's client id (or none) in the Keychain: refused, nothing written, secret kept.
+    const befores: Record<string, string>[] = [
+      { VAYADA_CLIENT_ID: `partner_${"cd34".repeat(6)}` },
+      {},
+    ];
+    for (const before of befores) {
+      const other = fakes(text, { before });
+      await expect(
+        copyPartnerSecretToKeychain({
+          secretName: NAME,
+          source: other.source,
+          keychain: other.keychain,
+        }),
+      ).rejects.toThrow("client id isn't in the Keychain");
+      expect(Object.fromEntries(other.store)).toEqual(before);
+      expect(other.deleted).toEqual([]);
+    }
+  });
+
   it("copies the webhook signing secret too when the app has one", async () => {
     const { store, keychain, source } = fakes(
       JSON.stringify({ ...credentials, webhookSigningSecret }),
