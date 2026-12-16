@@ -513,6 +513,35 @@ describe("Self-serve screen 3: connect a channel (VAY-2659)", () => {
     expect(text(booking)).toContain("The check that's running stops too.");
   });
 
+  it("offers Pause as the API's pausable says: also a go live whose open mappings went out (#4634)", async () => {
+    const pause = vi.fn(async () => undefined);
+    const LIVE = "2026-12-12T11:00:00.000Z";
+    const offered = (one: SelfServeChannel) =>
+      buttons(card(render([one]), "Booking.com")).includes("Pause selling");
+    // A first go live past its send: Booking.com may sell before Channex shows it.
+    const first = render(
+      [connected({ phase: "going_live", selling: false, pausable: true })],
+      actions({ pause }),
+    );
+    const booking = card(first, "Booking.com");
+    await press(booking, "Pause selling");
+    expect(text(booking)).toContain("Going live stops too.");
+    await press(booking, "Pause selling now");
+    expect(pause).toHaveBeenCalledWith("booking_com");
+    // Before that send there's nothing to pause.
+    expect(offered(connected({ phase: "going_live", selling: false, pausable: false }))).toBe(
+      false,
+    );
+    // A channel that sells: the pause overtakes its go live.
+    expect(
+      offered(connected({ phase: "going_live", selling: true, liveSince: LIVE, pausable: true })),
+    ).toBe(true);
+    // The API says no.
+    expect(
+      offered(connected({ phase: "live", selling: true, liveSince: LIVE, pausable: false })),
+    ).toBe(false);
+  });
+
   it("says why a pause was refused", async () => {
     const renderer = render(
       [connected({ phase: "live", selling: true, liveSince: "2026-12-12T11:00:00.000Z" })],

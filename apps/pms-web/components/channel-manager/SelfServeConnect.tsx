@@ -27,6 +27,8 @@ import {
   primaryButton,
   secondaryButton,
   useRefusal,
+  PauseSelling,
+  pausableNow,
 } from "./selfServeParts";
 
 export { channelErrorKey };
@@ -146,6 +148,7 @@ export function ConnectChannels({
         actions={actions}
         stepper={!live}
         onRetry={() => actions.retry(open.ota)}
+        onPause={() => actions.pause(open.ota)}
         onBack={back}
         onChangeMatches={() => setOpen({ ota: open.ota, screen: "match" })}
       />
@@ -486,7 +489,8 @@ function ConnectedDetail({
   // While a check or the send runs, a save is refused (`channel_busy`): staff may still look.
   const showMatch =
     phase !== "pausing" && !(owner && (phase === "checking" || phase === "going_live"));
-  const canPause = owner && selling && phase !== "going_live" && phase !== "pausing";
+  // What POST pause accepts (#4634): also a go live whose open mappings went out, before Channex shows it selling.
+  const canPause = owner && pausableNow(channel);
   const note = (() => {
     if (phase === "pausing") return problem ? null : t(`${K}.live.pausingBody`, { channel: name });
     // A stopped step says so in its problem card instead.
@@ -553,123 +557,13 @@ function ConnectedDetail({
           )}
         </div>
       )}
-      {owner && everLive && (
+      {owner && (everLive || canPause) && (
         <PauseSelling
           name={name}
           available={canPause}
-          endsCheck={phase === "checking"}
+          ends={phase === "checking" ? "check" : phase === "going_live" ? "goLive" : null}
           onPause={() => actions.pause(ota)}
         />
-      )}
-    </div>
-  );
-}
-
-/** Pause, after the owner says so: the channel stops selling; bookings already made keep arriving. */
-function PauseSelling({
-  name,
-  available,
-  endsCheck,
-  onPause,
-}: {
-  name: string;
-  /** Selling, and not going live or pausing. Otherwise only a refusal's reason shows. */
-  available: boolean;
-  /** A check runs: pausing ends it. */
-  endsCheck: boolean;
-  onPause: () => Promise<void>;
-}) {
-  const { t } = useTranslation();
-  const [asking, setAsking] = useState(false);
-  const [pausing, setPausing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const confirmId = useId();
-  const question = useRef<HTMLParagraphElement>(null);
-  const pauseButton = useRef<HTMLButtonElement>(null);
-  // Focus follows the question and comes back to Pause when the owner keeps selling.
-  const opened = useRef(false);
-  useEffect(() => {
-    if (asking) question.current?.focus();
-    else if (opened.current) pauseButton.current?.focus();
-    opened.current = asking;
-  }, [asking]);
-  // The channel moved (paused, going live): the question closes. A refusal's reason, set after the
-  // channel was read again, stays until it can be paused again.
-  useEffect(() => {
-    setAsking(false);
-    if (available) setError(null);
-  }, [available]);
-  const pause = async () => {
-    setPausing(true);
-    setError(null);
-    try {
-      await onPause();
-    } catch (failure) {
-      setError(channelErrorKey(failure));
-    } finally {
-      setPausing(false);
-    }
-  };
-  if (!available)
-    return error ? (
-      <p role="alert" className="mt-2 text-[13px] leading-5 text-red-700">
-        {t(error)}
-      </p>
-    ) : null;
-  return (
-    <div className="mt-2 flex flex-col gap-2">
-      {asking ? (
-        <div
-          role="group"
-          aria-labelledby={confirmId}
-          className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
-        >
-          <p
-            id={confirmId}
-            ref={question}
-            tabIndex={-1}
-            className="text-[13px] leading-5 text-gray-800 focus:outline-none"
-          >
-            {t(`${K}.live.pauseConfirm`, { channel: name })}
-            {endsCheck && ` ${t(`${K}.live.pauseEndsCheck`)}`}
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <button
-              type="button"
-              onClick={() => void pause()}
-              disabled={pausing}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-red-300"
-            >
-              {pausing && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
-              {t(`${K}.live.${pausing ? "pausing" : "pauseYes"}`)}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAsking(false);
-                setError(null);
-              }}
-              disabled={pausing}
-              className={secondaryButton}
-            >
-              {t(`${K}.live.keep`)}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button
-          ref={pauseButton}
-          type="button"
-          onClick={() => setAsking(true)}
-          className="inline-flex w-fit items-center text-[13px] font-semibold text-red-700 hover:text-red-800"
-        >
-          {t(`${K}.live.pause`)}
-        </button>
-      )}
-      {error && (
-        <p role="alert" className="text-[13px] leading-5 text-red-700">
-          {t(error)}
-        </p>
       )}
     </div>
   );

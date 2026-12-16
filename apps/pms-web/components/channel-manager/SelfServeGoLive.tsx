@@ -19,9 +19,11 @@ import {
   ContactLink,
   K,
   Panel,
+  PauseSelling,
   StateIcon,
   Stepper,
   channelErrorKey,
+  pausableNow,
   primaryButton,
   secondaryButton,
   useRefusal,
@@ -119,6 +121,7 @@ export function GoLive({
   owner,
   actions,
   onRetry,
+  onPause,
   onBack,
   onChangeMatches,
   stepper = true,
@@ -127,6 +130,8 @@ export function GoLive({
   owner: boolean;
   actions: GoLiveActions;
   onRetry: () => Promise<void>;
+  /** Pause, from a go live that stopped after its open mappings went out (#4634). */
+  onPause: () => Promise<void>;
   onBack: () => void;
   onChangeMatches: () => void;
   /** The steps above the screen; a channel that has sold opens it from screen 6, without them. */
@@ -332,20 +337,28 @@ export function GoLive({
       )}
 
       {problem && <ChannelProblem channel={channel} owner={owner} onRetry={onRetry} />}
-      {/* VAY-2658 (#4634): a first go live that stopped can be left too. The check sends every match with "no sales"
-          again, so whatever the send opened is closed. */}
-      {owner && going && problem && channel.liveSince === null && (
-        <button
-          type="button"
-          onClick={() => void startCheck()}
-          disabled={busy !== null}
-          className={`${secondaryButton} w-fit`}
-        >
-          {busy === "check" && (
-            <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
-          )}
-          {t(`${K}.goLive.${busy === "check" ? "starting" : "again"}`)}
-        </button>
+      {/* VAY-2658 (#4634): a go live that stopped. Once its open mappings went out Booking.com may sell, and Pause is
+          the way out; before that, a first go live can be left with "Check again", which sends every match with
+          "no sales" again. */}
+      {owner && going && problem && pausableNow(channel) ? (
+        <PauseSelling name={name} available ends="goLive" onPause={onPause} />
+      ) : (
+        owner &&
+        going &&
+        problem &&
+        channel.liveSince === null && (
+          <button
+            type="button"
+            onClick={() => void startCheck()}
+            disabled={busy !== null}
+            className={`${secondaryButton} w-fit`}
+          >
+            {busy === "check" && (
+              <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
+            )}
+            {t(`${K}.goLive.${busy === "check" ? "starting" : "again"}`)}
+          </button>
+        )
       )}
 
       {going && !problem ? (

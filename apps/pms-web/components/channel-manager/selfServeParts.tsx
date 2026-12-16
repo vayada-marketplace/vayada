@@ -14,7 +14,7 @@ import type {
   SelfServeGoLiveRefusal,
   SelfServePauseRefusal,
 } from "@vayada/domain-pms-channex";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
@@ -251,6 +251,124 @@ function ChannelProblem({
       {error && <p className="text-[13px] leading-5 text-red-700">{t(error)}</p>}
       <p className="text-[13px] leading-5 text-gray-600">{t(`${K}.setup.stillStuck`)}</p>
       <ContactLink />
+    </div>
+  );
+}
+
+/** Whether the owner can pause now: what POST pause accepts, as the API's `pausable` says (#4634). That's also a go
+ * live whose open mappings went out, before Channex shows the channel selling, and never a pause that runs. An answer
+ * from before the field reads as before: selling, and not going live. */
+export const pausableNow = (channel: SelfServeChannel) =>
+  channel.phase !== "pausing" &&
+  (channel.pausable ?? (channel.selling && channel.phase !== "going_live"));
+
+/** Pause, after the owner says so: the channel stops selling; bookings already made keep arriving. */
+export function PauseSelling({
+  name,
+  available,
+  ends,
+  onPause,
+}: {
+  name: string;
+  /** What POST pause accepts now (`pausable`). Otherwise only a refusal's reason shows. */
+  available: boolean;
+  /** A check or a go live runs: pausing ends it. */
+  ends: "check" | "goLive" | null;
+  onPause: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [asking, setAsking] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirmId = useId();
+  const question = useRef<HTMLParagraphElement>(null);
+  const pauseButton = useRef<HTMLButtonElement>(null);
+  // Focus follows the question and comes back to Pause when the owner keeps selling.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (asking) question.current?.focus();
+    else if (opened.current) pauseButton.current?.focus();
+    opened.current = asking;
+  }, [asking]);
+  // The channel moved (paused, going live): the question closes. A refusal's reason, set after the
+  // channel was read again, stays until it can be paused again.
+  useEffect(() => {
+    setAsking(false);
+    if (available) setError(null);
+  }, [available]);
+  const pause = async () => {
+    setPausing(true);
+    setError(null);
+    try {
+      await onPause();
+    } catch (failure) {
+      setError(channelErrorKey(failure));
+    } finally {
+      setPausing(false);
+    }
+  };
+  if (!available)
+    return error ? (
+      <p role="alert" className="mt-2 text-[13px] leading-5 text-red-700">
+        {t(error)}
+      </p>
+    ) : null;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      {asking ? (
+        <div
+          role="group"
+          aria-labelledby={confirmId}
+          className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
+        >
+          <p
+            id={confirmId}
+            ref={question}
+            tabIndex={-1}
+            className="text-[13px] leading-5 text-gray-800 focus:outline-none"
+          >
+            {t(`${K}.live.pauseConfirm`, { channel: name })}
+            {ends &&
+              ` ${t(`${K}.live.${ends === "check" ? "pauseEndsCheck" : "pauseEndsGoLive"}`)}`}
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => void pause()}
+              disabled={pausing}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:bg-red-300"
+            >
+              {pausing && <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />}
+              {t(`${K}.live.${pausing ? "pausing" : "pauseYes"}`)}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAsking(false);
+                setError(null);
+              }}
+              disabled={pausing}
+              className={secondaryButton}
+            >
+              {t(`${K}.live.keep`)}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          ref={pauseButton}
+          type="button"
+          onClick={() => setAsking(true)}
+          className="inline-flex w-fit items-center text-[13px] font-semibold text-red-700 hover:text-red-800"
+        >
+          {t(`${K}.live.pause`)}
+        </button>
+      )}
+      {error && (
+        <p role="alert" className="text-[13px] leading-5 text-red-700">
+          {t(error)}
+        </p>
+      )}
     </div>
   );
 }

@@ -170,6 +170,7 @@ async function render(overrides: Partial<Props> = {}) {
     owner: true,
     actions: actions(),
     onRetry: vi.fn(async () => undefined),
+    onPause: vi.fn(async () => undefined),
     onBack: vi.fn(),
     onChangeMatches: vi.fn(),
     ...overrides,
@@ -633,24 +634,44 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all" }]);
   });
 
-  it("lets the owner leave a first go live that stopped with Check again (VAY-2658)", async () => {
-    const stopped = channel({ phase: "going_live", problem: "send_failed" });
-    const { renderer, props } = await render({ channel: stopped });
+  it("lets the owner leave a go live that stopped: Check again before its send, Pause after it (VAY-2658)", async () => {
+    // Before the open mappings went out: Check again sends every match with "no sales" again.
+    const before = channel({ phase: "going_live", problem: "send_failed", pausable: false });
+    const { renderer, props } = await render({ channel: before });
     expect(buttons(renderer.root)).toEqual(["Back to your channels", "Retry", "Check again"]);
     await press(renderer.root, "Check again");
     expect(props.actions.startCheck).toHaveBeenCalledWith("booking_com");
-    // Staff see the problem only; a channel that sold before goes on as it was.
-    const staff = await render({ channel: stopped, owner: false });
-    expect(buttons(staff.renderer.root)).not.toContain("Check again");
-    const wasLive = await render({
-      channel: channel({
-        phase: "going_live",
-        problem: "send_failed",
-        selling: true,
-        liveSince: "2026-12-12T10:10:00.000Z",
-      }),
+    // After it Booking.com may sell: Pause, after the owner says so.
+    const after = await render({
+      channel: channel({ phase: "going_live", problem: "send_failed", pausable: true }),
     });
-    expect(buttons(wasLive.renderer.root)).not.toContain("Check again");
+    expect(buttons(after.renderer.root)).toEqual([
+      "Back to your channels",
+      "Retry",
+      "Pause selling",
+    ]);
+    await press(after.renderer.root, "Pause selling");
+    expect(text(after.renderer.root)).toContain("Going live stops too.");
+    await press(after.renderer.root, "Pause selling now");
+    expect(after.props.onPause).toHaveBeenCalledTimes(1);
+    // Staff see the problem only.
+    const staff = await render({ channel: before, owner: false });
+    expect(buttons(staff.renderer.root)).toEqual(["Back to your channels"]);
+    // A channel that sold before: no Check again; Pause as the API allows it.
+    const wasLive = {
+      phase: "going_live" as const,
+      problem: "send_failed" as const,
+      selling: true,
+      liveSince: "2026-12-12T10:10:00.000Z",
+    };
+    expect(
+      buttons((await render({ channel: channel({ ...wasLive, pausable: true }) })).renderer.root),
+    ).toEqual(["Back to your channels", "Retry", "Pause selling"]);
+    // An answer from before `pausable`: as before, no Pause while it goes live.
+    expect(buttons((await render({ channel: channel(wasLive) })).renderer.root)).toEqual([
+      "Back to your channels",
+      "Retry",
+    ]);
   });
 
   it("says a live channel is up to date with its last check", async () => {
