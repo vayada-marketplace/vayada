@@ -69,7 +69,11 @@ import {
   selfServeUser,
   type SelfServeLease,
 } from "./channexSelfServeLease.js";
-import { holdsSelfServeMappings, planSelfServeMappings } from "./channexSelfServeMappingsSend.js";
+import {
+  channelStopsSales,
+  holdsSelfServeMappings,
+  planSelfServeMappings,
+} from "./channexSelfServeMappingsSend.js";
 import { selfServeMatchesReady } from "./channexSelfServeMatching.js";
 import { readSelfServePriceExample } from "./channexSelfServePriceExample.js";
 import { selfServePriceStep } from "./channexSelfServePriceStep.js";
@@ -404,9 +408,10 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     };
     const channel = await channex.channel(channelId!);
     if (!channel) return stop("channel_gone");
-    // A channel that never went live is off in Channex. A paused one stays on with "no sales" on the channel and
-    // every mapping (the pause decided on 2026-12-13), and this send keeps that.
-    const mayBeOn = lease.row.liveSince !== null;
+    // A channel that never went live is off in Channex, unless a go live that stopped switched it on with "no
+    // sales" on the channel itself. A paused one stays on with "no sales" on the channel and every mapping (the
+    // pause decided on 2026-12-13). This send keeps "no sales" either way.
+    const mayBeOn = lease.row.liveSince !== null || channelStopsSales(channel);
     // Only the channel self-serve made for this hotel ID, on this hotel alone.
     if (
       (channel.active && !mayBeOn) ||

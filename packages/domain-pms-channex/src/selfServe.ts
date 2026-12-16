@@ -768,12 +768,15 @@ export type SelfServeRemoveRefusal =
 
 /** 409 codes of POST …/channels/:ota/pause (202 with the phase `pausing`; puts "no sales" on the channel and
  * every mapping in Channex, nothing is deleted). Allowed whenever the channel is `selling` (else `not_live`), also
- * while a check runs, which it ends, and when a go live or a pause stopped with a `problem`; `channel_busy` only
- * while a go live or a pause runs. There is no Resume: a paused channel goes live again through the screen 5
- * check. */
+ * while a check runs, which it ends, and when a go live or a pause stopped with a `problem`; also once a go live
+ * sent its mappings without "no sales", whatever Channex answered (Booking.com may sell from then on).
+ * `channel_busy` only while a pause runs, or a go live before that send. There is no Resume: a paused channel goes
+ * live again through the screen 5 check. */
 export type SelfServePauseRefusal = "not_live" | "channel_busy";
 
-/** 409 codes of POST …/channels/:ota/retry (202; runs the stopped step again). */
+/** 409 codes of POST …/channels/:ota/retry (202; runs the stopped step again). A go live whose check no longer
+ * holds (prices, matches or rates changed since) goes back to `matching`, `live` or `paused` instead, to be
+ * checked again; not once its mappings without "no sales" went out. */
 export type SelfServeChannelRetryRefusal = "nothing_to_retry" | "channel_busy";
 
 /** Codes every self-serve route can answer with, besides its own. Until parts 3 and 4 are live the

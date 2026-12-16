@@ -86,6 +86,47 @@ export function holdsSelfServeMappings(
   );
 }
 
+/** "No sales" as a rule: `[["set", true]]` ("true" as text counts too, as for the markup's numbers). */
+const stopsSales = (settings: unknown) => {
+  const rules =
+    settings && typeof settings === "object"
+      ? (settings as Record<string, unknown>).derived_option
+      : undefined;
+  const stop =
+    rules && typeof rules === "object" ? (rules as Record<string, unknown>).stop_sell : undefined;
+  return (
+    Array.isArray(stop) &&
+    stop.length === 1 &&
+    Array.isArray(stop[0]) &&
+    stop[0][0] === "set" &&
+    (stop[0][1] === true || stop[0][1] === "true")
+  );
+};
+
+/** Whether the channel's own rules say "no sales" (it then sells nothing, switched on or not). */
+export function channelStopsSales(channel: Pick<ChannexChannelDetails, "settings">): boolean {
+  return stopsSales(channel.settings);
+}
+
+/**
+ * Whether Channex shows "no sales" on the channel and on every one of its mappings, and still `mappings` of them
+ * (a pause keeps every mapping as it was).
+ */
+export function holdsStopSales(
+  channel: Pick<ChannexChannelDetails, "settings" | "ratePlans">,
+  mappings: number,
+): boolean {
+  const plans = Array.isArray(channel.ratePlans) ? channel.ratePlans : [];
+  return (
+    channelStopsSales(channel) &&
+    plans.length === mappings &&
+    plans.every(
+      (plan) =>
+        !!plan && typeof plan === "object" && stopsSales((plan as { settings?: unknown }).settings),
+    )
+  );
+}
+
 /** Why a channel isn't the one self-serve made for this hotel and hotel ID (on this hotel alone); null when it is. */
 export function notOurSelfServeChannel(
   propertyId: string,

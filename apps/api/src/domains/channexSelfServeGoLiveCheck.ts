@@ -49,8 +49,9 @@ export type SelfServeCheckNotes = Readonly<{
   bookingsAskedAt?: string;
   bookingsLoadedAt?: string;
   priceBlockers?: readonly SelfServeGoLiveBlocker[];
-  /** The go live that used this check (channexSelfServeGoLive.ts): when its bookings were asked for and loaded. */
-  goLive?: Readonly<{ bookingsAskedAt?: string; bookingsLoadedAt?: string }>;
+  /** The go live that used this check (channexSelfServeGoLive.ts): when its bookings were asked for and loaded, and
+   * when it sent the mappings without "no sales" (from then on Booking.com may sell, whatever the answer). */
+  goLive?: Readonly<{ bookingsAskedAt?: string; bookingsLoadedAt?: string; openSentAt?: string }>;
 }>;
 /** One run of a check: Retry runs the same check again, and a step of the run before may still be on its way. */
 export type SelfServeCheckRun = Readonly<{ checkId: string; run: string }>;
@@ -137,7 +138,7 @@ export async function stampSelfServeGoLive(
   client: Db,
   propertyId: string,
   ota: ChannelManagerOta,
-  note: "bookingsAskedAt" | "bookingsLoadedAt",
+  note: "bookingsAskedAt" | "bookingsLoadedAt" | "openSentAt",
 ): Promise<void> {
   await client.query(
     `UPDATE pms.channex_self_serve_go_live_checks
@@ -277,7 +278,14 @@ export async function startSelfServeCheck(
   const { propertyId, ota, startedBy } = input;
   const channel = await lockSelfServeChannel(client, propertyId, ota);
   if (!channel || channel.phase === "connecting") return { ok: false, code: "not_connected" };
-  if (["checking", "going_live", "pausing"].includes(channel.phase))
+  // A go live that stopped before Booking.com could sell (nothing sells, the open mappings never went out) can be
+  // left for a new check: Retry may never get past what stopped it.
+  const stoppedGoLive =
+    channel.phase === "going_live" &&
+    channel.problem !== null &&
+    !channel.selling &&
+    !(await readSelfServeGoLiveNotes(client, propertyId, ota)).openSentAt;
+  if (["checking", "going_live", "pausing"].includes(channel.phase) && !stoppedGoLive)
     return { ok: false, code: "channel_busy" };
   const matches = await selfServeMatchesReady(client, propertyId, ota);
   if (matches !== "ready") return { ok: false, code: matches };
@@ -409,6 +417,22 @@ export async function finishSelfServeCheck(
     kept ? problem : null,
   );
   return true;
+}
+
+/** Whether the channel's last check passed and still holds: nothing it checked changed since. */
+export async function selfServeCheckStillHolds(
+  client: Db,
+  channel: SelfServeChannelRow,
+): Promise<boolean> {
+  const check = await lastCheck(client, channel.propertyId, channel.ota);
+  return (
+    !!check && view(check).canGoLive && check.basis === (await selfServeCheckBasis(client, channel))
+  );
+}
+
+/** Where a channel goes back to from a go live that no longer holds, in the caller's transaction. */
+export async function returnSelfServeChannel(client: Db, channel: SelfServeChannelRow) {
+  await movePhase(client, channel.propertyId, channel.ota, selfServePhaseBefore(channel), null);
 }
 
 /** Whether the last check still lets the channel go live; a check from before a change takes the phase back. */

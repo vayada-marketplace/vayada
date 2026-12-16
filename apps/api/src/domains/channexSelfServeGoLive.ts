@@ -11,8 +11,10 @@
  * 4. Last: the mappings and the channel without "no sales" (the markup kept), read back. Only then `selling`, `live`.
  * A channel that already sells (going live with changes) skips 1 and 2: its new mappings go out in 4.
  *
- * Pause (decided 2026-12-13): "no sales" on the channel and every mapping Channex has (`applied`), read back; the
- * channel stays switched on, so bookings already made keep arriving. `paused` only once Channex shows it.
+ * Pause (decided 2026-12-13): "no sales" on the channel and on every mapping Channex has now, everything else kept
+ * as it is, read back; the channel stays switched on, so bookings already made keep arriving. `paused` only once
+ * Channex shows it. It needs nothing but the channel, so nothing about Booking.com's rates or ours can stop it. It
+ * may overtake a go live from the moment its open mappings went out (they may sell, whatever Channex answered).
  *
  * Each step takes the channel's lease, calls Channex without a database connection, and writes only while it
  * still has the lease (channexSelfServeLease.ts). Every call is safe to repeat. A refusal stops the step with its
@@ -46,6 +48,8 @@ import {
 import {
   confirmSelfServeCheck,
   readSelfServeGoLiveNotes,
+  returnSelfServeChannel,
+  selfServeCheckStillHolds,
   stampSelfServeGoLive,
   stopSelfServeCheck,
 } from "./channexSelfServeGoLiveCheck.js";
@@ -57,6 +61,7 @@ import {
 } from "./channexSelfServeLease.js";
 import {
   holdsSelfServeMappings,
+  holdsStopSales,
   notOurSelfServeChannel,
   planSelfServeMappings,
   type SelfServeMappingsPlan,
@@ -81,6 +86,7 @@ export type ChannexSelfServeGoLiveDependencies = Readonly<{
     | "readiness"
     | "activate"
     | "loadFutureReservations"
+    | "stopSalesBookingCom"
   >;
   /** The pilot list: a hotel taken off it stops moving. */
   pilotIds: () => readonly string[];
@@ -131,7 +137,13 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
         ? stop(reason.startsWith("waiting_") ? "step_timed_out" : problem, reason)
         : release("waiting" as const);
 
-    if (ota !== "booking_com" || !scope || !row.channexChannelId || !row.otaPropertyId)
+    // A pause needs nothing but the channel: never the hotel's set-up, Booking.com's rates or ours.
+    if (
+      ota !== "booking_com" ||
+      !row.channexChannelId ||
+      !row.otaPropertyId ||
+      (!pausing && !scope)
+    )
       return stop(problem, "not_connected");
     const channelId = row.channexChannelId;
     const hotelId = row.otaPropertyId;
@@ -142,10 +154,11 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
       const foreign = notOurSelfServeChannel(propertyId, ota, hotelId, channel);
       if (foreign) return await stop(problem, foreign);
 
-      /** Sends `plan` unless Channex holds it already, and reads it back. Not shown: the next turn sends it again. */
-      const send = async (plan: SelfServeMappingsPlan, base = channel) => {
+      /** Sends `plan` unless Channex holds it already, and reads it back. Not shown: the next turn sends it again.
+       * `on`: the channel must be switched on too (selling needs both). */
+      const send = async (plan: SelfServeMappingsPlan, base = channel, on = false) => {
         if (plan.planned.kind !== "mappings") throw new Error("unusable mappings sent");
-        if (holdsSelfServeMappings(plan, base)) return;
+        if (holdsSelfServeMappings(plan, base) && (!on || base.active)) return;
         let lost: ChannexChannelError | null = null;
         try {
           await channex.updateBookingCom(base, plan.planned.ratePlans, plan.derivedOption);
@@ -154,34 +167,35 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           lost = error;
         }
         const after = await channex.channel(channelId);
-        if (!after || !holdsSelfServeMappings(plan, after))
+        if (!after || !holdsSelfServeMappings(plan, after) || (on && !after.active))
           throw lost ?? new ChannexChannelError("unknown", "channel_update_not_held");
       };
 
       if (pausing) {
-        // What Channex has, with "no sales": never a mapping that isn't live already.
-        const matches = row.applied ?? (await savedMatches(row));
-        const plan = await planSelfServeMappings({
-          db: pool,
-          channex,
-          hotelId,
-          matches,
-          stopSell: true,
-        });
-        if (plan.planned.kind === "unusable") return await stop(problem, plan.planned.reason);
-        await send(plan);
+        // "No sales" on the channel and every mapping Channex has, whatever Booking.com or our rates look like now.
+        const mappings = Array.isArray(channel.ratePlans) ? channel.ratePlans.length : 0;
+        if (!holdsStopSales(channel, mappings)) {
+          let lost: ChannexChannelError | null = null;
+          try {
+            await channex.stopSalesBookingCom(channel);
+          } catch (error) {
+            if (!(error instanceof ChannexChannelError) || error.kind !== "unknown") throw error;
+            lost = error;
+          }
+          const after = await channex.channel(channelId);
+          if (!after || !holdsStopSales(after, mappings))
+            throw lost ?? new ChannexChannelError("unknown", "channel_pause_not_held");
+        }
         await write(lease, async (client) => {
+          // A go live whose open mappings went out may have sold: it counts as having been live.
           await client.query(
             `UPDATE pms.channex_self_serve_channels
-                SET selling = false, phase = 'paused', problem = NULL, phase_started_at = clock_timestamp(),
-                    updated_at = clock_timestamp()
+                SET selling = false, live_since = COALESCE(live_since, clock_timestamp()), phase = 'paused',
+                    problem = NULL, phase_started_at = clock_timestamp(), updated_at = clock_timestamp()
               WHERE property_id = $1::uuid AND ota = $2 AND phase = 'pausing'`,
             [propertyId, ota],
           );
-          await auditSelfServe(client, propertyId, system, "channel_paused", {
-            ota,
-            mappings: plan.planned.kind === "mappings" ? plan.planned.ratePlans.length : 0,
-          });
+          await auditSelfServe(client, propertyId, system, "channel_paused", { ota, mappings });
         });
         return "done";
       }
@@ -262,7 +276,14 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
         stopSell: false,
       });
       if (open.planned.kind === "unusable") return await stop(problem, open.planned.reason);
-      await send(open, (await channex.channel(channelId)) ?? channel);
+      // From here on Booking.com may sell, whatever Channex answers: noted first, so the owner can pause.
+      const noted = await write(
+        lease,
+        (client) => stampSelfServeGoLive(client, propertyId, ota, "openSentAt"),
+        { keep: true },
+      );
+      if (!noted) return "idle";
+      await send(open, (await channex.channel(channelId)) ?? channel, true);
       await write(lease, async (client) => {
         await client.query(
           `UPDATE pms.channex_self_serve_channels
@@ -311,8 +332,8 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
 
   /**
    * Whether the mapped rates' prices are in Channex: every one open on the hotel's current binding (a new version
-   * closes it until it passed its check), no price sync on its way, and no future night whose newest price send
-   * Channex didn't confirm (VAY-2702 sends those again).
+   * closes it until it passed its check), no price sync and no send of theirs on its way, and no night from the
+   * hotel's today whose newest price send Channex didn't confirm (VAY-2702 sends those again).
    */
   async function offersReady(
     propertyId: string,
@@ -337,7 +358,14 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
          EXISTS (SELECT 1 FROM platform.jobs WHERE status IN ('pending', 'running')
            AND (property_id = $1::uuid OR payload->>'propertyId' = $1::text)
            AND queue_name = $3 AND job_type = 'channex.sync_ari') AS syncing,
-         EXISTS (SELECT 1 FROM (
+         EXISTS (SELECT 1 FROM pms.channex_offer_ari_deliveries send JOIN mapped ON mapped.id = send.target_id
+            WHERE send.state = 'unresolved')
+         OR EXISTS (SELECT 1 FROM pms.channex_offer_ari_attempts attempt
+            JOIN mapped ON mapped.binding_generation = attempt.binding_generation
+             AND mapped.external_property_id = attempt.external_property_id
+             AND mapped.external_rate_plan_id = attempt.external_rate_plan_id
+            WHERE attempt.state = 'unresolved')
+         OR EXISTS (SELECT 1 FROM (
            SELECT DISTINCT ON (night.external_rate_plan_id, night.service_date)
                   COALESCE(send.reconciliation_evidence->>'completionBasis' = 'finished_task_fifo', false)
                     AS confirmed
@@ -348,7 +376,9 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
               AND mapped.external_rate_plan_id = night.external_rate_plan_id
             WHERE (send.state = 'released' OR (send.state = 'reconciled'
                 AND send.reconciliation_evidence->>'completionBasis' IN ('finished_task_fifo', 'unverified')))
-              AND night.service_date >= current_date
+              AND night.service_date >= (SELECT (now() AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date
+                FROM (SELECT 1) one LEFT JOIN hotel_catalog.property_locations location
+                  ON location.property_id = $1::uuid)
             ORDER BY night.external_rate_plan_id, night.service_date, send.created_at DESC, send.id DESC) newest
            WHERE NOT newest.confirmed) AS unconfirmed`,
       [propertyId, targets, MANAGEMENT_QUEUE],
@@ -410,9 +440,17 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
       const actor = selfServeUser(context);
       const answer = await transaction(async (client) => {
         const channel = await lockSelfServeChannel(client, propertyId, ota);
-        if (!channel?.selling) return "not_live" as const;
-        // A go live or a pause that runs; one that stopped with a problem can be overtaken.
-        if ((channel.phase === "going_live" || channel.phase === "pausing") && !channel.problem)
+        if (!channel) return "not_live" as const;
+        // A go live whose open mappings went out may sell already, whatever Channex answered.
+        const openSent =
+          channel.phase === "going_live" &&
+          !!(await readSelfServeGoLiveNotes(client, propertyId, ota)).openSentAt;
+        if (!channel.selling && !openSent) return "not_live" as const;
+        // A pause that runs, or a go live that runs before anything may sell; a stopped one can be overtaken.
+        if (
+          !channel.problem &&
+          (channel.phase === "pausing" || (channel.phase === "going_live" && !openSent))
+        )
           return "channel_busy" as const;
         if (channel.phase === "checking") await stopSelfServeCheck(client, propertyId, ota);
         await client.query(
@@ -442,6 +480,20 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
         const channel = await lockSelfServeChannel(client, propertyId, ota);
         if (!channel?.problem || (channel.phase !== "going_live" && channel.phase !== "pausing"))
           return false;
+        // A go live goes on only with what the owner's check saw. Changed since (prices, matches, rates): back to
+        // where the channel stood, to check again. Not once its open mappings went out: then it may sell already.
+        if (
+          channel.phase === "going_live" &&
+          !(await readSelfServeGoLiveNotes(client, propertyId, ota)).openSentAt &&
+          !(await selfServeCheckStillHolds(client, channel))
+        ) {
+          await returnSelfServeChannel(client, channel);
+          await auditSelfServe(client, propertyId, { user: actor }, "go_live_outdated", {
+            ota,
+            problem: channel.problem,
+          });
+          return true;
+        }
         await client.query(
           `UPDATE pms.channex_self_serve_channels
               SET problem = NULL, phase_started_at = clock_timestamp(), updated_at = clock_timestamp()
@@ -476,7 +528,8 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
       const { rows } = await pool.query<{ propertyId: string }>(
         `SELECT property_id::text AS "propertyId" FROM pms.channex_self_serve_channels
           WHERE phase IN ('going_live', 'pausing') AND problem IS NULL AND property_id = ANY($2::uuid[])
-          GROUP BY property_id ORDER BY min(phase_started_at) LIMIT $1`,
+          -- A pause first: it stops sales.
+          GROUP BY property_id ORDER BY bool_or(phase = 'pausing') DESC, min(phase_started_at) LIMIT $1`,
         [limit, pilot],
       );
       return rows.map((row) => row.propertyId);
