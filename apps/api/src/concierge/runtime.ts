@@ -23,6 +23,7 @@ import { AI_SORTING_LIMITS, createAiSorting, createPgAiSortingSources } from "./
 import { createConnectStateSigner } from "./connectState.js";
 import { createConciergeCore } from "./core.js";
 import { createPgConciergeInbox } from "./inbox.js";
+import { createGuestNamer } from "./guestNames.js";
 import { createConciergeIntake } from "./intake.js";
 import { createPgConciergeOffers } from "./offers.js";
 import { createInstagramChannel } from "./instagram.js";
@@ -327,21 +328,21 @@ export function createConciergeRuntime(options: {
           },
         })
       : null;
+  const readGuestProfile = async (connection: ActiveConnection, guestId: string) =>
+    instagram.readGuestProfile(
+      {
+        channel: connection.channel,
+        externalAccountId: connection.externalAccountId,
+        externalPageId: connection.externalPageId,
+        accessToken: await openToken(connection),
+      },
+      guestId,
+    );
   const intake = createConciergeIntake({
     connections: store,
     inbox,
     handle: core.handle,
-    async guestProfile(connection, guestId) {
-      return instagram.readGuestProfile(
-        {
-          channel: connection.channel,
-          externalAccountId: connection.externalAccountId,
-          externalPageId: connection.externalPageId,
-          accessToken: await openToken(connection),
-        },
-        guestId,
-      );
-    },
+    guestProfile: readGuestProfile,
     log: options.log,
   });
   let stopping: Promise<void> | undefined;
@@ -366,6 +367,14 @@ export function createConciergeRuntime(options: {
     offers: { offers, search },
     tokens,
     pool,
+    /** VAY-2714: before staff search for a deletion request. */
+    nameMissingGuests: createGuestNamer({
+      pool,
+      store,
+      inbox,
+      readProfile: readGuestProfile,
+      log: options.log,
+    }),
     stop,
     async close() {
       await stop();

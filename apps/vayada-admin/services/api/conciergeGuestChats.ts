@@ -24,7 +24,8 @@ const BASE = "/api/platform/admin/concierge/guest-chats";
 
 export const guestChatsService = {
   search: (username: string) =>
-    apiClient.post<{ chats: GuestChat[] }>(`${BASE}/search`, { username }),
+    // unnamed: open chats with no username yet, which no search can find (VAY-2714).
+    apiClient.post<{ chats: GuestChat[]; unnamed: number }>(`${BASE}/search`, { username }),
   delete: (conversationId: string) =>
     apiClient.post<{ deleted: true; propertyId: string }>(
       `${BASE}/${encodeURIComponent(conversationId)}/delete`,

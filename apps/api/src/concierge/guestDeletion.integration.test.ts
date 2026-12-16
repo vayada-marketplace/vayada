@@ -13,6 +13,7 @@ import {
   type ConciergeGuestDeletion,
   type GuestDeletionAudit,
 } from "./guestDeletion.js";
+import { createGuestNamer } from "./guestNames.js";
 import { createPgConciergeInbox } from "./inbox.js";
 import { createPgConciergeStore, type ActiveConnection } from "./store.js";
 
@@ -121,7 +122,7 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
     await message(h.propertyId, ota, "ota.1", ago(2));
 
     // Both hotels' chats with that username, newest first.
-    const found = await deletion.find(username);
+    const found = (await deletion.find(username)).chats;
     expect(found).toEqual([
       expect.objectContaining({
         conversationId: theirsConversation,
@@ -174,7 +175,7 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
     expect(await conversationRow(untouched)).toMatchObject({ anonymised_at: null });
     expect((await everything(h)).offers).toEqual([otherOffer]);
     expect(await everything(elsewhere)).toEqual(elsewhereBefore);
-    expect((await deletion.find(username)).map((chat) => chat.conversationId)).toEqual([
+    expect((await deletion.find(username)).chats.map((chat) => chat.conversationId)).toEqual([
       theirsConversation,
     ]);
 
@@ -231,6 +232,62 @@ describe.skipIf(!url)("Concierge guest chat deletion (VAY-2553)", () => {
       guest_external_id: `anonymised:${lonely}`,
       anonymised_at: expect.any(Date),
     });
-    expect(await deletion.find(username)).toEqual([]);
+    expect((await deletion.find(username)).chats).toEqual([]);
+  });
+
+  it("reads missing usernames from Meta before searching, and counts the chats still without one (VAY-2714)", async () => {
+    const h = await data.hotel();
+    const username = data.unique("unnamed").replace(/-/g, "_");
+    const guestId = `95${Date.now()}`.slice(0, 16);
+    const silentId = `96${Date.now()}`.slice(0, 16);
+    // A chat whose name read was skipped, and one whose read keeps failing; both newest.
+    // Newest of all, so the reads reach them even with other suites' chats in the database.
+    const soon = new Date(Date.now() + 24 * HOUR);
+    const unnamed = await data.conversation(h, guestId, soon, null);
+    const silent = await data.conversation(h, silentId, soon, null);
+    const threadId = await data.thread(h.propertyId, `${h.account}:${guestId}`, soon);
+    await admin.query(
+      "UPDATE booking.concierge_conversations SET inbox_thread_id = $2 WHERE id = $1",
+      [unnamed, threadId],
+    );
+    await admin.query("UPDATE pms.message_threads SET guest_display_name = NULL WHERE id = $1", [
+      threadId,
+    ]);
+    const reads: string[] = [];
+    const naming = createPgConciergeGuestDeletion({
+      connectionString: "",
+      pool,
+      nameMissingGuests: createGuestNamer({
+        pool,
+        store: createPgConciergeStore(pool),
+        inbox: createPgConciergeInbox(pool),
+        async readProfile(_connection, id) {
+          reads.push(id);
+          return id === guestId ? { name: "Mara Guest", username } : null;
+        },
+      }),
+    });
+
+    // Without the read the search can't see it, and says some chats have no username.
+    const before = await deletion.find(username);
+    expect(before.chats).toEqual([]);
+    expect(before.unnamed).toBeGreaterThanOrEqual(2);
+
+    const after = await naming.find(username);
+    expect(reads).toEqual(expect.arrayContaining([guestId, silentId]));
+    expect(after.chats).toEqual([
+      expect.objectContaining({ conversationId: unnamed, guestUsername: username }),
+    ]);
+    expect(after.unnamed).toBeGreaterThanOrEqual(1);
+    const { rows } = await admin.query<{ guest_display_name: string | null }>(
+      "SELECT guest_display_name FROM pms.message_threads WHERE id = $1",
+      [threadId],
+    );
+    expect(rows[0]!.guest_display_name).toBe("Mara Guest");
+    // The chat Meta gives no username for isn't asked again on the next search.
+    reads.length = 0;
+    await naming.find(username);
+    expect(reads).not.toContain(silentId);
+    expect(await data.conversationRow(silent)).toMatchObject({ anonymised_at: null });
   });
 });

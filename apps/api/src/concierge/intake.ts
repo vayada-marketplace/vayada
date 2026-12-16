@@ -48,7 +48,11 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
   const accepting = new Set<Promise<void>>();
   let closing = false;
 
-  /** At most one profile read per chat in `nameRetryMs`; old entries are dropped as it grows. */
+  /**
+   * At most one profile read per chat at a time, and after a read that failed none for
+   * `nameRetryMs`. A stored or known name clears it (VAY-2714): after a deletion request the
+   * guest's next chat is new and reads the name again at once. Old entries go as it grows.
+   */
   function nameLookupDue(chat: string): boolean {
     const now = Date.now();
     if (now - (lastNameLookup.get(chat) ?? -Infinity) < nameRetryMs) return false;
@@ -144,12 +148,17 @@ export function createConciergeIntake(deps: ConciergeIntakeDeps) {
           if (nameLookupDue(chat)) {
             const guestId = event.guestExternalId;
             const lookup = (async () => {
-              if (!(await deps.connections.needsGuestName(connection, guestId))) return;
+              if (!(await deps.connections.needsGuestName(connection, guestId))) {
+                lastNameLookup.delete(chat);
+                return;
+              }
               const profile = await deps.guestProfile(connection, guestId);
               const name = profile?.name || (profile?.username ? `@${profile.username}` : null);
               if (!profile || !name) return;
               await deps.connections.nameGuest(connection, guestId, profile);
               await deps.inbox.nameGuest(connection.propertyId, recorded.threadId, name);
+              // Only a username ends the wait: staff search by it.
+              if (profile.username) lastNameLookup.delete(chat);
             })().catch((error: unknown) =>
               deps.log.warn(errorFields(error), "Concierge could not read a guest's name"),
             );

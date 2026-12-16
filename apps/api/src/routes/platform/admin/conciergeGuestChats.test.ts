@@ -63,6 +63,7 @@ describe("vayada staff delete a guest's Concierge chat (VAY-2553)", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({
       chats: [{ ...CHAT, lastGuestMessageAt: "2026-12-04T09:00:00.000Z" }],
+      unnamed: 2,
     });
     expect(target.searched).toEqual(["mara.guest"]);
   });
@@ -127,7 +128,7 @@ function harness(result: { propertyId: string } | null = { propertyId: PROPERTY 
   const deletion: ConciergeGuestDeletion = {
     async find(username) {
       searched.push(username);
-      return [CHAT];
+      return { chats: [CHAT], unnamed: 2 };
     },
     async erase(conversationId, audit) {
       erased.push({ conversationId, audit });

@@ -3008,7 +3008,11 @@ const app = buildApp({
   platformAiSwitches: { admin: aiSwitchAdmin },
   // VAY-2553: whether or not Concierge is on, a guest's chat can be deleted on request.
   platformConciergeGuestChats: {
-    deletion: createPgConciergeGuestDeletion({ connectionString: targetDatabaseUrl, max: 1 }),
+    deletion: createPgConciergeGuestDeletion({
+      connectionString: targetDatabaseUrl,
+      max: 1,
+      ...(conciergeRuntime ? { nameMissingGuests: conciergeRuntime.nameMissingGuests } : {}),
+    }),
   },
   platformPropertySlug: {
     command: createPropertySlugChangeCommand({
