@@ -430,6 +430,7 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       hotelId: hotelId!,
       matches: applied,
       stopSell: true,
+      current: channel.ratePlans,
     });
     const { planned } = plan;
     // What the owner matched can't be mapped (a channel rate without guest counts, none in common with ours, or
@@ -496,14 +497,16 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       if (!(await saveSelfServeCheckStep(client, run, { matchesHeld: true }))) return;
       await client.query(
         `UPDATE pms.channex_self_serve_channels
-            SET applied = $3::jsonb, changes_pending = false, updated_at = clock_timestamp()
+            SET applied = $3::jsonb, closed_on_channel = $4::jsonb, changes_pending = false,
+                updated_at = clock_timestamp()
           WHERE property_id = $1::uuid AND ota = $2`,
-        [propertyId, ota, JSON.stringify(applied)],
+        [propertyId, ota, JSON.stringify(applied), JSON.stringify(plan.closed)],
       );
       await auditSelfServe(client, propertyId, system, "go_live_check_matches_held", {
         ota,
         checkId: run.checkId,
         mappings: planned.ratePlans.length,
+        closed: plan.closed.length,
       });
     }))
       ? "moved"

@@ -241,6 +241,7 @@ export function createChannexSelfServeChannelClient(config: {
               name: title(rate.title, externalRateId),
               mealPlan: null,
               refundable: null,
+              readonly: rate.readonly === true,
             };
           }),
         };

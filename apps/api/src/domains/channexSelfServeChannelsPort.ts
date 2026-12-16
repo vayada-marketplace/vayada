@@ -16,7 +16,10 @@ import {
   createChannexSelfServeCheck,
   type ChannexSelfServeCheckDependencies,
 } from "./channexSelfServeCheck.js";
-import { createChannexSelfServeGoLive } from "./channexSelfServeGoLive.js";
+import {
+  createChannexSelfServeGoLive,
+  type ChannexSelfServeGoLiveDependencies,
+} from "./channexSelfServeGoLive.js";
 import { createChannexSelfServeMatching } from "./channexSelfServeMatching.js";
 import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
 import type pg from "pg";
@@ -27,6 +30,7 @@ export function createChannexSelfServeChannelsPort(
       ChannexSelfServeCheckDependencies,
       "channexGet" | "toEur" | "freshness" | "recoverBookings"
     > &
+    Pick<ChannexSelfServeGoLiveDependencies, "pauseStopped"> &
     Readonly<{ pool: pg.Pool; channex: ChannexSelfServeChannelClient }>,
 ) {
   const { pool, channex } = dependencies;

@@ -5,6 +5,7 @@ import {
   channexDerivedOption,
   holdsBookingComMappings,
   holdsChannexDerivedOption,
+  keepDroppedBookingComMappings,
   type BookingComRateDetails,
   type ChannexOfferRate,
 } from "./channexBookingComMappings.js";
@@ -181,5 +182,116 @@ describe("VAY-2658 Booking.com mappings", () => {
       null,
     ])
       expect(holdsBookingComMappings(expected, different)).toBe(false);
+  });
+});
+
+describe("VAY-2712 dropped Booking.com mappings", () => {
+  const planned = mapped(build());
+  const old = (
+    room: number | string,
+    rateCode: number | string,
+    occupancy: number,
+    primary: boolean,
+  ) => ({
+    rate_plan_id: `old-${rateCode}-${occupancy}`,
+    settings: {
+      room_type_code: room,
+      rate_plan_code: rateCode,
+      occupancy,
+      pricing_type: "OBP",
+      primary_occ: primary,
+      readonly: false,
+      derived_option: { rate: [["increase_by_percent", "10"]] },
+      // Channex's own settings don't come back.
+      some_channex_setting: true,
+    },
+  });
+  const channelRates = [
+    rate(),
+    rate({ externalRateId: "16385047" }),
+    rate({ externalRateId: "999" }),
+  ];
+
+  it("keeps a rate the channel has mapped and the matches leave out, with no sales and its guest counts", () => {
+    const result = keepDroppedBookingComMappings({
+      planned,
+      current: [old(586818903, 16385047, 1, false), old("586818903", "16385047", 2, true)],
+      channelRates,
+    });
+    expect(result.closed).toEqual([{ externalRoomId: "586818903", externalRateId: "16385047" }]);
+    const kept = result.ratePlans.filter((plan) => plan.settings.rate_plan_code === 16385047);
+    expect(kept).toEqual([
+      {
+        rate_plan_id: "old-16385047-1",
+        settings: {
+          room_type_code: 586818903,
+          rate_plan_code: 16385047,
+          occupancy: 1,
+          pricing_type: "OBP",
+          primary_occ: false,
+          readonly: false,
+          derived_option: { stop_sell: [["set", true]] },
+        },
+      },
+      expect.objectContaining({
+        rate_plan_id: "old-16385047-2",
+        settings: expect.objectContaining({ occupancy: 2, primary_occ: true }),
+      }),
+    ]);
+    // The planned mappings go out as planned, and Channex shows the whole set as held.
+    expect(result.ratePlans.filter((plan) => plan.settings.rate_plan_code === 16385046)).toEqual(
+      planned,
+    );
+    expect(holdsBookingComMappings(result.ratePlans, result.ratePlans)).toBe(true);
+  });
+
+  it("keeps nothing of a rate the matches map, nor of one Booking.com removed, nor a broken mapping", () => {
+    const result = keepDroppedBookingComMappings({
+      planned,
+      current: [
+        // Mapped now: only the planned guest counts go out.
+        old(586818903, 16385046, 3, false),
+        // Booking.com no longer has it.
+        old(586818903, 404, 2, true),
+        {
+          rate_plan_id: "",
+          settings: { room_type_code: 586818903, rate_plan_code: 999, occupancy: 2 },
+        },
+        {
+          rate_plan_id: "x",
+          settings: { room_type_code: 586818903, rate_plan_code: 999, occupancy: 0 },
+        },
+        "not a mapping",
+      ],
+      channelRates,
+    });
+    expect(result).toEqual({ ratePlans: planned, closed: [] });
+  });
+
+  it("gives a kept rate exactly one primary, and one mapping per guest count", () => {
+    const result = keepDroppedBookingComMappings({
+      planned: [],
+      current: [
+        old(586818903, 999, 1, true),
+        old(586818903, 999, 2, true),
+        old(586818903, 999, 2, false),
+      ],
+      channelRates,
+    });
+    expect(
+      result.ratePlans.map(({ settings }) => [settings.occupancy, settings.primary_occ]),
+    ).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+    expect(result.closed).toEqual([{ externalRoomId: "586818903", externalRateId: "999" }]);
+  });
+
+  it("keeps nothing when the channel has nothing mapped", () => {
+    for (const current of [[], undefined, null, {}])
+      expect(keepDroppedBookingComMappings({ planned, current, channelRates })).toEqual({
+        ratePlans: planned,
+        closed: [],
+      });
   });
 });

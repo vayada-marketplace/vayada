@@ -11,7 +11,9 @@ import {
   channexDerivedOption,
   holdsBookingComMappings,
   holdsChannexDerivedOption,
+  keepDroppedBookingComMappings,
   type BookingComMappings,
+  type BookingComRateKey,
   type ChannexDerivedOption,
   type ChannexOfferRate,
 } from "../integrations/channexBookingComMappings.js";
@@ -26,11 +28,15 @@ import { isOurBookingCom } from "./channexSelfServeLease.js";
 export type SelfServeMappingsPlan = Readonly<{
   planned: BookingComMappings;
   derivedOption: ChannexDerivedOption;
+  /** VAY-2712: the Booking.com rates the channel has mapped now that `matches` leave out. `planned` keeps them with
+   * "no sales" (`keepDroppedBookingComMappings`), so they are closed, not left to Booking.com. */
+  closed: readonly BookingComRateKey[];
 }>;
 
 /**
  * The channel's mappings for `matches` (a matches document: only sold rooms and placed rates), with the markup and,
- * with `stopSell`, "no sales" everywhere. Reads Booking.com's rates and each placed offer's rate in Channex.
+ * with `stopSell`, "no sales" everywhere, plus every rate the channel has mapped now (`current`, its `rate_plans` as
+ * read) that `matches` leave out, with "no sales". Reads Booking.com's rates and each placed offer's rate in Channex.
  */
 export async function planSelfServeMappings(
   input: Readonly<{
@@ -39,6 +45,7 @@ export async function planSelfServeMappings(
     hotelId: string;
     matches: SelfServeMatchesDocument;
     stopSell: boolean;
+    current: unknown;
   }>,
 ): Promise<SelfServeMappingsPlan> {
   const { matches, stopSell } = input;
@@ -62,15 +69,24 @@ export async function planSelfServeMappings(
   const offerRates: ChannexOfferRate[] = [];
   for (const { offerId, ratePlanId } of rows)
     if (ratePlanId) offerRates.push({ offerId, ...(await input.channex.rateOptions(ratePlanId)) });
+  const planned = bookingComMappings({
+    matches: matches.rooms,
+    channelRates,
+    offerRates,
+    markupPercent: matches.markupPercent,
+    stopSell,
+  });
+  const derivedOption = channexDerivedOption({ markupPercent: matches.markupPercent, stopSell });
+  if (planned.kind !== "mappings") return { planned, derivedOption, closed: [] };
+  const kept = keepDroppedBookingComMappings({
+    planned: planned.ratePlans,
+    current: input.current,
+    channelRates,
+  });
   return {
-    planned: bookingComMappings({
-      matches: matches.rooms,
-      channelRates,
-      offerRates,
-      markupPercent: matches.markupPercent,
-      stopSell,
-    }),
-    derivedOption: channexDerivedOption({ markupPercent: matches.markupPercent, stopSell }),
+    planned: { kind: "mappings", ratePlans: kept.ratePlans },
+    derivedOption,
+    closed: kept.closed,
   };
 }
 

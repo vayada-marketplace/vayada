@@ -125,6 +125,90 @@ export function bookingComMappings(
   return { kind: "mappings", ratePlans: [...ratePlans].sort(byRateAndGuests) };
 }
 
+/** A Booking.com rate by its room and rate ids. */
+export type BookingComRateKey = Readonly<{ externalRoomId: string; externalRateId: string }>;
+
+/**
+ * VAY-2712: `planned` plus every Booking.com rate the channel has mapped now (`current`, its `rate_plans` as read) that
+ * `planned` leaves out, kept with "no sales". Booking.com keeps its own values for a rate Channex doesn't map: left
+ * out, the rate would go on selling at the last prices Channex sent, on the free rooms Channex sends now. Only a rate
+ * Booking.com still has (`channelRates`) is kept; one it removed can't sell. A rate `planned` maps keeps only the guest
+ * counts `planned` gives it. Each kept rate keeps its guest counts and our rate ids, with one primary.
+ */
+export function keepDroppedBookingComMappings(
+  input: Readonly<{
+    planned: readonly BookingComMapping[];
+    current: unknown;
+    channelRates: readonly BookingComRateDetails[];
+  }>,
+): Readonly<{ ratePlans: readonly BookingComMapping[]; closed: readonly BookingComRateKey[] }> {
+  const key = (room: unknown, rate: unknown) => JSON.stringify([String(room), String(rate)]);
+  const mapped = new Set(
+    input.planned.map(({ settings }) => key(settings.room_type_code, settings.rate_plan_code)),
+  );
+  const dropped = new Map<
+    string,
+    {
+      channel: BookingComRateDetails;
+      held: { ratePlanId: string; occupancy: number; primary: boolean }[];
+    }
+  >();
+  for (const value of Array.isArray(input.current) ? input.current : []) {
+    const mapping = record(value);
+    const settings = record(mapping.settings);
+    const ratePlanId = mapping.rate_plan_id;
+    const occupancy = Number(settings.occupancy);
+    const rate = key(settings.room_type_code, settings.rate_plan_code);
+    if (
+      typeof ratePlanId !== "string" ||
+      !ratePlanId ||
+      !Number.isInteger(occupancy) ||
+      occupancy < 1
+    )
+      continue;
+    if (mapped.has(rate)) continue;
+    const channel = input.channelRates.find(
+      (one) => key(one.externalRoomId, one.externalRateId) === rate,
+    );
+    if (!channel) continue;
+    const entry = dropped.get(rate) ?? { channel, held: [] };
+    // One mapping per guest count: Channex wouldn't take two.
+    if (!entry.held.some((one) => one.occupancy === occupancy))
+      entry.held.push({ ratePlanId, occupancy, primary: settings.primary_occ === true });
+    dropped.set(rate, entry);
+  }
+  const kept: BookingComMapping[] = [];
+  const closed: BookingComRateKey[] = [];
+  const derivedOption = channexDerivedOption({ markupPercent: "0", stopSell: true });
+  for (const { channel, held } of dropped.values()) {
+    const primaries = held.filter((one) => one.primary);
+    const primary =
+      primaries.length === 1
+        ? primaries[0]!.occupancy
+        : Math.max(...held.map((one) => one.occupancy));
+    closed.push({ externalRoomId: channel.externalRoomId, externalRateId: channel.externalRateId });
+    for (const { ratePlanId, occupancy } of held)
+      kept.push({
+        rate_plan_id: ratePlanId,
+        settings: {
+          room_type_code: code(channel.externalRoomId),
+          rate_plan_code: code(channel.externalRateId),
+          occupancy,
+          pricing_type: channel.pricingType,
+          primary_occ: occupancy === primary,
+          readonly: channel.readonly,
+          derived_option: derivedOption,
+        },
+      });
+  }
+  return {
+    ratePlans: [...input.planned, ...kept].sort(byRateAndGuests),
+    closed: closed.sort((a, b) =>
+      key(a.externalRoomId, a.externalRateId) < key(b.externalRoomId, b.externalRateId) ? -1 : 1,
+    ),
+  };
+}
+
 /** The guest counts both sides have. A rate with one price (`Standard`) is sold once, at our price for as many guests
  * as it takes, or for our most when it takes more. */
 function soldOccupancies(channel: BookingComRateDetails, offer: ChannexOfferRate): number[] {

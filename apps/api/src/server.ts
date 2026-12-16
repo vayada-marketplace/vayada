@@ -223,6 +223,7 @@ import {
 } from "./domains/channexSelfServeSetup.js";
 import { readSelfServeUnplacedBookingAlerts } from "./domains/channexSelfServeBookingsStep.js";
 import { createChannexSelfServeChannelsPort } from "./domains/channexSelfServeChannelsPort.js";
+import { createSelfServePauseStoppedAlert } from "./domains/channexSelfServePauseAlert.js";
 import { createChannexSelfServeChannelClient } from "./integrations/channexSelfServeChannelClient.js";
 import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
 import { createPgPmsRecurringPricingReadModel } from "./domains/pmsRecurringPricingReadModel.js";
@@ -1771,6 +1772,15 @@ const channexSelfServeChannels =
           ))
             await recover(context, propertyId, alert.id, alert.round);
         },
+        // VAY-2712: a pause that stops leaves Booking.com selling; the ops recipient (the pricing alert's) hears.
+        ...(config.pricingPublicationFreshnessAlertEmail && config.bookingEmailDelivery
+          ? {
+              pauseStopped: createSelfServePauseStoppedAlert({
+                to: config.pricingPublicationFreshnessAlertEmail,
+                delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+              }),
+            }
+          : {}),
       })
     : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
