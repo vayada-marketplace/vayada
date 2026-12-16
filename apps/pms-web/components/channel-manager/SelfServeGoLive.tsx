@@ -332,6 +332,21 @@ export function GoLive({
       )}
 
       {problem && <ChannelProblem channel={channel} owner={owner} onRetry={onRetry} />}
+      {/* VAY-2658 (#4634): a first go live that stopped can be left too. The check sends every match with "no sales"
+          again, so whatever the send opened is closed. */}
+      {owner && going && problem && channel.liveSince === null && (
+        <button
+          type="button"
+          onClick={() => void startCheck()}
+          disabled={busy !== null}
+          className={`${secondaryButton} w-fit`}
+        >
+          {busy === "check" && (
+            <ArrowPathIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
+          )}
+          {t(`${K}.goLive.${busy === "check" ? "starting" : "again"}`)}
+        </button>
+      )}
 
       {going && !problem ? (
         <p

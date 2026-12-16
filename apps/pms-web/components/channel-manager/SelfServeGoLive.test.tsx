@@ -633,6 +633,26 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
     ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all" }]);
   });
 
+  it("lets the owner leave a first go live that stopped with Check again (VAY-2658)", async () => {
+    const stopped = channel({ phase: "going_live", problem: "send_failed" });
+    const { renderer, props } = await render({ channel: stopped });
+    expect(buttons(renderer.root)).toEqual(["Back to your channels", "Retry", "Check again"]);
+    await press(renderer.root, "Check again");
+    expect(props.actions.startCheck).toHaveBeenCalledWith("booking_com");
+    // Staff see the problem only; a channel that sold before goes on as it was.
+    const staff = await render({ channel: stopped, owner: false });
+    expect(buttons(staff.renderer.root)).not.toContain("Check again");
+    const wasLive = await render({
+      channel: channel({
+        phase: "going_live",
+        problem: "send_failed",
+        selling: true,
+        liveSince: "2026-12-12T10:10:00.000Z",
+      }),
+    });
+    expect(buttons(wasLive.renderer.root)).not.toContain("Check again");
+  });
+
   it("says a live channel is up to date with its last check", async () => {
     const { renderer } = await render({
       channel: channel({ phase: "live", selling: true, liveSince: "2026-12-12T10:10:00.000Z" }),
