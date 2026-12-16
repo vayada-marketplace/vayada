@@ -224,6 +224,48 @@ const OFFER_SWITCHED_OFF_SQL = `EXISTS (
   WHERE head.property_id = target.property_id
     AND offer ->> 'id' = target.offer_id AND offer ->> 'sale' = 'not_sold')`;
 
+/**
+ * VAY-2711: the offer of `target`, or its whole room, isn't in the hotel's current published prices: deleted, or an
+ * extra like breakfast switched off. The sync closes its rate on every night (`selection_unavailable`). False before
+ * the first publication, when the sync sends nothing. Needs the alias `target` in scope.
+ */
+const OFFER_REMOVED_SQL = `EXISTS (
+  SELECT 1 FROM pms.pricing_v2_heads head
+  WHERE head.property_id = target.property_id
+    AND EXISTS (SELECT 1 FROM pms.pricing_v2_rooms published
+      WHERE published.property_id = head.property_id AND published.revision = head.revision)
+    AND NOT EXISTS (SELECT 1 FROM pms.pricing_v2_rooms priced
+      CROSS JOIN LATERAL jsonb_array_elements(priced.configuration -> 'offers') offer
+      WHERE priced.property_id = head.property_id AND priced.revision = head.revision
+        AND priced.room_type_id = target.room_type_id AND offer ->> 'id' = target.offer_id))`;
+
+/**
+ * VAY-2711: what the price sync last sent Channex closes the rate on every night of the next 12 months, as for a live
+ * offer whose meals, guests or currency changed (VAY-2694, VAY-2696, VAY-2675). Each night goes by its newest send,
+ * picked as the sync picks it (`readLastSent`: released, or settled as confirmed or unverified), and counts as closed
+ * only when Channex confirmed that send and it closes the night. A night without one, an unconfirmed or released
+ * newest send, or a newer first upload of the rate leaves it unknown, so the page never claims a closure that wasn't
+ * sent (nights handed over from the old system, a hotel without price sync). Needs `rate` and `upload` in scope.
+ */
+const CLOSED_BY_SYNC_SQL = `NOT EXISTS (
+  SELECT 1 FROM generate_series(0, 364) night(ahead)
+  LEFT JOIN LATERAL (
+    SELECT sent.value, sent.delivered_at,
+           delivery.state = 'reconciled'
+             AND delivery.reconciliation_evidence ->> 'completionBasis' = 'finished_task_fifo' AS confirmed
+    FROM pms.channex_offer_ari_delivery_dates sent
+    JOIN pms.channex_offer_ari_deliveries delivery ON delivery.id = sent.delivery_id
+    WHERE sent.binding_generation = rate.binding_generation
+      AND sent.external_property_id = rate.external_property_id
+      AND sent.external_rate_plan_id = rate.external_rate_plan_id
+      AND sent.service_date = rate.today + night.ahead
+      AND (delivery.state = 'released' OR (delivery.state = 'reconciled'
+        AND delivery.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified')))
+    ORDER BY sent.delivered_at DESC LIMIT 1) last ON true
+  WHERE last.value IS NULL OR NOT last.confirmed
+     OR last.value -> 'stop_sell' IS DISTINCT FROM 'true'::jsonb
+     OR last.delivered_at <= upload.newest)`;
+
 async function readRooms(pool: Pool, propertyId: string, now: string) {
   // The same offer the ARI sync sends: an active version on the current binding, for an active, open room.
   const result = await pool.query<{
@@ -234,40 +276,64 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
     maxGuests: number | null;
     salesOpen: boolean;
     switchedOff: boolean;
+    removed: boolean;
     hasOpenNight: boolean;
+    closedBySync: boolean;
   }>(
-    `SELECT target.id::text AS "targetId", target.room_type_id::text AS "roomTypeId",
-            room.name AS "roomTypeName", version.configuration ->> 'meal_type' AS "mealPlan",
-            (SELECT max((option ->> 'occupancy')::int)
-               FROM jsonb_array_elements(
-                 CASE WHEN jsonb_typeof(version.configuration -> 'options') = 'array'
-                      THEN version.configuration -> 'options' ELSE '[]'::jsonb END) option
-              WHERE jsonb_typeof(option -> 'occupancy') = 'number') AS "maxGuests",
-            target.sales_state = 'open' AS "salesOpen",
-            ${OFFER_SWITCHED_OFF_SQL} AS "switchedOff",
-            EXISTS (
-              SELECT 1 FROM pms.inventory_days inventory
-              WHERE inventory.property_id = target.property_id
-                AND inventory.room_type_id = target.room_type_id
-                AND inventory.status <> 'closed'
-                AND inventory.stay_date >= ($2::timestamptz AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date
-                AND inventory.stay_date < ($2::timestamptz AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date + 365
-            ) AS "hasOpenNight"
-     FROM pms.channex_offer_targets target
-     JOIN pms.channel_connections connection
-       ON connection.id = target.connection_id AND connection.property_id = target.property_id
-      AND connection.provider = 'channex'
-     JOIN pms.channex_offer_target_versions version
-       ON version.target_id = target.id AND version.version = target.active_version
-      AND version.binding_generation = connection.binding_generation
-      AND version.external_property_id = connection.external_property_id
-     JOIN pms.room_types room
-       ON room.id = target.room_type_id AND room.property_id = target.property_id AND room.active
-     LEFT JOIN hotel_catalog.property_locations location ON location.property_id = target.property_id
-     WHERE target.property_id = $1::uuid
-       AND NOT EXISTS (SELECT 1 FROM pms.room_type_closures closure
-         WHERE closure.property_id = room.property_id AND closure.room_type_id = room.id)
-     ORDER BY room.sort_order, room.name, target.offer_id`,
+    `WITH rate AS (
+       SELECT target.id::text AS "targetId", target.room_type_id::text AS "roomTypeId",
+              room.name AS "roomTypeName", version.configuration ->> 'meal_type' AS "mealPlan",
+              (SELECT max((option ->> 'occupancy')::int)
+                 FROM jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(version.configuration -> 'options') = 'array'
+                        THEN version.configuration -> 'options' ELSE '[]'::jsonb END) option
+                WHERE jsonb_typeof(option -> 'occupancy') = 'number') AS "maxGuests",
+              target.sales_state = 'open' AS "salesOpen",
+              ${OFFER_SWITCHED_OFF_SQL} AS "switchedOff",
+              ${OFFER_REMOVED_SQL} AS "removed",
+              EXISTS (
+                SELECT 1 FROM pms.inventory_days inventory
+                WHERE inventory.property_id = target.property_id
+                  AND inventory.room_type_id = target.room_type_id
+                  AND inventory.status <> 'closed'
+                  AND inventory.stay_date >= hotel.today
+                  AND inventory.stay_date < hotel.today + 365
+              ) AS "hasOpenNight",
+              version.binding_generation, version.external_property_id, version.external_rate_plan_id,
+              hotel.today, room.sort_order, room.name AS room_name, target.offer_id
+       FROM pms.channex_offer_targets target
+       JOIN pms.channel_connections connection
+         ON connection.id = target.connection_id AND connection.property_id = target.property_id
+        AND connection.provider = 'channex'
+       JOIN pms.channex_offer_target_versions version
+         ON version.target_id = target.id AND version.version = target.active_version
+        AND version.binding_generation = connection.binding_generation
+        AND version.external_property_id = connection.external_property_id
+       JOIN pms.room_types room
+         ON room.id = target.room_type_id AND room.property_id = target.property_id AND room.active
+       LEFT JOIN hotel_catalog.property_locations location ON location.property_id = target.property_id
+       CROSS JOIN LATERAL (
+         SELECT ($2::timestamptz AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date AS today) hotel
+       WHERE target.property_id = $1::uuid
+         AND NOT EXISTS (SELECT 1 FROM pms.room_type_closures closure
+           WHERE closure.property_id = room.property_id AND closure.room_type_id = room.id)
+     ),
+     -- Each rate's newest first upload (VAY-2108), which a closing send must be newer than: one read for the page.
+     upload AS (
+       SELECT initial.binding_generation, initial.external_property_id, initial.external_rate_plan_id,
+              max(initial.created_at) AS newest
+       FROM pms.channex_offer_ari_attempts initial
+       JOIN rate USING (binding_generation, external_property_id, external_rate_plan_id)
+       GROUP BY 1, 2, 3
+     )
+     SELECT rate."targetId", rate."roomTypeId", rate."roomTypeName", rate."mealPlan", rate."maxGuests",
+            rate."salesOpen", rate."switchedOff", rate."removed", rate."hasOpenNight",
+            -- Only asked of a rate that would sell otherwise.
+            CASE WHEN rate."salesOpen" AND NOT rate."switchedOff" AND NOT rate."removed" AND rate."hasOpenNight"
+              THEN ${CLOSED_BY_SYNC_SQL} ELSE false END AS "closedBySync"
+     FROM rate
+     LEFT JOIN upload USING (binding_generation, external_property_id, external_rate_plan_id)
+     ORDER BY rate.sort_order, rate.room_name, rate.offer_id`,
     [propertyId, now],
   );
   return result.rows.map(
@@ -277,16 +343,21 @@ async function readRooms(pool: Pool, propertyId: string, now: string) {
       roomTypeName: row.roomTypeName,
       mealPlan: row.mealPlan,
       maxGuests: row.maxGuests,
-      // VAY-2705: switched off in Rooms & Rates, the sync closes the rate whatever its sales state says. Sales
-      // vayada hasn't opened come first: turning the rate on doesn't sell it then.
-      selling: row.salesOpen && !row.switchedOff && row.hasOpenNight,
+      // VAY-2705, VAY-2711: switched off or removed in Rooms & Rates, or closed by the sync, the rate is closed
+      // whatever its sales state says. Sales vayada hasn't opened come first: turning the rate on doesn't sell it then.
+      selling:
+        row.salesOpen && !row.switchedOff && !row.removed && row.hasOpenNight && !row.closedBySync,
       notSellingReason: !row.salesOpen
         ? "sales_closed"
         : row.switchedOff
           ? "switched_off"
-          : row.hasOpenNight
-            ? null
-            : "no_open_nights",
+          : row.removed
+            ? "offer_removed"
+            : !row.hasOpenNight
+              ? "no_open_nights"
+              : row.closedBySync
+                ? "closed_by_sync"
+                : null,
     }),
   );
 }

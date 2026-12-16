@@ -24,6 +24,9 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       DELETE FROM platform.jobs WHERE property_id IN (${ids});
       DELETE FROM pms.operational_booking_assignments WHERE property_id IN (${ids});
       DELETE FROM booking.guest_bookings WHERE property_id IN (${ids});
+      DELETE FROM pms.channex_offer_ari_delivery_dates WHERE delivery_id IN (SELECT id FROM pms.channex_offer_ari_deliveries WHERE target_id IN (SELECT id FROM pms.channex_offer_targets WHERE property_id IN (${ids})));
+      DELETE FROM pms.channex_offer_ari_deliveries WHERE target_id IN (SELECT id FROM pms.channex_offer_targets WHERE property_id IN (${ids}));
+      DELETE FROM pms.channex_offer_ari_attempts WHERE target_id IN (SELECT id FROM pms.channex_offer_targets WHERE property_id IN (${ids}));
       DELETE FROM pms.channex_offer_target_versions WHERE target_id IN (SELECT id FROM pms.channex_offer_targets WHERE property_id IN (${ids}));
       DELETE FROM pms.channex_offer_target_intents WHERE target_id IN (SELECT id FROM pms.channex_offer_targets WHERE property_id IN (${ids}));
       DELETE FROM pms.channex_offer_targets WHERE property_id IN (${ids});
@@ -122,6 +125,62 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       [`vay2606-pull-${status}-${minutesAgo}`, status, P, connectionId, minutesAgo],
     );
   }
+
+  // Synthetic stored publications, not publication commands: in replica mode, without the actor's user row and
+  // the completeness triggers.
+  const replica = async (sql: string, values: unknown[]) => {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN; SET LOCAL session_replication_role=replica");
+      await client.query(sql, values);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  /** Publishes these rooms only, with these offers. */
+  const publish = async (revision: number, offers: Record<string, Record<string, unknown>[]>) => {
+    await replica(
+      `INSERT INTO pms.pricing_v2_revisions(property_id,revision,room_count,currency,source_revisions,
+         owner_references,request_id,request_hash,actor_user_id)
+       VALUES($1,$2,$3,'EUR','{}','{}',$4,$5,gen_random_uuid())`,
+      [P, revision, Object.keys(offers).length, `published-${revision}`, "a".repeat(64)],
+    );
+    for (const room of Object.keys(offers))
+      await replica(
+        `INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration)
+         VALUES($1,$2,$3,'EUR',$4)`,
+        [
+          P,
+          revision,
+          rooms[room],
+          JSON.stringify({
+            version: "pricing.v2",
+            propertyId: P,
+            roomTypeId: rooms[room],
+            currency: "EUR",
+            revision,
+            capacity: { adults: 2, total: 4, children: 2 },
+            offers: offers[room],
+          }),
+        ],
+      );
+  };
+  const reasons = async () =>
+    Object.fromEntries(
+      (await readChannelManagerView(db, P)).rooms.map((room) => [
+        room.roomTypeName,
+        [room.selling, room.notSellingReason],
+      ]),
+    );
+  const unpublish = async () => {
+    await replica("DELETE FROM pms.pricing_v2_rooms WHERE property_id=$1", [P]);
+    await replica("DELETE FROM pms.pricing_v2_revisions WHERE property_id=$1", [P]);
+    await replica("DELETE FROM pms.pricing_v2_heads WHERE property_id=$1", [P]);
+  };
 
   beforeAll(async () => {
     await clear();
@@ -254,19 +313,6 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
 
     // A self-serve hotel's rates are open from its set-up on: they sell only once one of its channels does.
     // Without the owner's user row: the foreign keys don't fire in replica mode.
-    const replica = async (sql: string, values: unknown[]) => {
-      const client = await db.connect();
-      try {
-        await client.query("BEGIN; SET LOCAL session_replication_role=replica");
-        await client.query(sql, values);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      } finally {
-        client.release();
-      }
-    };
     const owner = "26061000-0000-4000-8000-0000000000f1";
     try {
       await replica(
@@ -344,55 +390,6 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
   });
 
   it("shows an offer switched off in Rooms & Rates as not selling, from the current published prices (VAY-2705)", async () => {
-    // Synthetic stored publications, not publication commands: in replica mode, without the actor's user row and
-    // the completeness triggers.
-    const replica = async (sql: string, values: unknown[]) => {
-      const client = await db.connect();
-      try {
-        await client.query("BEGIN; SET LOCAL session_replication_role=replica");
-        await client.query(sql, values);
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      } finally {
-        client.release();
-      }
-    };
-    const publish = async (revision: number, offers: Record<string, Record<string, unknown>[]>) => {
-      await replica(
-        `INSERT INTO pms.pricing_v2_revisions(property_id,revision,room_count,currency,source_revisions,
-           owner_references,request_id,request_hash,actor_user_id)
-         VALUES($1,$2,3,'EUR','{}','{}',$3,$4,gen_random_uuid())`,
-        [P, revision, `vay2705-${revision}`, "a".repeat(64)],
-      );
-      for (const room of ["garden", "loft", "suite"])
-        await replica(
-          `INSERT INTO pms.pricing_v2_rooms(property_id,revision,room_type_id,currency,configuration)
-           VALUES($1,$2,$3,'EUR',$4)`,
-          [
-            P,
-            revision,
-            rooms[room],
-            JSON.stringify({
-              version: "pricing.v2",
-              propertyId: P,
-              roomTypeId: rooms[room],
-              currency: "EUR",
-              revision,
-              capacity: { adults: 2, total: 4, children: 2 },
-              offers: offers[room],
-            }),
-          ],
-        );
-    };
-    const reasons = async () =>
-      Object.fromEntries(
-        (await readChannelManagerView(db, P)).rooms.map((room) => [
-          room.roomTypeName,
-          [room.selling, room.notSellingReason],
-        ]),
-      );
     const sold = () => listChannelSoldOffers(db, P);
     const soldBefore = await sold();
     const before = {
@@ -423,9 +420,137 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       await replica("UPDATE pms.pricing_v2_heads SET revision=2 WHERE property_id=$1", [P]);
       expect(await reasons()).toEqual(before);
     } finally {
-      await replica("DELETE FROM pms.pricing_v2_rooms WHERE property_id=$1", [P]);
-      await replica("DELETE FROM pms.pricing_v2_revisions WHERE property_id=$1", [P]);
-      await replica("DELETE FROM pms.pricing_v2_heads WHERE property_id=$1", [P]);
+      await unpublish();
+    }
+    expect(await reasons()).toEqual(before);
+  });
+
+  it("shows a rate removed from Rooms & Rates, or closed by the price sync on every night, as not selling (VAY-2711)", async () => {
+    const garden = (
+      await db.query<{ id: string; binding: string; external: string }>(
+        `SELECT target.id::text AS id, version.binding_generation::text AS binding,
+                version.external_property_id AS external
+         FROM pms.channex_offer_targets target
+         JOIN pms.channex_offer_target_versions version
+           ON version.target_id = target.id AND version.version = target.active_version
+         WHERE target.property_id = $1 AND target.offer_id = 'garden-flex'`,
+        [P],
+      )
+    ).rows[0]!;
+    // One send of the garden rate, closed or open, for these nights from today (UTC: the hotel has no location):
+    // settled as Channex confirmed it, unverified or refused, or released (provably not sent).
+    const send = (
+      from: number,
+      through: number,
+      stopSell: boolean,
+      basis:
+        | "finished_task_fifo"
+        | "unverified"
+        | "provider_rejected"
+        | "released" = "finished_task_fifo",
+    ) =>
+      replica(
+        `WITH delivery AS (
+           INSERT INTO pms.channex_offer_ari_deliveries(target_id,version,binding_generation,external_property_id,
+             external_room_type_id,external_rate_plan_id,job_attempt_id,worker_id,request_body,state,
+             reconciliation_evidence)
+           VALUES($1,1,$2::uuid,$3,'cx-garden','cx-rate-garden-flex',gen_random_uuid(),'vay2711','{"values":[{}]}',
+             CASE WHEN $4 = 'released' THEN 'released' ELSE 'reconciled' END,
+             CASE WHEN $4 = 'released' THEN '{}'::jsonb ELSE jsonb_build_object('completionBasis',$4::text) END)
+           RETURNING id)
+         INSERT INTO pms.channex_offer_ari_delivery_dates(delivery_id,service_date,binding_generation,
+           external_property_id,external_rate_plan_id,delivered_at,value,value_sha256)
+         SELECT delivery.id, night::date, $2::uuid, $3, 'cx-rate-garden-flex', clock_timestamp(),
+           jsonb_build_object('date', night::date, 'stop_sell', $7::boolean), repeat('b', 64)
+         FROM delivery, generate_series((now() AT TIME ZONE 'UTC')::date + $5::int,
+           (now() AT TIME ZONE 'UTC')::date + $6::int, interval '1 day') night`,
+        [garden.id, garden.binding, garden.external, basis, from, through, stopSell],
+      );
+    const sold = () => listChannelSoldOffers(db, P);
+    const soldBefore = await sold();
+    const before = {
+      "Alpine Suite": [false, "sales_closed"],
+      "Garden Room": [true, null],
+      "Lake Loft": [false, "no_open_nights"],
+    };
+    const closed = { ...before, "Garden Room": [false, "closed_by_sync"] };
+    expect(await reasons()).toEqual(before);
+    try {
+      // Before the first publication the sync sends nothing: nothing is removed.
+      await replica("INSERT INTO pms.pricing_v2_heads(property_id,revision) VALUES($1,1)", [P]);
+      expect(await reasons()).toEqual(before);
+      await publish(1, {
+        // Its flexible rate deleted (or an extra switched off); the room's other offer stays.
+        garden: [{ id: "garden-nonref" }],
+        suite: [{ id: "suite-breakfast" }],
+        // The loft isn't published at all.
+      });
+      expect(await reasons()).toEqual({
+        ...before,
+        "Garden Room": [false, "offer_removed"],
+        "Lake Loft": [false, "offer_removed"],
+      });
+      await publish(2, {
+        garden: [{ id: "garden-flex" }, { id: "garden-nonref" }],
+        loft: [{ id: "loft-flex" }],
+        suite: [{ id: "suite-breakfast" }],
+      });
+      await replica("UPDATE pms.pricing_v2_heads SET revision=2 WHERE property_id=$1", [P]);
+      expect(await reasons()).toEqual(before);
+
+      // A closure Channex refused wasn't sent.
+      await send(0, 364, true, "provider_rejected");
+      expect(await reasons()).toEqual(before);
+      // Every night but one closed: unknown, the last one may still sell.
+      await send(0, 363, true);
+      expect(await reasons()).toEqual(before);
+      // Nor does a closure count that Channex never confirmed (a 503, a timeout): the sync sends it again.
+      await send(364, 364, true, "unverified");
+      expect(await reasons()).toEqual(before);
+      await send(364, 364, true);
+      expect(await reasons()).toEqual(closed);
+      // Nights after the next 12 months don't count.
+      await send(365, 400, false);
+      expect(await reasons()).toEqual(closed);
+      // One night opened again sells.
+      await send(200, 200, false);
+      expect(await reasons()).toEqual(before);
+      await send(200, 200, true);
+      expect(await reasons()).toEqual(closed);
+      // A newer send that may have opened a night leaves it unknown, whether unverified or released.
+      await send(100, 100, false, "unverified");
+      expect(await reasons()).toEqual(before);
+      await send(100, 100, true);
+      expect(await reasons()).toEqual(closed);
+      await send(50, 50, false, "released");
+      expect(await reasons()).toEqual(before);
+      await send(50, 50, true);
+      expect(await reasons()).toEqual(closed);
+      // Removed comes first, as the sync's reason.
+      await replica("UPDATE pms.pricing_v2_heads SET revision=1 WHERE property_id=$1", [P]);
+      expect((await reasons())["Garden Room"]).toEqual([false, "offer_removed"]);
+      await replica("UPDATE pms.pricing_v2_heads SET revision=2 WHERE property_id=$1", [P]);
+      // A newer first upload of the rate (VAY-2108) leaves the closing sends behind: unknown.
+      await replica(
+        `INSERT INTO pms.channex_offer_ari_attempts(creation_attempt_id,target_id,intent_id,version,
+           binding_generation,external_property_id,external_room_type_id,external_rate_plan_id,job_attempt_id,
+           worker_id,service_date,request_body,state)
+         VALUES(gen_random_uuid(),$1,gen_random_uuid(),1,$2::uuid,$3,'cx-garden','cx-rate-garden-flex',
+           gen_random_uuid(),'vay2711',(now() AT TIME ZONE 'UTC')::date,'{"values":[{}]}','released')`,
+        [garden.id, garden.binding, garden.external],
+      );
+      expect(await reasons()).toEqual(before);
+      // The price editor decides by the prices it saves (VAY-2694, VAY-2710): the sold offers stay as they are.
+      expect(await sold()).toEqual(soldBefore);
+    } finally {
+      await replica(
+        `DELETE FROM pms.channex_offer_ari_delivery_dates WHERE delivery_id IN
+           (SELECT id FROM pms.channex_offer_ari_deliveries WHERE target_id=$1)`,
+        [garden.id],
+      );
+      await replica("DELETE FROM pms.channex_offer_ari_deliveries WHERE target_id=$1", [garden.id]);
+      await replica("DELETE FROM pms.channex_offer_ari_attempts WHERE target_id=$1", [garden.id]);
+      await unpublish();
     }
     expect(await reasons()).toEqual(before);
   });

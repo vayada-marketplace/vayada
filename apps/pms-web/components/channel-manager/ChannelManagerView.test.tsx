@@ -219,6 +219,58 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     );
   });
 
+  it("says which rates are no longer in Rooms & Rates, and which the price sync closed (VAY-2711)", () => {
+    const closed = (
+      targetId: string,
+      roomTypeName: string,
+      notSellingReason: "offer_removed" | "closed_by_sync",
+    ) => ({ ...connected.rooms[0]!, targetId, roomTypeName, selling: false, notSellingReason });
+    const notes = text(
+      section(
+        render({
+          ...connected,
+          rooms: [
+            ...connected.rooms,
+            closed("t4", "Garden Room", "offer_removed"),
+            closed("t5", "Lake Loft", "closed_by_sync"),
+            closed("t6", "Lake Loft", "closed_by_sync"),
+          ],
+        }),
+        "Rooms on Booking.com and Airbnb",
+      ),
+    );
+    expect(notes).toContain(
+      "A rate of Garden Room is no longer in Rooms & Rates, so Booking.com and Airbnb don't sell it.",
+    );
+    expect(notes).toContain(
+      "2 rates of Lake Loft are closed on Booking.com and Airbnb for the next 12 months, usually because their meals, guests or currency changed in Rooms & Rates. Contact the vayada team to sell them there again.",
+    );
+    expect(notes).not.toContain("turned off");
+    const one = text(
+      section(
+        render({
+          ...connected,
+          rooms: [
+            ...connected.rooms,
+            closed("t4", "Garden Room", "offer_removed"),
+            closed("t5", "Garden Room", "offer_removed"),
+            closed("t6", "Lake Loft", "closed_by_sync"),
+          ],
+        }),
+        "Rooms on Booking.com and Airbnb",
+      ),
+    );
+    expect(one).toContain(
+      "2 rates of Garden Room are no longer in Rooms & Rates, so Booking.com and Airbnb don't sell them.",
+    );
+    expect(one).toContain(
+      "A rate of Lake Loft is closed on Booking.com and Airbnb for the next 12 months, usually because its meals, guests or currency changed in Rooms & Rates. Contact the vayada team to sell it there again.",
+    );
+    const plain = text(section(render(connected), "Rooms on Booking.com and Airbnb"));
+    expect(plain).not.toContain("no longer in Rooms & Rates");
+    expect(plain).not.toContain("closed on Booking.com and Airbnb");
+  });
+
   it("words problems plainly and lets an account admin mark one as seen", () => {
     const onMarkSeen = vi.fn();
     const root = render(withProblems, true, onMarkSeen);
