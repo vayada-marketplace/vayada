@@ -71,6 +71,8 @@ import {
  * waits for a booking-feed pull (every 5 minutes) and for the hotel's price syncs. */
 const STEP_LIMIT_MS = 30 * 60_000;
 const STEPS_PER_TURN = 8;
+/** After a go live's open send, how long it may still land in Channex (a 15 s call, then Channex's own work). */
+const LATE_SEND_MS = 2 * 60_000;
 const MANAGEMENT_QUEUE = "pms.channex.management";
 
 type Turn = "moved" | "waiting" | "done" | "idle";
@@ -114,6 +116,14 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
     };
     /** Stops the step with its problem, for the owner's Retry. */
     const stop = async (problem: SelfServeChannelProblem, reason: string) => {
+      // The owner can't stop sales then: say so where we look (a staff alert is the follow-up's).
+      if (pausing)
+        console.error("Self-serve pause stopped: Booking.com may keep selling.", {
+          propertyId,
+          ota,
+          problem,
+          reason,
+        });
       await write(lease, async (client) => {
         await client.query(
           `UPDATE pms.channex_self_serve_channels SET problem = $3, updated_at = clock_timestamp()
@@ -186,16 +196,22 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           if (!after || !holdsStopSales(after, mappings))
             throw lost ?? new ChannexChannelError("unknown", "channel_pause_not_held");
         }
+        // A go live's open send without an answer may still land in Channex: "paused" only once Channex shows no
+        // sales after it can't any more (each turn reads and sends again until then).
+        const opened = (await readSelfServeGoLiveNotes(pool, propertyId, ota)).openSentAt;
+        if (opened && now.getTime() - Date.parse(opened) < LATE_SEND_MS)
+          return release("waiting" as const);
         await write(lease, async (client) => {
           // A go live whose open mappings went out may have sold: it counts as having been live.
-          await client.query(
+          const { rowCount } = await client.query(
             `UPDATE pms.channex_self_serve_channels
                 SET selling = false, live_since = COALESCE(live_since, clock_timestamp()), phase = 'paused',
                     problem = NULL, phase_started_at = clock_timestamp(), updated_at = clock_timestamp()
               WHERE property_id = $1::uuid AND ota = $2 AND phase = 'pausing'`,
             [propertyId, ota],
           );
-          await auditSelfServe(client, propertyId, system, "channel_paused", { ota, mappings });
+          if (rowCount)
+            await auditSelfServe(client, propertyId, system, "channel_paused", { ota, mappings });
         });
         return "done";
       }
@@ -212,9 +228,9 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           stopSell: true,
         });
         if (closed.planned.kind === "unusable") return await stop(problem, closed.planned.reason);
-        // Once on (switched on here, or paused), "no sales" is there already: the check or this step sent it.
+        // While the bookings and prices are waited for, every turn makes sure Channex still shows "no sales".
+        await send(closed);
         if (!channel.active) {
-          await send(closed);
           // Booking.com hasn't accepted Channex for this hotel yet, for example: that can take days.
           const against = await channex.readiness(channelId);
           if (against.length) return await stop(problem, [...new Set(against)].join(","));
@@ -277,15 +293,21 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
       });
       if (open.planned.kind === "unusable") return await stop(problem, open.planned.reason);
       // From here on Booking.com may sell, whatever Channex answers: noted first, so the owner can pause.
+      // A pause pressed meanwhile overtakes it: nothing more goes out.
+      let overtaken = false;
       const noted = await write(
         lease,
-        (client) => stampSelfServeGoLive(client, propertyId, ota, "openSentAt"),
+        async (client) => {
+          overtaken = (await lockSelfServeChannel(client, propertyId, ota))?.phase !== "going_live";
+          if (!overtaken) await stampSelfServeGoLive(client, propertyId, ota, "openSentAt");
+        },
         { keep: true },
       );
       if (!noted) return "idle";
+      if (overtaken) return release("idle" as const);
       await send(open, (await channex.channel(channelId)) ?? channel, true);
       await write(lease, async (client) => {
-        await client.query(
+        const { rowCount } = await client.query(
           `UPDATE pms.channex_self_serve_channels
               SET live_since = CASE WHEN selling THEN live_since ELSE clock_timestamp() END,
                   selling = true, phase = 'live', problem = NULL, applied = $3::jsonb, changes_pending = false,
@@ -293,11 +315,12 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
             WHERE property_id = $1::uuid AND ota = $2 AND phase = 'going_live'`,
           [propertyId, ota, JSON.stringify(matches)],
         );
-        await auditSelfServe(client, propertyId, system, "channel_live", {
-          ota,
-          mappings: open.planned.kind === "mappings" ? open.planned.ratePlans.length : 0,
-          markupPercent: matches.markupPercent,
-        });
+        if (rowCount)
+          await auditSelfServe(client, propertyId, system, "channel_live", {
+            ota,
+            mappings: open.planned.kind === "mappings" ? open.planned.ratePlans.length : 0,
+            markupPercent: matches.markupPercent,
+          });
       });
       return "done";
     } catch (error) {
@@ -446,12 +469,9 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           channel.phase === "going_live" &&
           !!(await readSelfServeGoLiveNotes(client, propertyId, ota)).openSentAt;
         if (!channel.selling && !openSent) return "not_live" as const;
-        // A pause that runs, or a go live that runs before anything may sell; a stopped one can be overtaken.
-        if (
-          !channel.problem &&
-          (channel.phase === "pausing" || (channel.phase === "going_live" && !openSent))
-        )
-          return "channel_busy" as const;
+        // Only a pause that runs; a stopped one can be pressed again. A go live of a channel that sells (or whose
+        // open mappings went out) is overtaken: its last step writes only while it's still `going_live`.
+        if (!channel.problem && channel.phase === "pausing") return "channel_busy" as const;
         if (channel.phase === "checking") await stopSelfServeCheck(client, propertyId, ota);
         await client.query(
           `UPDATE pms.channex_self_serve_channels

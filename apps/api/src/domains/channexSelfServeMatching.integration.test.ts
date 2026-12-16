@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   lockSelfServeChannel,
+  readSelfServeChannel,
   replaceSelfServeChannelRooms,
   type SelfServeStoredChannelRoom,
 } from "./channexSelfServeChannels.js";
@@ -2002,7 +2003,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         const checkId = await at.pass();
         expect(await at.going.goLive(owner(at.user), at.id, "booking_com", checkId)).toMatchObject({
           status: 202,
-          body: { channel: { phase: "going_live", selling: false } },
+          body: { channel: { phase: "going_live", selling: false, pausable: false } },
         });
         // Switched on with no sales anywhere, the bookings asked for again: then the feed.
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
@@ -2013,8 +2014,14 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         // The rates aren't open yet: nothing sells, it waits.
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
         expect((await at.channel()).phase).toBe("going_live");
+        expect((await readSelfServeChannel(db, at.id, "booking_com")).pausable).toBe(false);
         await at.openRates();
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        expect(await readSelfServeChannel(db, at.id, "booking_com")).toMatchObject({
+          phase: "live",
+          selling: true,
+          pausable: true,
+        });
         expect(at.state.settings.derived_option).toEqual(markup);
         expect(mappingRules(at.state.ratePlans)).toEqual(new Set([JSON.stringify(markup)]));
         expect(at.state.ratePlans).toHaveLength(8);
@@ -2044,7 +2051,10 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
           status: 202,
           body: { channel: { phase: "pausing", selling: true } },
         });
-        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        // No sales at once; "paused" once the go live's open send (just now) can't land any more.
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
+        expect(at.state.settings.derived_option).toEqual(closed);
+        expect(await at.going.advance(at.id, "booking_com", later(3))).toBe("done");
         expect(at.state.settings.derived_option).toEqual(closed);
         expect(mappingRules(at.state.ratePlans)).toEqual(new Set([JSON.stringify(closed)]));
         expect(at.state).toMatchObject({ active: true, activations: 1 });
@@ -2082,7 +2092,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         at.state.villaRateGone = true;
         const reads = at.state.ratesReads;
         await at.going.pause(owner(at.user), at.id, "booking_com");
-        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        expect(await at.going.advance(at.id, "booking_com", later(3))).toBe("done");
         expect(at.state.ratesReads).toBe(reads);
         expect(await at.channel()).toMatchObject({ phase: "paused", problem: null });
         expect(at.state.settings.derived_option).toEqual(closed);
@@ -2097,14 +2107,70 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         at.state.put = "lost";
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
         expect(await at.channel()).toMatchObject({ phase: "going_live", problem: null });
+        // The screens show Pause by `pausable`: true now, though Channex hasn't shown it selling.
+        expect(await readSelfServeChannel(db, at.id, "booking_com")).toMatchObject({
+          phase: "going_live",
+          selling: false,
+          pausable: true,
+        });
+        expect(await at.going.pause(owner(at.user), at.id, "booking_com")).toMatchObject({
+          status: 202,
+          body: { channel: { phase: "pausing", pausable: false } },
+        });
+        // No sales at once; "paused" only once the lost send can't land any more.
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
+        expect(at.state.settings.derived_option).toEqual(closed);
+        expect((await at.channel()).phase).toBe("pausing");
+        expect(await at.going.advance(at.id, "booking_com", later(3))).toBe("done");
+        expect(await at.channel()).toMatchObject({ phase: "paused", problem: null });
+        // It counts as having been live: it may have sold.
+        expect((await liveSince(at.id)).liveSince).not.toBeNull();
+        expect(at.state.settings.derived_option).toEqual(closed);
+      });
+
+      it("lets the owner pause a channel that sells while its go live with changes waits", async () => {
+        const at = await ready();
+        await toTheOpenSend(at);
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        await matching.save(owner(at.user), at.id, "booking_com", {
+          markupPercent: "20",
+          roomsReadAt: (await read(at.id)).roomsReadAt,
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: at.rooms.deluxe,
+              confirmMeals: standard(at.offers),
+            },
+            {
+              externalRoomId: "r2",
+              roomTypeId: at.rooms.villa,
+              confirmGuests: { channel: 6, room: 4 },
+            },
+            { externalRoomId: "r3", roomTypeId: null },
+          ],
+        });
+        await at.going.goLive(owner(at.user), at.id, "booking_com", await at.pass());
+        // A rate closed by a new version: the go live waits, and Booking.com sells on the old mappings meanwhile.
+        await db.query(
+          "UPDATE pms.channex_offer_targets SET sales_state = 'closed' WHERE id = $1",
+          [at.offers.villa],
+        );
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
+        expect(await readSelfServeChannel(db, at.id, "booking_com")).toMatchObject({
+          phase: "going_live",
+          selling: true,
+          pausable: true,
+        });
         expect(await at.going.pause(owner(at.user), at.id, "booking_com")).toMatchObject({
           status: 202,
           body: { channel: { phase: "pausing" } },
         });
         expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
         expect(await at.channel()).toMatchObject({ phase: "paused", problem: null });
-        // It counts as having been live: it may have sold.
-        expect((await liveSince(at.id)).liveSince).not.toBeNull();
+        expect(at.state.settings.derived_option).toEqual(closed);
+        // The go live it overtook sends nothing more.
+        await at.openRates();
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("idle");
         expect(at.state.settings.derived_option).toEqual(closed);
       });
 

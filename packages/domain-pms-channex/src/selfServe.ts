@@ -233,6 +233,12 @@ export type SelfServeChannel = Readonly<{
    * pause it whenever this is true.
    */
   selling: boolean;
+  /**
+   * Whether the owner can pause now (screen 6's Pause): the channel sells, or a go live has sent its mappings
+   * without "no sales", so Booking.com may sell whatever Channex answered (`selling` turns true only once Channex
+   * shows them). The API always sends it; absent only in answers from before it, where it reads as `selling`.
+   */
+  pausable?: boolean;
   /** When the channel was last switched on. Kept after a pause; going live with changes on a channel that
    * already sells doesn't move it. */
   liveSince: string | null;
@@ -769,9 +775,9 @@ export type SelfServeRemoveRefusal =
 /** 409 codes of POST …/channels/:ota/pause (202 with the phase `pausing`; puts "no sales" on the channel and
  * every mapping in Channex, nothing is deleted). Allowed whenever the channel is `selling` (else `not_live`), also
  * while a check runs, which it ends, and when a go live or a pause stopped with a `problem`; also once a go live
- * sent its mappings without "no sales", whatever Channex answered (Booking.com may sell from then on).
- * `channel_busy` only while a pause runs, or a go live before that send. There is no Resume: a paused channel goes
- * live again through the screen 5 check. */
+ * sent its mappings without "no sales", whatever Channex answered (Booking.com may sell from then on); a go live of a
+ * channel that sells is overtaken. `channel_busy` only while a pause runs. There is no Resume: a paused channel
+ * goes live again through the screen 5 check. */
 export type SelfServePauseRefusal = "not_live" | "channel_busy";
 
 /** 409 codes of POST …/channels/:ota/retry (202; runs the stopped step again). A go live whose check no longer
