@@ -125,6 +125,126 @@ export function bookingComMappings(
   return { kind: "mappings", ratePlans: [...ratePlans].sort(byRateAndGuests) };
 }
 
+/** A Booking.com rate by its room and rate ids. */
+export type BookingComRateKey = Readonly<{ externalRoomId: string; externalRateId: string }>;
+
+/**
+ * VAY-2712: `planned` plus every Booking.com rate the channel has mapped now (`current`, its `rate_plans` as read) that
+ * `planned` leaves out, kept with "no sales". Booking.com keeps its own values for a rate Channex doesn't map: left
+ * out, the rate would go on selling at the last prices Channex sent, on the free rooms Channex sends now. Only a rate
+ * Booking.com still has (`channelRates`) is kept; one it removed can't sell. A rate `planned` maps keeps only the guest
+ * counts `planned` gives it. A kept rate keeps the guest counts Booking.com still has for it, with one primary; in a
+ * room `planned` still sells, it takes that room's rate ids (the same free rooms), else it keeps the ids it had.
+ */
+export function keepDroppedBookingComMappings(
+  input: Readonly<{
+    planned: readonly BookingComMapping[];
+    current: unknown;
+    channelRates: readonly BookingComRateDetails[];
+  }>,
+): Readonly<{ ratePlans: readonly BookingComMapping[]; closed: readonly BookingComRateKey[] }> {
+  const key = (room: unknown, rate: unknown) => JSON.stringify([String(room), String(rate)]);
+  const mapped = new Set(
+    input.planned.map(({ settings }) => key(settings.room_type_code, settings.rate_plan_code)),
+  );
+  const dropped = new Map<
+    string,
+    {
+      channel: BookingComRateDetails;
+      held: { ratePlanId: string; occupancy: number; primary: boolean }[];
+    }
+  >();
+  for (const value of Array.isArray(input.current) ? input.current : []) {
+    const mapping = record(value);
+    const settings = record(mapping.settings);
+    const ratePlanId = mapping.rate_plan_id;
+    const occupancy = Number(settings.occupancy);
+    const rate = key(settings.room_type_code, settings.rate_plan_code);
+    if (
+      typeof ratePlanId !== "string" ||
+      !ratePlanId ||
+      !Number.isInteger(occupancy) ||
+      occupancy < 1
+    )
+      continue;
+    if (mapped.has(rate)) continue;
+    const channel = input.channelRates.find(
+      (one) => key(one.externalRoomId, one.externalRateId) === rate,
+    );
+    if (!channel) continue;
+    const entry = dropped.get(rate) ?? { channel, held: [] };
+    // One mapping per guest count: Channex wouldn't take two.
+    if (!entry.held.some((one) => one.occupancy === occupancy))
+      entry.held.push({ ratePlanId, occupancy, primary: settings.primary_occ === true });
+    dropped.set(rate, entry);
+  }
+  // A Booking.com room that still sells maps to one room type: a rate of it kept closed takes that room type's rate
+  // ids for its guest counts, so all of the room's rates send the same free rooms.
+  const roomNow = new Map<string, Map<number, string>>();
+  for (const { rate_plan_id, settings } of input.planned) {
+    const room = String(settings.room_type_code);
+    const byGuests = roomNow.get(room) ?? new Map<number, string>();
+    if (!byGuests.has(settings.occupancy)) byGuests.set(settings.occupancy, rate_plan_id);
+    roomNow.set(room, byGuests);
+  }
+  const kept: BookingComMapping[] = [];
+  const closed: BookingComRateKey[] = [];
+  const derivedOption = channexDerivedOption({ markupPercent: "0", stopSell: true });
+  for (const { channel, held: before } of dropped.values()) {
+    const now = roomNow.get(channel.externalRoomId);
+    // Only the guest counts Booking.com has now (a rate with one price takes one mapping), as for a planned rate.
+    let held = before
+      .filter((one) => !channel.occupancies.length || channel.occupancies.includes(one.occupancy))
+      .flatMap((one) => {
+        if (!now) return [one];
+        const ratePlanId = now.get(one.occupancy);
+        return ratePlanId ? [{ ...one, ratePlanId }] : [];
+      });
+    if (channel.pricingType === ONE_PRICE && held.length > 1) {
+      const most = channel.maxPersons ?? Math.max(...held.map((one) => one.occupancy));
+      const fits = held.filter((one) => one.occupancy <= most);
+      held = fits.length ? [fits.reduce((a, b) => (b.occupancy > a.occupancy ? b : a))] : [];
+    }
+    // Nothing fits any more (the room sells other guest counts now, or Booking.com changed the rate's): it's closed,
+    // so its price doesn't matter. One mapping at the most guests Booking.com takes now, on any of the room's ids.
+    if (!held.length) {
+      const counts = channel.occupancies.length
+        ? channel.occupancies
+        : [channel.maxPersons ?? Math.max(...before.map((one) => one.occupancy))];
+      const occupancy = Math.max(...counts);
+      const ratePlanId = now
+        ? (now.get(occupancy) ?? [...now.values()][0]!)
+        : (before.find((one) => one.occupancy === occupancy) ?? before[0]!).ratePlanId;
+      held = [{ ratePlanId, occupancy, primary: true }];
+    }
+    const primaries = held.filter((one) => one.primary);
+    const primary =
+      primaries.length === 1
+        ? primaries[0]!.occupancy
+        : Math.max(...held.map((one) => one.occupancy));
+    closed.push({ externalRoomId: channel.externalRoomId, externalRateId: channel.externalRateId });
+    for (const { ratePlanId, occupancy } of held)
+      kept.push({
+        rate_plan_id: ratePlanId,
+        settings: {
+          room_type_code: code(channel.externalRoomId),
+          rate_plan_code: code(channel.externalRateId),
+          occupancy,
+          pricing_type: channel.pricingType,
+          primary_occ: occupancy === primary,
+          readonly: channel.readonly,
+          derived_option: derivedOption,
+        },
+      });
+  }
+  return {
+    ratePlans: [...input.planned, ...kept].sort(byRateAndGuests),
+    closed: closed.sort((a, b) =>
+      key(a.externalRoomId, a.externalRateId) < key(b.externalRoomId, b.externalRateId) ? -1 : 1,
+    ),
+  };
+}
+
 /** The guest counts both sides have. A rate with one price (`Standard`) is sold once, at our price for as many guests
  * as it takes, or for our most when it takes more. */
 function soldOccupancies(channel: BookingComRateDetails, offer: ChannexOfferRate): number[] {

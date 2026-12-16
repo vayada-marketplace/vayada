@@ -9,12 +9,16 @@
  * 3. Every mapped rate open on the hotel's current binding, no price sync on its way, and no future night whose
  *    newest price send Channex didn't confirm.
  * 4. Last: the mappings and the channel without "no sales" (the markup kept), read back. Only then `selling`, `live`.
- * A channel that already sells (going live with changes) skips 1 and 2: its new mappings go out in 4.
+ * A channel that already sells (going live with changes) skips 1 and 2: its new mappings go out in 4. A rate the
+ * channel had mapped and the matches leave out stays mapped with "no sales" in 1 and 4 (VAY-2712): Booking.com would
+ * otherwise go on selling it at the last values Channex sent. Once 4's open send went out, Retry sends it again
+ * without closing first (Booking.com may be selling already), unless the channel was switched off since.
  *
  * Pause (decided 2026-12-13): "no sales" on the channel and on every mapping Channex has now, everything else kept
  * as it is, read back; the channel stays switched on, so bookings already made keep arriving. `paused` only once
  * Channex shows it. It needs nothing but the channel, so nothing about Booking.com's rates or ours can stop it. It
- * may overtake a go live from the moment its open mappings went out (they may sell, whatever Channex answered).
+ * may overtake a go live from the moment its open mappings went out (they may sell, whatever Channex answered). A
+ * pause that stops with a problem emails the ops recipient (`pauseStopped`, VAY-2712): the owner can't stop sales.
  *
  * Each step takes the channel's lease, calls Channex without a database connection, and writes only while it
  * still has the lease (channexSelfServeLease.ts). Every call is safe to repeat. A refusal stops the step with its
@@ -35,6 +39,7 @@ import {
 } from "../integrations/channexSelfServeChannelClient.js";
 import { channexPropertyLocalDate } from "./channexInitialAriDate.js";
 import { readSelfServeBookings } from "./channexSelfServeBookingsStep.js";
+import type { SelfServePauseStopped } from "./channexSelfServePauseAlert.js";
 import {
   lockSelfServeChannel,
   markupText,
@@ -92,6 +97,8 @@ export type ChannexSelfServeGoLiveDependencies = Readonly<{
   >;
   /** The pilot list: a hotel taken off it stops moving. */
   pilotIds: () => readonly string[];
+  /** VAY-2712: tells vayada staff that a pause stopped (`createSelfServePauseStoppedAlert`). */
+  pauseStopped?: (stopped: SelfServePauseStopped) => Promise<void>;
 }>;
 
 export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiveDependencies) {
@@ -116,7 +123,7 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
     };
     /** Stops the step with its problem, for the owner's Retry. */
     const stop = async (problem: SelfServeChannelProblem, reason: string) => {
-      // The owner can't stop sales then: say so where we look (a staff alert is the follow-up's).
+      // The owner can't stop sales then: say so where we look, and tell staff (below).
       if (pausing)
         console.error("Self-serve pause stopped: Booking.com may keep selling.", {
           propertyId,
@@ -124,7 +131,7 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           problem,
           reason,
         });
-      await write(lease, async (client) => {
+      const stopped = await write(lease, async (client) => {
         await client.query(
           `UPDATE pms.channex_self_serve_channels SET problem = $3, updated_at = clock_timestamp()
             WHERE property_id = $1::uuid AND ota = $2`,
@@ -138,6 +145,24 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           { ota, problem, reason },
         );
       });
+      // Only the step that wrote the problem tells staff; the email needs no database connection.
+      if (stopped && pausing && dependencies.pauseStopped)
+        await dependencies
+          .pauseStopped({
+            propertyId,
+            ota,
+            hotelId: row.otaPropertyId,
+            problem,
+            reason,
+            startedAt: row.phaseStartedAt,
+          })
+          .catch((error: unknown) =>
+            console.error("Self-serve pause stopped: the staff email failed.", {
+              propertyId,
+              ota,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
       return "done" as const;
     };
     // The problem the step stops with; each step of the go live names its own.
@@ -218,7 +243,11 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
 
       // The set the owner's check saw: go live confirmed it hasn't changed since.
       const matches = await savedMatches(row);
-      if (!row.selling) {
+      const notes = await readSelfServeGoLiveNotes(pool, propertyId, ota);
+      // 4's open send went out, and the channel is still on: Booking.com may sell already. A Retry sends it again
+      // rather than closing first; the bookings were placed before it went out, the prices are checked again.
+      const reopen = !!notes.openSentAt && channel.active;
+      if (!row.selling && !reopen) {
         // 1. Switched on, with "no sales" everywhere.
         const closed = await planSelfServeMappings({
           db: pool,
@@ -226,6 +255,7 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
           hotelId,
           matches,
           stopSell: true,
+          current: channel.ratePlans,
         });
         if (closed.planned.kind === "unusable") return await stop(problem, closed.planned.reason);
         // While the bookings and prices are waited for, every turn makes sure Channex still shows "no sales".
@@ -247,7 +277,6 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
 
         // 2. The bookings Channex has for it, every one placed.
         problem = "bookings_import_failed";
-        const notes = await readSelfServeGoLiveNotes(pool, propertyId, ota);
         if (!notes.bookingsLoadedAt) {
           if (!notes.bookingsAskedAt) {
             const noted = await write(
@@ -290,6 +319,7 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
         hotelId,
         matches,
         stopSell: false,
+        current: channel.ratePlans,
       });
       if (open.planned.kind === "unusable") return await stop(problem, open.planned.reason);
       // From here on Booking.com may sell, whatever Channex answers: noted first, so the owner can pause.
@@ -310,15 +340,17 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
         const { rowCount } = await client.query(
           `UPDATE pms.channex_self_serve_channels
               SET live_since = CASE WHEN selling THEN live_since ELSE clock_timestamp() END,
-                  selling = true, phase = 'live', problem = NULL, applied = $3::jsonb, changes_pending = false,
+                  selling = true, phase = 'live', problem = NULL, applied = $3::jsonb,
+                  closed_on_channel = $4::jsonb, changes_pending = false,
                   phase_started_at = clock_timestamp(), updated_at = clock_timestamp()
             WHERE property_id = $1::uuid AND ota = $2 AND phase = 'going_live'`,
-          [propertyId, ota, JSON.stringify(matches)],
+          [propertyId, ota, JSON.stringify(matches), JSON.stringify(open.closed)],
         );
         if (rowCount)
           await auditSelfServe(client, propertyId, system, "channel_live", {
             ota,
             mappings: open.planned.kind === "mappings" ? open.planned.ratePlans.length : 0,
+            closed: open.closed.length,
             markupPercent: matches.markupPercent,
           });
       });

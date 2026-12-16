@@ -25,6 +25,7 @@ import {
 } from "./channexSelfServeMatching.js";
 import { createChannexSelfServeCheck } from "./channexSelfServeCheck.js";
 import { createChannexSelfServeGoLive } from "./channexSelfServeGoLive.js";
+import type { SelfServePauseStopped } from "./channexSelfServePauseAlert.js";
 import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
 import { bookingComChannelRef, selfServeChannelTitle } from "./channexSelfServeLease.js";
 import {
@@ -433,11 +434,15 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         externalRateId: "a",
         name: "Standard",
         says: { meal: null, mealSure: true, cancellation: "free" },
+        readonly: false,
+        closedOnChannel: false,
       },
       {
         externalRateId: "b",
         name: "Breakfast, non-refundable",
         says: { meal: "breakfast", mealSure: true, cancellation: "non_refundable" },
+        readonly: false,
+        closedOnChannel: false,
       },
     ]);
     // Priced rooms only, in the hotel's order; the unpriced Budget Room can't be sold.
@@ -1383,6 +1388,10 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         ratesReads: 0,
         villaRateGone: false,
         pauses: 0,
+        /** What a PUT answered but not kept would have set (Channex may still apply it later). */
+        notKept: null as { ratePlans: unknown[]; derivedOption: unknown } | null,
+        /** The staff emails of stopped pauses (VAY-2712). */
+        alerts: [] as SelfServePauseStopped[],
         rooms: channelRooms,
         /** Free rooms Channex shows, per room and night. */
         free: { deluxe: 2, villa: 1 },
@@ -1483,7 +1492,10 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
               "settings_not_ours",
             );
           if (put === "lost") throw new ChannexChannelError("unknown", "channel_update", 504);
-          if (put === "not_kept") return;
+          if (put === "not_kept") {
+            state.notKept = { ratePlans: [...ratePlans], derivedOption };
+            return;
+          }
           state.ratePlans = [...ratePlans];
           state.settings = { ...state.settings, derived_option: derivedOption };
           if (put === "taken_unanswered")
@@ -1590,7 +1602,14 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         if (answer.status !== 202) throw new Error(JSON.stringify(answer.body));
         return answer;
       };
-      const going = createChannexSelfServeGoLive({ pool: db, channex, pilotIds: () => [at.id] });
+      const going = createChannexSelfServeGoLive({
+        pool: db,
+        channex,
+        pilotIds: () => [at.id],
+        pauseStopped: async (stopped) => {
+          state.alerts.push(stopped);
+        },
+      });
       /** The check passes: every step, with the bookings' feed read. */
       const pass = async () => {
         const started = await check.start(owner(at.user), at.id, "booking_com");
@@ -2338,6 +2357,192 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
           applied: { markupPercent: "20" },
         });
         expect((await liveSince(at.id)).liveSince!.toISOString()).toBe(since.toISOString());
+      });
+
+      it("keeps a rate dropped by a go live with changes mapped with no sales, and says so in matching (VAY-2712)", async () => {
+        const at = await ready();
+        await at.openRates();
+        await at.going.goLive(owner(at.user), at.id, "booking_com", await at.pass());
+        await at.going.advance(at.id, "booking_com", now);
+        await at.pulled();
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        const villa = (ratePlans: unknown[]) =>
+          (ratePlans as { settings: { room_type_code: string; derived_option: unknown } }[]).filter(
+            (mapping) => mapping.settings.room_type_code === "r2",
+          );
+        expect(villa(at.state.ratePlans)).toHaveLength(4);
+        const closedOnChannel = async () =>
+          (await read(at.id)).channelRooms.flatMap((room) =>
+            room.rates.flatMap((rate) =>
+              rate.closedOnChannel ? [`${room.externalRoomId}/${rate.externalRateId}`] : [],
+            ),
+          );
+        expect(await closedOnChannel()).toEqual([]);
+        expect((await read(at.id)).channelRooms[0]!.rates[0]).toMatchObject({ readonly: false });
+
+        // The owner stops selling the villa on Booking.com: its rate is dropped from the matches.
+        const saved = async (villaRoom: string | null) => {
+          const answer = await matching.save(owner(at.user), at.id, "booking_com", {
+            markupPercent: "15",
+            roomsReadAt: (await read(at.id)).roomsReadAt,
+            rooms: [
+              {
+                externalRoomId: "r1",
+                roomTypeId: at.rooms.deluxe,
+                confirmMeals: standard(at.offers),
+              },
+              villaRoom
+                ? {
+                    externalRoomId: "r2",
+                    roomTypeId: villaRoom,
+                    confirmGuests: { channel: 6, room: 4 },
+                  }
+                : { externalRoomId: "r2", roomTypeId: null },
+              { externalRoomId: "r3", roomTypeId: null },
+            ],
+          });
+          if (answer.status !== 200) throw new Error(JSON.stringify(answer.body));
+        };
+        await saved(null);
+        // Before the send: the next one keeps it closed, so the extranet note leaves it out.
+        expect(await closedOnChannel()).toEqual(["r2/c"]);
+        await at.going.goLive(owner(at.user), at.id, "booking_com", await at.pass());
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        // Still mapped, every guest count with no sales; the deluxe rates sell.
+        expect(villa(at.state.ratePlans)).toHaveLength(4);
+        expect(mappingRules(villa(at.state.ratePlans))).toEqual(
+          new Set([JSON.stringify({ stop_sell: [["set", true]] })]),
+        );
+        expect(
+          mappingRules(
+            (at.state.ratePlans as { settings: { room_type_code: string } }[]).filter(
+              (mapping) => mapping.settings.room_type_code === "r1",
+            ),
+          ),
+        ).toEqual(new Set([JSON.stringify(markup)]));
+        expect(at.state.settings.derived_option).toEqual(markup);
+        const row = (
+          await db.query<{ closed: unknown }>(
+            `SELECT closed_on_channel AS closed FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+            [at.id],
+          )
+        ).rows[0]!;
+        expect(row.closed).toEqual([{ externalRoomId: "r2", externalRateId: "c" }]);
+        expect(await at.channel()).toMatchObject({ phase: "live", changesPending: false });
+        expect(await closedOnChannel()).toEqual(["r2/c"]);
+
+        // Selling the villa again maps it as planned, with the markup and no closed rate left.
+        await saved(at.rooms.villa);
+        expect(await closedOnChannel()).toEqual([]);
+        await at.going.goLive(owner(at.user), at.id, "booking_com", await at.pass());
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        expect(mappingRules(villa(at.state.ratePlans))).toEqual(new Set([JSON.stringify(markup)]));
+        expect(
+          (
+            await db.query<{ closed: unknown }>(
+              `SELECT closed_on_channel AS closed FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+              [at.id],
+            )
+          ).rows[0]!.closed,
+        ).toEqual([]);
+      });
+
+      it("keeps a dropped rate closed in the check of a channel that doesn't sell (VAY-2712)", async () => {
+        const at = await ready();
+        await at.pass();
+        expect(at.state.ratePlans).toHaveLength(8);
+        await matching.save(owner(at.user), at.id, "booking_com", {
+          markupPercent: "15",
+          roomsReadAt: (await read(at.id)).roomsReadAt,
+          rooms: [
+            {
+              externalRoomId: "r1",
+              roomTypeId: at.rooms.deluxe,
+              confirmMeals: standard(at.offers),
+            },
+            { externalRoomId: "r2", roomTypeId: null },
+            { externalRoomId: "r3", roomTypeId: null },
+          ],
+        });
+        await at.pass();
+        // Every mapping has no sales before go live; the villa's rate stays mapped.
+        expect(at.state.ratePlans).toHaveLength(8);
+        const villa = (
+          at.state.ratePlans as { settings: { room_type_code: string; derived_option: unknown } }[]
+        )
+          .filter((mapping) => mapping.settings.room_type_code === "r2")
+          .map((mapping) => mapping.settings.derived_option);
+        expect(new Set(villa.map((rules) => JSON.stringify(rules)))).toEqual(
+          new Set([JSON.stringify({ stop_sell: [["set", true]] })]),
+        );
+        expect(
+          (
+            await db.query<{ closed: unknown }>(
+              `SELECT closed_on_channel AS closed FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+              [at.id],
+            )
+          ).rows[0]!.closed,
+        ).toEqual([{ externalRoomId: "r2", externalRateId: "c" }]);
+      });
+
+      it("retries a go live whose open send went out without closing first (VAY-2712)", async () => {
+        const at = await ready();
+        await toTheOpenSend(at);
+        // Channex answers the open send but doesn't show it, until the go live's time is up.
+        at.state.put = "not_kept";
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("waiting");
+        at.state.put = "not_kept";
+        expect(await at.going.advance(at.id, "booking_com", later(31))).toBe("done");
+        expect(await at.channel()).toMatchObject({ phase: "going_live", problem: "send_failed" });
+        // A go live that stops is no pause: staff aren't emailed.
+        expect(at.state.alerts).toEqual([]);
+        // Channex applied it late: Booking.com sells.
+        at.state.ratePlans = at.state.notKept!.ratePlans;
+        at.state.settings = {
+          ...at.state.settings,
+          derived_option: at.state.notKept!.derivedOption,
+        };
+        const puts = at.state.puts;
+        expect((await at.going.retry(owner(at.user), at.id, "booking_com")).status).toBe(202);
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        // Nothing closed it again on the way: Channex already shows the open set.
+        expect(at.state.puts).toBe(puts);
+        expect(at.state.settings.derived_option).toEqual(markup);
+        expect(await at.channel()).toMatchObject({ phase: "live", problem: null });
+      });
+
+      it("emails staff once when a pause stops, with the hotel, the problem and the reason (VAY-2712)", async () => {
+        const at = await ready();
+        await toTheOpenSend(at);
+        expect(await at.going.advance(at.id, "booking_com", now)).toBe("done");
+        await at.going.pause(owner(at.user), at.id, "booking_com");
+        at.state.put = "refused";
+        expect(await at.going.advance(at.id, "booking_com", later(3))).toBe("done");
+        expect(await at.channel()).toMatchObject({ phase: "pausing", problem: "pause_failed" });
+        const started = (
+          await db.query<{ startedAt: Date; hotelId: string }>(
+            `SELECT phase_started_at AS "startedAt", ota_property_id AS "hotelId"
+               FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+            [at.id],
+          )
+        ).rows[0]!;
+        expect(at.state.alerts).toEqual([
+          {
+            propertyId: at.id,
+            ota: "booking_com",
+            hotelId: started.hotelId,
+            problem: "pause_failed",
+            reason: "validation_error",
+            startedAt: started.startedAt,
+          },
+        ]);
+        // A stopped pause isn't moved on, so nothing more is sent; Retry pauses.
+        expect(await at.going.advance(at.id, "booking_com", later(4))).toBe("idle");
+        expect(at.state.alerts).toHaveLength(1);
+        await at.going.retry(owner(at.user), at.id, "booking_com");
+        expect(await at.going.advance(at.id, "booking_com", later(5))).toBe("done");
+        expect(await at.channel()).toMatchObject({ phase: "paused", problem: null });
+        expect(at.state.alerts).toHaveLength(1);
       });
 
       it("ends a running check when the owner pauses, and a paused channel's failed check goes back to paused", async () => {

@@ -357,7 +357,18 @@ export type SelfServeChannelRoom = Readonly<{
   name: string;
   /** The most guests the channel sells it for; null when the channel doesn't say. */
   maxGuests: number | null;
-  rates: readonly Readonly<{ externalRateId: string; name: string; says: SelfServeRateSays }>[];
+  rates: readonly Readonly<{
+    externalRateId: string;
+    name: string;
+    says: SelfServeRateSays;
+    /** VAY-2712: Booking.com derives the rate from another of its rates, so it follows that rate's prices. GET
+     * matching always sends it; false for Airbnb. */
+    readonly?: boolean;
+    /** VAY-2712: Channex keeps the rate mapped with "no sales", so Booking.com doesn't sell it: it was mapped by an
+     * earlier send and the saved matches place it on no offer (the next send keeps it closed). GET matching always
+     * sends it; false for Airbnb. */
+    closedOnChannel?: boolean;
+  }>[];
 }>;
 
 /**

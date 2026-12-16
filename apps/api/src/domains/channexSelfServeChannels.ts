@@ -140,6 +140,8 @@ export type SelfServeChannelRow = Readonly<{
   markupPercent: string;
   /** What Channex has: `selfServeMatchesDocument` of the matches and markup the check or go live wrote. */
   applied: SelfServeMatchesDocument | null;
+  /** VAY-2712: the rates that send kept mapped with "no sales", as [{externalRoomId, externalRateId}]. */
+  closedOnChannel: unknown;
   changesPending: boolean;
   liveSince: Date | null;
   roomsReadAt: Date | null;
@@ -160,6 +162,8 @@ export type SelfServeStoredChannelRoom = Readonly<{
     name: string;
     mealPlan: string | null;
     refundable: boolean | null;
+    /** VAY-2712: Booking.com derives the rate from another of its rates. Missing on rooms read before. */
+    readonly?: boolean;
   }>[];
 }>;
 
@@ -224,7 +228,8 @@ export function markupText(value: string): string {
 const CHANNEL_COLUMNS = `c.property_id::text AS "propertyId", c.ota, c.phase, c.problem, c.selling,
   c.ota_property_id AS "otaPropertyId", c.ota_property_name AS "otaPropertyName",
   c.channex_channel_id::text AS "channexChannelId", c.markup_percent::text AS "markupPercent",
-  c.applied, c.changes_pending AS "changesPending", c.live_since AS "liveSince",
+  c.applied, c.closed_on_channel AS "closedOnChannel", c.changes_pending AS "changesPending",
+  c.live_since AS "liveSince",
   c.rooms_read_at AS "roomsReadAt", c.step_job_id::text AS "stepJobId",
   c.phase_started_at AS "phaseStartedAt", c.created_at AS "createdAt",
   c.updated_at AS "updatedAt"`;

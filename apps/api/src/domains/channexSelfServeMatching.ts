@@ -33,8 +33,10 @@ import {
   readSelfServeChannelRooms,
   readSelfServeMatches,
   replaceSelfServeMatches,
+  selfServeMatchesDocument,
   type ChannexSelfServeChannelsPort,
   type SelfServeAnswer,
+  type SelfServeMatchesDocument,
   type SelfServeStoredChannelRoom,
   type SelfServeStoredMatch,
 } from "./channexSelfServeChannels.js";
@@ -174,6 +176,9 @@ type ChannelState = Readonly<{
   phase: Exclude<SelfServeChannelPhase, "not_connected">;
   markupPercent: string;
   roomsReadAt: Date | null;
+  /** What the last send mapped, and the rates it kept mapped with "no sales" (VAY-2712). */
+  applied: SelfServeMatchesDocument | null;
+  closedOnChannel: unknown;
 }>;
 
 /** Matching starts once the channel is connected and its rooms are read. */
@@ -193,9 +198,46 @@ function channelRoomView(room: SelfServeStoredChannelRoom): SelfServeChannelRoom
       externalRateId: rate.externalRateId,
       name: rate.name,
       says: rateSays(rate),
+      readonly: rate.readonly === true,
+      // Set by the matching's answer, which knows what Channex has mapped.
+      closedOnChannel: false,
     })),
   };
 }
+
+/**
+ * VAY-2712: the channel's rates that Channex keeps mapped with "no sales" once the saved matches are sent: mapped by
+ * an earlier send (open in `applied`, or already kept closed) and placed on no offer now. Each send keeps such a
+ * rate with "no sales" (`keepDroppedBookingComMappings`), so Booking.com doesn't sell it at its own values.
+ */
+function closedOnChannel(
+  channel: Pick<ChannelState, "applied" | "closedOnChannel">,
+  stored: readonly SelfServeStoredMatch[],
+): Set<string> {
+  const placed = new Set(
+    selfServeMatchesDocument("0", stored).rooms.flatMap((room) =>
+      room.rates.map((rate) => rateKey(room.externalRoomId, rate.externalRateId)),
+    ),
+  );
+  const kept = Array.isArray(channel.closedOnChannel) ? channel.closedOnChannel : [];
+  const mapped = [
+    ...(channel.applied?.rooms ?? []).flatMap((room) =>
+      room.rates
+        .filter((rate) => rate.offerId !== null)
+        .map((rate) => rateKey(room.externalRoomId, rate.externalRateId)),
+    ),
+    ...kept.flatMap((rate: unknown) => {
+      const { externalRoomId, externalRateId } = (rate ?? {}) as Record<string, unknown>;
+      return typeof externalRoomId === "string" && typeof externalRateId === "string"
+        ? [rateKey(externalRoomId, externalRateId)]
+        : [];
+    }),
+  ];
+  return new Set(mapped.filter((key) => !placed.has(key)));
+}
+
+const rateKey = (externalRoomId: string, externalRateId: string) =>
+  JSON.stringify([externalRoomId, externalRateId]);
 
 /** A room's rates on a vayada room as they'd be saved: the offer's Channex target (null: not sold), and
  * the offer's meals where the rate doesn't say and the owner has to confirm them. */
@@ -302,7 +344,7 @@ async function readMatches(db: Db, propertyId: string, ota: ChannelManagerOta) {
   const current = stored.filter(
     (match) => match.roomTypeId === null || existing.has(match.roomTypeId),
   );
-  return { channelRooms, vayadaRooms, ...matchesOf(channelRooms, vayadaRooms, current) };
+  return { channelRooms, vayadaRooms, stored, ...matchesOf(channelRooms, vayadaRooms, current) };
 }
 
 /**
@@ -325,11 +367,24 @@ async function matchingAnswer(
   ota: ChannelManagerOta,
   channel: ChannelState & { roomsReadAt: Date },
 ): Promise<SelfServeMatching> {
-  const { channelRooms, vayadaRooms, matches, complete } = await readMatches(db, propertyId, ota);
+  const { channelRooms, vayadaRooms, stored, matches, complete } = await readMatches(
+    db,
+    propertyId,
+    ota,
+  );
+  const closed = ota === "booking_com" ? closedOnChannel(channel, stored) : new Set<string>();
   return {
     ota,
     markupPercent: markupText(channel.markupPercent),
-    channelRooms,
+    channelRooms: channelRooms.map((room) => ({
+      ...room,
+      rates: room.rates.map((rate) => ({
+        ...rate,
+        // A derived rate may not take "no sales" on Booking.com: the safe side is to say it may sell.
+        closedOnChannel:
+          !rate.readonly && closed.has(rateKey(room.externalRoomId, rate.externalRateId)),
+      })),
+    })),
     vayadaRooms,
     matches,
     complete,
@@ -447,7 +502,8 @@ async function readChannelState(
   ota: ChannelManagerOta,
 ): Promise<ChannelState | null> {
   const { rows } = await db.query<ChannelState>(
-    `SELECT phase, markup_percent::text AS "markupPercent", rooms_read_at AS "roomsReadAt"
+    `SELECT phase, markup_percent::text AS "markupPercent", rooms_read_at AS "roomsReadAt", applied,
+            closed_on_channel AS "closedOnChannel"
        FROM pms.channex_self_serve_channels WHERE property_id = $1::uuid AND ota = $2`,
     [propertyId, ota],
   );
