@@ -125,6 +125,57 @@ const connectedView = {
   },
 };
 
+// VAY-2712: the saved matches screen 5 reads once a check is done. With `left`, Booking.com keeps selling a rate
+// placed on no offer and a room on "Don't sell this room" with its extranet's own values.
+const says = { meal: null, mealSure: true, cancellation: null };
+const placed = (externalRoomId: string, roomTypeId: string | null, rates: unknown[]) => ({
+  externalRoomId,
+  decided: true,
+  roomTypeId,
+  rates,
+  outdated: false,
+  suggested: false,
+  guestWarning: false,
+  guestWarningConfirmed: false,
+  mealWarning: false,
+  mealWarningConfirmed: false,
+});
+const matching = (left: boolean) => ({
+  ota: "booking_com",
+  markupPercent: "15",
+  channelRooms: left
+    ? [
+        {
+          externalRoomId: "bdc-deluxe",
+          name: "Deluxe Double Room",
+          maxGuests: 2,
+          rates: [
+            { externalRateId: "bdc-flex", name: "Standard Rate", says },
+            { externalRateId: "bdc-genius", name: "Genius Rate", says },
+          ],
+        },
+        {
+          externalRoomId: "bdc-annex",
+          name: "Annex Room",
+          maxGuests: 2,
+          rates: [{ externalRateId: "bdc-annex-flex", name: "Standard Rate", says }],
+        },
+      ]
+    : [],
+  vayadaRooms: [],
+  matches: left
+    ? [
+        placed("bdc-deluxe", "room-deluxe", [
+          { externalRateId: "bdc-flex", offerId: "offer-flex" },
+          { externalRateId: "bdc-genius", offerId: null },
+        ]),
+        placed("bdc-annex", null, []),
+      ]
+    : [],
+  complete: true,
+  roomsReadAt: "2026-12-12T09:00:00.000Z",
+});
+
 /** The pilot hotel, its set-up done; `channels()` answers what the channels read now, `view()` the page's
  * own Channel manager view. */
 async function openPage(
@@ -142,6 +193,9 @@ async function openPage(
   await page.route(`${selfServe}/setup`, (route) => route.fulfill({ json: { setup: done } }));
   await page.route(`${selfServe}/channels`, (route) =>
     route.fulfill({ json: { owner, channels: channels() } }),
+  );
+  await page.route(`${selfServe}/channels/*/matching`, (route) =>
+    route.fulfill({ json: matching(false) }),
   );
 }
 
@@ -179,6 +233,9 @@ test("checks and goes live on Booking.com, then shows it live above the page, on
   await page.route(`${selfServe}/channels/booking_com/go-live-check`, (route) =>
     route.fulfill({ json: { check: passed } }),
   );
+  await page.route(`${selfServe}/channels/booking_com/matching`, (route) =>
+    route.fulfill({ json: matching(true) }),
+  );
   const bodies: unknown[] = [];
   await page.route(`${selfServe}/channels/booking_com/go-live`, (route) => {
     bodies.push(route.request().postDataJSON());
@@ -202,6 +259,12 @@ test("checks and goes live on Booking.com, then shows it live above the page, on
   ).toBeVisible();
   await expect(
     screen.getByText("Deluxe Room, March 1, 2027, for 2 guests: your price IDR", { exact: false }),
+  ).toBeVisible();
+  // What Booking.com keeps selling from its extranet (VAY-2712).
+  await expect(screen.getByText("Close these in the Booking.com extranet")).toBeVisible();
+  await expect(screen.getByText("Deluxe Double Room: Genius Rate")).toBeVisible();
+  await expect(
+    screen.getByText("Annex Room: every rate (“Don't sell this room”)", { exact: true }),
   ).toBeVisible();
   await expectNoSidewaysScroll(page);
 
