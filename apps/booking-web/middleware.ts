@@ -279,5 +279,9 @@ export const config = {
     // and kinds of file Booking never serves: scripts, settings, data and backups, keys and logs.
     // Real files (public/, robots.txt, sitemap.xml) must stay out; middleware.test.ts checks them.
     "/((?!_next|_vercel|\\.well-known(?:/|$)|api/(?:booking-web|hotels|health)(?:/|$)).*\\.(?:php|php5|phtml|asp|aspx|axd|jsp|cgi|pl|py|rb|sh|env|yml|yaml|ini|conf|cfg|config|properties|toml|json|inc|settings|tfstate|tfvars|sql|sqlite|db|dump|bak|backup|old|orig|save|swp|tmp|zip|tar|gz|tgz|bz2|7z|rar|pem|key|crt|pfx|p12|log))",
+    // VAY-2713: API addresses Booking doesn't serve (`/api/v1/users`, `/api/graphql`, `/trpc/…`),
+    // which the pages' matcher skips, so each one rendered Next's full 404 page. Booking serves only
+    // app/api/health and next.config.js's rewrites to the API; middleware.test.ts keeps them out.
+    "/(trpc.*|api(?!/(?:booking-web|hotels|health)(?:/|$)).*)",
   ],
 };

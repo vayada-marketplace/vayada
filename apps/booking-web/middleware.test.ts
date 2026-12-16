@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
@@ -389,5 +390,72 @@ describe("Booking Web files scanners look for", () => {
   it("still runs for every page", () => {
     for (const address of ["/", "/de", "/book", "/de/booking/VAY-1", "/wp-admin"])
       expect(reachesMiddleware(address), address).toBe(true);
+  });
+});
+
+// VAY-2713: the pages' matcher skips `api` and `trpc`, so these used to render Next's full 404.
+describe("Booking Web API addresses it doesn't serve", () => {
+  beforeEach(() => vi.resetAllMocks());
+  const host = "hotel-alpenrose.next-booking.vayada.com";
+  const reachesMiddleware = (address: string) =>
+    unstable_doesMiddlewareMatch({ config, url: `https://${host}${address}` });
+
+  it.each([
+    "/api",
+    "/api/",
+    "/api/v1/users",
+    "/api/graphql",
+    "/api/auth/session",
+    "/api/x.html",
+    "/api/booking-webhooks",
+    "/api/hotel",
+    "/api/healthz",
+    "/apidocs",
+    "/trpc",
+    "/trpc/user.list",
+    "/trpc/booking-web/x",
+  ])("%s is the plain 404, with no host lookup", async (address) => {
+    expect(reachesMiddleware(address)).toBe(true);
+    for (const method of ["GET", "POST"]) {
+      const response = await middleware(
+        new NextRequest(`https://${host}${address}`, { method, headers: { host } }),
+      );
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain("This page could not be found.");
+    }
+    expect(bookingWebPublicApi.resolveHost).not.toHaveBeenCalled();
+  });
+
+  // Every route handler under app/api and every rewrite of an API address to the API must keep
+  // reaching Next. A new one that the matcher doesn't leave out fails here.
+  it("never touches the API addresses Booking serves", async () => {
+    const apiFolder = path.join(__dirname, "app", "api");
+    const handlers = readdirSync(apiFolder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && /^route\.(?:ts|tsx|js)$/.test(entry.name))
+      .map((entry) =>
+        path
+          .join("/api", path.relative(apiFolder, entry.parentPath))
+          .replace(/\[\[?\.\.\.[^\]]+\]\]?/g, "x/y")
+          .replace(/\[[^\]]+\]/g, "x"),
+      );
+    expect(handlers).toEqual(["/api/health"]);
+
+    const nextConfig = createRequire(import.meta.url)("./next.config.js") as {
+      rewrites: () => Promise<{ source: string; destination: string }[]>;
+    };
+    const rewrites = (await nextConfig.rewrites()).filter((rule) =>
+      /^\/(?:api|trpc)/.test(rule.source),
+    );
+    expect(rewrites.map((rule) => rule.source)).toEqual([
+      "/api/booking-web/:path*",
+      "/api/hotels/:path*",
+    ]);
+    const rewritten = rewrites.flatMap((rule) => {
+      const base = rule.source.replace(/\/:path\*$/, "");
+      return [base, `${base}/hosts/booking.hotel.pl`, `${base}/x/y.json`];
+    });
+
+    for (const address of [...handlers, ...rewritten])
+      expect(reachesMiddleware(address), address).toBe(false);
   });
 });
