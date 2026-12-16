@@ -29,6 +29,7 @@ import {
   registerPartnerAppIntoSecretStore,
 } from "./platform/partnerAppRegistration.js";
 import { copyPartnerSecretToKeychain } from "./platform/partnerSecretToKeychain.js";
+import { setPartnerWebhook } from "./platform/partnerWebhookAddress.js";
 
 /**
  * VAY-2436: a hotel connects a partner app once and the app gets tokens for that hotel only; a
@@ -781,5 +782,119 @@ describe.skipIf(!url)("partner apps and the hotel's one-time approval (VAY-2436)
     );
     expect(after.rows[0].n).toBe(before.rows[0].n);
     expect(secrets.has("partner-apps/test/no-key")).toBe(false);
+  });
+
+  it("sets a registered app's webhook address with a new signing secret, and clears it (VAY-2441)", async () => {
+    const registered = await registerPartnerApp(pool, {
+      name: "Later webhook partner",
+      redirectUris: ["https://partner.example/callback"],
+      scopes: ["promo_codes", "bookings"],
+      webhookUrl: null,
+      contactEmail: null,
+      termsVersion: "partner-contract-2026-10-31",
+    });
+    const signingKey = randomBytes(32);
+    const secrets = new Map<string, string>();
+    const store = async (name: string, value: string) => {
+      secrets.set(name, value);
+    };
+    const appRow = async () =>
+      (
+        await admin.query(
+          `SELECT webhook_url AS "webhookUrl", webhook_secret_version AS "version"
+           FROM distribution.external_api_clients WHERE public_client_id = $1`,
+          [registered.clientId],
+        )
+      ).rows[0];
+    const url = "https://tunnel.example/webhooks/vayada";
+
+    // Set: the address and the next secret version, whose secret only the store holds.
+    expect(
+      await setPartnerWebhook(
+        pool,
+        { clientId: registered.clientId, webhookUrl: url },
+        "partner-apps/test/later-webhook",
+        store,
+        signingKey,
+      ),
+    ).toEqual({ appId: registered.appId, webhookSecretVersion: 2 });
+    expect(await appRow()).toEqual({ webhookUrl: url, version: 2 });
+    const text = secrets.get("partner-apps/test/later-webhook")!;
+    expect(JSON.parse(text)).toEqual({
+      clientId: registered.clientId,
+      webhookSigningSecret: deriveWebhookSigningSecret(signingKey, registered.clientId, 2),
+    });
+
+    // The Mac command hands over the webhook secret alone; the client secret stays as it was.
+    const keychain = new Map([
+      ["VAYADA_CLIENT_ID", registered.clientId],
+      ["VAYADA_CLIENT_SECRET", registered.clientSecret],
+    ]);
+    const handed = await copyPartnerSecretToKeychain({
+      secretName: "partner-apps/test/later-webhook",
+      source: { read: async () => text, delete: async () => undefined },
+      keychain: {
+        write: async (account, value) => {
+          keychain.set(account, value);
+        },
+        read: async (account) => keychain.get(account) ?? null,
+      },
+    });
+    expect(handed).toEqual({
+      clientId: registered.clientId,
+      stored: ["VAYADA_CLIENT_ID", "VAYADA_WEBHOOK_SECRET"],
+      replaced: [],
+      leftOver: ["VAYADA_CLIENT_SECRET"],
+    });
+    expect(keychain.get("VAYADA_CLIENT_SECRET")).toBe(registered.clientSecret);
+    expect(keychain.get("VAYADA_WEBHOOK_SECRET")).toBe(
+      deriveWebhookSigningSecret(signingKey, registered.clientId, 2),
+    );
+
+    // The store fails: nothing changes. An unknown app: refused, nothing stored.
+    await expect(
+      setPartnerWebhook(
+        pool,
+        { clientId: registered.clientId, webhookUrl: "https://other.example/hook" },
+        "partner-apps/test/failed",
+        async () => {
+          throw new Error("timeout");
+        },
+        signingKey,
+      ),
+    ).rejects.toBeInstanceOf(PartnerRegistrationIncomplete);
+    expect(await appRow()).toEqual({ webhookUrl: url, version: 2 });
+    await expect(
+      setPartnerWebhook(
+        pool,
+        { clientId: "partner_000000000000000000000000", webhookUrl: url },
+        "partner-apps/test/unknown",
+        store,
+        signingKey,
+      ),
+    ).rejects.toThrow("No active partner app has that client id");
+    expect(secrets.has("partner-apps/test/unknown")).toBe(false);
+
+    // Without the signing key: refused before anything is written.
+    await expect(
+      setPartnerWebhook(
+        pool,
+        { clientId: registered.clientId, webhookUrl: url },
+        "partner-apps/test/no-key",
+        store,
+        null,
+      ),
+    ).rejects.toThrow("PARTNER_WEBHOOK_SIGNING_KEY");
+
+    // Clear: no address, the version kept, nothing handed over.
+    await setPartnerWebhook(
+      pool,
+      { clientId: registered.clientId, webhookUrl: null },
+      null,
+      store,
+      null,
+    );
+    expect(await appRow()).toEqual({ webhookUrl: null, version: 2 });
+    expect([...secrets.keys()]).toEqual(["partner-apps/test/later-webhook"]);
   });
 });
