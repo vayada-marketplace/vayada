@@ -49,6 +49,8 @@ export type SelfServeCheckNotes = Readonly<{
   bookingsAskedAt?: string;
   bookingsLoadedAt?: string;
   priceBlockers?: readonly SelfServeGoLiveBlocker[];
+  /** The go live that used this check (channexSelfServeGoLive.ts): when its bookings were asked for and loaded. */
+  goLive?: Readonly<{ bookingsAskedAt?: string; bookingsLoadedAt?: string }>;
 }>;
 /** One run of a check: Retry runs the same check again, and a step of the run before may still be on its way. */
 export type SelfServeCheckRun = Readonly<{ checkId: string; run: string }>;
@@ -118,6 +120,50 @@ export async function stampSelfServeCheck(
     [checkId, run, note],
   );
   return rowCount === 1;
+}
+
+/** The go live's notes on the check it went live with (the channel's last one), by the database's clock. */
+export async function readSelfServeGoLiveNotes(
+  db: Db,
+  propertyId: string,
+  ota: ChannelManagerOta,
+): Promise<NonNullable<SelfServeCheckNotes["goLive"]>> {
+  const row = await lastCheck(db, propertyId, ota);
+  return row?.result.goLive ?? {};
+}
+
+/** Notes the database's time under `note` in the go live's notes, on the channel's last check. */
+export async function stampSelfServeGoLive(
+  client: Db,
+  propertyId: string,
+  ota: ChannelManagerOta,
+  note: "bookingsAskedAt" | "bookingsLoadedAt",
+): Promise<void> {
+  await client.query(
+    `UPDATE pms.channex_self_serve_go_live_checks
+        SET result = result || jsonb_build_object('goLive',
+              COALESCE(result->'goLive', '{}'::jsonb) || jsonb_build_object($3::text, clock_timestamp())),
+            updated_at = clock_timestamp()
+      WHERE id = (SELECT id FROM pms.channex_self_serve_go_live_checks
+                   WHERE property_id = $1::uuid AND ota = $2 ORDER BY started_at DESC, id DESC LIMIT 1)`,
+    [propertyId, ota, note],
+  );
+}
+
+/** A pause ends the channel's running check, in the caller's transaction with the channel's row locked: it reads
+ * `done` with the blocker `check_stopped`, and its steps still on their way write nothing more. */
+export async function stopSelfServeCheck(
+  client: Db,
+  propertyId: string,
+  ota: ChannelManagerOta,
+): Promise<void> {
+  await client.query(
+    `UPDATE pms.channex_self_serve_go_live_checks
+        SET status = 'done', blockers = '{check_stopped}', finished_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+      WHERE property_id = $1::uuid AND ota = $2 AND status = 'running'`,
+    [propertyId, ota],
+  );
 }
 
 /** The channel's last check, as the screen reads it. Null before the first one. */
@@ -315,7 +361,8 @@ export async function saveSelfServeCheckStep(
 /**
  * Ends this run of the check, in the caller's transaction. Without blockers the channel is ready to go live; a step
  * that hasn't answered throws `self_serve_check_incomplete`, and the caller has to end the run with a problem then.
- * With blockers it goes back to where it stood. A step that failed (`problem`) leaves it `checking` for Retry.
+ * With blockers it goes back to where it stood. A step that failed (`problem`) leaves a channel that never went live
+ * `checking` for Retry; one that was live goes back to where it stood.
  * False: this run is over (a pause ended it, or Retry started another).
  */
 export async function finishSelfServeCheck(
@@ -346,12 +393,20 @@ export async function finishSelfServeCheck(
   if (!done) return false;
   if (!blockers.length && !everyStepDone(done.result))
     throw new Error("self_serve_check_incomplete");
+  // A step that failed keeps a channel that never went live `checking` with its problem, for Retry or removal. One
+  // that was live goes back to `live` or `paused` (where it can be paused, or checked again): a check that stops
+  // for good there would leave it with nothing to press.
+  const kept = problem && !channel.liveSince;
   await movePhase(
     client,
     propertyId,
     ota,
-    problem ? "checking" : blockers.length ? selfServePhaseBefore(channel) : "ready_to_go_live",
-    problem ?? null,
+    kept
+      ? "checking"
+      : blockers.length || problem
+        ? selfServePhaseBefore(channel)
+        : "ready_to_go_live",
+    kept ? problem : null,
   );
   return true;
 }

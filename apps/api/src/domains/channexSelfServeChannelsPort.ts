@@ -16,6 +16,7 @@ import {
   createChannexSelfServeCheck,
   type ChannexSelfServeCheckDependencies,
 } from "./channexSelfServeCheck.js";
+import { createChannexSelfServeGoLive } from "./channexSelfServeGoLive.js";
 import { createChannexSelfServeMatching } from "./channexSelfServeMatching.js";
 import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
 import type pg from "pg";
@@ -31,6 +32,7 @@ export function createChannexSelfServeChannelsPort(
   const { pool, channex } = dependencies;
   const connect = createChannexSelfServeConnect(dependencies);
   const check = createChannexSelfServeCheck(dependencies);
+  const going = createChannexSelfServeGoLive(dependencies);
   const port: ChannexSelfServeChannelsPort = {
     ...createChannexSelfServeChannels({ pool }),
     matching: createChannexSelfServeMatching({ pool }),
@@ -41,12 +43,15 @@ export function createChannexSelfServeChannelsPort(
     refreshRooms: connect.refreshRooms,
     remove: createChannexSelfServeRemove({ pool, channex }),
     goLiveCheck: { start: check.start, read: check.read },
-    // A stopped connect, else a stopped check (part 4). Go live's and pause's come with them.
+    goLive: going.goLive,
+    pause: going.pause,
+    // Whichever step stopped: a connect, a check, a go live or a pause.
     retry: async (context, propertyId, ota) => {
-      const connecting = await connect.retryConnecting(context, propertyId, ota);
-      return connecting.status === 409 && connecting.body.code === "nothing_to_retry"
-        ? check.retry(context, propertyId, ota)
-        : connecting;
+      for (const retry of [connect.retryConnecting, check.retry, going.retry]) {
+        const answer = await retry(context, propertyId, ota);
+        if (answer.status !== 409 || answer.body.code !== "nothing_to_retry") return answer;
+      }
+      return { status: 409, body: { code: "nothing_to_retry" } };
     },
   };
   return {
@@ -64,6 +69,13 @@ export function createChannexSelfServeChannelsPort(
       running: () => check.running(),
       advance: async (propertyId: string) => {
         for (const ota of SELF_SERVE_OTAS) await check.advance(propertyId, ota);
+      },
+    },
+    /** Moves the go lives and pauses on (VAY-2658). */
+    goingLive: {
+      running: () => going.running(),
+      advance: async (propertyId: string) => {
+        for (const ota of SELF_SERVE_OTAS) await going.advance(propertyId, ota);
       },
     },
   };

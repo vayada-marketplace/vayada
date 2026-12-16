@@ -1,0 +1,102 @@
+/**
+ * VAY-2658 (self-serve part 4): what the go-live check, go live and pause send to a Booking.com channel, and whether
+ * Channex shows it. One place, so all three send the same mappings for the same matches: each placed rate per guest
+ * count, the markup, and "no sales" on every mapping and on the channel while the channel mustn't sell.
+ */
+import type { ChannelManagerOta } from "@vayada/domain-pms-channex";
+import type pg from "pg";
+
+import {
+  bookingComMappings,
+  channexDerivedOption,
+  holdsBookingComMappings,
+  holdsChannexDerivedOption,
+  type BookingComMappings,
+  type ChannexDerivedOption,
+  type ChannexOfferRate,
+} from "../integrations/channexBookingComMappings.js";
+import type {
+  ChannexChannel,
+  ChannexChannelDetails,
+  ChannexSelfServeChannelClient,
+} from "../integrations/channexSelfServeChannelClient.js";
+import type { SelfServeMatchesDocument } from "./channexSelfServeChannels.js";
+import { isOurBookingCom } from "./channexSelfServeLease.js";
+
+export type SelfServeMappingsPlan = Readonly<{
+  planned: BookingComMappings;
+  derivedOption: ChannexDerivedOption;
+}>;
+
+/**
+ * The channel's mappings for `matches` (a matches document: only sold rooms and placed rates), with the markup and,
+ * with `stopSell`, "no sales" everywhere. Reads Booking.com's rates and each placed offer's rate in Channex.
+ */
+export async function planSelfServeMappings(
+  input: Readonly<{
+    db: Pick<pg.Pool, "query">;
+    channex: Pick<ChannexSelfServeChannelClient, "bookingComRates" | "rateOptions">;
+    hotelId: string;
+    matches: SelfServeMatchesDocument;
+    stopSell: boolean;
+  }>,
+): Promise<SelfServeMappingsPlan> {
+  const { matches, stopSell } = input;
+  const offerIds = [
+    ...new Set(
+      matches.rooms.flatMap((room) =>
+        room.rates.flatMap((rate) => (rate.offerId ? [rate.offerId] : [])),
+      ),
+    ),
+  ].sort();
+  const { rows } = await input.db.query<{ offerId: string; ratePlanId: string | null }>(
+    `SELECT target.id::text AS "offerId", version.external_rate_plan_id AS "ratePlanId"
+       FROM pms.channex_offer_targets target
+       LEFT JOIN pms.channex_offer_target_versions version
+         ON version.target_id = target.id AND version.version = target.active_version
+      WHERE target.id = ANY($1::uuid[])
+      ORDER BY 1`,
+    [offerIds],
+  );
+  const channelRates = await input.channex.bookingComRates(input.hotelId);
+  const offerRates: ChannexOfferRate[] = [];
+  for (const { offerId, ratePlanId } of rows)
+    if (ratePlanId) offerRates.push({ offerId, ...(await input.channex.rateOptions(ratePlanId)) });
+  return {
+    planned: bookingComMappings({
+      matches: matches.rooms,
+      channelRates,
+      offerRates,
+      markupPercent: matches.markupPercent,
+      stopSell,
+    }),
+    derivedOption: channexDerivedOption({ markupPercent: matches.markupPercent, stopSell }),
+  };
+}
+
+/** Whether Channex's channel holds exactly these mappings and channel rules. */
+export function holdsSelfServeMappings(
+  plan: SelfServeMappingsPlan,
+  channel: Pick<ChannexChannelDetails, "ratePlans" | "settings">,
+): boolean {
+  return (
+    plan.planned.kind === "mappings" &&
+    holdsBookingComMappings(plan.planned.ratePlans, channel.ratePlans) &&
+    holdsChannexDerivedOption(plan.derivedOption, channel.settings)
+  );
+}
+
+/** Why a channel isn't the one self-serve made for this hotel and hotel ID (on this hotel alone); null when it is. */
+export function notOurSelfServeChannel(
+  propertyId: string,
+  ota: ChannelManagerOta,
+  hotelId: string,
+  channel: ChannexChannel,
+): "channel_not_ours" | null {
+  return channel.ota !== ota ||
+    channel.shared ||
+    channel.otaPropertyId !== hotelId ||
+    !isOurBookingCom(propertyId, channel)
+    ? "channel_not_ours"
+    : null;
+}

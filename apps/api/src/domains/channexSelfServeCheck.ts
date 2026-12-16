@@ -27,13 +27,6 @@ import type {
 } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
-import {
-  bookingComMappings,
-  channexDerivedOption,
-  holdsBookingComMappings,
-  holdsChannexDerivedOption,
-  type ChannexOfferRate,
-} from "../integrations/channexBookingComMappings.js";
 import { planChannexOfferConfiguration } from "../integrations/channexOfferConfiguration.js";
 import {
   addDays,
@@ -76,6 +69,7 @@ import {
   selfServeUser,
   type SelfServeLease,
 } from "./channexSelfServeLease.js";
+import { holdsSelfServeMappings, planSelfServeMappings } from "./channexSelfServeMappingsSend.js";
 import { selfServeMatchesReady } from "./channexSelfServeMatching.js";
 import { readSelfServePriceExample } from "./channexSelfServePriceExample.js";
 import { selfServePriceStep } from "./channexSelfServePriceStep.js";
@@ -421,21 +415,18 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       !isOurBookingCom(propertyId, channel)
     )
       return stop(channel.active && !mayBeOn ? "channel_on" : "channel_not_ours");
-    const markup = markupText(lease.row.markupPercent);
-    const matches = await readSelfServeMatches(pool, propertyId, ota);
-    const channelRates = await channex.bookingComRates(hotelId!);
-    const offerRates: ChannexOfferRate[] = [];
-    for (const { offerId, ratePlanId } of await readPlacedRates(propertyId, ota)) {
-      if (!ratePlanId) continue;
-      offerRates.push({ offerId, ...(await channex.rateOptions(ratePlanId)) });
-    }
-    const planned = bookingComMappings({
-      matches: matches.filter((match) => match.roomTypeId !== null),
-      channelRates,
-      offerRates,
-      markupPercent: markup,
+    const applied = selfServeMatchesDocument(
+      markupText(lease.row.markupPercent),
+      await readSelfServeMatches(pool, propertyId, ota),
+    );
+    const plan = await planSelfServeMappings({
+      db: pool,
+      channex,
+      hotelId: hotelId!,
+      matches: applied,
       stopSell: true,
     });
+    const { planned } = plan;
     // What the owner matched can't be mapped (a channel rate without guest counts, none in common with ours, or
     // a rate gone from either side): the channel goes back to matching, where the owner can change it. A
     // problem would leave it in `checking`, where nothing can be saved, and Retry would end the same way.
@@ -460,7 +451,6 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
       });
       return "done";
     }
-    const derivedOption = channexDerivedOption({ markupPercent: markup, stopSell: true });
     // Noted once per run, before the first send; a send again is the same set.
     if (!found.matchesSent) {
       let over = false;
@@ -486,21 +476,17 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     }
     let lost: ChannexChannelError | null = null;
     try {
-      await channex.updateBookingCom(channel, planned.ratePlans, derivedOption);
+      await channex.updateBookingCom(channel, planned.ratePlans, plan.derivedOption);
     } catch (error) {
       if (!(error instanceof ChannexChannelError) || error.kind !== "unknown") throw error;
       lost = error;
     }
     const after = await channex.channel(channelId!);
     const held =
-      after !== null &&
-      (!after.active || mayBeOn) &&
-      holdsBookingComMappings(planned.ratePlans, after.ratePlans) &&
-      holdsChannexDerivedOption(derivedOption, after.settings);
+      after !== null && (!after.active || mayBeOn) && holdsSelfServeMappings(plan, after);
     // Channex doesn't show it (yet), whether or not its answer was lost: the next turn sends it again, until the
     // check's time is up.
     if (!held) throw lost ?? new ChannexChannelError("unknown", "channel_update_not_held");
-    const applied = selfServeMatchesDocument(markup, matches);
     return (await write(lease, async (client) => {
       if (!(await saveSelfServeCheckStep(client, run, { matchesHeld: true }))) return;
       await client.query(
@@ -538,21 +524,6 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
         error: error instanceof Error ? error.message.slice(0, 200) : "unknown",
       });
     });
-  }
-
-  /** Each placed offer's rate in Channex (null: it has none yet). */
-  async function readPlacedRates(propertyId: string, ota: ChannelManagerOta) {
-    const { rows } = await pool.query<{ offerId: string; ratePlanId: string | null }>(
-      `SELECT DISTINCT target.id::text AS "offerId", version.external_rate_plan_id AS "ratePlanId"
-         FROM pms.channex_self_serve_rate_matches placed
-         JOIN pms.channex_offer_targets target ON target.id = placed.offer_target_id
-         LEFT JOIN pms.channex_offer_target_versions version
-           ON version.target_id = target.id AND version.version = target.active_version
-        WHERE placed.property_id = $1::uuid AND placed.ota = $2
-        ORDER BY 1`,
-      [propertyId, ota],
-    );
-    return rows;
   }
 
   async function hotelToday(propertyId: string, now: Date): Promise<string | null> {

@@ -168,22 +168,25 @@ export type SelfServeRetryRefusal =
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Where a channel stands. A channel exists in Channex from `matching` on and stays switched off there
- * until `live`; `paused` is switched off again (bookings already made keep arriving).
+ * Where a channel stands. A channel exists in Channex from `matching` on and sells nothing there until `live`:
+ * it's switched off, and from go live on it's switched on with "no sales" until the full send is in. `paused`
+ * stays switched on with "no sales" on the channel and every mapping (bookings already made keep arriving).
  * A live channel whose changes are checked again leaves `live` until they are live too, and keeps
  * selling meanwhile: `SelfServeChannel.selling` says whether it sells, the phase doesn't.
  *
  * - `not_connected`: nothing yet (screen 3).
  * - `connecting`: Booking.com's channel is being created, or Airbnb's sign-in hasn't come back yet.
  * - `matching`: connected, switched off; the rooms aren't all matched yet (screen 4).
- * - `checking`: the go-live check runs, or a step of it failed (`problem`). A check that finished with
- *   blockers goes back to where the channel stood: `matching`, `live` or `paused`.
+ * - `checking`: the go-live check runs, or a step of it failed (`problem`, only a channel that never went
+ *   live). A check that finished with blockers goes back to where the channel stood: `matching`, `live` or
+ *   `paused`; so does a failed one of a channel that was live.
  * - `ready_to_go_live`: the last check passed and no match or markup changed since (screen 5, button
  *   enabled). Saving matches or markup goes back to `matching`, `live` or `paused`.
- * - `going_live`: the full send runs, then the channel is switched on.
+ * - `going_live`: the channel is switched on with "no sales", its bookings imported, the prices checked, and
+ *   then "no sales" is taken off (on a channel that sells: its new mappings go out).
  * - `live`: selling, nothing running (screen 6).
- * - `pausing`: the channel is being switched off; it still sells until that is confirmed (screen 6).
- * - `paused`: switched off after it was live (screen 6; going live again goes through screen 5).
+ * - `pausing`: "no sales" is being put on the channel; it still sells until Channex shows it (screen 6).
+ * - `paused`: "no sales" after it was live (screen 6; going live again goes through screen 5).
  */
 export type SelfServeChannelPhase =
   | "not_connected"
@@ -225,9 +228,9 @@ export type SelfServeChannel = Readonly<{
   changesPending: boolean;
   problem: SelfServeChannelProblem | null;
   /**
-   * The channel is switched on in Channex, as Channex last confirmed it, in any phase: true while a live
-   * channel's changes are checked and go live, and until a pause is confirmed. The owner can pause it
-   * whenever this is true.
+   * Channex sells on the channel, as Channex last confirmed it: switched on, without "no sales". In any phase:
+   * true while a live channel's changes are checked and go live, and until a pause is confirmed. The owner can
+   * pause it whenever this is true.
    */
   selling: boolean;
   /** When the channel was last switched on. Kept after a pause; going live with changes on a channel that
@@ -648,9 +651,10 @@ export type SelfServeBookingNotPlaced = Readonly<{
  * on the channel while it was off may not have reached the PMS. A new check tries the bookings again
  * that the last one couldn't place.
  *
- * When a step fails, the channel stays `checking` with its `problem`, and the check reads `done` with the
- * blocker `check_failed`; steps it never reached stay `pending`. Retry runs every step of the same `checkId`
- * again, so prices or matches that changed meanwhile are seen.
+ * When a step fails, the check reads `done` with the blocker `check_failed`; steps it never reached stay
+ * `pending`. A channel that never went live stays `checking` with its `problem`, and Retry runs every step of the
+ * same `checkId` again, so prices or matches that changed meanwhile are seen. One that was live goes back to `live`
+ * or `paused`, and is checked again from there.
  * A pause during the check ends it: `done` with the blocker `check_stopped`.
  */
 export type SelfServeGoLiveCheck = Readonly<{
@@ -762,10 +766,11 @@ export type SelfServeRemoveRefusal =
 
 // Screen 6: live and pause ----------------------------------------------------------------------
 
-/** 409 codes of POST …/channels/:ota/pause (202 with the phase `pausing`; switches the channel off in
- * Channex, nothing is deleted). Allowed whenever the channel is `selling` (else `not_live`), also while a
- * check runs, which it ends; `channel_busy` only while `going_live` or `pausing`. There is no Resume: a
- * paused channel goes live again through the screen 5 check. */
+/** 409 codes of POST …/channels/:ota/pause (202 with the phase `pausing`; puts "no sales" on the channel and
+ * every mapping in Channex, nothing is deleted). Allowed whenever the channel is `selling` (else `not_live`), also
+ * while a check runs, which it ends, and when a go live or a pause stopped with a `problem`; `channel_busy` only
+ * while a go live or a pause runs. There is no Resume: a paused channel goes live again through the screen 5
+ * check. */
 export type SelfServePauseRefusal = "not_live" | "channel_busy";
 
 /** 409 codes of POST …/channels/:ota/retry (202; runs the stopped step again). */
