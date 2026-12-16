@@ -7,7 +7,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
-import type { SelfServeChannel, SelfServeGoLiveCheck } from "@/services/channelManager/selfServe";
+import type {
+  SelfServeChannel,
+  SelfServeGoLiveCheck,
+  SelfServeMatching,
+} from "@/services/channelManager/selfServe";
 
 import { listText, stayText } from "./channelManagerText";
 import {
@@ -34,7 +38,36 @@ export type GoLiveActions = {
   goLive: (ota: ChannelManagerOta, checkId: string) => Promise<void>;
   /** Reads the channels again: a finished check moves the channel's phase. */
   refreshChannels: () => Promise<void>;
+  /** The saved matches (screen 4's read): which channel rooms and rates vayada doesn't map (VAY-2712). */
+  getMatching: (ota: ChannelManagerOta, signal?: AbortSignal) => Promise<SelfServeMatching>;
 };
+
+/**
+ * VAY-2712: the channel rooms and rates vayada doesn't map, which Booking.com keeps selling with its extranet's own
+ * prices and open nights: a room on "Don't sell this room" with every rate, and on a matched room each rate placed on
+ * no offer (no published price fits, unclear terms, or its offer has no Channex rate yet). In the channel's order.
+ */
+type ExtranetRoom = Readonly<{
+  externalRoomId: string;
+  room: string;
+  rates: readonly string[] | "all";
+}>;
+
+export function extranetRates(matching: SelfServeMatching): readonly ExtranetRoom[] {
+  return matching.channelRooms.flatMap((room): ExtranetRoom[] => {
+    const match = matching.matches.find((one) => one.externalRoomId === room.externalRoomId);
+    if (!match?.decided || room.rates.length === 0) return [];
+    const { externalRoomId, name } = room;
+    if (match.roomTypeId === null) return [{ externalRoomId, room: name, rates: "all" }];
+    const left = room.rates.filter(
+      (rate) =>
+        !match.rates.find((placed) => placed.externalRateId === rate.externalRateId)?.offerId,
+    );
+    return left.length
+      ? [{ externalRoomId, room: name, rates: left.map((rate) => rate.name) }]
+      : [];
+  });
+}
 
 /** Whole amounts without decimals ("IDR 1,600,000"), others with the decimals the API sent, never rounded
  * here (a forint price can have two); an amount or currency it can't format shows as the API sent it. */
@@ -217,6 +250,30 @@ export function GoLive({
   const upToDate =
     phase === "live" && channel.selling && !channel.changesPending && check?.canGoLive === true;
   const confirmed = check != null && confirmedFor === check.checkId;
+  // VAY-2712: what Booking.com keeps selling from its extranet, once the saved matches are what the check verified
+  // (passed: a save takes the phase back) or what Channex holds (a live channel with nothing pending). Read again for
+  // each run of a check (a Retry keeps its id); a failed read leaves the note out.
+  const extranetFor =
+    (passed || upToDate) && ota === "booking_com" && check
+      ? `${check.checkId}:${check.finishedAt}`
+      : null;
+  const [extranetRead, setExtranetRead] = useState<{
+    key: string;
+    left: readonly ExtranetRoom[];
+  } | null>(null);
+  useEffect(() => {
+    if (!extranetFor) return;
+    const controller = new AbortController();
+    actionsRef.current.getMatching(ota, controller.signal).then(
+      (matching) => {
+        if (!controller.signal.aborted)
+          setExtranetRead({ key: extranetFor, left: extranetRates(matching) });
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [extranetFor, ota]);
+  const extranet = extranetRead?.key === extranetFor ? extranetRead.left : [];
   const title = t(`${K}.goLive.title`, { channel: name });
 
   return (
@@ -332,6 +389,26 @@ export function GoLive({
                   {t(`${K}.goLive.checkFailed`)}
                 </p>
                 <ContactLink />
+              </div>
+            )}
+            {extranet.length > 0 && (
+              <div className="flex flex-col gap-1.5 rounded-lg bg-amber-50 p-3 text-[13px] leading-5 text-amber-900">
+                <p className="font-semibold">
+                  {t(`${K}.goLive.extranet.title`, { channel: name })}
+                </p>
+                <p>{t(`${K}.goLive.extranet.body`, { channel: name })}</p>
+                <ul className="list-disc pl-5">
+                  {extranet.map((left) => (
+                    <li key={left.externalRoomId}>
+                      {left.rates === "all"
+                        ? t(`${K}.goLive.extranet.room`, { room: left.room })
+                        : t(`${K}.goLive.extranet.rates`, {
+                            room: left.room,
+                            rates: listText(left.rates, locale),
+                          })}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
             {owner && passed && (

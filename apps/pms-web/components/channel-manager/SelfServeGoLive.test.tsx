@@ -21,10 +21,14 @@ vi.mock("next/link", () => ({
 }));
 
 import { ApiErrorResponse } from "@/services/api/client";
-import type { SelfServeChannel, SelfServeGoLiveCheck } from "@/services/channelManager/selfServe";
+import type {
+  SelfServeChannel,
+  SelfServeGoLiveCheck,
+  SelfServeMatching,
+} from "@/services/channelManager/selfServe";
 
 import en from "../../messages/en.json";
-import { GoLive, type GoLiveActions } from "./SelfServeGoLive";
+import { GoLive, extranetRates, type GoLiveActions } from "./SelfServeGoLive";
 
 const K = "channelManager.selfServe";
 const words = en as Record<string, string>;
@@ -81,6 +85,68 @@ const passed: SelfServeGoLiveCheck = {
   blockers: [],
 };
 
+// VAY-2712: saved matches. Deluxe sells two of its rates, Annex is on "Don't sell this room".
+const says = { meal: null, mealSure: true, cancellation: null };
+const matchingWith = (deluxeBreakfast: string | null): SelfServeMatching => ({
+  ota: "booking_com",
+  markupPercent: "0",
+  channelRooms: [
+    {
+      externalRoomId: "r1",
+      name: "Deluxe Double",
+      maxGuests: 2,
+      rates: [
+        { externalRateId: "flex", name: "Flexible", says },
+        { externalRateId: "bb", name: "Breakfast included", says },
+        { externalRateId: "nr", name: "Non-refundable", says },
+      ],
+    },
+    {
+      externalRoomId: "r2",
+      name: "Annex",
+      maxGuests: 2,
+      rates: [{ externalRateId: "std", name: "Standard", says }],
+    },
+  ],
+  vayadaRooms: [],
+  matches: [
+    {
+      externalRoomId: "r1",
+      decided: true,
+      roomTypeId: "room-1",
+      rates: [
+        { externalRateId: "flex", offerId: "offer-1" },
+        { externalRateId: "bb", offerId: deluxeBreakfast },
+      ],
+      outdated: false,
+      suggested: false,
+      guestWarning: false,
+      guestWarningConfirmed: false,
+      mealWarning: false,
+      mealWarningConfirmed: false,
+    },
+    {
+      externalRoomId: "r2",
+      decided: true,
+      roomTypeId: null,
+      rates: [],
+      outdated: false,
+      suggested: false,
+      guestWarning: false,
+      guestWarningConfirmed: false,
+      mealWarning: false,
+      mealWarningConfirmed: false,
+    },
+  ],
+  complete: true,
+  roomsReadAt: "2026-12-12T09:00:00.000Z",
+});
+const everyRateMapped: SelfServeMatching = {
+  ...matchingWith(null),
+  channelRooms: [],
+  matches: [],
+};
+
 const refused = (code: string, status = 409) => new ApiErrorResponse(status, { code } as never);
 
 function actions(overrides: Partial<GoLiveActions> = {}): GoLiveActions {
@@ -89,6 +155,7 @@ function actions(overrides: Partial<GoLiveActions> = {}): GoLiveActions {
     startCheck: vi.fn(async () => ({ ...passed, checkId: "check-2", status: "running" as const })),
     goLive: vi.fn(async () => undefined),
     refreshChannels: vi.fn(async () => undefined),
+    getMatching: vi.fn(async () => everyRateMapped),
     ...overrides,
   };
 }
@@ -475,6 +542,95 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
       }),
     });
     expect(props.onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("names what Booking.com keeps selling from its extranet, and asks to close it there (VAY-2712)", async () => {
+    const { renderer } = await render({
+      channel: channel({ phase: "ready_to_go_live" }),
+      actions: actions({ getMatching: vi.fn(async () => matchingWith(null)) }),
+    });
+    const page = text(renderer.root);
+    expect(page).toContain("Close these in the Booking.com extranet");
+    expect(page).toContain(
+      "Booking.com keeps selling them with the prices and open nights set in its extranet, not the ones from this PMS. Close them there, so guests can't book them at those prices:",
+    );
+    // A rate placed on no offer, one with no placement at all, and a room on "Don't sell this room".
+    expect(page).toContain("Deluxe Double: Breakfast included and Non-refundable");
+    expect(page).toContain("Annex: every rate (“Don't sell this room”)");
+    // Above the tick; going live stays possible.
+    expect(page.indexOf("Annex: every rate")).toBeLessThan(page.indexOf("I understand"));
+    expect(buttons(renderer.root)).toContain("Go live on Booking.com");
+  });
+
+  it("shows no extranet note when every rate is mapped, or the matches couldn't be read", async () => {
+    const mapped = await render({ channel: channel({ phase: "ready_to_go_live" }) });
+    expect(mapped.props.actions.getMatching).toHaveBeenCalledWith("booking_com", expect.anything());
+    expect(text(mapped.renderer.root)).not.toContain("Close these in the Booking.com extranet");
+    const failed = await render({
+      channel: channel({ phase: "ready_to_go_live" }),
+      actions: actions({ getMatching: vi.fn(async () => Promise.reject(new Error("offline"))) }),
+    });
+    expect(failed.props.actions.getMatching).toHaveBeenCalled();
+    expect(text(failed.renderer.root)).not.toContain("Close these in the Booking.com extranet");
+    expect(buttons(failed.renderer.root)).toContain("Go live on Booking.com");
+  });
+
+  it("shows the extranet note only when the saved matches are what the check verified or Channex holds", async () => {
+    const left = vi.fn(async () => matchingWith(null));
+    // Saved changes on a live channel aren't in Channex yet: the list would name the wrong rates.
+    const pending = await render({
+      channel: channel({
+        phase: "live",
+        selling: true,
+        liveSince: "2026-12-12T10:10:00.000Z",
+        changesPending: true,
+      }),
+      actions: actions({ getMatching: left }),
+    });
+    expect(text(pending.renderer.root)).not.toContain("Close these in the Booking.com extranet");
+    // Nor under a check that found something.
+    const blocked = await render({
+      channel: channel({ phase: "matching" }),
+      actions: actions({
+        getMatching: left,
+        getCheck: vi.fn(async () => ({
+          ...passed,
+          canGoLive: false,
+          blockers: ["availability_mismatch" as const],
+        })),
+      }),
+    });
+    expect(text(blocked.renderer.root)).not.toContain("Close these in the Booking.com extranet");
+    expect(left).not.toHaveBeenCalled();
+    // A live channel with nothing pending: what Channex holds.
+    const upToDate = await render({
+      channel: channel({ phase: "live", selling: true, liveSince: "2026-12-12T10:10:00.000Z" }),
+      actions: actions({ getMatching: left }),
+    });
+    expect(text(upToDate.renderer.root)).toContain("Annex: every rate (“Don't sell this room”)");
+  });
+
+  it("lists rooms on Don't sell and rates placed on no offer, in the channel's order", () => {
+    expect(extranetRates(matchingWith("offer-2"))).toEqual([
+      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"] },
+      { externalRoomId: "r2", room: "Annex", rates: "all" },
+    ]);
+    // An undecided room isn't counted (the check doesn't pass then), nor a room without rates.
+    const undecided = matchingWith("offer-2");
+    expect(
+      extranetRates({
+        ...undecided,
+        channelRooms: [
+          ...undecided.channelRooms,
+          { externalRoomId: "r3", name: "Empty", maxGuests: 2, rates: [] },
+        ],
+        matches: [
+          { ...undecided.matches[0]!, decided: false },
+          undecided.matches[1]!,
+          { ...undecided.matches[1]!, externalRoomId: "r3" },
+        ],
+      }),
+    ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all" }]);
   });
 
   it("says a live channel is up to date with its last check", async () => {
