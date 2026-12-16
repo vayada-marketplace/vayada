@@ -22,6 +22,13 @@ import {
   createChannexSelfServeMatching,
   selfServeMatchesReady,
 } from "./channexSelfServeMatching.js";
+import { createChannexSelfServeCheck } from "./channexSelfServeCheck.js";
+import { createChannexSelfServeRemove } from "./channexSelfServeRemove.js";
+import { bookingComChannelRef, selfServeChannelTitle } from "./channexSelfServeLease.js";
+import {
+  ChannexChannelError,
+  type ChannexChannelDetails,
+} from "../integrations/channexSelfServeChannelClient.js";
 
 const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
@@ -32,6 +39,8 @@ type Offer = Readonly<{
   terms: "free" | "partial_refund" | "non_refundable";
   /** False: Channex has no rate for it yet. */
   rate?: false;
+  /** Switched off in Rooms & Rates (VAY-2285). */
+  sale?: "not_sold";
 }>;
 type Priced = readonly Readonly<{ room: string; guests: number; offers: readonly Offer[] }>[];
 
@@ -71,6 +80,8 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
     guests: number,
     offers: readonly Offer[],
     revision: number,
+    /** Each offer's terms as published (the price send checks them). */
+    terms: Readonly<Record<string, string>> = {},
   ) => ({
     version: "pricing.v2",
     propertyId,
@@ -84,7 +95,8 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
     },
     offers: offers.map((offer) => ({
       id: offer.id,
-      termsRevision: "terms-test",
+      ...(offer.sale ? { sale: offer.sale } : {}),
+      termsRevision: terms[offer.id] ?? "terms-test",
       meal: { kind: offer.meal, charge: { kind: "room", amountMinor: "0" } },
       price: {
         kind: "independent",
@@ -123,6 +135,11 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
     revision = 1,
   ) => {
     const { id, user, connection, offers } = made;
+    // An offer published before keeps its terms; a new one gets its own.
+    const termsOf = (made as { terms?: Record<string, string> }).terms ?? {};
+    for (const { offers: roomOffers } of priced)
+      for (const offer of roomOffers) termsOf[offer.id] ??= randomUUID();
+    (made as { terms?: Record<string, string> }).terms = termsOf;
     // The pricing revision is checked when it commits: it and its rooms go in together.
     const client = await db.connect();
     try {
@@ -132,7 +149,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       await client.query(
         `INSERT INTO pms.pricing_v2_revisions(property_id,revision,room_count,currency,source_revisions,
              owner_references,request_id,request_hash,actor_user_id)
-           VALUES($1,$6,$2,'IDR','{}','{"finance":"fixture"}',$3,$4,$5)`,
+           VALUES($1,$6,$2,'IDR','{"room":"fixture"}','{"finance":"fixture"}',$3,$4,$5)`,
         [id, priced.length, randomUUID(), "a".repeat(64), user, revision],
       );
       for (const { room, guests, offers: roomOffers } of priced) {
@@ -142,14 +159,14 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
           [
             id,
             room,
-            JSON.stringify(configuration(id, room, guests, roomOffers, revision)),
+            JSON.stringify(configuration(id, room, guests, roomOffers, revision, termsOf)),
             revision,
           ],
         );
         for (const offer of roomOffers) {
           // An offer published before keeps its terms and its Channex rate.
           if (offers[offer.id]) continue;
-          const termsRevision = randomUUID();
+          const termsRevision = termsOf[offer.id]!;
           const terms = {
             roomTypeId: room,
             offerId: offer.id,
@@ -219,12 +236,19 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
               intent,
               `cx-room-${room}`,
               `cx-rate-${offer.id}`,
+              // As the send plans it (planChannexOfferConfiguration): the go-live check compares them.
               JSON.stringify({
+                sell_mode: "per_person",
+                rate_mode: "manual",
+                parent_rate_plan_id: null,
+                inherit_rate: false,
+                currency: "IDR",
                 meal_type: offer.meal,
                 options: Array.from({ length: guests }, (_, index) => ({
                   occupancy: index + 1,
                   is_primary: index + 1 === guests,
                 })),
+                stop_sell: Array<boolean>(7).fill(true),
               }),
               connection,
             ],
@@ -251,9 +275,10 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
   /**
    * A hotel after set-up: a Channex connection, two priced rooms whose published offers have an active
    * Channex rate (Deluxe Double: room only with free cancellation, and breakfast non-refundable; Garden
-   * Villa: one offer for 4), and an unpriced room.
+   * Villa: one offer for 4), and an unpriced room. `done`: its self-serve set-up finished (the go-live check's
+   * runner needs it), in Makassar.
    */
-  const hotel = async () => {
+  const hotel = async (setup: "running" | "done" = "running") => {
     const id = randomUUID();
     const user = randomUUID();
     await db.query(
@@ -264,11 +289,6 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       `INSERT INTO hotel_catalog.properties(id,public_id,display_name,lifecycle_status)
        VALUES($1::uuid,$1::text,'Self-serve matching','active')`,
       [id],
-    );
-    await db.query(
-      `INSERT INTO pms.channex_self_serve_setups(property_id, step, status, started_by, enable_job_id)
-       VALUES ($1, 'create_property', 'running', $2, $3)`,
-      [id, user, randomUUID()],
     );
     const rooms = { deluxe: randomUUID(), villa: randomUUID(), budget: randomUUID() };
     for (const [key, name, order] of [
@@ -281,11 +301,30 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
         [rooms[key], id, name, order],
       );
     const external = randomUUID();
-    await db.query(
-      `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
-       VALUES($1,'channex',$2,'active','enable')`,
-      [id, external],
-    );
+    const claim = (
+      await db.query<{ id: string }>(
+        `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+         VALUES($1,'channex',$2,'active',$3) RETURNING id::text`,
+        [id, external, setup === "done" ? "self_serve" : "enable"],
+      )
+    ).rows[0]!.id;
+    if (setup === "done") {
+      await db.query(
+        `INSERT INTO pms.channex_self_serve_setups(property_id, step, status, started_by,
+           enable_job_id, provision_job_id, claim_id, sales_opened_at)
+         VALUES ($1, 'ready', 'done', $2, gen_random_uuid(), gen_random_uuid(), $3, now())`,
+        [id, user, claim],
+      );
+      await db.query(
+        "INSERT INTO hotel_catalog.property_locations(property_id,timezone) VALUES($1::uuid,'Asia/Makassar')",
+        [id],
+      );
+    } else
+      await db.query(
+        `INSERT INTO pms.channex_self_serve_setups(property_id, step, status, started_by, enable_job_id)
+         VALUES ($1, 'create_property', 'running', $2, $3)`,
+        [id, user, randomUUID()],
+      );
     const connection = (
       await db.query<{ id: string }>(
         `INSERT INTO pms.channel_connections(property_id,provider,connection_status,external_property_id)
@@ -305,7 +344,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       { room: rooms.villa, guests: 4, offers: [{ id: "villa", meal: "room_only", terms: "free" }] },
     ];
     const offers: Record<string, string> = {};
-    const made = { id, user, connection, rooms, offers };
+    const made = { id, user, connection, external, rooms, offers };
     await publish(made, priced);
     return made;
   };
@@ -1094,6 +1133,7 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       );
       expect(await at.resume()).toEqual({ ok: false, code: "matches_incomplete" });
       expect(await at.channel()).toEqual({ phase: "matching", problem: null });
+      expect(await at.check()).toMatchObject({ status: "done", blockers: ["matches_incomplete"] });
     });
 
     it("no longer holds once prices, markup or the channel's rooms changed", async () => {
@@ -1216,5 +1256,650 @@ describe.skipIf(!url)("VAY-2657 self-serve matching", () => {
       mealWarningConfirmed: false,
     });
     expect(body.complete).toBe(false);
+  });
+  it("never places a rate on an offer switched off in Rooms & Rates (VAY-2698)", async () => {
+    const at = await hotel();
+    await connect(at.id, at.user);
+    await publish(
+      at,
+      [
+        {
+          room: at.rooms.deluxe,
+          guests: 2,
+          offers: [
+            { id: "flex", meal: "room_only", terms: "free", sale: "not_sold" },
+            { id: "bb", meal: "breakfast", terms: "non_refundable" },
+          ],
+        },
+        {
+          room: at.rooms.villa,
+          guests: 4,
+          offers: [{ id: "villa", meal: "room_only", terms: "free" }],
+        },
+      ],
+      2,
+    );
+    const body = await read(at.id);
+    const deluxe = body.vayadaRooms.find((room) => room.roomTypeId === at.rooms.deluxe)!;
+    expect(deluxe.offers.map((offer) => offer.offerId)).toEqual([null, at.offers.bb]);
+  });
+
+  // VAY-2658: the runner moves a check step by step against a Channex that answers as staging did.
+  describe("the go-live check runner", () => {
+    // The database's clock: a check's time limit runs from when the database started it.
+    const now = new Date();
+    const later = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    // The year the check compares, from the hotel's date in Makassar.
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Makassar" }).format(now);
+    const nights = Array.from({ length: 365 }, (_, day) =>
+      new Date(Date.parse(`${today}T00:00:00Z`) + day * 86_400_000).toISOString().slice(0, 10),
+    );
+
+    /** Booking.com connected and matched (15% markup), the rooms' free rooms for the year, and a fake Channex. */
+    const ready = async () => {
+      const at = await hotel("done");
+      await connect(at.id, at.user);
+      await matching.save(owner(at.user), at.id, "booking_com", {
+        markupPercent: "15",
+        roomsReadAt: (await read(at.id)).roomsReadAt,
+        rooms: [
+          { externalRoomId: "r1", roomTypeId: at.rooms.deluxe, confirmMeals: standard(at.offers) },
+          {
+            externalRoomId: "r2",
+            roomTypeId: at.rooms.villa,
+            confirmGuests: { channel: 6, room: 4 },
+          },
+          { externalRoomId: "r3", roomTypeId: null },
+        ],
+      });
+      for (const room of [at.rooms.deluxe, at.rooms.villa])
+        await db.query(
+          `INSERT INTO pms.channel_room_type_mappings(property_id,connection_id,room_type_id,external_room_type_id,status)
+           VALUES($1,$2,$3,$4,'active')`,
+          [at.id, at.connection, room, `cx-room-${room}`],
+        );
+      // The calendar's own records (idempotency, events) aren't this test's: its free rooms go in without them.
+      const fixture = await db.connect();
+      try {
+        await fixture.query("BEGIN; SET LOCAL session_replication_role = replica");
+        await fixture.query(
+          `WITH revision AS (INSERT INTO pms.operating_calendar_revisions (organization_id,property_id,calendar_revision,
+             contract_version,property_profile_revision,property_time_zone,schedule_mode,recurring_period_count,
+             room_binding_count,default_minimum_stay_nights,idempotency_key_id,domain_event_id,outbox_event_id,
+             created_by_user_id,created_at,updated_at)
+           VALUES (gen_random_uuid(),$1,1,'pms-operating-calendar.v1',1,'Asia/Makassar','year_round',0,2,1,
+             gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now(),now())
+           RETURNING property_id,calendar_revision),
+         binding AS (INSERT INTO pms.operating_calendar_room_bindings (property_id,calendar_revision,room_type_id,
+             source_room_facts_revision,source_room_units_revision,physical_capacity_count,starting_sellable_limit_count)
+           SELECT property_id,calendar_revision,room_type_id,1,1,capacity,capacity
+             FROM revision CROSS JOIN (VALUES ($2::uuid,2),($3::uuid,1)) room_type(room_type_id,capacity))
+         INSERT INTO pms.inventory_days
+           (property_id,room_type_id,stay_date,total_count,available_count,calendar_revision,
+            inventory_revision,generated_sellable_limit_count,effective_sellable_limit_count,
+            generated_source_revision,channel_source_revision,manual_source_revision,
+            block_source_revision,booking_source_revision)
+         SELECT $1::uuid,room_type_id,day,capacity,capacity,1,1,capacity,capacity,1,0,0,0,0
+           FROM (VALUES ($2::uuid,2),($3::uuid,1)) room_type(room_type_id,capacity)
+           CROSS JOIN generate_series($4::date - 30, $4::date + 400, '1 day') day`,
+          [at.id, at.rooms.deluxe, at.rooms.villa, today],
+        );
+        await fixture.query("COMMIT");
+      } finally {
+        fixture.release();
+      }
+      const { hotelId, channelId } = (
+        await db.query<{ hotelId: string; channelId: string }>(
+          `SELECT ota_property_id AS "hotelId", channex_channel_id::text AS "channelId"
+             FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+          [at.id],
+        )
+      ).rows[0]!;
+
+      // Channex as staging answered it (2026-12-13/14): a PUT replaces the mappings and the channel's rule.
+      const state = {
+        active: false,
+        settings: { hotel_id: hotelId, derived_option: {} } as Record<string, unknown>,
+        ratePlans: [] as unknown[],
+        puts: 0,
+        loads: 0,
+        /** The next PUT: refused, taken without an answer, lost before Channex took it, or answered but not kept. */
+        put: "ok" as "ok" | "refused" | "taken_unanswered" | "lost" | "not_kept",
+        /** Booking.com names no guest counts for the villa's rate. */
+        guestsUnknown: false,
+        /** The hotels whose unplaced bookings were imported again. */
+        recovered: [] as string[],
+        /** The freshness read fails. */
+        freshnessFails: false,
+        deleted: false,
+        rooms: channelRooms,
+        /** Free rooms Channex shows, per room and night. */
+        free: { deluxe: 2, villa: 1 },
+      };
+      const channex = {
+        channel: async (id: string): Promise<ChannexChannelDetails | null> =>
+          id !== channelId
+            ? null
+            : {
+                id,
+                ota: "booking_com",
+                otaPropertyId: hotelId,
+                active: state.active,
+                shared: false,
+                title: selfServeChannelTitle(
+                  "Self-serve matching",
+                  bookingComChannelRef(at.id, hotelId),
+                ),
+                currency: "EUR",
+                settings: state.settings,
+                ratePlans: state.ratePlans,
+                removalDate: null,
+              },
+        bookingComRooms: async () => state.rooms,
+        bookingComRates: async () =>
+          [
+            ["r1", "a", 2],
+            ["r1", "b", 2],
+            ["r2", "c", 6],
+          ].map(([externalRoomId, externalRateId, guests]) => ({
+            externalRoomId: externalRoomId as string,
+            externalRateId: externalRateId as string,
+            pricingType: "OBP",
+            maxPersons: guests as number,
+            occupancies:
+              state.guestsUnknown && externalRateId === "c"
+                ? []
+                : Array.from({ length: guests as number }, (_, index) => index + 1),
+            readonly: false,
+          })),
+        rateOptions: async (ratePlanId: string) => {
+          const guests = ratePlanId === "cx-rate-villa" ? 4 : 2;
+          return {
+            primaryOccupancy: guests,
+            options: Array.from({ length: guests }, (_, index) => ({
+              occupancy: index + 1,
+              ratePlanId: `${ratePlanId}-${index + 1}`,
+            })),
+          };
+        },
+        updateBookingCom: async (
+          _channel: unknown,
+          ratePlans: readonly unknown[],
+          derivedOption: unknown,
+        ) => {
+          state.puts += 1;
+          const put = state.put;
+          state.put = "ok";
+          if (put === "refused")
+            throw new ChannexChannelError(
+              "refused",
+              "channel_update",
+              null,
+              false,
+              "settings_not_ours",
+            );
+          if (put === "lost") throw new ChannexChannelError("unknown", "channel_update", 504);
+          if (put === "not_kept") return;
+          state.ratePlans = [...ratePlans];
+          state.settings = { ...state.settings, derived_option: derivedOption };
+          if (put === "taken_unanswered")
+            throw new ChannexChannelError("unknown", "channel_update", 504);
+        },
+        loadFutureReservations: async () => {
+          state.loads += 1;
+        },
+        // What "Remove this connection" asks.
+        channels: async () => [
+          {
+            id: channelId,
+            ota: "booking_com" as const,
+            otaPropertyId: hotelId,
+            active: state.active,
+            shared: false,
+            title: selfServeChannelTitle(
+              "Self-serve matching",
+              bookingComChannelRef(at.id, hotelId),
+            ),
+          },
+        ],
+        channelExists: async () => !state.deleted,
+        deleteChannel: async () => {
+          state.deleted = true;
+        },
+      };
+      const freshness = { stale: [] as ("room" | "terms" | "finance")[] };
+      const check = createChannexSelfServeCheck({
+        pool: db,
+        channex,
+        channexGet: async (path) => {
+          if (path === `/api/v1/properties/${at.external}`)
+            return {
+              data: {
+                type: "property",
+                id: at.external,
+                attributes: { timezone: "Asia/Makassar", settings: {} },
+              },
+            };
+          if (!path.startsWith("/api/v1/availability?")) throw new Error(`unexpected ${path}`);
+          const free = (count: number) => Object.fromEntries(nights.map((night) => [night, count]));
+          return {
+            data: {
+              [`cx-room-${at.rooms.deluxe}`]: free(state.free.deluxe),
+              [`cx-room-${at.rooms.villa}`]: free(state.free.villa),
+            },
+          };
+        },
+        // 1 IDR in EUR.
+        toEur: async () => 0.00006,
+        freshness: async (propertyId) => {
+          if (state.freshnessFails) throw new Error("connection terminated");
+          return { propertyId, revision: 1, ...freshness };
+        },
+        pilotIds: () => [at.id],
+        recoverBookings: async (_context, propertyId) => {
+          state.recovered.push(propertyId);
+        },
+      });
+      const pulled = () =>
+        db.query(
+          `INSERT INTO platform.jobs(job_key,queue_name,job_type,status,tenant_scope,property_id,
+             resource_product,resource_type,resource_id,payload,job_metadata,created_at,run_after,finished_at)
+           VALUES($1,'pms.channex.webhooks','channex.pull-booking-feed','succeeded','property',$2,'pms',
+             'channel_booking',$3,$4,'{"truncated":false}',clock_timestamp(),'infinity',
+             clock_timestamp() + interval '20 seconds')`,
+          [
+            randomUUID(),
+            at.id,
+            randomUUID(),
+            { propertyId: at.id, providerPropertyId: at.external },
+          ],
+        );
+      const channel = async () =>
+        (
+          await db.query<{
+            phase: string;
+            problem: string | null;
+            applied: unknown;
+            changesPending: boolean;
+          }>(
+            `SELECT phase, problem, applied, changes_pending AS "changesPending"
+               FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+            [at.id],
+          )
+        ).rows[0]!;
+      const audited = async () =>
+        (
+          await db.query<{ action: string }>(
+            `SELECT action FROM platform.product_audit_events
+              WHERE property_id = $1 AND action LIKE 'pms.channex.self_serve.go_live_check%'
+              ORDER BY occurred_at, audit_key`,
+            [at.id],
+          )
+        ).rows.map((row) => row.action.replace("pms.channex.self_serve.", ""));
+      const start = async () => {
+        const answer = await check.start(owner(at.user), at.id, "booking_com");
+        if (answer.status !== 202) throw new Error(JSON.stringify(answer.body));
+        return answer;
+      };
+      const result = async () => {
+        const { body } = await check.read(at.id, "booking_com");
+        if (!("check" in body)) throw new Error(body.code);
+        return body;
+      };
+      return { ...at, state, channex, check, freshness, pulled, channel, audited, start, result };
+    };
+
+    it("goes through every step with sales stopped in Channex, and gets ready to go live", async () => {
+      const at = await ready();
+      await at.start();
+      // Rooms read again, the matches sent and held, the bookings asked for: then it waits for a whole feed read.
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      expect(at.state).toMatchObject({ puts: 1, loads: 1, active: false });
+      // The bookings an earlier check couldn't place are imported again first.
+      expect(at.state.recovered).toEqual([at.id]);
+      // Every mapping and the channel itself say "no sales", with the markup.
+      const rule = { rate: [["increase_by_percent", "15"]], stop_sell: [["set", true]] };
+      expect(at.state.settings.derived_option).toEqual(rule);
+      expect(at.state.ratePlans).toHaveLength(8);
+      for (const mapping of at.state.ratePlans as { settings: { derived_option: unknown } }[])
+        expect(mapping.settings.derived_option).toEqual(rule);
+      expect(await at.channel()).toMatchObject({
+        phase: "checking",
+        problem: null,
+        changesPending: false,
+        applied: {
+          markupPercent: "15",
+          rooms: [
+            {
+              externalRoomId: "r1",
+              rates: [
+                { externalRateId: "a", offerId: at.offers.flex },
+                { externalRateId: "b", offerId: at.offers.bb },
+              ],
+            },
+            { externalRoomId: "r2", rates: [{ externalRateId: "c", offerId: at.offers.villa }] },
+          ],
+        },
+      });
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      // A whole read of the feed after Channex's answer: the bookings are in.
+      await at.pulled();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      const { check } = await at.result();
+      expect(check).toMatchObject({
+        status: "done",
+        canGoLive: true,
+        blockers: [],
+        rooms: { onChannel: 3, matched: 2, notSold: 1 },
+        bookings: { status: "ok", imported: 0, notPlaced: [] },
+        availability: {
+          status: "ok",
+          nights: { done: 730, total: 730 },
+          through: nights[364],
+          mismatchedNights: 0,
+        },
+        priceExample: { markupPercent: "15", channelCurrency: "EUR" },
+        priceBelowMinimum: null,
+        roomsWithoutPrice: [],
+        roomsWithChangedOffer: [],
+      });
+      expect(check).not.toHaveProperty("matchesHeld");
+      expect(await at.channel()).toMatchObject({ phase: "ready_to_go_live", problem: null });
+      expect(at.state).toMatchObject({ puts: 1, loads: 1, active: false });
+      expect(await at.audited()).toEqual([
+        "go_live_check_started",
+        "go_live_check_matches_sent",
+        "go_live_check_matches_held",
+        "go_live_check_done",
+      ]);
+      // Nothing is left to move.
+      expect(await at.check.running()).toEqual([]);
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("idle");
+    });
+
+    it("sends nothing to a channel that sells, and leaves its bookings to arrive", async () => {
+      const at = await ready();
+      await db.query(
+        "UPDATE pms.channex_self_serve_channels SET phase = 'live', selling = true, live_since = now() WHERE property_id = $1",
+        [at.id],
+      );
+      // A booking in Channex that the feed hasn't brought here yet: fewer free rooms there is fine for a while.
+      at.state.free.villa = 0;
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect(at.state).toMatchObject({ puts: 0, loads: 0, recovered: [] });
+      expect((await at.result()).check).toMatchObject({
+        canGoLive: true,
+        bookings: { status: "skipped", imported: 0, notPlaced: [] },
+        availability: { status: "ok", mismatchedNights: 0 },
+      });
+      expect((await at.channel()).phase).toBe("ready_to_go_live");
+      // More free rooms there than here could sell a room twice: that blocks, and the channel stays live.
+      at.state.free.deluxe = 3;
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({
+        blockers: ["availability_mismatch"],
+        availability: { status: "mismatch", mismatchedNights: 365 },
+      });
+      expect((await at.channel()).phase).toBe("live");
+    });
+
+    it("counts a lost answer only once Channex shows the matches, and sends again otherwise", async () => {
+      const at = await ready();
+      await at.start();
+      // Taken, but the answer was lost: the read-back shows it, so it counts.
+      at.state.put = "taken_unanswered";
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      expect(at.state.puts).toBe(1);
+      expect((await at.channel()).applied).not.toBeNull();
+
+      const other = await ready();
+      await other.start();
+      // Lost before Channex took it: the next turn sends it again.
+      other.state.put = "lost";
+      expect(await other.check.advance(other.id, "booking_com", now)).toBe("waiting");
+      expect(other.state).toMatchObject({ puts: 1, loads: 0 });
+      expect((await other.channel()).applied).toBeNull();
+      expect(await other.check.advance(other.id, "booking_com", later(1))).toBe("waiting");
+      expect(other.state).toMatchObject({ puts: 2, loads: 1 });
+      expect((await other.channel()).applied).not.toBeNull();
+    });
+
+    it("stops with the step's problem when Channex refuses, and Retry runs the check again", async () => {
+      const at = await ready();
+      await at.start();
+      at.state.put = "refused";
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect(await at.channel()).toMatchObject({
+        phase: "checking",
+        problem: "matches_write_failed",
+        applied: null,
+      });
+      expect((await at.result()).check).toMatchObject({
+        status: "done",
+        canGoLive: false,
+        blockers: ["check_failed"],
+      });
+      expect(await at.check.running()).toEqual([]);
+      // Retry imports again what an earlier check couldn't place: once, for the check that runs again.
+      at.state.recovered = [];
+      const retried = await at.check.retry(owner(at.user), at.id, "booking_com");
+      expect(retried).toMatchObject({
+        status: 202,
+        body: { channel: { phase: "checking", problem: null } },
+      });
+      expect(await at.check.retry(owner(at.user), at.id, "booking_com")).toEqual({
+        status: 409,
+        body: { code: "nothing_to_retry" },
+      });
+      expect(at.state.recovered).toEqual([at.id]);
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      await at.pulled();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.channel()).phase).toBe("ready_to_go_live");
+      // The refused send was noted before it went out.
+      expect(await at.audited()).toEqual([
+        "go_live_check_started",
+        "go_live_check_matches_sent",
+        "go_live_check_stopped",
+        "go_live_check_retried",
+        "go_live_check_matches_sent",
+        "go_live_check_matches_held",
+        "go_live_check_done",
+      ]);
+    });
+
+    it("waits for the booking feed only as long as the check may take", async () => {
+      const at = await ready();
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      expect(await at.check.advance(at.id, "booking_com", later(29))).toBe("waiting");
+      expect(await at.check.advance(at.id, "booking_com", later(31))).toBe("done");
+      expect(await at.channel()).toMatchObject({ phase: "checking", problem: "step_timed_out" });
+    });
+
+    it("ends with blockers for wrong free rooms and a changed offer, and the channel goes back", async () => {
+      const at = await ready();
+      await at.start();
+      at.state.free.villa = 0;
+      // The villa's offer has breakfast now; its rate in Channex still says room only.
+      await publish(
+        at,
+        [
+          {
+            room: at.rooms.deluxe,
+            guests: 2,
+            offers: [
+              { id: "flex", meal: "room_only", terms: "free" },
+              { id: "bb", meal: "breakfast", terms: "non_refundable" },
+            ],
+          },
+          {
+            room: at.rooms.villa,
+            guests: 4,
+            offers: [{ id: "villa", meal: "breakfast", terms: "free" }],
+          },
+        ],
+        2,
+      );
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      await at.pulled();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({
+        canGoLive: false,
+        blockers: ["availability_mismatch", "offer_changed"],
+        availability: { status: "mismatch", mismatchedNights: 365 },
+        roomsWithChangedOffer: ["Garden Villa"],
+      });
+      expect(await at.channel()).toMatchObject({ phase: "matching", problem: null });
+    });
+
+    it("ends the check when the channel's rooms no longer fit the matches", async () => {
+      const at = await ready();
+      await at.start();
+      // Booking.com dropped the villa's rate: its room has nothing placed any more.
+      at.state.rooms = channelRooms.map((room) =>
+        room.externalRoomId === "r2" ? { ...room, rates: [] } : room,
+      );
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({ blockers: ["matches_incomplete"] });
+      expect(await at.channel()).toMatchObject({ phase: "matching", problem: null });
+      expect(at.state.puts).toBe(0);
+    });
+
+    it("checks a paused channel like the first go live, keeping it on with no sales", async () => {
+      const at = await ready();
+      // Paused: still on in Channex, "no sales" on the channel and every mapping.
+      await db.query(
+        "UPDATE pms.channex_self_serve_channels SET phase = 'paused', selling = false, live_since = now() WHERE property_id = $1",
+        [at.id],
+      );
+      at.state.active = true;
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      expect(at.state).toMatchObject({ puts: 1, loads: 1, active: true });
+      expect(at.state.settings.derived_option).toMatchObject({ stop_sell: [["set", true]] });
+      await at.pulled();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({
+        canGoLive: true,
+        bookings: { status: "ok" },
+      });
+      expect((await at.channel()).phase).toBe("ready_to_go_live");
+
+      // A channel that never went live but is on in Channex: someone switched it on there.
+      const other = await ready();
+      other.state.active = true;
+      await other.start();
+      expect(await other.check.advance(other.id, "booking_com", now)).toBe("done");
+      expect(await other.channel()).toMatchObject({
+        phase: "checking",
+        problem: "matches_write_failed",
+      });
+      expect(other.state.puts).toBe(0);
+    });
+
+    it("lets the owner remove a connection whose check stopped, when it never went live", async () => {
+      const at = await ready();
+      await at.start();
+      at.state.put = "refused";
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.channel()).problem).toBe("matches_write_failed");
+      const remove = createChannexSelfServeRemove({ pool: db, channex: at.channex });
+      const { rows } = await db.query<{ connectedAt: Date; hotelId: string }>(
+        `SELECT created_at AS "connectedAt", ota_property_id AS "hotelId"
+           FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+        [at.id],
+      );
+      const answer = await remove(owner(at.user), at.id, "booking_com", {
+        ota: "booking_com",
+        otaPropertyId: rows[0]!.hotelId,
+        connectedAt: rows[0]!.connectedAt.toISOString(),
+      });
+      expect(answer).toMatchObject({ status: 200, body: { channel: { phase: "not_connected" } } });
+      expect(at.state.deleted).toBe(true);
+      expect(await at.result()).toEqual({ check: null });
+      // A check that runs can't be removed from under it; nor can a refused start retry imports.
+      const other = await ready();
+      await other.start();
+      const running = (
+        await db.query<{ connectedAt: Date; hotelId: string }>(
+          `SELECT created_at AS "connectedAt", ota_property_id AS "hotelId"
+             FROM pms.channex_self_serve_channels WHERE property_id = $1`,
+          [other.id],
+        )
+      ).rows[0]!;
+      expect(
+        await createChannexSelfServeRemove({ pool: db, channex: other.channex })(
+          owner(other.user),
+          other.id,
+          "booking_com",
+          {
+            ota: "booking_com",
+            otaPropertyId: running.hotelId,
+            connectedAt: running.connectedAt.toISOString(),
+          },
+        ),
+      ).toEqual({ status: 409, body: { code: "channel_busy" } });
+      expect(other.state.deleted).toBe(false);
+      expect(await other.check.start(owner(other.user), other.id, "booking_com")).toEqual({
+        status: 409,
+        body: { code: "channel_busy" },
+      });
+      expect(other.state.recovered).toEqual([other.id]);
+    });
+
+    it("sends the channel back to matching when Channex can't map what was matched", async () => {
+      const at = await ready();
+      at.state.guestsUnknown = true;
+      await at.start();
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("done");
+      expect((await at.result()).check).toMatchObject({ blockers: ["matches_incomplete"] });
+      expect(await at.channel()).toMatchObject({ phase: "matching", problem: null, applied: null });
+      expect(at.state.puts).toBe(0);
+    });
+
+    it("sends again while Channex doesn't show the matches, until the check's time is up", async () => {
+      const at = await ready();
+      await at.start();
+      at.state.put = "not_kept";
+      expect(await at.check.advance(at.id, "booking_com", now)).toBe("waiting");
+      at.state.put = "not_kept";
+      expect(await at.check.advance(at.id, "booking_com", later(31))).toBe("done");
+      expect(at.state.puts).toBe(2);
+      expect(await at.channel()).toMatchObject({
+        phase: "checking",
+        problem: "matches_write_failed",
+        applied: null,
+      });
+    });
+
+    it("stops after its time also when its own reads keep failing", async () => {
+      const at = await ready();
+      await db.query(
+        "UPDATE pms.channex_self_serve_channels SET phase = 'live', selling = true, live_since = now() WHERE property_id = $1",
+        [at.id],
+      );
+      await at.start();
+      at.state.freshnessFails = true;
+      await expect(at.check.advance(at.id, "booking_com", now)).rejects.toThrow(
+        "connection terminated",
+      );
+      expect((await at.channel()).problem).toBeNull();
+      expect(await at.check.advance(at.id, "booking_com", later(31))).toBe("done");
+      expect(await at.channel()).toMatchObject({
+        phase: "checking",
+        problem: "prices_check_failed",
+      });
+    });
+
+    it("has no check for Airbnb yet", async () => {
+      const at = await ready();
+      expect(await at.check.start(owner(at.user), at.id, "airbnb")).toEqual({
+        status: 404,
+        body: { code: "self_serve_unavailable" },
+      });
+    });
   });
 });

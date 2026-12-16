@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { readSelfServeBookings } from "./channexSelfServeBookingsStep.js";
+import {
+  readSelfServeBookings,
+  readSelfServeUnplacedBookingAlerts,
+} from "./channexSelfServeBookingsStep.js";
 
 const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
@@ -280,5 +283,40 @@ describe.skipIf(!url)("VAY-2658 every upcoming booking of a channel is in the PM
     const forAirbnb = await at.read("airbnb");
     if (forAirbnb.kind !== "done") throw new Error(forAirbnb.kind);
     expect(forAirbnb.notPlaced.map(({ alertId }) => alertId)).toEqual([airbnb, other]);
+  });
+
+  it("lists the cards a new check imports again: this channel's open ones for stays not over, with a round left", async () => {
+    const at = await hotel();
+    // Far ahead, so the hotel's date (today, by the database's clock) never passes them.
+    const future = { dateFrom: "2099-01-01", dateTo: "2099-01-03" };
+    const kept = await at.alert({ ...future });
+    const unnamed = await at.alert({ ...future, channel: null });
+    await at.alert({ ...future, channel: "Airbnb" });
+    await at.alert({ dateFrom: "2020-01-01", dateTo: "2020-01-03" });
+    await at.alert({ ...future }, "booking_unmapped_room");
+    const resolved = await at.alert({ ...future });
+    const spent = await at.alert({ ...future });
+    const once = await at.alert({ ...future });
+    await db.query("UPDATE pms.channel_operational_alerts SET resolved_at = now() WHERE id = $1", [
+      resolved,
+    ]);
+    await db.query("UPDATE pms.channel_operational_alerts SET recovery_round = 3 WHERE id = $1", [
+      spent,
+    ]);
+    await db.query("UPDATE pms.channel_operational_alerts SET recovery_round = 1 WHERE id = $1", [
+      once,
+    ]);
+    const listed = await readSelfServeUnplacedBookingAlerts(db, at.id, "booking_com");
+    expect(listed.sort((a, b) => (a.id < b.id ? -1 : 1))).toEqual(
+      [
+        { id: kept, round: 0 },
+        { id: unnamed, round: 0 },
+        { id: once, round: 1 },
+      ].sort((a, b) => (a.id < b.id ? -1 : 1)),
+    );
+    // Airbnb's card is Airbnb's to import again.
+    expect(
+      (await readSelfServeUnplacedBookingAlerts(db, at.id, "airbnb")).map(({ id }) => id),
+    ).not.toContain(kept);
   });
 });

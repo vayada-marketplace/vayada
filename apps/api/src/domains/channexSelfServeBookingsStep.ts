@@ -149,6 +149,37 @@ export async function readSelfServeBookings(
   };
 }
 
+/**
+ * The open "not imported" alerts that a new go-live check imports again (the Channel manager's Retry import): on the
+ * hotel's current connection, for this channel (or one whose channel isn't named), for a stay that isn't over by the
+ * hotel's date, with a round left (each alert has 3). As the bookings step counts them.
+ */
+export async function readSelfServeUnplacedBookingAlerts(
+  db: Db,
+  propertyId: string,
+  ota: ChannelManagerOta,
+): Promise<{ id: string; round: number }[]> {
+  const { rows } = await db.query<{ id: string; round: number; channel: string | null }>(
+    `SELECT alert.id::text AS id, alert.recovery_round AS round, alert.impact->>'channel' AS channel
+       FROM pms.channel_operational_alerts alert
+       JOIN pms.channel_connections connection ON connection.id = alert.connection_id
+        AND connection.binding_generation = alert.binding_generation AND connection.provider = 'channex'
+       LEFT JOIN hotel_catalog.property_locations location ON location.property_id = alert.property_id
+      WHERE alert.property_id = $1::uuid AND alert.event_type = 'booking_not_imported'
+        AND alert.resolved_at IS NULL AND alert.recovery_round < 3
+        AND (alert.impact->>'dateTo' IS NULL OR alert.impact->>'dateTo' >
+          to_char((now() AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date, 'YYYY-MM-DD'))
+      ORDER BY alert.first_occurred_at, alert.id`,
+    [propertyId],
+  );
+  return rows
+    .filter(({ channel }) => {
+      const name = (channel ?? "").toLowerCase().replaceAll(/[^a-z]/g, "");
+      return !Object.values(OTA_NAMES).some((other) => other === name && other !== OTA_NAMES[ota]);
+    })
+    .map(({ id, round }) => ({ id, round }));
+}
+
 /** The booking job's failure code as the screen words it. */
 function reasonOf(error: string | null): SelfServeBookingNotPlaced["reason"] {
   if (error === "operational_inventory_unavailable") return error;

@@ -74,7 +74,10 @@ export function createChannexSelfServeRemove(
         !row.selling &&
         row.otaPropertyId === confirmed.otaPropertyId &&
         row.createdAt.getTime() === connectedAt &&
-        ["connecting", "matching", "ready_to_go_live"].includes(row.phase),
+        // Also when its go-live check stopped with a problem (the channel gone from Channex, or not ours there):
+        // Retry would stop the same way, and the matches can't be changed while it's `checking`.
+        (["connecting", "matching", "ready_to_go_live"].includes(row.phase) ||
+          (row.phase === "checking" && row.problem !== null)),
       new Date(),
     );
     if (!lease) return no("channel_busy");

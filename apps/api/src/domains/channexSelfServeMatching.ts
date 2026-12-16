@@ -76,8 +76,8 @@ export function englishOfferName(key: SelfServeOfferNameKey): string {
 /**
  * The rooms a channel can sell: active, not closed, with a published offer that has a Channex rate on the
  * hotel's current connection. `offers` has the room's other published offers too, without an `offerId`, so
- * a rate that belongs to one isn't sold at another offer's price. An offer whose sales are still closed
- * counts: matching decides what to sell, and going live opens it.
+ * a rate that belongs to one isn't sold at another offer's price; so has an offer switched off in Rooms & Rates
+ * (`not_sold`). An offer whose sales are still closed counts: matching decides what to sell, and going live opens it.
  * In the hotel's room order, offers in the room's own order; offer names as the PMS words them.
  */
 async function readVayadaRooms(db: Db, propertyId: string): Promise<SelfServeVayadaRoom[]> {
@@ -145,7 +145,8 @@ async function readVayadaRooms(db: Db, propertyId: string): Promise<SelfServeVay
     );
     const targets = new Map(row.targets.map((target) => [target.offerKey, target]));
     const offers = configuration.offers.map((offer, index) => {
-      const target = targets.get(offer.id);
+      // VAY-2698: an offer switched off in Rooms & Rates sells nowhere, so no rate is placed on it.
+      const target = offer.sale === "not_sold" ? undefined : targets.get(offer.id);
       const key = keys[index]!;
       return {
         offerId: target?.offerId ?? null,

@@ -8,7 +8,7 @@ import { channexOfferAutoUpdateCovers } from "./domains/channexOfferAutoUpdate.j
 import { dispatchNextChannexClosedUpload } from "./domains/channexNextClosedUpload.js";
 import { advancePublishedChannexOfferCreates } from "./domains/channexPublishedOfferCreate.js";
 import { channexExcludedIds } from "./domains/channexOwnershipGate.js";
-import { createChannexOwnedHotels } from "./channexOwnedHotels.js";
+import { channexOwnedIds, createChannexOwnedHotels } from "./channexOwnedHotels.js";
 import { createPgChannexAriSchedule } from "./jobs/pmsChannexAriSchedule.js";
 import { activatePublishedChannexOffers } from "./domains/replacementPricingOfferOwners.js";
 import { reconcilePendingChannexUploads } from "./domains/channexPendingUploadReconciliation.js";
@@ -221,6 +221,7 @@ import {
   createChannexSelfServeGet,
   createChannexSelfServeSetup,
 } from "./domains/channexSelfServeSetup.js";
+import { readSelfServeUnplacedBookingAlerts } from "./domains/channexSelfServeBookingsStep.js";
 import { createChannexSelfServeChannelsPort } from "./domains/channexSelfServeChannelsPort.js";
 import { createChannexSelfServeChannelClient } from "./integrations/channexSelfServeChannelClient.js";
 import { startChannexSelfServeSetupRunner } from "./jobs/channexSelfServeSetupRunner.js";
@@ -1721,6 +1722,12 @@ const channexSelfServeSetup =
         nightByNight: !config.channexManagement.selfServeBatch,
       })
     : undefined;
+// VAY-2622: whether a refused import of an owned hotel can be retried (the claimed booking worker imports it).
+const channexClaimedBookingRecovery =
+  config.channexManagement.scope === "claimed" &&
+  config.channexManagement.capabilityModes.bookingSync === "mutating" &&
+  config.channexManagement.bookingMutationOwner === "target" &&
+  Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey);
 // VAY-2657 (screens 3-4): Booking.com and Airbnb, their rooms and the matches. Airbnb sends the owner back to
 // pms-web, so its address has to be known.
 const channexSelfServePmsOrigin = config.authSession?.authSurfaceOrigins["pms-web"];
@@ -1736,6 +1743,34 @@ const channexSelfServeChannels =
           apiBaseUrl: config.channexManagement.apiBaseUrl!,
           apiKey: config.channexManagement.apiKey!,
         }),
+        // VAY-2658: the go-live check's reads.
+        channexGet: createChannexSelfServeGet(
+          config.channexManagement.apiBaseUrl!,
+          config.channexManagement.apiKey!,
+        ),
+        toEur: async (currency) =>
+          currency === "EUR"
+            ? 1
+            : ((await bookingWebDisplayRates.rates(currency, ["EUR"]))["EUR"] ?? null),
+        freshness: async (propertyId) =>
+          (await readPricingPublicationFreshness(channexSelfServePool, propertyId))[0] ?? null,
+        // The Channel manager's Retry import of the bookings an earlier check couldn't place, as the alert route
+        // offers it to owned hotels (VAY-2622): the claimed booking worker imports them.
+        recoverBookings: async (context, propertyId, ota) => {
+          const recover = pmsChannexManagementCommandPort?.recoverAlert;
+          if (
+            !recover ||
+            !channexClaimedBookingRecovery ||
+            !channexOwnedIds(channexOwnedIdsLive)?.includes(propertyId)
+          )
+            return;
+          for (const alert of await readSelfServeUnplacedBookingAlerts(
+            channexSelfServePool,
+            propertyId,
+            ota,
+          ))
+            await recover(context, propertyId, alert.id, alert.round);
+        },
       })
     : undefined;
 // VAY-2108 D7: the claimed ARI scope runs the published-offer bundle for the owned hotels.
@@ -2647,13 +2682,9 @@ const app = buildApp({
         claimedOwnedPropertyIds: channexClaimedAri ? (channexOwnedIdsLive ?? []) : undefined,
         // VAY-2622: the claimed booking worker (channexBookingWorkerEnabled below) imports each
         // owned hotel's jobs, a Retry import included.
-        claimedBookingRecoveryPropertyIds:
-          config.channexManagement.scope === "claimed" &&
-          config.channexManagement.capabilityModes.bookingSync === "mutating" &&
-          config.channexManagement.bookingMutationOwner === "target" &&
-          Boolean(config.channexManagement.apiBaseUrl && config.channexManagement.apiKey)
-            ? (channexOwnedIdsLive ?? [])
-            : undefined,
+        claimedBookingRecoveryPropertyIds: channexClaimedBookingRecovery
+          ? (channexOwnedIdsLive ?? [])
+          : undefined,
         publishedOfferProvisioningPropertyId:
           config.channexManagement.stagingRestrictionsPropertyId,
         commandPort: pmsChannexManagementCommandPort,
@@ -3177,9 +3208,20 @@ const channexSelfServeConnectRunner =
         warn: (fields, message) => app.log.warn(fields, message),
       })
     : undefined;
+// VAY-2658: and for the go-live checks, every 10 s (the screen polls while one runs).
+const channexSelfServeCheckRunner =
+  config.backgroundWorkersEnabled && channexSelfServeChannels
+    ? startChannexSelfServeSetupRunner({
+        subject: "go-live check",
+        setup: channexSelfServeChannels.checking,
+        warn: (fields, message) => app.log.warn(fields, message),
+        intervalMs: 10_000,
+      })
+    : undefined;
 app.addHook("onClose", async () => {
   channexSelfServeRunner?.close();
   channexSelfServeConnectRunner?.close();
+  channexSelfServeCheckRunner?.close();
   await channexSelfServePool?.end();
 });
 
