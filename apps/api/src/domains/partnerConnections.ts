@@ -3,6 +3,7 @@ import pg, { type PoolClient } from "pg";
 
 import { PROPERTY_CURRENCY_SQL } from "../routes/bookingPromoCodes.js";
 import { LIVE_PROMO_CODES_SQL } from "./bookingGuestModules.js";
+import { liveBookingPageAddress, type PublicSiteLookup } from "./liveBookingPageAddress.js";
 import { enqueuePartnerEvent } from "./partnerWebhooks.js";
 
 /**
@@ -232,23 +233,13 @@ const toApp = (row: AppRow): PartnerApp => ({
 const knownScopes = (scopes: readonly string[]) =>
   PARTNER_SCOPES.filter((scope) => scopes.includes(scope));
 
-/** An https origin, else null (as the AI hotel profiles read the booking page address). */
-function httpsOrigin(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
 export function createPgPartnerConnectionsRepository(config: {
   connectionString?: string;
   pool?: pg.Pool;
   max?: number;
   now?: () => Date;
+  /** The public site's own lookup, for the hotel's booking page address (VAY-2689). */
+  publicSite: PublicSiteLookup;
 }): PartnerConnectionsRepository {
   const ownsPool = !config.pool;
   if (!config.pool && !config.connectionString?.trim())
@@ -596,15 +587,11 @@ export function createPgPartnerConnectionsRepository(config: {
           hotelId: string;
           name: string;
           currency: string | null;
-          customDomainUrl: string | null;
-          bookingBaseUrl: string | null;
           promoCodesEnabled: boolean;
           rooms: { roomId: string; name: string }[];
         }>(
           `SELECT property.id::text AS "hotelId", property.display_name AS name,
                   ${PROPERTY_CURRENCY_SQL} AS currency,
-                  profile.custom_domain_url AS "customDomainUrl",
-                  profile.booking_base_url AS "bookingBaseUrl",
                   ${LIVE_PROMO_CODES_SQL("$1")} AS "promoCodesEnabled",
                   COALESCE((
                     SELECT json_agg(json_build_object('roomId', room_type.id::text, 'name', room_type.name)
@@ -613,11 +600,6 @@ export function createPgPartnerConnectionsRepository(config: {
                     WHERE room_type.property_id = $1 AND room_type.active
                   ), '[]'::json) AS rooms
            FROM hotel_catalog.properties property
-           LEFT JOIN distribution.public_hotel_bookability_profiles profile
-             ON profile.property_id = property.id
-            AND profile.public_visibility = 'public_safe'
-            AND profile.profile_status = 'public'
-            AND (profile.expires_at IS NULL OR profile.expires_at > now())
            WHERE property.id = $1`,
           [propertyId],
         )
@@ -627,8 +609,8 @@ export function createPgPartnerConnectionsRepository(config: {
         hotelId: row.hotelId,
         name: row.name,
         currency: row.currency,
-        // The hotel's own domain when it has one, else its booking page; null while it isn't public.
-        bookingPageUrl: httpsOrigin(row.customDomainUrl) ?? httpsOrigin(row.bookingBaseUrl),
+        // As the public site serves it: the hotel's own domain first; null while it isn't live.
+        bookingPageUrl: await liveBookingPageAddress(pool, config.publicSite, propertyId),
         promoCodesEnabled: row.promoCodesEnabled,
         rooms: row.rooms,
       };

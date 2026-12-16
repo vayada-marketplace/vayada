@@ -1,7 +1,9 @@
 import type pg from "pg";
 
-import { hotelAddressSql } from "../domains/activeBookingPublicationGate.js";
-import type { PublicHotelProfileRepository } from "../routes/aiHotels.js";
+import {
+  liveBookingPageAddress,
+  type PublicSiteLookup,
+} from "../domains/liveBookingPageAddress.js";
 
 /**
  * VAY-2544: what the rules-first responder reads besides the live stay search: the hotel's today,
@@ -10,7 +12,7 @@ import type { PublicHotelProfileRepository } from "../routes/aiHotels.js";
 export function createPgRulesSources(
   pool: Pick<pg.Pool, "query">,
   /** The public site's own lookup, which the offer page uses too: what it doesn't show isn't live. */
-  publicSite: Pick<PublicHotelProfileRepository, "findProfileBySlug">,
+  publicSite: PublicSiteLookup,
 ) {
   return {
     /** The hotel's today in its own time zone (UTC without one, or with one Postgres doesn't know). */
@@ -31,19 +33,7 @@ export function createPgRulesSources(
     /** The hotel's live booking page (its own domain first), where the offer page is; null without
      * a public one. */
     async bookingPage(propertyId: string): Promise<string | null> {
-      const { rows } = await pool.query<{ slug: string }>(
-        `SELECT s.slug FROM hotel_catalog.property_slugs s
-          WHERE s.property_id = $1 AND s.locale IS NULL AND ${hotelAddressSql("s")}
-          ORDER BY s.purpose = 'canonical' DESC, s.slug`,
-        [propertyId],
-      );
-      // Between an address change and its republish the page is still live at a former address.
-      for (const { slug } of rows) {
-        const hotel = (await publicSite.findProfileBySlug(slug))?.hotel;
-        if (hotel?.propertyId === propertyId)
-          return httpsOrigin(hotel.customDomainUrl) ?? httpsOrigin(hotel.bookingBaseUrl);
-      }
-      return null;
+      return liveBookingPageAddress(pool, publicSite, propertyId);
     },
 
     async guestName(conversationId: string): Promise<string | null> {
@@ -54,14 +44,4 @@ export function createPgRulesSources(
       return rows[0]?.name ?? null;
     },
   };
-}
-
-function httpsOrigin(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password ? url.origin : null;
-  } catch {
-    return null;
-  }
 }

@@ -106,7 +106,10 @@ describe.skipIf(!url)("a partner app's own promo codes (VAY-2437)", () => {
     );
     fixture = await createHotelSetupOrdinaryLoginFixture(admin, url!);
     pool = new pg.Pool({ connectionString: fixture.connectionString, max: 3 });
-    connections = createPgPartnerConnectionsRepository({ pool });
+    connections = createPgPartnerConnectionsRepository({
+      pool,
+      publicSite: { findProfileBySlug: async () => null },
+    });
     for (const [key, name] of [
       ["a", "Partner A"],
       ["b", "Partner B"],

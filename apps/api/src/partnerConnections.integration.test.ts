@@ -44,6 +44,15 @@ const REDIRECT = "https://partner.example/vayada/callback";
 const organizationId = randomUUID();
 const otherOrganizationId = randomUUID();
 const [alpina, seeblick, otherHotel] = [randomUUID(), randomUUID(), randomUUID()];
+/** The public site's lookup, by address: which hotel's page it shows there (VAY-2689). */
+const livePages = new Map<
+  string,
+  { propertyId: string; customDomainUrl: string | null; bookingBaseUrl: string | null }
+>();
+const publicSite = {
+  findProfileBySlug: async (slug: string) =>
+    (livePages.has(slug) ? { hotel: livePages.get(slug) } : null) as never,
+};
 const people = {
   owner: {
     userId: randomUUID(),
@@ -210,7 +219,7 @@ describe.skipIf(!url)("partner apps and the hotel's one-time approval (VAY-2436)
 
     fixture = await createHotelSetupOrdinaryLoginFixture(admin, url!);
     pool = new pg.Pool({ connectionString: fixture.connectionString, max: 3 });
-    repository = createPgPartnerConnectionsRepository({ pool });
+    repository = createPgPartnerConnectionsRepository({ pool, publicSite });
     const registered = await registerPartnerApp(pool, {
       name: "Partner Test App",
       redirectUris: [REDIRECT],
@@ -351,6 +360,46 @@ describe.skipIf(!url)("partner apps and the hotel's one-time approval (VAY-2436)
     expect(
       (await token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token })).json(),
     ).toEqual({ error: "invalid_grant" });
+  });
+
+  it("gives the booking page address as the public site serves it, own domain first (VAY-2689)", async () => {
+    const tokens = (await exchange(codeOf((await approve(alpina)).json().redirectTo))).json();
+    const bookingPageUrl = async () =>
+      (await hotel(tokens.access_token)).json().bookingPageUrl as string | null;
+
+    // No address, then an address the site doesn't show (not published, or another hotel's page).
+    expect(await bookingPageUrl()).toBeNull();
+    const slug = `alpina-${randomUUID()}`;
+    await admin.query(
+      `INSERT INTO hotel_catalog.property_slugs (property_id, slug, purpose, status)
+       VALUES ($1::uuid, $2, 'canonical', 'active')`,
+      [alpina, slug],
+    );
+    expect(await bookingPageUrl()).toBeNull();
+    livePages.set(slug, {
+      propertyId: otherHotel,
+      customDomainUrl: null,
+      bookingBaseUrl: "https://other.next-booking.example",
+    });
+    expect(await bookingPageUrl()).toBeNull();
+
+    // Published in setup: the site's page, and the hotel's own domain once it has one.
+    livePages.set(slug, {
+      propertyId: alpina,
+      customDomainUrl: null,
+      bookingBaseUrl: "https://alpina.next-booking.example/en",
+    });
+    expect(await bookingPageUrl()).toBe("https://alpina.next-booking.example");
+    livePages.set(slug, {
+      propertyId: alpina,
+      customDomainUrl: "https://book.alpina.example/",
+      bookingBaseUrl: "https://alpina.next-booking.example",
+    });
+    expect(await bookingPageUrl()).toBe("https://book.alpina.example");
+
+    // Taken offline: none again.
+    livePages.delete(slug);
+    expect(await bookingPageUrl()).toBeNull();
   });
 
   it("refuses a wrong client secret, verifier, return address, form or grant type", async () => {
@@ -554,6 +603,7 @@ describe.skipIf(!url)("partner apps and the hotel's one-time approval (VAY-2436)
     const app0 = (await repository.findApp(clientId))!;
     const later = createPgPartnerConnectionsRepository({
       pool,
+      publicSite,
       now: () => new Date(Date.now() + 301_000),
     });
     expect(
@@ -573,6 +623,7 @@ describe.skipIf(!url)("partner apps and the hotel's one-time approval (VAY-2436)
     });
     const nextHour = createPgPartnerConnectionsRepository({
       pool,
+      publicSite,
       now: () => new Date(Date.now() + 3_601_000),
     });
     expect(await nextHour.authenticateAccessToken(grant.accessToken)).toBeNull();
