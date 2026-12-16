@@ -970,7 +970,11 @@ const bookingRoomSortingRepository = config.auth
   : undefined;
 // Partner apps such as Creator Links and the hotel's one-time approval (VAY-2436).
 const partnerConnectionsRepository = config.auth
-  ? createPgPartnerConnectionsRepository({ connectionString: targetDatabaseUrl, max: 2 })
+  ? createPgPartnerConnectionsRepository({
+      connectionString: targetDatabaseUrl,
+      max: 2,
+      publicSite: publicHotelProfileRepository,
+    })
   : undefined;
 // A connected partner app's own promo codes (VAY-2437).
 const partnerPromoCodesRepository = config.auth
