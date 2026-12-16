@@ -420,6 +420,43 @@ export function createChannexSelfServeChannelClient(config: {
       });
     },
 
+    /**
+     * "No sales" on the channel and on every mapping it has, everything else kept as Channex has it: a pause never
+     * depends on what Booking.com's rates or ours look like now, nor on rules someone else put there. Each mapping
+     * goes back as its rate id and settings. Safe to repeat. After `unknown`, read the channel.
+     */
+    async stopSalesBookingCom(
+      channel: Pick<ChannexChannelDetails, "id" | "settings" | "ratePlans">,
+    ): Promise<void> {
+      // An update sends the settings back as a whole: without the hotel ID in them it would wipe it.
+      if (!code(channel.settings.hotel_id))
+        throw new ChannexChannelError(
+          "refused",
+          "channel_update",
+          null,
+          false,
+          "settings_not_ours",
+        );
+      const stop = [["set", true]];
+      const withStop = (settings: unknown) => ({
+        ...record(settings),
+        derived_option: { ...record(record(settings).derived_option), stop_sell: stop },
+      });
+      const plans = (Array.isArray(channel.ratePlans) ? channel.ratePlans : []).map(record);
+      await send("channel_update", "PUT", `/api/v1/channels/${encodeURIComponent(channel.id)}`, {
+        writes: true,
+        body: {
+          channel: {
+            settings: withStop(channel.settings),
+            rate_plans: plans.map((plan) => ({
+              rate_plan_id: plan.rate_plan_id,
+              settings: withStop(plan.settings),
+            })),
+          },
+        },
+      });
+    },
+
     /** What keeps Channex from switching the channel on, as its own codes; empty when nothing does. */
     async readiness(channelId: string): Promise<string[]> {
       const body = await send(

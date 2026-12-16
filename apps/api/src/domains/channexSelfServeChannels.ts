@@ -229,6 +229,11 @@ const CHANNEL_COLUMNS = `c.property_id::text AS "propertyId", c.ota, c.phase, c.
   c.phase_started_at AS "phaseStartedAt", c.created_at AS "createdAt",
   c.updated_at AS "updatedAt"`;
 
+// A go live sent its mappings without "no sales" (its note on the channel's last check): Booking.com may sell.
+const OPEN_SENT = `c.phase = 'going_live' AND COALESCE((SELECT g.result->'goLive' ? 'openSentAt'
+    FROM pms.channex_self_serve_go_live_checks g WHERE g.property_id = c.property_id AND g.ota = c.ota
+    ORDER BY g.started_at DESC, g.id DESC LIMIT 1), false) AS "openSent"`;
+
 const ROOM_COUNTS = `(SELECT count(*)::int FROM pms.channex_self_serve_channel_rooms r
     WHERE r.property_id = c.property_id AND r.ota = c.ota) AS "onChannel",
   (SELECT count(*) FILTER (WHERE m.room_type_id IS NOT NULL)::int FROM pms.channex_self_serve_room_matches m
@@ -236,7 +241,12 @@ const ROOM_COUNTS = `(SELECT count(*)::int FROM pms.channex_self_serve_channel_r
   (SELECT count(*) FILTER (WHERE m.room_type_id IS NULL)::int FROM pms.channex_self_serve_room_matches m
     WHERE m.property_id = c.property_id AND m.ota = c.ota) AS "notSold"`;
 
-type CountedRow = SelfServeChannelRow & { onChannel: number; matched: number; notSold: number };
+type CountedRow = SelfServeChannelRow & {
+  onChannel: number;
+  matched: number;
+  notSold: number;
+  openSent: boolean;
+};
 
 /** Both channels, in screen order; one the hotel hasn't started is `not_connected`. */
 export async function readSelfServeChannels(
@@ -244,7 +254,7 @@ export async function readSelfServeChannels(
   propertyId: string,
 ): Promise<SelfServeChannel[]> {
   const { rows } = await db.query<CountedRow>(
-    `SELECT ${CHANNEL_COLUMNS}, ${ROOM_COUNTS}
+    `SELECT ${CHANNEL_COLUMNS}, ${ROOM_COUNTS}, ${OPEN_SENT}
        FROM pms.channex_self_serve_channels c WHERE c.property_id = $1::uuid`,
     [propertyId],
   );
@@ -262,7 +272,7 @@ export async function readSelfServeChannel(
   ota: ChannelManagerOta,
 ): Promise<SelfServeChannel> {
   const { rows } = await db.query<CountedRow>(
-    `SELECT ${CHANNEL_COLUMNS}, ${ROOM_COUNTS}
+    `SELECT ${CHANNEL_COLUMNS}, ${ROOM_COUNTS}, ${OPEN_SENT}
        FROM pms.channex_self_serve_channels c WHERE c.property_id = $1::uuid AND c.ota = $2`,
     [propertyId, ota],
   );
@@ -492,7 +502,7 @@ export async function replaceSelfServeChannelRooms(
 
 export function selfServeChannelView(
   row: SelfServeChannelRow,
-  counts: Readonly<{ onChannel: number; matched: number; notSold: number }>,
+  counts: Readonly<{ onChannel: number; matched: number; notSold: number; openSent?: boolean }>,
 ): SelfServeChannel {
   return {
     ota: row.ota,
@@ -504,6 +514,9 @@ export function selfServeChannelView(
     changesPending: row.changesPending,
     problem: row.problem,
     selling: row.selling,
+    // What the Pause press accepts (channexSelfServeGoLive.ts).
+    pausable:
+      (row.selling || counts.openSent === true) && !(row.phase === "pausing" && !row.problem),
     liveSince: row.liveSince?.toISOString() ?? null,
     connectedAt: row.createdAt.toISOString(),
     connectRefusal: null,
@@ -543,6 +556,7 @@ function notConnected(ota: ChannelManagerOta, ends: readonly ChannelEnd[]): Self
     changesPending: false,
     problem: null,
     selling: false,
+    pausable: false,
     liveSince: null,
     connectedAt: null,
     connectRefusal: SELF_SERVE_CONNECT_CLOSED[ota] ?? null,

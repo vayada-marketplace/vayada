@@ -3218,10 +3218,21 @@ const channexSelfServeCheckRunner =
         intervalMs: 10_000,
       })
     : undefined;
+// VAY-2658: and for go live and pause, every 10 s.
+const channexSelfServeGoLiveRunner =
+  config.backgroundWorkersEnabled && channexSelfServeChannels
+    ? startChannexSelfServeSetupRunner({
+        subject: "go live or pause",
+        setup: channexSelfServeChannels.goingLive,
+        warn: (fields, message) => app.log.warn(fields, message),
+        intervalMs: 10_000,
+      })
+    : undefined;
 app.addHook("onClose", async () => {
   channexSelfServeRunner?.close();
   channexSelfServeConnectRunner?.close();
   channexSelfServeCheckRunner?.close();
+  channexSelfServeGoLiveRunner?.close();
   await channexSelfServePool?.end();
 });
 
