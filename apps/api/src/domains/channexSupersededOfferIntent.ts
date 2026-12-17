@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { ChannexPricingJobLeaseInput } from "../jobs/pmsChannexPricingJobLease.js";
 import { lockChannexPricingPropertyAuthority } from "./channexPricingPropertyAuthority.js";
 import {
@@ -142,14 +142,15 @@ export async function retireSupersededChannexOfferIntent(
       committed = true;
       return { kind: "current" as const };
     }
-    if (
+    const uploaded = Boolean(
       (
         await client.query(
           "SELECT 1 FROM pms.channex_offer_ari_attempts WHERE intent_id=$1 LIMIT 1",
           [scope.intentId],
         )
-      ).rowCount
-    ) {
+      ).rowCount,
+    );
+    if (uploaded) {
       // VAY-2108: a newer publication that plans the same Channex rate (binding, property, room,
       // primary occupancy and provider configuration) keeps the intent of a target that was
       // never active. Its rate already holds initial ARI and cannot be retired; activation seals
@@ -167,7 +168,20 @@ export async function retireSupersededChannexOfferIntent(
         committed = true;
         return { kind: "current" as const };
       }
-      return { kind: "unavailable" as const, reason: "stale_ari_requires_reconciliation" };
+      // A replacement for an active target keeps the old stop: it must never retire quietly.
+      if (target.active_version !== null || intent.proposal.expectedActiveVersion !== undefined)
+        return { kind: "unavailable" as const, reason: "stale_ari_requires_reconciliation" };
+      // VAY-2699: a rate that was never active, whose offer was removed or changed during its
+      // first closed upload, is retired. Everything it sent was closed (and it was created closed),
+      // so it stays closed in Channex; a changed offer then gets a new rate as usual. Its uploads
+      // are released once their sends have settled; until then the job tries again shortly.
+      const waitMs = await releaseSettledUploads(client, scope.intentId);
+      if (waitMs > 0)
+        return {
+          kind: "unavailable" as const,
+          reason: "ari_send_settling",
+          retryAfterMs: Math.min(301_000, waitMs + 1_000),
+        };
     }
     for (const attempt of attempts) {
       if (attempt.state !== "unresolved") continue;
@@ -205,6 +219,13 @@ export async function retireSupersededChannexOfferIntent(
     );
     await client.query("COMMIT");
     committed = true;
+    if (uploaded)
+      console.warn("Channex rate retired during its first upload; it stays closed in Channex.", {
+        propertyId: scope.propertyId,
+        targetId: scope.targetId,
+        intentId: scope.intentId,
+        offerPresent: scope.offerPresent,
+      });
     return { kind: "retired" as const };
   } catch (error) {
     // The job records only a generic failure; this line names the database cause (ids only).
@@ -225,4 +246,37 @@ export async function retireSupersededChannexOfferIntent(
     if (!committed) await client.query("ROLLBACK").catch(() => undefined);
     client.release();
   }
+}
+
+/** VAY-2699: releases an intent's unresolved closed uploads whose sends have settled, under the target lock the caller
+ * holds (receipt capture takes it first), with the release step's timing (channexInitialAriRelease.ts): 10 s after a
+ * saved reply; without one, once the sending attempt no longer holds its lease, 10 s after it ended, or 5 minutes
+ * after the claim. Returns how long until the last one settles, 0 when none is left. */
+async function releaseSettledUploads(client: PoolClient, intentId: string): Promise<number> {
+  const uploads = (
+    await client.query<{ id: string; waitMs: number }>(
+      `SELECT a.id, GREATEST(0, (EXTRACT(EPOCH FROM (COALESCE(
+           (SELECT r.captured_at+interval '10 seconds' FROM pms.channex_offer_ari_receipts r
+             WHERE r.attempt_id=a.id ORDER BY r.captured_at DESC LIMIT 1),
+           (SELECT j.locked_at+interval '5 minutes' FROM platform.job_attempts s
+              JOIN platform.jobs j ON j.id=s.job_id
+             WHERE s.id=a.job_attempt_id AND s.status='running' AND s.finished_at IS NULL
+               AND j.status='running' AND j.locked_by=a.worker_id AND j.attempts_count=s.attempt_number
+               AND j.locked_at > clock_timestamp() - interval '5 minutes'),
+           (SELECT s.finished_at+interval '10 seconds' FROM platform.job_attempts s
+             WHERE s.id=a.job_attempt_id AND s.finished_at IS NOT NULL),
+           a.created_at+interval '5 minutes') - clock_timestamp())) * 1000))::int AS "waitMs"
+       FROM pms.channex_offer_ari_attempts a
+       WHERE a.intent_id=$1 AND a.state='unresolved' FOR UPDATE OF a NOWAIT`,
+      [intentId],
+    )
+  ).rows;
+  const waitMs = Math.max(0, ...uploads.map((upload) => upload.waitMs));
+  if (waitMs > 0) return waitMs;
+  for (const upload of uploads)
+    await client.query(
+      "UPDATE pms.channex_offer_ari_attempts SET state='released' WHERE id=$1 AND state='unresolved'",
+      [upload.id],
+    );
+  return 0;
 }

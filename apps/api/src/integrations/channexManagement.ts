@@ -910,8 +910,8 @@ export function createChannexManagementProvider(config: {
               retryAfterMs: 60_000,
               inProgress: true,
             };
-          if (result.kind !== "offer_creates_current")
-            return failure(
+          if (result.kind !== "offer_creates_current") {
+            const stopped = failure(
               result.kind === "unavailable" &&
                 [
                   "creation_reconciliation_required",
@@ -920,12 +920,19 @@ export function createChannexManagementProvider(config: {
                   "lease_unavailable",
                   "delivery_contention",
                   "meals_update_unavailable",
+                  // VAY-2699: a removed or changed new rate retires once its uploads have settled.
+                  "ari_send_settling",
                 ].includes(result.reason)
                 ? "provider_unavailable"
                 : "invalid_state",
               // The fixed reason code names the refusing step in the job's last error (VAY-2108).
               new Error(`Published Channex offer creation is unavailable (${result.reason}).`),
             );
+            // VAY-2699: waiting for a retired rate's uploads to settle uses up no try.
+            return "retryAfterMs" in result && typeof result.retryAfterMs === "number"
+              ? { ...stopped, retryAfterMs: result.retryAfterMs, inProgress: true }
+              : stopped;
+          }
         } catch (error) {
           // VAY-2656: keep the database's cause. A refused privilege or a broken statement (SQLSTATE
           // class 42, e.g. 42501) never passes on a retry, so it fails the job at once; its message
