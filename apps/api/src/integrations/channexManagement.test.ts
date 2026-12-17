@@ -134,6 +134,33 @@ describe("Channex management provider", () => {
       code: "invalid_state",
     });
   });
+  it("retries when a removed or changed new rate waits for its uploads to settle (VAY-2699)", async () => {
+    const unused = async (): Promise<never> => {
+      throw new Error("ARI must wait for the rate step");
+    };
+    expect(
+      await createChannexManagementProvider({
+        apiBaseUrl: "https://staging.channex.io",
+        apiKey: "test",
+        fetch: vi.fn<typeof fetch>(),
+        plans: { plan: unused },
+        reconcileClosedUploads: unused,
+        dispatchClosedUpload: unused,
+        reconcileRoomAvailability: unused,
+        prepareRoomAvailability: unused,
+        advancePublishedOffers: async () => ({
+          kind: "unavailable",
+          reason: "ari_send_settling",
+          retryAfterMs: 12_000,
+        }),
+      }).execute(job("sync_ari"), { workerId: "worker" }),
+    ).toMatchObject({
+      ok: false,
+      code: "provider_unavailable",
+      retryAfterMs: 12_000,
+      inProgress: true,
+    });
+  });
   it("keeps the database's cause when rate creation throws (VAY-2656)", async () => {
     const unused = async (): Promise<never> => {
       throw new Error("ARI must wait for creation");

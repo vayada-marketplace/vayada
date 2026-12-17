@@ -224,8 +224,7 @@ export async function advancePublishedChannexOfferCreates(
       );
       // VAY-2698: an offer switched off in the PMS is sold nowhere, so it gets no rate. One that has a rate
       // goes on as any other (a new binding or Channex room replaces it, else activation would wait for
-      // it), and one being set up finishes (retiring it could stop the sync, VAY-2699): the delivery step
-      // closes both.
+      // it), and one being set up finishes: the delivery step closes both.
       if (offer.sale === "not_sold" && !target?.activeVersion && !target?.pending) continue;
       // VAY-2108 D5: an active target stays on its rate across publications while its binding and
       // Channex room are unchanged; ongoing ARI sends the new values. Creating a replacement rate
