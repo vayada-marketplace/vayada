@@ -4345,6 +4345,7 @@
   "channelManager.selfServe.goLive.extranet.body": "{channel} keeps selling them with the prices and open nights set in its extranet, not the ones from this PMS. Close them there, so guests can't book them at those prices:",
   "channelManager.selfServe.goLive.extranet.room": "{room}: every rate (“Don't sell this room”)",
   "channelManager.selfServe.goLive.extranet.rates": "{room}: {rates}",
+  "channelManager.selfServe.goLive.extranet.dontSellRates": "{room}: {rates} (“Don't sell this room”)",
   "channelManager.selfServe.goLive.go": "Go live on {channel}",
   "channelManager.selfServe.goLive.going": "Going live…",
   "channelManager.selfServe.goLive.goingBody": "We're sending your prices and free rooms, then switching {channel} on. This usually takes a few minutes. You can leave this page.",
