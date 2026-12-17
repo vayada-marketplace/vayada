@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   readAllKeys,
   buildHostNotificationFeed,
+  closedRateReasons,
   doneableKeys,
   isHostNotificationKey,
   type BookingEventRow,
@@ -719,5 +720,63 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
       "x:" + "a".repeat(201),
     ])
       expect(isHostNotificationKey(key)).toBe(false);
+  });
+
+  describe("a live rate closed on Booking.com and Airbnb (VAY-2697)", () => {
+    it("reads only the reasons that close a rate, each once, in a fixed order", () => {
+      expect(
+        closedRateReasons(
+          "5 offer target(s) not delivered: offer_update_failed_rate_rejected, offer_closed_fewer_guests, offer_more_guests_not_sold, offer_closed_meals_changed, offer_closed_meals_changed",
+        ),
+      ).toEqual(["meals", "guests", "failed"]);
+      expect(
+        closedRateReasons("1 offer target(s) not delivered: offer_closed_currency_changed"),
+      ).toEqual(["currency"]);
+      for (const message of [
+        null,
+        "",
+        "2 offer target(s) not delivered: offer_more_guests_not_sold, offer_meals_updating",
+        "1 offer target(s) not delivered: initial_ari_uploading",
+      ])
+        expect(closedRateReasons(message), String(message)).toEqual([]);
+    });
+
+    it("is one To do item per connection, keyed by its reasons, done for the team", () => {
+      const row = {
+        connectionId: "c0000000-0000-4000-8000-000000000001",
+        message:
+          "2 offer target(s) not delivered: offer_closed_meals_changed, offer_meals_updating",
+        reportedAt: new Date("2026-10-25T09:00:00Z"),
+      };
+      const feed = buildHostNotificationFeed(sources({ closedRates: [row] }), viewer);
+      expect(feed.items).toEqual([
+        {
+          key: `rate-closed:${row.connectionId}:meals`,
+          kind: "channel_rate_closed",
+          category: "needs_action",
+          occurredAt: "2026-10-25T09:00:00.000Z",
+          read: false,
+          done: false,
+          closedRates: { reasons: ["meals"], canViewDetails: viewer.canOpenChannelManager },
+        },
+      ]);
+      expect(feed.unread.needsAction).toBe(1);
+      expect(feed.badge).toBe("blue");
+      const done = buildHostNotificationFeed(
+        sources({ closedRates: [row], doneKeys: new Set([feed.items[0]!.key]) }),
+        viewer,
+      );
+      expect(done.items[0]).toMatchObject({ done: true, read: true });
+      expect(
+        buildHostNotificationFeed(
+          sources({
+            closedRates: [
+              { ...row, message: "1 offer target(s) not delivered: offer_more_guests_not_sold" },
+            ],
+          }),
+          viewer,
+        ).items,
+      ).toEqual([]);
+    });
   });
 });

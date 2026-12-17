@@ -10,7 +10,8 @@ export type HostNotificationKind =
   | "team_member_joined"
   | "concierge_handover"
   | "concierge_connection_lost"
-  | "concierge_reconnect";
+  | "concierge_reconnect"
+  | "channel_rate_closed";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -75,6 +76,11 @@ export type HostNotification = {
   /** The new member's name, or null when their account has none. */
   member?: { name: string | null; role: string };
   concierge?: HostNotificationConcierge;
+  /** A live rate on Booking.com and Airbnb closed because its offer changed (VAY-2697). */
+  closedRates?: {
+    reasons: ("meals" | "currency" | "guests" | "failed")[];
+    canViewDetails: boolean;
+  };
 };
 
 export type HostNotificationSyncAlert = {
@@ -118,7 +124,9 @@ const KINDS = new Set<string>([
   "concierge_handover",
   "concierge_connection_lost",
   "concierge_reconnect",
+  "channel_rate_closed",
 ]);
+const CLOSED_RATE_REASONS = new Set<string>(["meals", "currency", "guests", "failed"]);
 const CATEGORIES = new Set<string>(["bookings", "needs_action", "updates"]);
 const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -196,8 +204,15 @@ function item(v: unknown): v is HostNotification {
         (v.concierge.askedAbout === undefined ||
           v.concierge.askedAbout === null ||
           asked(v.concierge.askedAbout)))) &&
-    // Concierge's items come with their details.
-    (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined)
+    (v.closedRates === undefined ||
+      (record(v.closedRates) &&
+        Array.isArray(v.closedRates.reasons) &&
+        v.closedRates.reasons.length > 0 &&
+        v.closedRates.reasons.every((reason) => CLOSED_RATE_REASONS.has(reason as string)) &&
+        typeof v.closedRates.canViewDetails === "boolean")) &&
+    // Concierge's and closed rates' items come with their details.
+    (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined) &&
+    (v.kind !== "channel_rate_closed" || v.closedRates !== undefined)
   );
 }
 

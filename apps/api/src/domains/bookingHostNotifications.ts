@@ -37,7 +37,8 @@ export type HostNotificationKind =
   | "team_member_joined"
   | "concierge_handover"
   | "concierge_connection_lost"
-  | "concierge_reconnect";
+  | "concierge_reconnect"
+  | "channel_rate_closed";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -90,6 +91,16 @@ export type HostNotificationConcierge = {
   askedAbout: AskedAbout | null;
 };
 
+/** Why a live rate on Booking.com and Airbnb is closed (VAY-2697, from VAY-2694's price sync reasons). */
+export type HostClosedRateReason = "meals" | "currency" | "guests" | "failed";
+
+export type HostNotificationClosedRates = {
+  /** The reasons the last price sync reported, each once, in this order. */
+  reasons: HostClosedRateReason[];
+  /** Whether the person may open PMS → Channel manager ("View details"). */
+  canViewDetails: boolean;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -104,6 +115,7 @@ export type HostNotification = {
   /** The new member's name, or null when their account has none. */
   member?: { name: string | null; role: string };
   concierge?: HostNotificationConcierge;
+  closedRates?: HostNotificationClosedRates;
 };
 
 export type HostSyncDomain = "ari" | "booking";
@@ -266,6 +278,14 @@ export type ConciergeConnectionRow = {
   accessEndsAt: Date | null;
 };
 
+/** A connection whose last price sync left live offers' rates closed: its sync status message
+ * ("N offer target(s) not delivered: reason, …", pmsChannexManagementTargetState) and when it was written. */
+export type ClosedRateRow = {
+  connectionId: string;
+  message: string | null;
+  reportedAt: Date;
+};
+
 export type HostNotificationSources = {
   timeZone: string;
   bookingEvents: BookingEventRow[];
@@ -275,6 +295,7 @@ export type HostNotificationSources = {
   /** Read only for viewers who may see them; none on a hotel without Concierge. */
   conciergeHandovers?: ConciergeHandoverRow[];
   conciergeConnections?: ConciergeConnectionRow[];
+  closedRates?: ClosedRateRow[];
   readKeys: ReadonlySet<string>;
   /** The property's done marks, the whole team's. */
   doneKeys: ReadonlySet<string>;
@@ -576,6 +597,53 @@ function conciergeNotifications(
   ];
 }
 
+const CLOSED_RATE_REASONS: readonly HostClosedRateReason[] = [
+  "meals",
+  "currency",
+  "guests",
+  "failed",
+];
+
+/** The reasons that close a live rate on every night (VAY-2694): a changed offer the rate can't follow, or a
+ * meals update on Channex that failed. Other skips (more guests than the rate sells, meals being updated, a
+ * new rate still going out) keep it selling or open it again by themselves. */
+export function closedRateReasons(message: string | null): HostClosedRateReason[] {
+  const listed = (message?.split(": ").slice(1).join(": ") ?? "")
+    .split(", ")
+    .map((item) => item.trim());
+  const found = new Set<HostClosedRateReason>();
+  for (const reason of listed) {
+    if (reason === "offer_closed_meals_changed") found.add("meals");
+    else if (reason === "offer_closed_currency_changed") found.add("currency");
+    else if (reason === "offer_closed_fewer_guests") found.add("guests");
+    else if (reason.startsWith("offer_update_failed_")) found.add("failed");
+  }
+  return CLOSED_RATE_REASONS.filter((reason) => found.has(reason));
+}
+
+/** One "To do" item while the price sync reports a closed rate (VAY-2697). It goes when the sync no longer
+ * reports one; the key names the reasons, so a new reason shows again after "Mark as done". */
+function closedRateNotifications(
+  sources: HostNotificationSources,
+  viewer: HostNotificationViewer,
+): HostNotification[] {
+  return (sources.closedRates ?? []).flatMap((row) => {
+    const reasons = closedRateReasons(row.message);
+    if (reasons.length === 0) return [];
+    const key = `rate-closed:${row.connectionId}:${reasons.join(".")}`;
+    return [
+      {
+        key,
+        kind: "channel_rate_closed" as const,
+        category: "needs_action" as const,
+        occurredAt: row.reportedAt.toISOString(),
+        ...readState(sources, key, "needs_action"),
+        closedRates: { reasons, canViewDetails: viewer.canOpenChannelManager },
+      },
+    ];
+  });
+}
+
 function allNotifications(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -584,6 +652,7 @@ function allNotifications(
     ...bookingNotifications(sources, viewer),
     ...(viewer.canReadPromos ? promoNotifications(sources.promos, sources) : []),
     ...conciergeNotifications(sources, viewer),
+    ...closedRateNotifications(sources, viewer),
     ...sources.members.map((row): HostNotification => {
       const key = `team-joined:${row.membershipId}`;
       return {
@@ -765,6 +834,20 @@ WHERE status.property_id = $1::uuid
     AND COALESCE(status.retry_after, status.last_attempt_at) < now() - make_interval(mins => $2)
   ))`;
 
+// The price sync's report of live offers it left closed (VAY-2694, VAY-2697), on a connected Channex hotel.
+const CLOSED_RATES_SQL = `
+SELECT status.connection_id::text AS "connectionId", status.last_error_message AS message,
+  status.updated_at AS "reportedAt"
+FROM pms.channel_sync_status status
+JOIN pms.channel_connections connection
+  ON connection.id = status.connection_id AND connection.property_id = status.property_id
+WHERE status.property_id = $1::uuid
+  AND connection.provider = 'channex'
+  AND connection.connection_status IN ('connected', 'degraded')
+  AND status.sync_domain = 'ari'
+  AND status.status = 'degraded'
+  AND status.last_error_code = 'offer_targets_skipped'`;
+
 // Active promo codes that end within 7 days (property calendar, still usable) or have used up their limit.
 // "Since" is when the code entered the 7 days, or when it was created if later; "reached" is its last use.
 const PROMOS_SQL = `
@@ -939,6 +1022,7 @@ export function createPgBookingHostNotificationsRepository(
       propertyId,
       HOST_NOTIFICATION_SYNC_GRACE_MINUTES,
     ]);
+    const closedRates = await rows<ClosedRateRow>(client, CLOSED_RATES_SQL, [propertyId]);
     const promos = viewer.canReadPromos
       ? await rows<PromoRow>(client, PROMOS_SQL, [
           propertyId,
@@ -986,6 +1070,7 @@ export function createPgBookingHostNotificationsRepository(
       members,
       conciergeHandovers,
       conciergeConnections,
+      closedRates,
       readKeys: new Set(readRows.map((row) => row.key)),
       doneKeys: new Set(doneRows.map((row) => row.key)),
       guestContactAlways: plan ? propertyCanAccessGuestContact(plan, false) : false,
