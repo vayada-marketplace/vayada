@@ -7,7 +7,9 @@ import {
   type PartnerApp,
   type PartnerConnectionsRepository,
 } from "../domains/partnerConnections.js";
+import type { PartnerBookingsRepository } from "../domains/partnerBookings.js";
 import type { PartnerPromoCodesRepository } from "../domains/partnerPromoCodes.js";
+import { registerPartnerBookingRoutes } from "./partnerBookings.js";
 import { registerPartnerPromoCodeRoutes } from "./partnerPromoCodes.js";
 
 /**
@@ -22,6 +24,7 @@ import { registerPartnerPromoCodeRoutes } from "./partnerPromoCodes.js";
  *                                hotel. Always 200 for a known client.
  *   GET  /partner/v1/hotel       Bearer access token: the hotel it works for.
  *   /partner/v1/promo-codes      the app's own promo codes there (VAY-2437, partnerPromoCodes.ts).
+ *   /partner/v1/bookings         its bookings as the events described them (VAY-2440, partnerBookings.ts).
  *
  * /partner/v1 errors are { "error": { "code", "message", "details"? } }; up to 60 requests a minute
  * per hotel (next-api runs as one task, so the count is global), then 429 rate_limited + Retry-After.
@@ -31,6 +34,7 @@ export const PARTNER_REQUESTS_PER_MINUTE = 60;
 export type PartnerApiRoutesOptions = {
   repository: PartnerConnectionsRepository;
   promoCodes?: PartnerPromoCodesRepository;
+  bookings?: PartnerBookingsRepository;
   requestsPerMinute?: number;
   now?: () => number;
 };
@@ -59,13 +63,15 @@ export async function registerPartnerApiRoutes(
   app.addHook("onClose", async () => {
     await options.repository.close?.();
     await options.promoCodes?.close?.();
+    await options.bookings?.close?.();
   });
   // The parent's own options carry its prefix (/partner): it must not replace the children's.
-  const { repository, promoCodes, requestsPerMinute, now } = options;
+  const { repository, promoCodes, bookings, requestsPerMinute, now } = options;
   await app.register(registerOAuthRoutes, { repository, prefix: "/oauth" });
   await app.register(registerV1Routes, {
     repository,
     promoCodes,
+    bookings,
     requestsPerMinute,
     now,
     prefix: "/v1",
@@ -143,6 +149,7 @@ async function registerV1Routes(
   {
     repository,
     promoCodes,
+    bookings,
     requestsPerMinute = PARTNER_REQUESTS_PER_MINUTE,
     now = Date.now,
   }: PartnerApiRoutesOptions,
@@ -192,6 +199,8 @@ async function registerV1Routes(
 
   if (promoCodes)
     registerPartnerPromoCodeRoutes(app, { repository: promoCodes, accessOf, fail: partnerError });
+  if (bookings)
+    registerPartnerBookingRoutes(app, { repository: bookings, accessOf, fail: partnerError });
 }
 
 /** RFC 6749 2.3.1: HTTP Basic with the form-encoded client id and secret. */

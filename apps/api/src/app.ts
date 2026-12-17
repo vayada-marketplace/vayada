@@ -12,6 +12,7 @@ import {
   type BookingRoomSortingRoutesOptions,
 } from "./routes/bookingRoomSorting.js";
 import type { PartnerConnectionsRepository } from "./domains/partnerConnections.js";
+import type { PartnerBookingsRepository } from "./domains/partnerBookings.js";
 import type { PartnerPromoCodesRepository } from "./domains/partnerPromoCodes.js";
 import { registerPartnerApiRoutes } from "./routes/partnerApi.js";
 import { registerPartnerConnectionRoutes } from "./routes/partnerConnections.js";
@@ -433,6 +434,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
     propertyAccessRepository: PropertyAccessRepository;
     /** VAY-2437: the partner's own promo codes (/partner/v1/promo-codes). */
     promoCodes?: PartnerPromoCodesRepository;
+    /** VAY-2440: the partner's bookings as the events described them (/partner/v1/bookings). */
+    bookings?: PartnerBookingsRepository;
   };
   accountBookingPage?: AccountBookingPageRoutesOptions;
   bookingHostNotifications?: BookingHostNotificationRoutesOptions;
@@ -1170,6 +1173,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       prefix: "/partner",
       repository: options.partnerConnections.repository,
       promoCodes: options.partnerConnections.promoCodes,
+      bookings: options.partnerConnections.bookings,
     });
     app.register(registerPartnerConnectionRoutes, {
       prefix: "/api/booking",

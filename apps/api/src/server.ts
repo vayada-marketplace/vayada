@@ -396,6 +396,7 @@ import { createPgBookingModuleRepository } from "./routes/pmsBookingModules.js";
 import { createPgBookingLocationMapRepository } from "./domains/bookingLocationMap.js";
 import { createPgBookingRoomSortingRepository } from "./domains/bookingRoomSorting.js";
 import { createPgPartnerConnectionsRepository } from "./domains/partnerConnections.js";
+import { createPgPartnerBookingsRepository } from "./domains/partnerBookings.js";
 import { createPgPartnerPromoCodesRepository } from "./domains/partnerPromoCodes.js";
 import { runPartnerBookingSweep } from "./domains/partnerBookingUpdates.js";
 import { deliverPartnerWebhooks, partnerJobPoolConfig } from "./domains/partnerWebhooks.js";
@@ -979,6 +980,10 @@ const partnerConnectionsRepository = config.auth
 // A connected partner app's own promo codes (VAY-2437).
 const partnerPromoCodesRepository = config.auth
   ? createPgPartnerPromoCodesRepository({ connectionString: targetDatabaseUrl, max: 2 })
+  : undefined;
+// A connected partner app's catch-up reads of its bookings (VAY-2440).
+const partnerBookingsRepository = config.auth
+  ? createPgPartnerBookingsRepository({ connectionString: targetDatabaseUrl, max: 2 })
   : undefined;
 // Booking Admin › Settings › Multi-property booking engine: the agency booking page (VAY-2456).
 const accountBookingPagesRepository = config.auth
@@ -2626,6 +2631,7 @@ const app = buildApp({
         repository: partnerConnectionsRepository,
         propertyAccessRepository: bookingPropertyAccessRepository,
         promoCodes: partnerPromoCodesRepository,
+        bookings: partnerBookingsRepository,
       }
     : undefined,
   accountBookingPage: accountBookingPagesRepository
