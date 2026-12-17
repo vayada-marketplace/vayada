@@ -1148,7 +1148,11 @@ export function createChannexManagementProvider(config: {
         }
         if (result.kind !== "no_closed_upload")
           return failure(
-            "invalid_state",
+            // VAY-2715: an offer deleted or changed while this turn sent its first nights has left the published
+            // prices; the next turn's create step retires its set-up (VAY-2699), so it waits instead of stopping.
+            "reason" in result && result.reason === "selection_unavailable"
+              ? "provider_unavailable"
+              : "invalid_state",
             // The fixed reason code names the refusing check, as for offer creation above.
             new Error(
               `Initial Channex preparation does not complete full sync (${result.reason}).`,
