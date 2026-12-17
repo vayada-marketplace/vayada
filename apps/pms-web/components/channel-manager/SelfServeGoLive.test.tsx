@@ -613,8 +613,8 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
 
   it("lists rooms on Don't sell and rates placed on no offer, in the channel's order", () => {
     expect(extranetRates(matchingWith("offer-2"))).toEqual([
-      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"] },
-      { externalRoomId: "r2", room: "Annex", rates: "all" },
+      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"], dontSell: false },
+      { externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true },
     ]);
     // An undecided room isn't counted (the check doesn't pass then), nor a room without rates.
     const undecided = matchingWith("offer-2");
@@ -631,7 +631,104 @@ describe("Self-serve screen 5: check and go live (VAY-2659)", () => {
           { ...undecided.matches[1]!, externalRoomId: "r3" },
         ],
       }),
-    ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all" }]);
+    ).toEqual([{ externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true }]);
+  });
+
+  it("leaves out rates Booking.com doesn't sell, and derived rates of a room with a placed rate (VAY-2712)", () => {
+    const base = matchingWith("offer-2");
+    const withRates = (
+      r1: Partial<{ readonly: boolean; closedOnChannel: boolean }>[],
+      r2: Partial<{ readonly: boolean; closedOnChannel: boolean }>[],
+    ): SelfServeMatching => ({
+      ...base,
+      channelRooms: [
+        {
+          ...base.channelRooms[0]!,
+          rates: base.channelRooms[0]!.rates.map((rate, i) => ({ ...rate, ...r1[i] })),
+        },
+        {
+          ...base.channelRooms[1]!,
+          rates: [
+            {
+              externalRateId: "std",
+              name: "Standard",
+              says: base.channelRooms[1]!.rates[0]!.says,
+              ...r2[0],
+            },
+            {
+              externalRateId: "wk",
+              name: "Weekly",
+              says: base.channelRooms[1]!.rates[0]!.says,
+              ...r2[1],
+            },
+          ],
+        },
+      ],
+    });
+    // Closed on the channel: left out; a derived rate of a room with a placed rate: left out.
+    expect(extranetRates(withRates([{}, {}, { closedOnChannel: true }], [{}, {}]))).toEqual([
+      { externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true },
+    ]);
+    expect(extranetRates(withRates([{}, {}, { readonly: true }], [{}, {}]))).toEqual([
+      { externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true },
+    ]);
+    // "Don't sell": some closed → the rest by name; all closed → not listed; derived rates stay (nothing placed).
+    expect(extranetRates(withRates([{}, {}, {}], [{ closedOnChannel: true }, {}]))).toEqual([
+      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"], dontSell: false },
+      { externalRoomId: "r2", room: "Annex", rates: ["Weekly"], dontSell: true },
+    ]);
+    expect(
+      extranetRates(
+        withRates([{}, {}, {}], [{ closedOnChannel: true }, { closedOnChannel: true }]),
+      ),
+    ).toEqual([
+      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"], dontSell: false },
+    ]);
+    expect(extranetRates(withRates([{}, {}, {}], [{ readonly: true }, {}]))).toEqual([
+      { externalRoomId: "r1", room: "Deluxe Double", rates: ["Non-refundable"], dontSell: false },
+      { externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true },
+    ]);
+  });
+
+  it("keeps a derived rate when nothing of its room is placed, whatever the matches hold (VAY-2712)", () => {
+    const base = matchingWith(null);
+    const room = base.channelRooms[0]!;
+    // A matched room with no rate placed: the derived rate follows nothing vayada sends.
+    const unplaced: SelfServeMatching = {
+      ...base,
+      channelRooms: [
+        {
+          ...room,
+          rates: room.rates.map((rate) =>
+            rate.externalRateId === "nr" ? { ...rate, readonly: true } : rate,
+          ),
+        },
+      ],
+      matches: [
+        {
+          ...base.matches[0]!,
+          rates: base.matches[0]!.rates.map((rate) => ({ ...rate, offerId: null })),
+        },
+      ],
+    };
+    expect(extranetRates(unplaced)).toEqual([
+      {
+        externalRoomId: "r1",
+        room: "Deluxe Double",
+        rates: ["Flexible", "Breakfast included", "Non-refundable"],
+        dontSell: false,
+      },
+    ]);
+    // A "Don't sell" room whose matches still hold a placement: nothing counts as placed.
+    const annex = base.channelRooms[1]!;
+    const stale: SelfServeMatching = {
+      ...base,
+      channelRooms: [{ ...annex, rates: annex.rates.map((rate) => ({ ...rate, readonly: true })) }],
+      matches: [{ ...base.matches[1]!, rates: [{ externalRateId: "std", offerId: "offer-9" }] }],
+    };
+    expect(extranetRates(stale)).toEqual([
+      { externalRoomId: "r2", room: "Annex", rates: "all", dontSell: true },
+    ]);
   });
 
   it("lets the owner leave a go live that stopped: Check again before its send, Pause after it (VAY-2658)", async () => {

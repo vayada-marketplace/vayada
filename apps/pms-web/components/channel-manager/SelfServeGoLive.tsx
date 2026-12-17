@@ -47,13 +47,20 @@ export type GoLiveActions = {
 
 /**
  * VAY-2712: the channel rooms and rates vayada doesn't map, which Booking.com keeps selling with its extranet's own
- * prices and open nights: a room on "Don't sell this room" with every rate, and on a matched room each rate placed on
+ * prices and open nights: a room on "Don't sell this room" with its rates, and on a matched room each rate placed on
  * no offer (no published price fits, unclear terms, or its offer has no Channex rate yet). In the channel's order.
+ * Left out: a rate Channex holds with "no sales" (`closedOnChannel`, mapped by an earlier send), and a rate Booking.com
+ * derives from another (`readonly`) when its room has a placed rate: it follows its parent's prices, taken to be that
+ * placed rate. Unsafe corner: the API doesn't name the parent, so a derived rate whose parent is unplaced (or closed)
+ * while another rate of the room is placed is left out although Booking.com may sell it at extranet prices. A room
+ * whose every rate is left out isn't listed; a "Don't sell" room shows "every rate" only when none is.
  */
 type ExtranetRoom = Readonly<{
   externalRoomId: string;
   room: string;
   rates: readonly string[] | "all";
+  /** On "Don't sell this room": named rates say so too. */
+  dontSell: boolean;
 }>;
 
 export function extranetRates(matching: SelfServeMatching): readonly ExtranetRoom[] {
@@ -61,14 +68,19 @@ export function extranetRates(matching: SelfServeMatching): readonly ExtranetRoo
     const match = matching.matches.find((one) => one.externalRoomId === room.externalRoomId);
     if (!match?.decided || room.rates.length === 0) return [];
     const { externalRoomId, name } = room;
-    if (match.roomTypeId === null) return [{ externalRoomId, room: name, rates: "all" }];
+    const placed = (externalRateId: string) =>
+      match.roomTypeId !== null &&
+      Boolean(match.rates.find((one) => one.externalRateId === externalRateId)?.offerId);
+    const anyPlaced = room.rates.some((rate) => placed(rate.externalRateId));
     const left = room.rates.filter(
       (rate) =>
-        !match.rates.find((placed) => placed.externalRateId === rate.externalRateId)?.offerId,
+        !placed(rate.externalRateId) && !rate.closedOnChannel && !(rate.readonly && anyPlaced),
     );
-    return left.length
-      ? [{ externalRoomId, room: name, rates: left.map((rate) => rate.name) }]
-      : [];
+    if (left.length === 0) return [];
+    const dontSell = match.roomTypeId === null;
+    if (dontSell && left.length === room.rates.length)
+      return [{ externalRoomId, room: name, rates: "all", dontSell }];
+    return [{ externalRoomId, room: name, rates: left.map((rate) => rate.name), dontSell }];
   });
 }
 
@@ -438,7 +450,7 @@ export function GoLive({
                     <li key={left.externalRoomId}>
                       {left.rates === "all"
                         ? t(`${K}.goLive.extranet.room`, { room: left.room })
-                        : t(`${K}.goLive.extranet.rates`, {
+                        : t(`${K}.goLive.extranet.${left.dontSell ? "dontSellRates" : "rates"}`, {
                             room: left.room,
                             rates: listText(left.rates, locale),
                           })}

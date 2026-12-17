@@ -4359,6 +4359,7 @@
   "channelManager.selfServe.goLive.extranet.body": "{channel} verkauft sie weiter mit den Preisen und offenen Nächten aus seinem Extranet, nicht mit denen aus diesem PMS. Schließen Sie sie dort, damit Gäste sie nicht zu diesen Preisen buchen können:",
   "channelManager.selfServe.goLive.extranet.room": "{room}: alle Raten („Dieses Zimmer nicht verkaufen“)",
   "channelManager.selfServe.goLive.extranet.rates": "{room}: {rates}",
+  "channelManager.selfServe.goLive.extranet.dontSellRates": "{room}: {rates} („Dieses Zimmer nicht verkaufen“)",
   "channelManager.selfServe.goLive.go": "Auf {channel} live gehen",
   "channelManager.selfServe.goLive.going": "Geht live…",
   "channelManager.selfServe.goLive.goingBody": "Wir senden Ihre Preise und freien Zimmer und schalten {channel} dann ein. Das dauert meist ein paar Minuten. Sie können diese Seite verlassen.",
