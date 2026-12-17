@@ -3,6 +3,11 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  decodeBookingsCursor,
+  encodeBookingsCursor,
+  type PartnerBookingsRepository,
+} from "../domains/partnerBookings.js";
+import {
   checkAuthorizationRequest,
   parseScopes,
   pkceChallenge,
@@ -408,5 +413,78 @@ describe("the WorkOS check and partner tokens (VAY-2436)", () => {
     expect(verifier).not.toHaveBeenCalled();
     await app.inject({ method: "GET", url: "/api/x", headers: { authorization: "Bearer t" } });
     expect(verifier).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("catch-up reads of the app's bookings (VAY-2440)", () => {
+  const hotel = "22222222-2222-4222-8222-222222222222";
+  const booking = { bookingId: "33333333-3333-4333-8333-333333333333", version: 2 };
+  const cursor = { updatedAt: "2026-12-17T11:25:04.831000Z", bookingId: booking.bookingId };
+
+  async function server(scopes: ("promo_codes" | "bookings")[] = ["bookings"]) {
+    const bookings = {
+      list: vi.fn(async () => ({ bookings: [booking], next: cursor })),
+      find: vi.fn(async (_scope: unknown, id: string) =>
+        id === booking.bookingId ? booking : null,
+      ),
+    } satisfies PartnerBookingsRepository;
+    const app = Fastify({ logger: false });
+    await app.register(registerPartnerApiRoutes, {
+      prefix: "/partner",
+      repository: fakeRepository({
+        authenticateAccessToken: vi.fn(async () => ({
+          appId: partnerApp.appId,
+          connectionId: "c",
+          propertyId: hotel,
+          scopes,
+        })),
+      }),
+      bookings,
+    });
+    const get = (url: string) =>
+      app.inject({ method: "GET", url, headers: { authorization: "Bearer vyp_at_good" } });
+    return { bookings, get };
+  }
+
+  it("lists the bookings since a time, a page at a time", async () => {
+    const { bookings, get } = await server();
+    const first = await get("/partner/v1/bookings?updatedSince=2026-12-01T00:00:00Z");
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["cache-control"]).toBe("private, no-store");
+    expect(first.json()).toEqual({ bookings: [booking], nextCursor: encodeBookingsCursor(cursor) });
+    expect(bookings.list).toHaveBeenCalledWith(
+      { appId: partnerApp.appId, propertyId: hotel },
+      { updatedSince: new Date("2026-12-01T00:00:00Z"), after: null, limit: 100 },
+    );
+    await get(`/partner/v1/bookings?cursor=${first.json().nextCursor}`);
+    expect(bookings.list).toHaveBeenLastCalledWith(expect.anything(), {
+      updatedSince: null,
+      after: cursor,
+      limit: 100,
+    });
+  });
+
+  it("refuses a bad time or cursor, a token without the bookings scope, and an unknown booking", async () => {
+    const { get } = await server();
+    const bad = await get("/partner/v1/bookings?updatedSince=yesterday&cursor=nope");
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().error).toMatchObject({ code: "invalid_payload" });
+    expect(bad.json().error.details).toHaveLength(2);
+    expect((await get(`/partner/v1/bookings/${booking.bookingId}`)).json()).toEqual(booking);
+    const unknown = await get("/partner/v1/bookings/44444444-4444-4444-8444-444444444444");
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json().error.code).toBe("not_found");
+    const promoOnly = await server(["promo_codes"]);
+    const forbidden = await promoOnly.get("/partner/v1/bookings");
+    expect(forbidden.statusCode).toBe(403);
+    expect(forbidden.json().error.code).toBe("forbidden");
+  });
+
+  it("hands out cursors it can read back, and nothing else", () => {
+    expect(decodeBookingsCursor(encodeBookingsCursor(cursor))).toEqual(cursor);
+    expect(decodeBookingsCursor("nope")).toBeNull();
+    expect(
+      decodeBookingsCursor(Buffer.from(JSON.stringify(["x", "y"])).toString("base64url")),
+    ).toBeNull();
   });
 });

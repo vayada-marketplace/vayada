@@ -259,33 +259,52 @@ async function queueVersion(
       return false;
     }
     const version = (previous?.version ?? 0) + 1;
+    const { bookingId, reference, ...rest } = snapshot;
+    // VAY-2440: the booking as this event sends it, for the catch-up reads.
+    const sentBooking = { bookingId, reference, version, ...rest };
     // Two overlapping sweeps (a deploy) must not both send a version: the insert of a first version
     // and the update from the version read each succeed only once.
     const written = previous
       ? await client.query(
           `UPDATE distribution.partner_booking_states
-           SET version = $3, status = $4, snapshot_hash = $5, updated_at = $6
+           SET version = $3, status = $4, snapshot_hash = $5, updated_at = $6, snapshot = $7::jsonb
            WHERE guest_booking_id = $1::uuid AND client_id = $2::uuid AND version = $3 - 1`,
-          [row.bookingId, row.appId, version, snapshot.status, hash, at],
+          [
+            row.bookingId,
+            row.appId,
+            version,
+            snapshot.status,
+            hash,
+            at,
+            JSON.stringify(sentBooking),
+          ],
         )
       : await client.query(
           `INSERT INTO distribution.partner_booking_states
-             (guest_booking_id, client_id, property_id, version, status, snapshot_hash, created_at, updated_at)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, $5, $6, $6)
+             (guest_booking_id, client_id, property_id, version, status, snapshot_hash, created_at,
+              updated_at, snapshot)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, $5, $6, $6, $7::jsonb)
            ON CONFLICT (guest_booking_id, client_id) DO NOTHING`,
-          [row.bookingId, row.appId, row.propertyId, snapshot.status, hash, at],
+          [
+            row.bookingId,
+            row.appId,
+            row.propertyId,
+            snapshot.status,
+            hash,
+            at,
+            JSON.stringify(sentBooking),
+          ],
         );
     if (written.rowCount !== 1) {
       await client.query("ROLLBACK");
       return false;
     }
-    const { bookingId, reference, ...rest } = snapshot;
     await enqueuePartnerEvent(client, {
       appId: row.appId,
       propertyId: row.propertyId,
       type: partnerEventType(previous?.status ?? null, snapshot.status),
       occurredAt: at,
-      booking: { bookingId, reference, version, ...rest },
+      booking: sentBooking,
     });
     await client.query("COMMIT");
     return true;

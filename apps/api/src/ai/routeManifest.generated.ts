@@ -266,6 +266,8 @@ export const ROUTE_MANIFEST = [
   "GET /auth/workos/callback",
   "GET /health",
   "GET /mcp",
+  "GET /partner/v1/bookings",
+  "GET /partner/v1/bookings/:bookingId",
   "GET /partner/v1/hotel",
   "GET /partner/v1/promo-codes",
   "GET /ready",

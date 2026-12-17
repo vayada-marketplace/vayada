@@ -6,6 +6,10 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { reverseTargetPromoRedemption } from "./domains/currentQuotePromoRedemption.js";
+import {
+  createPgPartnerBookingsRepository,
+  type PartnerBookingsCursor,
+} from "./domains/partnerBookings.js";
 import { runPartnerBookingSweep } from "./domains/partnerBookingUpdates.js";
 import {
   createPgPartnerConnectionsRepository,
@@ -433,6 +437,53 @@ describe.skipIf(!url)("signed booking updates for partner codes (VAY-2438)", () 
       "Partner webhook event failed for good",
     );
     answer = 200;
+  });
+
+  it("reads back each booking exactly as its last event described it, a page at a time (VAY-2440)", async () => {
+    received.length = 0;
+    const changed = await insertBooking("confirmed");
+    const kept = await insertBooking("confirmed");
+    await sweep();
+    await admin.query("UPDATE booking.guest_bookings SET check_out = '2026-12-06' WHERE id = $1", [
+      changed,
+    ]);
+    await sweep();
+    await deliver();
+    const lastSent = new Map<string, SentEvent["booking"]>();
+    for (const event of events())
+      if (
+        event.booking &&
+        (lastSent.get(event.booking.bookingId)?.version ?? 0) < event.booking.version
+      )
+        lastSent.set(event.booking.bookingId, event.booking);
+    expect(lastSent.get(changed)).toMatchObject({ version: 2, checkOut: "2026-12-06" });
+
+    const reads = createPgPartnerBookingsRepository({ pool });
+    const scope = { appId: (await connections.findApp(clientId))!.appId, propertyId: hotelId };
+    const listed: NonNullable<SentEvent["booking"]>[] = [];
+    let after: PartnerBookingsCursor | null = null;
+    let pages = 0;
+    do {
+      const page = await reads.list(scope, { updatedSince: null, after, limit: 1 });
+      listed.push(...page.bookings);
+      after = page.next;
+      pages += 1;
+    } while (after && pages < 100);
+    expect(pages).toBeGreaterThan(1);
+    expect(listed.find((b) => b.bookingId === changed)).toEqual(lastSent.get(changed));
+    expect(listed.find((b) => b.bookingId === kept)).toEqual(lastSent.get(kept));
+    expect(new Set(listed.map((b) => b.bookingId)).size).toBe(listed.length); // no repeats
+    expect(await reads.find(scope, changed)).toEqual(lastSent.get(changed));
+
+    const later = await reads.list(scope, {
+      updatedSince: new Date(clock + 60_000),
+      after: null,
+      limit: 100,
+    });
+    expect(later).toEqual({ bookings: [], next: null });
+    // Another app, or another hotel, sees none of them.
+    expect(await reads.find({ ...scope, appId: randomUUID() }, changed)).toBeNull();
+    expect(await reads.find({ ...scope, propertyId: randomUUID() }, changed)).toBeNull();
   });
 
   it("sends connection.revoked when the hotel disconnects, drops what was still queued, and sends nothing after it", async () => {
