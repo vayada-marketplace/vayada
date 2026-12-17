@@ -11,6 +11,7 @@ const row = (overrides: Partial<Row> = {}): Row => ({
   reference: "VAY-8F3K2",
   lifecycleStatus: "confirmed",
   noShow: false,
+  checkedOut: false,
   promoCode: "MIA10",
   promoCodeId: "c1",
   discountAmount: "46.67",
@@ -71,6 +72,14 @@ describe("partner booking updates (VAY-2438)", () => {
       ),
     ).toMatchObject({ status: "cancelled", cancelledAt: "2026-12-02T09:14:00.000Z" });
     expect(partnerBookingSnapshot(row({ noShow: true }))?.status).toBe("no_show");
+    // VAY-2439: checked out of every room; a cancellation or no-show wins over it.
+    expect(partnerBookingSnapshot(row({ checkedOut: true }))?.status).toBe("checked_out");
+    expect(
+      partnerBookingSnapshot(row({ lifecycleStatus: "completed", checkedOut: true }))?.status,
+    ).toBe("checked_out");
+    expect(
+      partnerBookingSnapshot(row({ lifecycleStatus: "canceled", checkedOut: true }))?.status,
+    ).toBe("cancelled");
     for (const lifecycleStatus of ["draft", "pending_payment", "declined", "expired"])
       expect(partnerBookingSnapshot(row({ lifecycleStatus, confirmedAt: null }))).toBeNull();
     // Cancelled before it was ever confirmed: not reported.
@@ -92,6 +101,9 @@ describe("partner booking updates (VAY-2438)", () => {
     expect(partnerEventType("confirmed", "cancelled")).toBe("booking.cancelled");
     expect(partnerEventType("confirmed", "no_show")).toBe("booking.no_show");
     expect(partnerEventType("no_show", "confirmed")).toBe("booking.confirmed");
+    expect(partnerEventType("confirmed", "checked_out")).toBe("booking.checked_out");
+    expect(partnerEventType(null, "checked_out")).toBe("booking.checked_out");
+    expect(partnerEventType("checked_out", "checked_out")).toBe("booking.changed");
   });
 
   it("hashes the same booking the same way and any change differently", () => {
