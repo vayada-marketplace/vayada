@@ -2190,6 +2190,35 @@ it("asks before a save that closes an offer on Booking.com and Airbnb (VAY-2694)
   expect(text).not.toContain("No channel sells");
   expect(soldOffers).toHaveBeenCalledTimes(2);
 });
+it("asks before a save that restarts the set-up of an offer on Booking.com and Airbnb (VAY-2709)", async () => {
+  soldOffers.mockResolvedValue(Object.assign([], { settingUp: [{ roomTypeId: "room", offerId: "flex" }] }));
+  await mount();
+  await saveMeal("room_only");
+  expect(asks()).toMatchObject({
+    title: "Set up this offer again on Booking.com and Airbnb?",
+    message:
+      "This offer is being set up on Booking.com and Airbnb right now. If you save this change, set-up starts again from the beginning. To let it finish, change the meals back.",
+  });
+  expect(client.prepare).not.toHaveBeenCalled();
+  await act(async () => asks()!.onConfirm());
+  expect(publish).toHaveBeenCalledTimes(1);
+});
+it("asks nothing about a set-up when the read fails, or from an API without it (VAY-2709)", async () => {
+  soldOffers.mockRejectedValue(new Error("offline"));
+  await mount();
+  await saveMeal("room_only");
+  // Today's "if" question about closing still comes; nothing about a set-up.
+  expect(asks()?.title).toBe("Save this change?");
+  expect(asks()?.message).not.toContain("being set up");
+  act(() => view.unmount());
+  soldOffers.mockReset();
+  soldOffers.mockResolvedValue([]);
+  publish.mockClear();
+  await mount();
+  await saveMeal("room_only");
+  expect(asks()).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+});
 it("doesn't ask for an offer that isn't on sale, fits its rate again, or keeps its meals (VAY-2694)", async () => {
   await mount();
   await saveMeal("room_only");

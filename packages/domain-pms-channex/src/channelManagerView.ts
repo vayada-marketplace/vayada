@@ -145,4 +145,10 @@ export type ChannelSoldOffer = Readonly<{
   currency: string | null;
   maxAdults: number | null;
 }>;
-export type ChannelSoldOffersResponse = Readonly<{ offers: readonly ChannelSoldOffer[] }>;
+/** VAY-2709: an offer whose rate is still being set up in Channex: made, not yet on sale (never active). */
+export type ChannelSettingUpOffer = Readonly<{ roomTypeId: string; offerId: string }>;
+/** `settingUp` (VAY-2709) is missing from an API that predates it: then none are known. */
+export type ChannelSoldOffersResponse = Readonly<{
+  offers: readonly ChannelSoldOffer[];
+  settingUp?: readonly ChannelSettingUpOffer[];
+}>;

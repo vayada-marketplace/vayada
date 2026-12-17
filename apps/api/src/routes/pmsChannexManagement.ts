@@ -185,7 +185,18 @@ export async function registerPmsChannexManagementRoutes(
       reply.header("Cache-Control", "private, no-store");
       if (!options.repository.listChannelSoldOffers)
         return reply.code(503).send({ code: "channel_manager_unavailable" });
-      return { offers: await options.repository.listChannelSoldOffers(propertyId) };
+      const [offers, settingUp] = await Promise.all([
+        options.repository.listChannelSoldOffers(propertyId),
+        // VAY-2709: never costs the sold offers; without it the editor asks nothing about set-ups.
+        options.repository.listChannelSettingUpOffers?.(propertyId).catch((error: unknown) => {
+          request.log.warn(
+            { propertyId, code: (error as { code?: unknown })?.code ?? null },
+            "Channel offers being set up unavailable",
+          );
+          return undefined;
+        }),
+      ]);
+      return settingUp ? { offers, settingUp } : { offers };
     },
   );
 

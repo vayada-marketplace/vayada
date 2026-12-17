@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PricingSnapshot } from "@/services/api/replacementPricingClient";
 
-import { closingOffers, soldOffersOrNull } from "./channelClosing";
+import { closingOffers, settingUpOffers, soldOffersOrNull } from "./channelClosing";
 
 type Room = PricingSnapshot["rooms"][number];
 const room = (meals: Record<string, string>, { adults = 2, currency = "EUR", id = "suite" } = {}) =>
@@ -109,5 +109,38 @@ describe("VAY-2694: which offers a save closes on the channels", () => {
     const slow = soldOffersOrNull(() => new Promise(() => undefined), "hotel");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await slow).toBeNull();
+  });
+});
+
+describe("VAY-2709: which offers being set up a save restarts or stops", () => {
+  const setUps = (...args: Parameters<typeof settingUpOffers>) =>
+    settingUpOffers(...args).map(({ offerId, reasons }) => [offerId, ...reasons]);
+  const before = [room({ flex: "breakfast", nr: "room_only" })];
+  const settingUp = [{ roomTypeId: "suite", offerId: "flex" }];
+
+  it("names a deleted offer, and one whose meals, guests or currency changed", () => {
+    expect(setUps(before, [room({ nr: "room_only" })], settingUp)).toEqual([["flex", "removed"]]);
+    expect(setUps(before, [], settingUp)).toEqual([["flex", "removed"]]);
+    expect(setUps(before, [room({ flex: "room_only", nr: "room_only" })], settingUp)).toEqual([
+      ["flex", "meals"],
+    ]);
+    // More guests and fewer both need another rate.
+    for (const adults of [1, 3])
+      expect(
+        setUps(before, [room({ flex: "breakfast", nr: "room_only" }, { adults })], settingUp),
+      ).toEqual([["flex", "guests"]]);
+    expect(
+      setUps(
+        before,
+        [room({ flex: "breakfast", nr: "room_only" }, { currency: "USD" })],
+        settingUp,
+      ),
+    ).toEqual([["flex", "currency"]]);
+  });
+
+  it("asks nothing for an unchanged offer, one not being set up, or one it doesn't know", () => {
+    expect(setUps(before, before, settingUp)).toEqual([]);
+    expect(setUps(before, [room({ flex: "room_only", nr: "breakfast" })], [])).toEqual([]);
+    expect(setUps(before, [], [{ roomTypeId: "other", offerId: "flex" }])).toEqual([]);
   });
 });

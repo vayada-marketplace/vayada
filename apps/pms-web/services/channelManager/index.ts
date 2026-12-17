@@ -1,4 +1,9 @@
-import type { ChannelManagerView, ChannelSoldOffersResponse } from "@vayada/domain-pms-channex";
+import type {
+  ChannelManagerView,
+  ChannelSettingUpOffer,
+  ChannelSoldOffer,
+  ChannelSoldOffersResponse,
+} from "@vayada/domain-pms-channex";
 
 import {
   pmsOperationsClient,
@@ -11,6 +16,7 @@ export type {
   ChannelManagerProblem,
   ChannelManagerRoom,
   ChannelManagerView,
+  ChannelSettingUpOffer,
   ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
 
@@ -24,14 +30,19 @@ export function getChannelManagerView(propertyId: string, signal?: AbortSignal) 
   });
 }
 
+/** The offers on sale, with the ones still being set up there (VAY-2709; none from an older API). */
+export type ChannelSoldOffers = readonly ChannelSoldOffer[] &
+  Readonly<{ settingUp?: readonly ChannelSettingUpOffer[] }>;
+
 /** VAY-2694: the offers on sale on Booking.com or Airbnb and what their rates are made for (stored state; Channex
- * isn't asked). Needs what saving prices needs: it is read right before a save that could close one. */
-export async function getChannelSoldOffers(propertyId: string) {
+ * isn't asked). Needs what saving prices needs: it is read right before a save that could close one. VAY-2709: the
+ * list also carries the offers still being set up there, from the same read. */
+export async function getChannelSoldOffers(propertyId: string): Promise<ChannelSoldOffers> {
   const answer = await pmsOperationsClient.get<ChannelSoldOffersResponse>(
     `${base(propertyId)}/channel-manager/sold-offers`,
     pmsOperationsRequestOptions,
   );
-  return answer.offers;
+  return Object.assign([...answer.offers], { settingUp: answer.settingUp ?? [] });
 }
 
 /** Marks a problem as seen (account admins only). It doesn't fix it; the problem stays until it's resolved. */

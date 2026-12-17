@@ -59,6 +59,42 @@ export function closingOffers(
   });
 }
 
+/** VAY-2709: an offer still being set up on the channels that a save throws the set-up away for. */
+export type SettingUpOffer = Readonly<{
+  roomTypeId: string;
+  offerId: string;
+  /** `removed`: its set-up stops for good; otherwise it starts again for these changes. */
+  reasons: readonly ClosingReason[];
+}>;
+
+/**
+ * VAY-2709: the offers still being set up on Booking.com and Airbnb whose set-up a save throws away (VAY-2699):
+ * left out, or their meals, number of guests or currency changed. A price change doesn't, and isn't asked about.
+ */
+export function settingUpOffers(
+  before: readonly Room[],
+  after: readonly Room[],
+  settingUp: readonly Readonly<{ roomTypeId: string; offerId: string }>[],
+): SettingUpOffer[] {
+  return settingUp.flatMap(({ roomTypeId, offerId }): SettingUpOffer[] => {
+    const published = before.find((one) => one.roomTypeId === roomTypeId);
+    const was = published?.offers.find((one) => one.id === offerId);
+    if (!published || !was) return [];
+    const room = after.find((one) => one.roomTypeId === roomTypeId);
+    const offer = room?.offers.find((one) => one.id === offerId);
+    if (!room || !offer) return [{ roomTypeId, offerId, reasons: ["removed"] }];
+    const reasons = misfits(room, offer, {
+      meals: was.meal.kind,
+      currency: published.currency,
+      maxAdults: published.capacity.adults,
+    });
+    // Fewer guests and more both make another rate.
+    if (!reasons.includes("guests") && room.capacity.adults !== published.capacity.adults)
+      reasons.push("guests");
+    return reasons.length ? [{ roomTypeId, offerId, reasons }] : [];
+  });
+}
+
 /** How long a save waits for the answer at most; then it asks with "if". */
 const READ_TIMEOUT_MS = 5_000;
 

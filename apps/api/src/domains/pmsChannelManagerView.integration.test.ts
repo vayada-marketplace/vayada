@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { readChannelManagerView } from "./pmsChannelManagerView.js";
-import { listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
+import { listChannelSettingUpOffers, listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
 
 const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
@@ -270,6 +270,29 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       ].sort((a, b) => (a.roomTypeId < b.roomTypeId ? -1 : 1)),
     );
     expect(await listChannelSoldOffers(db, UNCONNECTED)).toEqual([]);
+    // VAY-2709: a rate still being set up: never active, its intent pending. The unsold room's rate has a
+    // version already (its intent is sealed), so it isn't one.
+    expect(await listChannelSettingUpOffers(db, P)).toEqual([]);
+    const target = (
+      await db.query<{ id: string }>(
+        "INSERT INTO pms.channex_offer_targets(property_id,connection_id,room_type_id,offer_id) VALUES($1,$2,$3,'unsold-new') RETURNING id::text",
+        [P, connectionId, rooms.unsold],
+      )
+    ).rows[0]!.id;
+    await db.query(
+      `INSERT INTO pms.channex_offer_target_intents(target_id,operation_key,proposal)
+       VALUES($1,'vay2709-new','{"offerId":"vay2709"}')`,
+      [target],
+    );
+    expect(await listChannelSettingUpOffers(db, P)).toEqual([
+      { roomTypeId: rooms.unsold, offerId: "unsold-new" },
+    ]);
+    expect(await listChannelSettingUpOffers(db, UNCONNECTED)).toEqual([]);
+    await db.query(
+      "UPDATE pms.channex_offer_target_intents SET status='failed' WHERE target_id=$1",
+      [target],
+    );
+    expect(await listChannelSettingUpOffers(db, P)).toEqual([]);
 
     // A degraded connection still sells (its jobs keep running); a disconnected one, or rates made on an
     // older binding of it, don't.

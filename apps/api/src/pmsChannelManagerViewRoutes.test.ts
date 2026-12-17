@@ -43,6 +43,7 @@ const view: ChannelManagerView = {
   problems: [],
 };
 
+const SETTING_UP = { roomTypeId: "77777777-7777-4777-8777-777777777777", offerId: "new" };
 const SOLD: ChannelSoldOffer = {
   roomTypeId: "26060000-0000-4000-8000-0000000000b1",
   offerId: "flex",
@@ -218,9 +219,8 @@ describe("Channel manager view route (VAY-2606)", () => {
         const response = await app.inject({ method: "GET", url: soldUrl, headers });
         expect(response.statusCode, access.roleKey).toBe(200);
         expect(response.headers["cache-control"]).toBe("private, no-store");
-        expect(response.json()).toEqual({
-          offers: [SOLD],
-        });
+        // VAY-2709: and the offers still being set up there.
+        expect(response.json()).toEqual({ offers: [SOLD], settingUp: [SETTING_UP] });
         expect(harness.listChannelSoldOffers).toHaveBeenCalledWith(propertyId);
         await app.close();
         app = null;
@@ -292,13 +292,14 @@ async function testApp(
   const roleKey = access.roleKey ?? "hotel_owner";
   const getChannelManagerView = vi.fn().mockResolvedValue(view);
   const listChannelSoldOffers = vi.fn().mockResolvedValue([SOLD]);
+  const listChannelSettingUpOffers = vi.fn().mockResolvedValue([SETTING_UP]);
   const acknowledgeAlert = vi.fn().mockResolvedValue(true);
   const repository: PmsChannexManagementReadRepository = {
     getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
     getAlerts: vi.fn().mockResolvedValue([]),
     acknowledgeAlert,
-    ...(wired ? { getChannelManagerView, listChannelSoldOffers } : {}),
+    ...(wired ? { getChannelManagerView, listChannelSoldOffers, listChannelSettingUpOffers } : {}),
   };
   const identityRepository: IdentityRepository = {
     async findUserByProviderUserId() {
