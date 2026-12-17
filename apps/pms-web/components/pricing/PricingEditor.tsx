@@ -12,9 +12,9 @@ import { amountInput, baseAmounts, editedSnapshot, errorText, type MessageKey, p
 import { financeNotReady, noPricingAccess, pricingSave, pricingSaveError } from "./savePricing";
 import type { NewRoomPrices } from "./newRoomPrices";
 import type { KeptNewRoomPrices } from "./keptNewRoomPrices";
-import { ChannelClosingDialog, type NamedClosingOffer } from "./ChannelClosingDialog";
-import { closingOffers, soldOffersOrNull, type ClosingOffer } from "./channelClosing";
-import { getChannelSoldOffers, type ChannelSoldOffer } from "@/services/channelManager";
+import { ChannelClosingDialog, type NamedClosingOffer, type NamedSettingUpOffer } from "./ChannelClosingDialog";
+import { closingOffers, settingUpOffers, soldOffersOrNull, type ClosingOffer } from "./channelClosing";
+import { getChannelSoldOffers, type ChannelSoldOffer, type ChannelSoldOffers } from "@/services/channelManager";
 import { FirstPricingSetup, type SetupRoom, type firstPricingInput } from "./FirstPricingSetup";
 import { PricingTerms } from "./PricingTerms";
 import { PricingCardReadinessProvider, PricingManualMethodsProvider, PricingNotSellingProvider, useLoadedPricingCardReadiness, useLoadedPricingManualMethods, useLoadedPricingNotSelling } from "./pricingManualMethods";
@@ -74,7 +74,7 @@ type NewRoom = { take: MutableRefObject<(() => NewRoomPrices | null) | null>; ac
  * page already warns that the prices need saving again, so the editor does not repeat it. */
 /** What channels sold when a save was checked for offers it closes (VAY-2694), and those offers (VAY-2710). */
 type SoldRead = { sold: readonly ChannelSoldOffer[] | null; closing: readonly ClosingOffer[] };
-export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus, date, onAttention, onPublished, refresh = 0, newRoom, kept, onHandover, staleShown = false, readSoldOffers = getChannelSoldOffers }: { client: Client; roomNames?: Record<string, string>; setup?: { propertyId: string; rooms: readonly SetupRoom[] }; roomTypeId: string; date?: string; onAttention?: () => void; onPublished?: () => void; refresh?: number; newRoom?: NewRoom; kept?: KeptNewRoomPrices; onHandover?: (kept: boolean) => void; staleShown?: boolean; readSoldOffers?: (propertyId: string) => Promise<readonly ChannelSoldOffer[]> }) {
+export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus, date, onAttention, onPublished, refresh = 0, newRoom, kept, onHandover, staleShown = false, readSoldOffers = getChannelSoldOffers }: { client: Client; roomNames?: Record<string, string>; setup?: { propertyId: string; rooms: readonly SetupRoom[] }; roomTypeId: string; date?: string; onAttention?: () => void; onPublished?: () => void; refresh?: number; newRoom?: NewRoom; kept?: KeptNewRoomPrices; onHandover?: (kept: boolean) => void; staleShown?: boolean; readSoldOffers?: (propertyId: string) => Promise<readonly ChannelSoldOffer[] | ChannelSoldOffers> }) {
   const manualMethods = useLoadedPricingManualMethods(client);
   const cardReadiness = useLoadedPricingCardReadiness(client);
   const onPrices = newRoom?.onPrices;
@@ -108,7 +108,7 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
   const [current, setCurrent] = useState<PricingSnapshot | null>(null), [baseRevision, setBaseRevision] = useState(0), [stale, setStale] = useState(false);
   const loadedRooms = useRef<readonly Room[]>([]);
   // A save that closes offers on Booking.com and Airbnb, waiting for the person's word (VAY-2694).
-  const [closing, setClosing] = useState<{ offers: NamedClosingOffer[]; known: boolean; save: () => void } | null>(null);
+  const [closing, setClosing] = useState<{ offers: NamedClosingOffer[]; settingUp: NamedSettingUpOffer[]; known: boolean; save: () => void } | null>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   // The rates guests can't book now (VAY-2304), read again with each publication the editor loads.
   const notSelling = useLoadedPricingNotSelling(client, baseRevision);
@@ -299,14 +299,16 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
     try { edited = editedSnapshot(current, inputs); } catch (e) { setError(e); return; }
     publish(edited, Object.values(policyEdits));
   }
-  /** Publishes `edited`; asks first when that closes offers on sale on Booking.com or Airbnb (VAY-2694). */
+  /** Publishes `edited`; asks first when that closes offers on sale on Booking.com or Airbnb (VAY-2694), or throws away
+   * the set-up of offers still being set up there (VAY-2709). The same kinds of change do both, so most saves ask
+   * nobody. A read that fails or takes too long asks about set-ups nothing. */
   function publish(edited: PricingSnapshot, terms: PricingTermsInput[]) {
     const before = loadedRooms.current, save = (read?: SoldRead) => publishNow(edited, terms, read);
     // Most saves can't close anything and ask nobody.
     if (!closingOffers(before, edited.rooms, null).length) { save(); return; }
     if (locked.current) return;
     // Named as the hotel knows them now; another room's with that room.
-    const nameOf = ({ roomTypeId, offerId }: ClosingOffer) => {
+    const nameOf = ({ roomTypeId, offerId }: Pick<ClosingOffer, "roomTypeId" | "offerId">) => {
       const room = before.find((value) => value.roomTypeId === roomTypeId), name = room && optionNames(room, roomTypeId === focus ? optionTerms : {}, t)[offerId];
       return !name ? null : roomTypeId === focus ? name : `${name} (${roomNames[roomTypeId] ?? ""})`;
     };
@@ -316,11 +318,14 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
       if (!alive.current) return;
       setBusy(false);
       const offers = closingOffers(before, edited.rooms, sold);
-      if (!offers.length) { save({ sold, closing: [] }); return; }
+      const live = (offer: ClosingOffer) => offers.some((value) => value.roomTypeId === offer.roomTypeId && value.offerId === offer.offerId);
+      const setUps = settingUpOffers(before, edited.rooms, (sold as ChannelSoldOffers | null)?.settingUp ?? []).filter((offer) => !live(offer));
+      if (!offers.length && !setUps.length) { save({ sold, closing: [] }); return; }
       // This room's only offer, or all of them, need no names.
-      const all = before.find((value) => value.roomTypeId === focus)?.offers.length ?? 0;
-      const named = offers.length < all || offers.some((offer) => offer.roomTypeId !== focus);
-      setClosing({ offers: offers.map((offer) => ({ ...offer, name: named ? nameOf(offer) : null })), known: sold !== null, save: () => save({ sold, closing: offers }) });
+      const all = before.find((value) => value.roomTypeId === focus)?.offers.length ?? 0, asked = [...offers, ...setUps];
+      const named = (offers.length > 0 && setUps.length > 0) || asked.length < all || asked.some((offer) => offer.roomTypeId !== focus);
+      const withName = <T extends ClosingOffer>(offer: T) => ({ ...offer, name: named ? nameOf(offer) : null });
+      setClosing({ offers: offers.map(withName), settingUp: setUps.map(withName), known: sold !== null, save: () => save({ sold, closing: offers }) });
     });
   }
   /** Publishes `edited` with these terms (see `pricingSave`); the room's first prices go through it straight away.
@@ -676,7 +681,7 @@ export function PricingEditor({ client, roomNames = {}, setup, roomTypeId: focus
     </div>}
     {/* Last, so they open above an option's window. */}
     {reloading && <ConfirmDialog title={t(cancels ? "pricing.steps.discardTitle" : "pricing.reloadTitle")} message={t(cancels ? "pricing.steps.discardMessage" : "pricing.reloadMessage")} confirmLabel={t(cancels ? "pricing.steps.discardConfirm" : "pricing.reloadConfirm")} cancelLabel={t("common.cancel")} variant="danger" onConfirm={() => { setReloading(false); void load(); }} onCancel={() => setReloading(false)} />}
-    {closing && <ChannelClosingDialog offers={closing.offers} known={closing.known} onSave={() => { setClosing(null); closing.save(); }}
+    {closing && <ChannelClosingDialog offers={closing.offers} settingUp={closing.settingUp} known={closing.known} onSave={() => { setClosing(null); closing.save(); }}
       // Save was off while the offers were read, which dropped the focus: back to it.
       onCancel={() => { setClosing(null); setTimeout(() => saveButton.current?.focus(), 0); }} />}
     {leave && <ConfirmDialog title={t("pricing.leaveTitle")} message={t("pricing.leaveMessage")} confirmLabel={t("pricing.leaveConfirm")} cancelLabel={t("common.cancel")} variant="danger" onConfirm={() => { leaving.current = true; setLeave(null); leave(); }} onCancel={() => setLeave(null)} />}

@@ -23,7 +23,8 @@ import type { ClosingReason } from "./channelClosing";
 
 vi.mock("@/components/ConfirmDialog", () => ({ default: () => null }));
 
-const asked = (offers: [name: string | null, ...ClosingReason[]][], known = true) => {
+type Asked = [name: string | null, ...ClosingReason[]][];
+const asked = (offers: Asked, known = true, settingUp: Asked = []) => {
   let view!: ReactTestRenderer;
   act(() => {
     view = create(
@@ -31,6 +32,12 @@ const asked = (offers: [name: string | null, ...ClosingReason[]][], known = true
         offers={offers.map(([name, ...reasons], index) => ({
           roomTypeId: "suite",
           offerId: String(index),
+          reasons,
+          name,
+        }))}
+        settingUp={settingUp.map(([name, ...reasons], index) => ({
+          roomTypeId: "suite",
+          offerId: `new-${index}`,
           reasons,
           name,
         }))}
@@ -113,5 +120,32 @@ describe("VAY-2694: the question before a save closes offers on the channels", (
             /\b(du|dich|dir|dein\w*|mach|brich|verwirf)\b/i,
           );
         }
+  });
+
+  // VAY-2709: an offer still being set up on Booking.com and Airbnb.
+  it("says that deleting an offer being set up stops it, and that a change starts it again", () => {
+    i18n.lang = "en";
+    expect(asked([], true, [[null, "removed"]])).toEqual({
+      title: "Stop setting up this offer on Booking.com and Airbnb?",
+      message:
+        "This offer is being set up on Booking.com and Airbnb right now. If you delete it, set-up stops and it's never sold there. To keep it, cancel and discard your changes.",
+    });
+    expect(asked([], true, [["Breakfast", "meals", "currency"]])).toEqual({
+      title: "Set up this offer again on Booking.com and Airbnb?",
+      message:
+        "Breakfast: This offer is being set up on Booking.com and Airbnb right now. If you save this change, set-up starts again from the beginning. To let it finish, change the meals and the currency back.",
+    });
+    // One save that also closes a live offer: one dialog, with today's title, naming each.
+    const both = asked([["Flexible", "meals"]], true, [["Breakfast", "removed"]]);
+    expect(both.title).toBe("Close this offer on Booking.com and Airbnb?");
+    expect(both.message).toContain("Flexible: Saving closes this offer");
+    expect(both.message).toContain("Breakfast: This offer is being set up");
+    i18n.lang = "de";
+    expect(asked([], true, [[null, "guests"]])).toEqual({
+      title: "Dieses Angebot auf Booking.com und Airbnb neu einrichten?",
+      message:
+        "Dieses Angebot wird auf Booking.com und Airbnb gerade eingerichtet. Wenn Sie diese Änderung speichern, beginnt die Einrichtung von vorn. Damit sie abgeschlossen wird, machen Sie die Änderung der Gästezahl rückgängig.",
+    });
+    i18n.lang = "en";
   });
 });

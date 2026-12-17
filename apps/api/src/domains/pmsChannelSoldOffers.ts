@@ -1,4 +1,4 @@
-import type { ChannelSoldOffer } from "@vayada/domain-pms-channex";
+import type { ChannelSettingUpOffer, ChannelSoldOffer } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
 /**
@@ -41,6 +41,30 @@ export async function listChannelSoldOffers(
                WHERE channel.property_id = target.property_id AND channel.selling
                  AND (channel.applied IS NULL OR jsonb_path_exists(channel.applied,
                    '$.rooms[*].rates[*] ? (@.offerId == $id)', jsonb_build_object('id', target.id::text)))))
+      ORDER BY target.room_type_id, target.offer_id`,
+    [propertyId],
+  );
+  return rows;
+}
+
+/**
+ * VAY-2709: the hotel's offers whose rate is still being set up in Channex on its current connection: made or being
+ * made, never on sale yet, also on a connection still being set up (the sync retires there too). Removing one, or
+ * changing its meals, guests or currency, retires that set-up (VAY-2699).
+ */
+export async function listChannelSettingUpOffers(
+  db: Pick<pg.Pool, "query">,
+  propertyId: string,
+): Promise<ChannelSettingUpOffer[]> {
+  const { rows } = await db.query<ChannelSettingUpOffer>(
+    `SELECT target.room_type_id::text AS "roomTypeId", target.offer_id AS "offerId"
+       FROM pms.channex_offer_targets target
+       JOIN pms.channel_connections connection
+         ON connection.id = target.connection_id AND connection.property_id = target.property_id
+        AND connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded', 'setup_incomplete')
+      WHERE target.property_id = $1::uuid AND target.active_version IS NULL
+        AND EXISTS (SELECT 1 FROM pms.channex_offer_target_intents intent
+          WHERE intent.target_id = target.id AND intent.status = 'pending')
       ORDER BY target.room_type_id, target.offer_id`,
     [propertyId],
   );

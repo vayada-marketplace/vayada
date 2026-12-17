@@ -17,11 +17,12 @@ import {
   type ChannexManagementSnapshot,
   type ChannexSyncDomainState,
   type ChannelManagerView,
+  type ChannelSettingUpOffer,
   type ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
 import pg from "pg";
 import { CHANNEX_ARI_MAPPING_MISSING_SQL } from "./pmsChannexAriMapping.js";
-import { listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
+import { listChannelSettingUpOffers, listChannelSoldOffers } from "./pmsChannelSoldOffers.js";
 
 export const PMS_CHANNEX_MANAGEMENT_QUEUE = "pms.channex.management";
 
@@ -62,6 +63,8 @@ export type PmsChannexManagementReadRepository = {
   getChannelManagerView?(propertyId: string): Promise<ChannelManagerView>;
   /** VAY-2694: the offers on sale on Booking.com or Airbnb, and what their rates are made for. */
   listChannelSoldOffers?(propertyId: string): Promise<ChannelSoldOffer[]>;
+  /** VAY-2709: the offers whose rate is still being set up in Channex. */
+  listChannelSettingUpOffers?(propertyId: string): Promise<ChannelSettingUpOffer[]>;
   acknowledgeAlert?(propertyId: string, alertId: string, userId: string): Promise<boolean>;
   close?(): Promise<void>;
 };
@@ -87,6 +90,7 @@ export function createPgPmsChannexManagementReadRepository(config: {
         onChannelsUnavailable: config.onChannelsUnavailable,
       }),
     listChannelSoldOffers: (propertyId) => listChannelSoldOffers(pool, propertyId),
+    listChannelSettingUpOffers: (propertyId) => listChannelSettingUpOffers(pool, propertyId),
     getAlerts: (propertyId) =>
       listChannexAlerts(pool, propertyId, propertyId === config.stagingAlertPropertyId),
     async acknowledgeAlert(propertyId, alertId, userId) {
