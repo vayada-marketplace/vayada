@@ -310,6 +310,65 @@ describe.skipIf(!url)("signed booking updates for partner codes (VAY-2438)", () 
     });
   });
 
+  it("sends booking.checked_out once every room is checked out, and booking.no_show once every room is a no-show (VAY-2439)", async () => {
+    received.length = 0;
+    const roomTypeId = randomUUID();
+    await admin.query(
+      `INSERT INTO pms.room_types (id, property_id, name, base_rate_amount, currency)
+       VALUES ($1::uuid, $2::uuid, 'Double', 100, 'EUR')`,
+      [roomTypeId, hotelId],
+    );
+    const rooms = async (bookingId: string) =>
+      (
+        await admin.query<{ id: string }>(
+          `INSERT INTO pms.operational_booking_assignments
+             (property_id, guest_booking_id, room_type_id, position, assignment_status)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'in_house'), ($1::uuid, $2::uuid, $3::uuid, 2, 'in_house')
+           RETURNING id::text`,
+          [hotelId, bookingId, roomTypeId],
+        )
+      ).rows.map((r) => r.id);
+    // As the check-out command and the room status change write a check-out; a no-show lives only in
+    // the payload (assignment_status has no no_show).
+    const setStatus = (ids: string[], status: "checked_out" | "no_show") =>
+      admin.query(
+        `UPDATE pms.operational_booking_assignments
+         SET assignment_status = CASE WHEN $2 = 'checked_out' THEN 'checked_out' ELSE assignment_status END,
+             assignment_payload = jsonb_set(assignment_payload, '{operationalStatus}', to_jsonb($2::text))
+         WHERE id = ANY($1::uuid[])`,
+        [ids, status],
+      );
+
+    const stayed = await insertBooking("confirmed");
+    const [first, second] = await rooms(stayed);
+    await sweep();
+    await setStatus([first!], "checked_out");
+    expect(await sweep()).toEqual({ queued: 0, failed: [] }); // one room still in house
+    await setStatus([second!], "checked_out");
+    expect(await sweep()).toEqual({ queued: 1, failed: [] });
+
+    const missed = await insertBooking("confirmed");
+    const missedRooms = await rooms(missed);
+    await sweep();
+    await setStatus(missedRooms, "no_show");
+    expect(await sweep()).toEqual({ queued: 1, failed: [] });
+
+    await deliver();
+    const of = (bookingId: string) =>
+      events()
+        .filter((e) => e.booking?.bookingId === bookingId)
+        .sort((x, y) => x.booking!.version - y.booking!.version);
+    expect(of(stayed).map((e) => [e.type, e.booking!.version, e.booking!.status])).toEqual([
+      ["booking.confirmed", 1, "confirmed"],
+      ["booking.checked_out", 2, "checked_out"],
+    ]);
+    expect(of(stayed)[1]!.booking).toMatchObject({ promoCode: "MIA10", cancelledAt: null });
+    expect(of(missed).map((e) => [e.type, e.booking!.version, e.booking!.status])).toEqual([
+      ["booking.confirmed", 1, "confirmed"],
+      ["booking.no_show", 2, "no_show"],
+    ]);
+  });
+
   it("reports a code taken off a confirmed booking as promoCode null", async () => {
     received.length = 0;
     const bookingId = await insertBooking("confirmed");

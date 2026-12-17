@@ -24,7 +24,7 @@ import { enqueuePartnerEvent, type PartnerEventType } from "./partnerWebhooks.js
 export type PartnerBookingSnapshot = {
   bookingId: string;
   reference: string;
-  status: "confirmed" | "cancelled" | "no_show";
+  status: "confirmed" | "cancelled" | "no_show" | "checked_out";
   promoCode: string | null;
   promoCodeId: string | null;
   checkIn: string;
@@ -45,6 +45,7 @@ type CandidateRow = {
   reference: string;
   lifecycleStatus: string;
   noShow: boolean;
+  checkedOut: boolean;
   promoCode: string | null;
   promoCodeId: string | null;
   discountAmount: string | null;
@@ -89,6 +90,16 @@ SELECT
              AND COALESCE(a.assignment_payload->>'operationalStatus', '') <> 'no_show'
              AND NOT a.assignment_payload @> '{"channexAlterationReleased": true}'::jsonb)
   ) AS "noShow",
+  -- VAY-2439: every room still part of the stay is checked out. The check-out command and the room
+  -- status change both set assignment_status; canceled and released rooms aren't part of the stay.
+  (EXISTS (SELECT 1 FROM pms.operational_booking_assignments a
+           WHERE a.guest_booking_id = booking.id AND a.property_id = booking.property_id
+             AND a.assignment_status = 'checked_out')
+   AND NOT EXISTS (SELECT 1 FROM pms.operational_booking_assignments a
+           WHERE a.guest_booking_id = booking.id AND a.property_id = booking.property_id
+             AND a.assignment_status NOT IN ('checked_out', 'canceled', 'released')
+             AND NOT a.assignment_payload @> '{"channexAlterationReleased": true}'::jsonb)
+  ) AS "checkedOut",
   applied.code AS "promoCode", applied.id AS "promoCodeId",
   applied.discount_amount AS "discountAmount",
   to_char(booking.check_in, 'YYYY-MM-DD') AS "checkIn",
@@ -143,7 +154,9 @@ export function partnerBookingSnapshot(row: CandidateRow): PartnerBookingSnapsho
       : row.lifecycleStatus === "no_show" || row.noShow
         ? "no_show"
         : row.lifecycleStatus === "confirmed" || row.lifecycleStatus === "completed"
-          ? "confirmed"
+          ? row.checkedOut
+            ? "checked_out"
+            : "confirmed"
           : null;
   // Older bookings without status events count as confirmed from their creation.
   const confirmedAt =
@@ -177,6 +190,7 @@ export function partnerEventType(
   if (previous === next) return "booking.changed";
   if (next === "cancelled") return "booking.cancelled";
   if (next === "no_show") return "booking.no_show";
+  if (next === "checked_out") return "booking.checked_out";
   return "booking.confirmed";
 }
 
