@@ -53,8 +53,33 @@ export function useNotificationActions(
     [hotelId],
   );
 
+  // PMS → Channel manager, for the sync card and the closed rate's row (VAY-2697).
+  const openPmsChannelManager = useCallback(
+    async (key: string, read: boolean) => {
+      // A full page change follows: let the mark go out first.
+      if (!read) await markRead([key]);
+      const targetPath = "/channel-manager";
+      const url = await pmsHandoff(targetPath);
+      if (url) {
+        window.location.href = url;
+        return;
+      }
+      // Require PMS sign-in when the one-time exchange is unavailable.
+      try {
+        window.location.href = crossAppReauthenticationUrl(PMS_FRONTEND_URL, targetPath);
+      } catch {
+        // No PMS address configured here: stay on the page.
+      }
+    },
+    [markRead, pmsHandoff],
+  );
+
   const act = useCallback(
     (key: string, read: boolean, action: NotificationAction) => {
+      if (action.kind === "open_channel_manager") {
+        void openPmsChannelManager(key, read);
+        return;
+      }
       const openReservations = (reference: string) =>
         openNotificationLink({ path: "/reservations", param: "search" }, reference, router.push);
       if (action.kind === "view_booking" && canOpenPmsBookings && action.bookingId) {
@@ -88,27 +113,12 @@ export function useNotificationActions(
       else
         openNotificationLink({ path: "/promo-codes", param: "edit" }, action.promoId, router.push);
     },
-    [canOpenPmsBookings, markRead, pmsHandoff, router],
+    [canOpenPmsBookings, markRead, openPmsChannelManager, pmsHandoff, router],
   );
 
   const openChannelManager = useCallback(
-    async (alert: HostNotificationSyncAlert) => {
-      // A full page change follows: let the mark go out first.
-      if (!alert.read) await markRead([alert.key]);
-      const targetPath = "/channel-manager";
-      const url = await pmsHandoff(targetPath);
-      if (url) {
-        window.location.href = url;
-        return;
-      }
-      // Require PMS sign-in when the one-time exchange is unavailable.
-      try {
-        window.location.href = crossAppReauthenticationUrl(PMS_FRONTEND_URL, targetPath);
-      } catch {
-        // No PMS address configured here: stay on the page.
-      }
-    },
-    [markRead, pmsHandoff],
+    (alert: HostNotificationSyncAlert) => openPmsChannelManager(alert.key, alert.read),
+    [openPmsChannelManager],
   );
 
   return { act, retrySync, openChannelManager, sync, resetSync };

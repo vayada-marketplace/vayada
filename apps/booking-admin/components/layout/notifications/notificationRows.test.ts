@@ -585,4 +585,53 @@ describe("notification rows (VAY-2349)", () => {
     ).toBe(true);
     expect(odd?.items.map((entry) => entry.key)).toEqual([item({}).key]);
   });
+
+  it("words a live rate closed on Booking.com and Airbnb like the design (VAY-2697)", () => {
+    const closed = (reasons: string[], canViewDetails = true) =>
+      item({
+        key: "rate-closed:c1:" + reasons.join("."),
+        kind: "channel_rate_closed",
+        category: "needs_action",
+        booking: undefined,
+        closedRates: { reasons, canViewDetails },
+      } as Partial<HostNotification>);
+    expect(notificationRow(closed(["meals"]), context)).toEqual({
+      key: "rate-closed:c1:meals",
+      read: false,
+      tone: "rateClosed",
+      title: "Rate closed on Booking.com and Airbnb",
+      amount: null,
+      amountTone: "default",
+      detail:
+        "The meals of an offer changed, so its rate on Booking.com and Airbnb is closed on every night. Change the meals back, or ask vayada to update the rate.",
+      meta: "12 min ago",
+      action: { kind: "open_channel_manager" },
+    });
+    expect(notificationActionLabel({ kind: "open_channel_manager" }, t)).toBe("View details");
+    for (const reason of ["currency", "guests", "failed"])
+      expect(notificationRow(closed([reason]), context).detail).toBe(
+        messages[`notifications.rateClosed.${reason}`],
+      );
+    const several = notificationRow(closed(["meals", "guests"], false), context);
+    expect(several).toMatchObject({
+      title: "Rates closed on Booking.com and Airbnb",
+      detail: messages["notifications.rateClosed.several"],
+      action: null,
+    });
+    // The feed keeps it only with its details and known reasons.
+    const parsed = parseHostNotificationFeed({
+      ...feed(),
+      items: [
+        closed(["meals"]),
+        { ...closed(["meals"]), key: "a", closedRates: undefined },
+        {
+          ...closed(["meals"]),
+          key: "b",
+          closedRates: { reasons: ["paint"], canViewDetails: true },
+        },
+        { ...closed(["meals"]), key: "c", closedRates: { reasons: [], canViewDetails: true } },
+      ],
+    });
+    expect(parsed?.items.map((entry) => entry.key)).toEqual(["rate-closed:c1:meals"]);
+  });
 });
