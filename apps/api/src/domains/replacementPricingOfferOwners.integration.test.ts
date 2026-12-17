@@ -3170,26 +3170,102 @@ describe.skipIf(!url)("live replacement pricing offer owners", { timeout: 20_000
       expect(await activeTargetState(f)).toEqual(before);
     },
   );
-  it("still refuses an uploaded, never-active offer whose provider configuration changed (VAY-2108)", async () => {
+  /** VAY-2699: the rates' pending intents and their closed uploads, by offer. */
+  async function retireState(f: Pick<Awaited<ReturnType<typeof initialAriFixture>>, "scope">) {
+    return (
+      await pool.query<{ offerId: string; status: string; uploads: string[] }>(
+        `SELECT t.offer_id AS "offerId",i.status,
+           COALESCE(array_agg(a.state ORDER BY a.service_date) FILTER (WHERE a.id IS NOT NULL),'{}') AS uploads
+         FROM pms.channex_offer_targets t JOIN pms.channex_offer_target_intents i ON i.target_id=t.id
+         LEFT JOIN pms.channex_offer_ari_attempts a ON a.intent_id=i.id
+         WHERE t.property_id=$1 GROUP BY t.offer_id,i.id,i.status ORDER BY t.offer_id,i.status`,
+        [f.scope.propertyId],
+      )
+    ).rows;
+  }
+  it("retires an uploaded, never-active offer whose settings changed, and makes its new rate (VAY-2699)", async () => {
     const f = await initialAriFixture();
     await seedCurrentAvailability(f);
     await seedCompletedInitialAri(f);
-    await publishRevisionTwo(f, (room) => ({
-      ...room,
-      offers: room.offers.map((offer) => ({
-        ...offer,
-        meal: { kind: "breakfast", charge: { kind: "room", amountMinor: "0" } },
-      })),
-    }));
-    const create = vi.fn();
+    await publishRevisionTwo(f, breakfast);
+    const room = providerRoom(f);
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    // Before VAY-2699: stale_ari_requires_reconciliation, and every later sync stopped there.
+    expect((await advancePublishedChannexOfferCreates(pool, f.input, { get, create })).kind).toBe(
+      "retained",
+    );
+    expect(create).toHaveBeenCalledOnce();
     expect(
-      await advancePublishedChannexOfferCreates(pool, f.input, { get: vi.fn(), create }),
-    ).toEqual({ kind: "unavailable", reason: "stale_ari_requires_reconciliation" });
-    expect(create).not.toHaveBeenCalled();
-    expect(await offerIntentState(f)).toEqual([
-      { offerId: "flex", status: "pending", revision: 1, active: null },
-      { offerId: "other", status: "pending", revision: 1, active: null },
+      (create.mock.calls[0]![0] as { body: { rate_plan: { meal_type: string } } }).body.rate_plan
+        .meal_type,
+    ).toBe("breakfast");
+    // The old rates are retired as they were: closed in Channex, never opened.
+    const state = await retireState(f);
+    expect(state.filter((row) => row.status === "failed").map((row) => row.offerId)).toEqual([
+      "flex",
+      "other",
     ]);
+    expect(
+      state.filter((row) => row.status === "failed").flatMap((row) => row.uploads),
+    ).not.toContain("unresolved");
+  });
+  it("waits for an unsettled first upload, then retires a removed offer's rate; nothing else stops (VAY-2699)", async () => {
+    const f = await reconciliationFixture();
+    // Staff remove the rate while its first closed night is under way.
+    const removed = (row: { roomTypeId: string; offerId?: string; id?: string }) =>
+      row.roomTypeId === f.selection.roomTypeId && (row.offerId ?? row.id) === f.selection.offerId;
+    await publishRevisionTwo(
+      { ...f, terms: f.terms.filter((terms) => !removed(terms)) },
+      (room) => ({
+        ...room,
+        offers: room.offers.filter(
+          (offer) => !removed({ roomTypeId: room.roomTypeId, id: offer.id }),
+        ),
+      }),
+    );
+    const room = providerRoom(f);
+    Object.assign(room.data.attributes, { default_occupancy: 1 });
+    let created: unknown;
+    const create = vi.fn(async (request: { body: unknown }) => {
+      created = createdResponse(request.body);
+      return new Response(JSON.stringify(created), { status: 201 });
+    });
+    const get = vi.fn(async (path: string) =>
+      path.startsWith("/api/v1/room_types/") ? room : created,
+    );
+    // The sending attempt still holds its lease: a short wait the job retries, never a stop.
+    const held = await advancePublishedChannexOfferCreates(pool, f.input, { get, create });
+    expect(held).toEqual({
+      kind: "unavailable",
+      reason: "ari_send_settling",
+      retryAfterMs: expect.any(Number),
+    });
+    expect((await f.state()).state).toBe("unresolved");
+    expect(create).not.toHaveBeenCalled();
+    // The next attempt, once that send has settled: released and retired, and the hotel's other
+    // new rate is made as usual.
+    const lease = await nextJobAttempt(f.input);
+    expect((await advancePublishedChannexOfferCreates(pool, lease, { get, create })).kind).toBe(
+      "retained",
+    );
+    expect(create).toHaveBeenCalledOnce();
+    expect((await f.state()).state).toBe("released");
+    expect((await retireState(f)).find((row) => row.offerId === f.selection.offerId)?.status).toBe(
+      "failed",
+    );
+    // The steps after it don't stop on the removed rate either.
+    expect(await reconcilePendingChannexUploads(pool, lease, f.get)).toEqual({
+      kind: "pending_uploads_reconciled",
+      count: 0,
+    });
   });
   it("keeps an active offer's Channex rate across a price-only publication on the next full sync (VAY-2108)", async () => {
     const f = await initialAriFixture();
