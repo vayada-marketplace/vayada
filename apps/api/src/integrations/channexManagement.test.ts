@@ -1962,7 +1962,7 @@ describe("closed upload worker completion", () => {
 
   describe("paced initial upload turn (VAY-2108)", () => {
     function pacedUploads(
-      steps: ReadonlyArray<"send" | "none" | "refused" | "throw">,
+      steps: ReadonlyArray<"send" | "none" | "refused" | "removed" | "throw">,
       options: {
         maxSends?: number;
         turnBudgetMs?: number;
@@ -2025,6 +2025,8 @@ describe("closed upload worker completion", () => {
           if (now === "none") return { kind: "no_closed_upload" as const };
           if (now === "refused")
             return { kind: "unavailable" as const, reason: "lease_unavailable" };
+          if (now === "removed")
+            return { kind: "unavailable" as const, reason: "selection_unavailable" };
           sent.push(`upload-${step}`);
           return { kind: "retained" as const, attemptId: `upload-${step}` };
         }) as never,
@@ -2126,6 +2128,12 @@ describe("closed upload worker completion", () => {
         "Initial Channex preparation does not complete full sync (lease_unavailable).",
       ],
       ["throw", "provider_unavailable", "Initial Channex upload unavailable."],
+      // VAY-2715: its offer was deleted meanwhile: the next turn retires it (VAY-2699), so it's a retry.
+      [
+        "removed",
+        "provider_unavailable",
+        "Initial Channex preparation does not complete full sync (selection_unavailable).",
+      ],
     ] as const)("keeps the failure for a first upload that is %s", async (first, code, message) => {
       const turn = pacedUploads([first]);
       expect(await turn.run()).toEqual({ ok: false, code, message });
