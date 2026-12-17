@@ -755,6 +755,72 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
       );
     return membershipId;
   }
+
+  it("lists a live rate closed on Booking.com and Airbnb while the price sync reports it (VAY-2697)", async () => {
+    // The other property, so the feeds above stay as they are.
+    const hotel = otherPropertyId;
+    const connectionId = randomUUID();
+    await admin.query(
+      "INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source) VALUES($1,'channex',$2,'active','repair')",
+      [hotel, `channex-${hotel}`],
+    );
+    await admin.query(
+      "INSERT INTO pms.channel_connections(id,property_id,provider,connection_status,external_property_id) VALUES($1,$2,'channex','connected',$3)",
+      [connectionId, hotel, `channex-${hotel}`],
+    );
+    const report = (message: string) =>
+      admin.query(
+        `INSERT INTO pms.channel_sync_status(property_id,connection_id,sync_domain,status,last_attempt_at,
+           last_success_at,last_error_code,last_error_message,updated_at)
+         VALUES ($1,$2,'ari','degraded',now(),now(),'offer_targets_skipped',$3,now() - interval '5 minutes')
+         ON CONFLICT (connection_id,sync_domain) DO UPDATE SET last_error_message = EXCLUDED.last_error_message`,
+        [hotel, connectionId, message],
+      );
+    const closed = async () =>
+      (await repository.read(hotel, viewer))!.items.filter(
+        (item) => item.kind === "channel_rate_closed",
+      );
+
+    // A meals change closed one rate; another offer sells fewer guest counts, which isn't a closed rate.
+    await report(
+      "2 offer target(s) not delivered: offer_closed_meals_changed, offer_more_guests_not_sold",
+    );
+    const [item] = await closed();
+    expect(item).toMatchObject({
+      key: `rate-closed:${connectionId}:meals`,
+      category: "needs_action",
+      read: false,
+      done: false,
+      closedRates: { reasons: ["meals"], canViewDetails: true },
+    });
+    expect((await closed()).length).toBe(1);
+    expect(
+      (await repository.read(hotel, { ...viewer, canOpenChannelManager: false }))!.items.find(
+        (entry) => entry.kind === "channel_rate_closed",
+      )?.closedRates?.canViewDetails,
+    ).toBe(false);
+
+    // Marked done, it stays done until the reasons change.
+    expect(await repository.markDone(hotel, viewer, [item!.key])).toEqual([item!.key]);
+    expect((await closed())[0]!.done).toBe(true);
+    await report(
+      "2 offer target(s) not delivered: offer_closed_currency_changed, offer_closed_meals_changed",
+    );
+    expect((await closed()).map((entry) => [entry.key, entry.done])).toEqual([
+      [`rate-closed:${connectionId}:meals.currency`, false],
+    ]);
+
+    // Only skips that keep the rate selling, or a full sync: no item.
+    await report("1 offer target(s) not delivered: offer_meals_updating");
+    expect(await closed()).toEqual([]);
+    await report("1 offer target(s) not delivered: offer_closed_fewer_guests");
+    expect((await closed()).length).toBe(1);
+    await admin.query(
+      "UPDATE pms.channel_sync_status SET status='ok', last_error_code=NULL, last_error_message=NULL WHERE connection_id=$1",
+      [connectionId],
+    );
+    expect(await closed()).toEqual([]);
+  });
 });
 
 async function cleanup(pool: pg.Pool): Promise<void> {

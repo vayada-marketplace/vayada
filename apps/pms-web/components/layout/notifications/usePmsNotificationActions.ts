@@ -45,6 +45,11 @@ export function usePmsNotificationActions(
         go(`/bookings/${encodeURIComponent(action.bookingId)}`);
         return;
       }
+      if (action.kind === "open_channel_manager") {
+        if (!read) void markRead([key]);
+        go("/channel-manager");
+        return;
+      }
       if (action.kind === "open_instagram") {
         // The guest's chat in the hotel's Instagram (VAY-2552), beside PMS.
         if (!read) void markRead([key]);

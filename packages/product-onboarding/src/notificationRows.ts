@@ -14,7 +14,9 @@ export type NotificationAction =
   /** The guest's chat in the hotel's Instagram (VAY-2552). */
   | { kind: "open_instagram"; username: string }
   /** Booking Admin's Concierge page, where Instagram is reconnected. */
-  | { kind: "open_concierge"; label: "reconnectInstagram" | "reconnect" };
+  | { kind: "open_concierge"; label: "reconnectInstagram" | "reconnect" }
+  /** PMS → Channel manager (VAY-2697). */
+  | { kind: "open_channel_manager" };
 
 export type NotificationRow = {
   key: string;
@@ -28,7 +30,8 @@ export type NotificationRow = {
     | "team"
     | "concierge"
     | "connection"
-    | "reconnect";
+    | "reconnect"
+    | "rateClosed";
   title: string;
   amount: string | null;
   amountTone: "green" | "red" | "grey" | "default";
@@ -165,6 +168,8 @@ export function notificationActionLabel(action: NotificationAction, t: Translate
         : t("notifications.action.raiseLimit");
     case "open_instagram":
       return t("notifications.action.openInstagram");
+    case "open_channel_manager":
+      return t("notifications.sync.viewDetails");
     case "open_concierge":
       return action.label === "reconnect"
         ? t("notifications.action.reconnect")
@@ -324,6 +329,21 @@ export function notificationRow(
   const when = relativeTime(item.occurredAt, timeZone, now, t, locale);
   const base = { key: item.key, read: item.read };
   if (item.concierge) return conciergeRow(item, base, when, context);
+  if (item.closedRates) {
+    // VAY-2697: one reason has its own words; several share one line.
+    const { reasons, canViewDetails } = item.closedRates;
+    const one = reasons.length === 1;
+    return {
+      ...base,
+      tone: "rateClosed",
+      title: t(one ? "notifications.rateClosed.title" : "notifications.rateClosed.titleSeveral"),
+      amount: null,
+      amountTone: "default",
+      detail: t(`notifications.rateClosed.${one ? reasons[0] : "several"}`),
+      meta: when,
+      action: canViewDetails ? { kind: "open_channel_manager" } : null,
+    };
+  }
   const booking = item.booking;
   if (booking) {
     const who = [booking.guestName || t("notifications.guest"), booking.roomName]

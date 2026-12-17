@@ -57,6 +57,8 @@ const TONE: Record<NotificationRow["tone"], { icon: typeof BellIcon; tile: strin
   concierge: { icon: ChatBubbleLeftRightIcon, tile: "bg-pink-50 text-pink-700" },
   connection: { icon: ExclamationTriangleIcon, tile: "bg-red-50 text-red-600" },
   reconnect: { icon: ArrowPathIcon, tile: "bg-amber-50 text-amber-600" },
+  // A live rate closed on Booking.com and Airbnb (VAY-2697).
+  rateClosed: { icon: ExclamationTriangleIcon, tile: "bg-amber-50 text-amber-600" },
 };
 const AMOUNT_TONE: Record<NotificationRow["amountTone"], string> = {
   green: "text-green-700",
