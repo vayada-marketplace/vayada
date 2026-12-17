@@ -188,7 +188,13 @@ export async function registerPmsChannexManagementRoutes(
       const [offers, settingUp] = await Promise.all([
         options.repository.listChannelSoldOffers(propertyId),
         // VAY-2709: never costs the sold offers; without it the editor asks nothing about set-ups.
-        options.repository.listChannelSettingUpOffers?.(propertyId).catch(() => undefined),
+        options.repository.listChannelSettingUpOffers?.(propertyId).catch((error: unknown) => {
+          request.log.warn(
+            { propertyId, code: (error as { code?: unknown })?.code ?? null },
+            "Channel offers being set up unavailable",
+          );
+          return undefined;
+        }),
       ]);
       return settingUp ? { offers, settingUp } : { offers };
     },
