@@ -202,12 +202,13 @@ function productRequirements(access: ProductAccess, propertyId: string) {
 }
 
 function scope(access: AuthorizedRequest) {
+  // VAY-2725: an AI request's limits, checked again inside the write (a person's request has none).
+  const narrowing = authorityNarrowing(access.context);
   return {
+    ...(narrowing ? { authorityNarrowing: narrowing } : {}),
     organizationId: access.context.selectedOrganization.organizationId,
     propertyId: access.propertyId,
     actorUserId: access.context.actor.internalUserId,
-    // VAY-2725: an AI request's limits, checked again inside the write.
-    authorityNarrowing: authorityNarrowing(access.context),
   };
 }
 

@@ -45,11 +45,11 @@ import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
+import { propertyPresentationSet } from "./propertyPresentationSet.js";
 import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
-import { propertyPresentationSet } from "./propertyPresentationSet.js";
 import { bookingPublicationReviewRead, setupStatusGet } from "./setupStatus.js";
 import { whyNotBookable } from "./whyNotBookable.js";
 
