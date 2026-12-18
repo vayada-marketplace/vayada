@@ -454,8 +454,11 @@ describe("undo_change (VAY-2559)", () => {
       ok: false,
       error: { code: "switched_off" },
     });
-    const allOff = setUp([presentation()], { state: "off", setupState: "off" });
-    expect(await allOff.call({ pendingActionId: offChange.id }, SETUP)).toMatchObject({
+    // ... before anything about it is told or read for its undo.
+    expect(off.undo.store.findUndo).not.toHaveBeenCalledWith(other.id);
+    const allOffChange = presentation();
+    const allOff = setUp([allOffChange], { state: "off", setupState: "off" });
+    expect(await allOff.call({ pendingActionId: allOffChange.id }, SETUP)).toMatchObject({
       ok: false,
       error: { code: "switched_off" },
     });

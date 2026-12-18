@@ -13,6 +13,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
 import type { AiActionLog, AiActionOutcome } from "../actionLog/actionLog.js";
+import { findChangeAction } from "../actions/registry.js";
 import { admissionError, type ActionResult } from "../actions/runRouteAction.js";
 import { undoKeptText } from "../changes/changeCard.js";
 import { mayMakeChange } from "../changes/pendingActions.js";
@@ -233,6 +234,9 @@ export function createMcpUndoCalls(options: {
           error: { code: "not_found", message: "This AI app made no change with this id." },
         };
       }
+      // VAY-2725: with only MCP on, nothing about a change other than a setup one.
+      if (!changesOn && !findChangeAction(`${own.action}@${own.actionVersion}`)?.setupOnly)
+        return switchedOff;
       // An undo is not undone itself here (Redo is the person's, in vayada).
       if (own.status !== "done" || own.undoesOperationId) {
         return answer(own, own.status === "done" ? "not_undoable" : "not_done");

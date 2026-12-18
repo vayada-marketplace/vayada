@@ -428,6 +428,10 @@ export function defineChangeAction<Output extends z.ZodType>(
     fail("only a draft is saved without a Yes (decision 250)");
   if (definition.group === "do" && definition.groupAfterUndo !== "do")
     fail("a change saved without a Yes stays so");
+  // VAY-2725: setup changes count in their own daily cap (changeCaps.ts), never also in the 50 or
+  // the 10 that ask first.
+  if (definition.setupOnly && (definition.group !== "ask" || definition.groupAfterUndo !== "do"))
+    fail("a setup change is group ask with groupAfterUndo do: its own cap counts it once");
   const guestText = definition.guestText;
   if (guestText) {
     // Nothing reaches a guest without a person's Yes (VAY-2532); a draft has its own check at Send.
