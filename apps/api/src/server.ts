@@ -32,6 +32,7 @@ import {
   createPricingFreshnessAlertStore,
   createPricingPublicationFreshnessAlert,
   pricingFreshnessResults,
+  readChannexConnectedHotels,
   readPropertyNames,
   readChannexOfferSyncProblems,
   readPricingPublicationFreshness,
@@ -3876,11 +3877,15 @@ const runPricingFreshnessCheck = () => {
       // Channex read a hotel's offers would look fine, so that run sends nothing.
       const alertRun =
         pricingFreshnessAlert && channexRead
-          ? readPropertyNames(freshnessPool, [
-              ...new Set([...report, ...channexRead].map((row) => row.propertyId)),
-            ]).then((names) =>
-              pricingFreshnessAlert(pricingFreshnessResults(report, channexRead, names)),
-            )
+          ? readChannexConnectedHotels(freshnessPool).then(async (channexHotels) => {
+              const ids = [...report, ...channexRead].map((row) => row.propertyId);
+              const names = await readPropertyNames(freshnessPool, [
+                ...new Set([...ids, ...channexHotels]),
+              ]);
+              return pricingFreshnessAlert(
+                pricingFreshnessResults(report, channexRead, channexHotels, names),
+              );
+            })
           : undefined;
       await alertRun?.then(
         (sent) => {

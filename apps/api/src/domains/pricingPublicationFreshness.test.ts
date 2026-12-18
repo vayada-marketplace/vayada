@@ -113,7 +113,7 @@ describe("summarizePricingPublicationFreshness", () => {
 });
 
 describe("pricingFreshnessResults", () => {
-  it("gives each hotel its problems, and leaves out a read that hit a lock", () => {
+  it("gives each checked hotel one entry per kind of problem, fine ones included", () => {
     const results = pricingFreshnessResults(
       [
         { propertyId: "p-1", revision: 4, stale: ["finance", "terms"] },
@@ -129,36 +129,41 @@ describe("pricingFreshnessResults", () => {
         },
         { propertyId: "h-9", reasons: "invalid_state: x", failed: true },
       ],
+      ["p-3", "h-8"],
       new Map([["p-1", "Villa Tiga"]]),
     );
-    expect(results.map(({ key, name, ok, problems }) => ({ key, name, ok, problems }))).toEqual([
+    expect(results.map(({ key, name, ok, problem }) => ({ key, name, ok, problem }))).toEqual([
       {
-        key: "p-1",
+        key: "p-1:price_list",
         name: "Villa Tiga",
         ok: false,
-        problems: ['published prices need "Save prices" (changed: finance, terms)'],
+        problem: 'published prices need "Save prices" (changed: finance, terms)',
       },
-      { key: "p-2", name: "p-2", ok: false, problems: ["the published price list can't be read"] },
       {
-        key: "p-3",
+        key: "p-2:price_list",
+        name: "p-2",
+        ok: false,
+        problem: "the published price list can't be read",
+      },
+      { key: "p-3:price_list", name: "p-3", ok: true, problem: undefined },
+      {
+        key: "p-3:channex_offers",
         name: "p-3",
         ok: false,
-        problems: [
+        problem:
           "offers not sold as published on Booking.com and Airbnb: 1 offer target(s) not delivered: offer_closed_meals_changed",
-        ],
       },
+      { key: "p-3:channex_failed", name: "p-3", ok: true, problem: undefined },
+      { key: "h-8:channex_offers", name: "h-8", ok: true, problem: undefined },
+      { key: "h-8:channex_failed", name: "h-8", ok: true, problem: undefined },
+      { key: "h-9:channex_offers", name: "h-9", ok: true, problem: undefined },
       {
-        key: "h-9",
+        key: "h-9:channex_failed",
         name: "h-9",
         ok: false,
-        problems: [
-          "price sync to Channex failed for good, not retried by itself: invalid_state: x",
-        ],
+        problem: "price sync to Channex failed for good, not retried by itself: invalid_state: x",
       },
     ]);
-    expect(
-      pricingFreshnessResults([{ propertyId: "p-1", revision: 4, stale: [] }], [], new Map()),
-    ).toMatchObject([{ key: "p-1", ok: true }]);
   });
 });
 
@@ -167,9 +172,30 @@ describe("createPricingPublicationFreshnessAlert", () => {
   const stale = pricingFreshnessResults(
     [{ propertyId: "p-1", revision: 4, stale: ["finance"] }],
     [],
+    [],
     names,
   );
-  const fine = pricingFreshnessResults([{ propertyId: "p-1", revision: 5, stale: [] }], [], names);
+  const fine = pricingFreshnessResults(
+    [{ propertyId: "p-1", revision: 5, stale: [] }],
+    [],
+    [],
+    names,
+  );
+  const channex = (failed: boolean) =>
+    pricingFreshnessResults(
+      [],
+      failed
+        ? [{ propertyId: "h-1", reasons: "invalid_state: x", failed: true }]
+        : [
+            {
+              propertyId: "h-1",
+              reasons: "1 offer target(s) not delivered: offer_closed_meals_changed",
+              failed: false,
+            },
+          ],
+      ["h-1"],
+      new Map(),
+    );
 
   function setup() {
     let now = new Date("2026-12-18T08:00:00.000Z");
@@ -195,7 +221,7 @@ describe("createPricingPublicationFreshnessAlert", () => {
     const first = send.mock.calls[0]![0];
     expect(first).toMatchObject({
       to: "ops@example.test",
-      subject: "Vayada: pricing problem at 1 hotel(s)",
+      subject: "Vayada: 1 pricing problem(s)",
       idempotencyKey: expect.stringMatching(/^pricing-freshness:[0-9a-f]{32}$/),
     });
     expect(first.text).toContain(
@@ -204,7 +230,12 @@ describe("createPricingPublicationFreshnessAlert", () => {
     expect(first.text).toContain('presses "Save prices"');
     expect(first.text).not.toContain("offer_closed_");
     expect(store.save).toHaveBeenCalledWith([
-      { key: "p-1", name: "Villa Tiga", broken: true, at: Date.parse("2026-12-18T08:00:00.000Z") },
+      {
+        key: "p-1:price_list",
+        name: "Villa Tiga",
+        broken: true,
+        at: Date.parse("2026-12-18T08:00:00.000Z"),
+      },
     ]);
     for (let hour = 0; hour < 5; hour++) {
       advance(60 * 60 * 1000);
@@ -212,27 +243,29 @@ describe("createPricingPublicationFreshnessAlert", () => {
     }
     advance(60 * 60 * 1000);
     await expect(alert(fine)).resolves.toBe(true);
-    expect(send.mock.calls[1]![0].subject).toBe("Vayada: pricing problem fixed at 1 hotel(s)");
+    expect(send.mock.calls[1]![0].subject).toBe("Vayada: 1 pricing problem(s) fixed");
+    expect(send.mock.calls[1]![0].text).toContain(
+      "- Villa Tiga (p-1): the published price list is current again",
+    );
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it("explains offer reasons when a hotel's offers aren't sold as published", async () => {
-    const { alert, send } = setup();
-    await alert(
-      pricingFreshnessResults(
-        [],
-        [
-          {
-            propertyId: "h-1",
-            reasons: "1 offer target(s) not delivered: offer_closed_meals_changed",
-            failed: false,
-          },
-        ],
-        new Map(),
-      ),
-    );
+  it("explains offer reasons, emails a worse problem at the same hotel, and its fix", async () => {
+    const { alert, send, advance } = setup();
+    await alert(channex(false));
     expect(send.mock.calls[0]![0].text).toContain("offer_closed_...: the rate is closed");
     expect(send.mock.calls[0]![0].text).not.toContain('presses "Save prices"');
+    advance(60 * 60 * 1000);
+    await expect(alert(channex(true))).resolves.toBe(true);
+    expect(send.mock.calls[1]![0].text).toContain(
+      "- h-1 (h-1): price sync to Channex failed for good",
+    );
+    expect(send.mock.calls[1]![0].text).toContain(
+      "- h-1 (h-1): offers are sold as published again",
+    );
+    advance(60 * 60 * 1000);
+    await expect(alert(pricingFreshnessResults([], [], ["h-1"], new Map()))).resolves.toBe(true);
+    expect(send.mock.calls[2]![0].subject).toBe("Vayada: 1 pricing problem(s) fixed");
   });
 
   it("sends nothing without problems, and retries a failed send", async () => {
