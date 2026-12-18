@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { SetupTrack } from "@vayada/domain-hotels";
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import {
@@ -8,8 +9,16 @@ import {
   getAiConnectPreview,
   type AiConnectPreview,
 } from "@/services/api/aiConnectClient";
+import { sharedHotelSetupApi } from "@/services/api/sharedHotelSetupClient";
 import { getAuthSessionUser } from "@/services/auth/sessionStore";
+import CreateHotelForAi from "./CreateHotelForAi";
 import { roleLabel } from "./roleLabel";
+
+/** VAY-2723: an account with no hotel names it first; "ready" once it has one (or can't tell). */
+type HotelState =
+  | { kind: "checking" }
+  | { kind: "needed"; organization: { selectedTracks: SetupTrack[]; trackRevision: number } }
+  | { kind: "ready" };
 
 /** What the page shows instead of the card (approved VAY-2511 outcomes board). */
 type Outcome =
@@ -40,10 +49,41 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
   const [preview, setPreview] = useState<AiConnectPreview | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(externalAuthId ? null : "link_expired");
   const [busy, setBusy] = useState(false);
+  const [hotel, setHotel] = useState<HotelState>({ kind: "checking" });
+  // VAY-2723: the new hotel exists, but its first run (payments, plan…) didn't finish.
+  const [firstRunMissed, setFirstRunMissed] = useState(false);
   const name = getAuthSessionUser()?.name;
 
   useEffect(() => {
     if (!externalAuthId) return;
+    let cancelled = false;
+    sharedHotelSetupApi
+      .getStatus({ entryProduct: "pms", propertyId: null })
+      .then((status) => {
+        if (cancelled) return;
+        setHotel(
+          status.propertySelection.availableProperties.length === 0
+            ? {
+                kind: "needed",
+                organization: {
+                  selectedTracks: status.organization.selectedTracks,
+                  trackRevision: status.organization.trackRevision,
+                },
+              }
+            : { kind: "ready" },
+        );
+      })
+      // Can't tell: the card's own preview says what this login can do.
+      .catch(() => {
+        if (!cancelled) setHotel({ kind: "ready" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [externalAuthId]);
+
+  useEffect(() => {
+    if (!externalAuthId || hotel.kind !== "ready") return;
     let cancelled = false;
     getAiConnectPreview()
       .then((result) => {
@@ -57,7 +97,7 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
     return () => {
       cancelled = true;
     };
-  }, [externalAuthId]);
+  }, [externalAuthId, hotel.kind]);
 
   async function connect() {
     if (!externalAuthId || busy) return;
@@ -159,7 +199,26 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
         </div>
       )}
 
-      {!outcome && !preview && (
+      {!outcome && hotel.kind === "needed" && (
+        <CreateHotelForAi
+          organization={hotel.organization}
+          onCreated={(_propertyId, firstRunDone) => {
+            setFirstRunMissed(!firstRunDone);
+            setHotel({ kind: "ready" });
+          }}
+        />
+      )}
+
+      {firstRunMissed && (
+        <p
+          role="status"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
+        >
+          {t("aiConnect.hotel.firstRunMissed")}
+        </p>
+      )}
+
+      {!outcome && !preview && hotel.kind !== "needed" && (
         <p role="status" className="px-1 text-sm text-gray-500">
           {t("common.loading")}
         </p>
