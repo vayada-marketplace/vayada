@@ -9,17 +9,22 @@ import {
 import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
 
 /**
- * VAY-2720: what reaches Channex and guests. Every 15 minutes, read-only:
- * - sync_stuck: a hotel's price sync has waited over an hour for the Channex worker (queued and not picked up,
- *   or picked up and not finished). A sync that failed for good is the pricing check's `channex_failed`.
+ * VAY-2720: what reaches Channex and guests. Every 15 minutes, read-only, for the hotels the Channex worker serves
+ * (an active claim and a connected connection, as the worker claims jobs), without our test hotels:
+ * - sync_stuck: a full price sync has waited over an hour (queued and not picked up, or running and not finished).
+ *   A sync that failed for good is the pricing check's `channex_failed`.
+ * - send_stuck: a price send (ongoing or first upload) has had no answer for over an hour. It blocks every later
+ *   send of that rate.
  * - nights_unconfirmed: nights of the next 12 months whose newest price send Channex hasn't confirmed for over an
- *   hour, while no send for that rate is under way. The sync resends such nights (VAY-2702), so they stay only
- *   when that resend doesn't happen or keeps failing.
+ *   hour although a price sync finished after it: that sync should have sent them again (VAY-2702). A hotel with a
+ *   send under way is left out of this kind for the run, and so is one whose sync skips offers (the pricing
+ *   check's `channex_offers` reports that).
  * - emails_late: booking emails waiting over 30 minutes to be sent.
- * - emails_failed: booking emails that failed for good in the last 24 hours.
+ * - emails_failed: each booking email that failed for good in the last 24 hours, once.
  */
 export type DeliveryCheckKind =
   | "sync_stuck"
+  | "send_stuck"
   | "nights_unconfirmed"
   | "emails_late"
   | "emails_failed";
@@ -30,28 +35,77 @@ export type DeliveryCheckResult = MonitoredResult &
 export type DeliveryProblems = Readonly<{
   channexHotels: readonly string[];
   stuckSyncs: ReadonlyMap<string, { count: number; since: Date }>;
+  sends: ReadonlyMap<string, { busy: boolean; stuck: number; since: Date | null }>;
+  /** Hotels whose sync reports offers it skips: their unconfirmed nights are the pricing check's. */
+  skipping: ReadonlySet<string>;
   unconfirmedNights: ReadonlyMap<string, number>;
   lateEmails: { count: number; since?: Date };
-  failedEmails: number;
+  failedEmails: readonly { id: string; type: string; at: Date }[];
   names: ReadonlyMap<string, string>;
+  /** Parts that couldn't be read this run: unknown, so left out rather than reported as fixed. */
+  unread: Readonly<{ sync: boolean; sends: boolean; nights: boolean; late: boolean }>;
 }>;
 
-/** Columns of `platform.jobs`: a full price sync, as in VAY-2625's in-flight read, without its 6-hour cut-off. */
-const PRICE_SYNC_SQL = `queue_name = 'pms.channex.management'
-  AND payload->>'operationType' = 'sync_ari'
-  AND COALESCE(payload->'restrictionsOnly', 'false'::jsonb) = 'false'::jsonb
-  AND NOT payload ? 'recoveryAlertId'`;
+const TEST_IDS = [...RESERVED_TEST_CHANNEX_IDS];
 
-/** The rates the ongoing sync sends (as the Channel manager page reads them), each night's newest settled send
- * (as `readLastSent` picks it), counted when it isn't confirmed, is over an hour old, no send for the rate is
- * under way, and no newer first upload of the rate covers it. */
+/** The hotels the Channex worker serves: an active claim on a connected connection (its own claim condition). */
+const SERVED_SQL = (property: string) => `EXISTS (SELECT 1 FROM pms.channel_binding_claims claim
+    JOIN pms.channel_connections connection ON connection.property_id = claim.property_id
+     AND connection.provider = claim.provider AND connection.external_property_id = claim.external_property_id
+   WHERE claim.property_id = ${property} AND claim.provider = 'channex' AND claim.claim_state = 'active'
+     AND connection.connection_status IN ('connected', 'degraded')
+     AND NOT (connection.property_id::text = ANY($1::text[]))
+     AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[])))`;
+
+/** Columns of `platform.jobs`: a full price sync, as in VAY-2625's in-flight read. */
+const PRICE_SYNC_SQL = (job: string) => `${job}.queue_name = 'pms.channex.management'
+  AND ${job}.payload->>'operationType' = 'sync_ari'
+  AND COALESCE(${job}.payload->'restrictionsOnly', 'false'::jsonb) = 'false'::jsonb
+  AND NOT ${job}.payload ? 'recoveryAlertId'`;
+
+const HOTELS_SQL = `SELECT DISTINCT property.id::text AS id, property.display_name AS name
+    FROM hotel_catalog.properties property
+   WHERE ${SERVED_SQL("property.id")}`;
+
+const STUCK_SYNCS_SQL = `SELECT property_id::text AS "propertyId", count(*)::int AS count,
+         min(CASE WHEN status = 'running' THEN locked_at ELSE run_after END) AS since
+    FROM platform.jobs
+   WHERE ${PRICE_SYNC_SQL("platform.jobs")}
+     AND ((status = 'pending' AND run_after < now() - interval '1 hour')
+       OR (status = 'running' AND locked_at < now() - interval '1 hour'))
+     AND ${SERVED_SQL("platform.jobs.property_id")}
+   GROUP BY property_id`;
+
+/** Unanswered sends (both tables keep at most one per target). */
+const SENDS_SQL = `SELECT target.property_id::text AS "propertyId",
+         count(*) FILTER (WHERE send.created_at < now() - interval '1 hour')::int AS stuck,
+         min(send.created_at) FILTER (WHERE send.created_at < now() - interval '1 hour') AS since
+    FROM (SELECT target_id, created_at FROM pms.channex_offer_ari_deliveries WHERE state = 'unresolved'
+          UNION ALL
+          SELECT target_id, created_at FROM pms.channex_offer_ari_attempts WHERE state = 'unresolved') send
+    JOIN pms.channex_offer_targets target ON target.id = send.target_id
+   WHERE ${SERVED_SQL("target.property_id")}
+   GROUP BY target.property_id`;
+
+const SKIPPING_SQL = `SELECT DISTINCT status.property_id::text AS "propertyId"
+    FROM pms.channel_sync_status status
+   WHERE status.sync_domain = 'ari' AND status.status = 'degraded'
+     AND status.last_error_code = 'offer_targets_skipped'
+     AND ${SERVED_SQL("status.property_id")}`;
+
+/** The rates the ongoing sync sends (as the Channel manager page reads them) and each night's newest settled send
+ * (as `readLastSent` picks it among ongoing sends). Counted when that send isn't confirmed, is over an hour old,
+ * a full price sync of the hotel finished after it, and no newer settled first upload of the rate covers it. A
+ * hotel's local date needs a valid timezone (as the sync's scheduler checks); otherwise UTC. */
 const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
-    SELECT target.id AS target_id, target.property_id, version.binding_generation,
-           version.external_property_id, version.external_rate_plan_id, hotel.today
+    SELECT target.property_id, version.binding_generation,
+           version.external_property_id, version.external_rate_plan_id,
+           (now() AT TIME ZONE CASE WHEN location.timezone IN (SELECT name FROM pg_timezone_names)
+              THEN location.timezone ELSE 'UTC' END)::date AS today
       FROM pms.channex_offer_targets target
       JOIN pms.channel_connections connection
         ON connection.id = target.connection_id AND connection.property_id = target.property_id
-       AND connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
+       AND connection.provider = 'channex'
       JOIN pms.channex_offer_target_versions version
         ON version.target_id = target.id AND version.version = target.active_version
        AND version.binding_generation = connection.binding_generation
@@ -59,14 +113,10 @@ const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
       JOIN pms.room_types room
         ON room.id = target.room_type_id AND room.property_id = target.property_id AND room.active
       LEFT JOIN hotel_catalog.property_locations location ON location.property_id = target.property_id
-     CROSS JOIN LATERAL (
-       SELECT (now() AT TIME ZONE COALESCE(location.timezone, 'UTC'))::date AS today) hotel
      WHERE target.sales_state = 'open'
-       AND NOT (target.property_id::text = ANY($1::text[]))
+       AND ${SERVED_SQL("target.property_id")}
        AND NOT EXISTS (SELECT 1 FROM pms.room_type_closures closure
          WHERE closure.property_id = room.property_id AND closure.room_type_id = room.id)
-       AND NOT EXISTS (SELECT 1 FROM pms.channex_offer_ari_deliveries busy
-         WHERE busy.target_id = target.id AND busy.state = 'unresolved')
   )
   SELECT rate.property_id::text AS "propertyId", count(*)::int AS nights
     FROM rate
@@ -85,120 +135,173 @@ const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
            AND delivery.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified')))
        ORDER BY sent.delivered_at DESC LIMIT 1) last ON true
    WHERE NOT last.confirmed AND last.delivered_at < now() - interval '1 hour'
+     AND EXISTS (SELECT 1 FROM platform.jobs sync
+       WHERE sync.property_id = rate.property_id AND sync.status = 'succeeded'
+         AND sync.finished_at > last.delivered_at
+         AND ${PRICE_SYNC_SQL("sync")})
      AND NOT EXISTS (SELECT 1 FROM pms.channex_offer_ari_attempts initial
        WHERE initial.binding_generation = rate.binding_generation
          AND initial.external_property_id = rate.external_property_id
          AND initial.external_rate_plan_id = rate.external_rate_plan_id
-         AND initial.created_at > last.delivered_at)
+         AND initial.created_at > last.delivered_at
+         AND (initial.state = 'released' OR (initial.state = 'reconciled'
+           AND initial.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified'))))
    GROUP BY 1`;
 
-/** One read-only transaction; each statement is bounded, so a slow read can't hold the next run. */
-export async function readDeliveryProblems(pool: Pool): Promise<DeliveryProblems> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN READ ONLY");
-    await client.query("SET LOCAL statement_timeout = '20s'");
-    const testIds = [[...RESERVED_TEST_CHANNEX_IDS]];
-    const hotels = await client.query<{ id: string; name: string | null }>(
-      `SELECT DISTINCT connection.property_id::text AS id, property.display_name AS name
-         FROM pms.channel_connections connection
-         LEFT JOIN hotel_catalog.properties property ON property.id = connection.property_id
-        WHERE connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
-          AND NOT (connection.property_id::text = ANY($1::text[]))
-          AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))`,
-      testIds,
-    );
-    const stuck = await client.query<{ propertyId: string; count: number; since: Date }>(
-      `SELECT property_id::text AS "propertyId", count(*)::int AS count,
-              min(CASE WHEN status = 'running' THEN locked_at ELSE run_after END) AS since
-         FROM platform.jobs
-        WHERE ${PRICE_SYNC_SQL}
-          AND ((status = 'pending' AND run_after < now() - interval '1 hour')
-            OR (status = 'running' AND locked_at < now() - interval '1 hour'))
-        GROUP BY property_id`,
-    );
-    const nights = await client.query<{ propertyId: string; nights: number }>(
-      UNCONFIRMED_NIGHTS_SQL,
-      testIds,
-    );
-    const late = await client.query<{ count: number; since: Date | null }>(
-      `SELECT count(*)::int AS count,
-              min(CASE WHEN status = 'running' THEN locked_at ELSE run_after END) AS since
-         FROM platform.jobs
-        WHERE queue_name = $1 AND job_type = ANY($2::text[])
-          AND ((status = 'pending' AND run_after < now() - interval '30 minutes')
-            OR (status = 'running' AND locked_at < now() - interval '30 minutes'))`,
-      [BOOKING_EMAIL_QUEUE, BOOKING_LIFECYCLE_EMAIL_JOB_TYPES],
-    );
-    const failed = await client.query<{ count: number }>(
-      `SELECT count(*)::int AS count
-         FROM platform.jobs
-        WHERE queue_name = $1 AND job_type = ANY($2::text[])
-          AND status = 'dead_lettered' AND finished_at > now() - interval '24 hours'`,
-      [BOOKING_EMAIL_QUEUE, BOOKING_LIFECYCLE_EMAIL_JOB_TYPES],
-    );
-    await client.query("COMMIT");
-    return {
-      channexHotels: hotels.rows.map((row) => row.id),
-      names: new Map(hotels.rows.flatMap((row) => (row.name ? [[row.id, row.name]] : []))),
-      stuckSyncs: new Map(
-        stuck.rows.map((row) => [row.propertyId, { count: row.count, since: row.since }]),
-      ),
-      unconfirmedNights: new Map(nights.rows.map((row) => [row.propertyId, row.nights])),
-      lateEmails: { count: late.rows[0]?.count ?? 0, since: late.rows[0]?.since ?? undefined },
-      failedEmails: failed.rows[0]?.count ?? 0,
-    };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
+const LATE_EMAILS_SQL = `SELECT count(*)::int AS count,
+         min(CASE WHEN status = 'running' THEN locked_at ELSE run_after END) AS since
+    FROM platform.jobs
+   WHERE queue_name = $1 AND job_type = ANY($2::text[])
+     AND ((status = 'pending' AND run_after < now() - interval '30 minutes')
+       OR (status = 'running' AND locked_at < now() - interval '30 minutes'))`;
+
+const FAILED_EMAILS_SQL = `SELECT id::text AS id, job_type AS type, finished_at AS at
+    FROM platform.jobs
+   WHERE queue_name = $1 AND job_type = ANY($2::text[])
+     AND status = 'dead_lettered' AND finished_at > now() - interval '24 hours'
+   ORDER BY finished_at`;
+
+/** Each read in its own bounded read-only transaction, the booking-email ones first, so a failing Channex read
+ * can't hide them; a failed Channex read leaves that part out of the run (logged by the caller). */
+export async function readDeliveryProblems(
+  pool: Pool,
+  onReadError?: (part: string, error: unknown) => void,
+): Promise<DeliveryProblems> {
+  const read = async <T extends Record<string, unknown>>(
+    part: string,
+    sql: string,
+    params: unknown[],
+  ): Promise<T[] | undefined> => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '20s'");
+      const { rows } = await client.query<T>(sql, params);
+      await client.query("COMMIT");
+      return rows;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      onReadError?.(part, error);
+      return undefined;
+    } finally {
+      client.release();
+    }
+  };
+  const emailParams = [BOOKING_EMAIL_QUEUE, BOOKING_LIFECYCLE_EMAIL_JOB_TYPES];
+  const late = await read<{ count: number; since: Date | null }>(
+    "emails_late",
+    LATE_EMAILS_SQL,
+    emailParams,
+  );
+  const failed = await read<{ id: string; type: string; at: Date }>(
+    "emails_failed",
+    FAILED_EMAILS_SQL,
+    emailParams,
+  );
+  const hotels = await read<{ id: string; name: string | null }>("hotels", HOTELS_SQL, [TEST_IDS]);
+  const stuck = hotels
+    ? await read<{ propertyId: string; count: number; since: Date }>(
+        "sync_stuck",
+        STUCK_SYNCS_SQL,
+        [TEST_IDS],
+      )
+    : undefined;
+  const sends = hotels
+    ? await read<{ propertyId: string; stuck: number; since: Date | null }>(
+        "send_stuck",
+        SENDS_SQL,
+        [TEST_IDS],
+      )
+    : undefined;
+  const skipping = hotels
+    ? await read<{ propertyId: string }>("skipping", SKIPPING_SQL, [TEST_IDS])
+    : undefined;
+  const nights =
+    hotels && sends && skipping
+      ? await read<{ propertyId: string; nights: number }>(
+          "nights_unconfirmed",
+          UNCONFIRMED_NIGHTS_SQL,
+          [TEST_IDS],
+        )
+      : undefined;
+  return {
+    channexHotels: hotels?.map((row) => row.id) ?? [],
+    names: new Map(hotels?.flatMap((row) => (row.name ? [[row.id, row.name] as const] : [])) ?? []),
+    stuckSyncs: new Map(
+      stuck?.map((row) => [row.propertyId, { count: row.count, since: row.since }]),
+    ),
+    sends: new Map(
+      sends?.map((row) => [row.propertyId, { busy: true, stuck: row.stuck, since: row.since }]),
+    ),
+    skipping: new Set(skipping?.map((row) => row.propertyId)),
+    unconfirmedNights: new Map(nights?.map((row) => [row.propertyId, row.nights])),
+    lateEmails: { count: late?.[0]?.count ?? 0, since: late?.[0]?.since ?? undefined },
+    failedEmails: failed ?? [],
+    unread: { sync: !stuck, sends: !sends, nights: !nights, late: !late },
+  };
 }
 
-/** One entry per Channex hotel and kind, plus the two booking-email entries; fine ones included, so a fix is seen. */
+/** One entry per served hotel and kind, plus the booking-email entries; fine ones included, so a fix is seen.
+ * A kind that couldn't be read this run, or can't be judged (a send under way), is left out: no email either way. */
 export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckResult[] {
-  const hotels = new Set([
-    ...problems.channexHotels,
-    ...problems.stuckSyncs.keys(),
-    ...problems.unconfirmedNights.keys(),
-  ]);
+  const unread = problems.unread;
   const results: DeliveryCheckResult[] = [];
-  for (const id of [...hotels].sort()) {
+  for (const id of [...problems.channexHotels].sort()) {
     const name = `${problems.names.get(id) ?? "Hotel"} (${id})`;
-    const stuck = problems.stuckSyncs.get(id);
+    if (!unread.sync) {
+      const stuck = problems.stuckSyncs.get(id);
+      results.push({
+        key: `${id}:sync_stuck`,
+        name,
+        kind: "sync_stuck",
+        ok: !stuck,
+        count: stuck?.count ?? 0,
+        since: stuck?.since,
+      });
+    }
+    const send = problems.sends.get(id);
+    if (!unread.sends) {
+      results.push({
+        key: `${id}:send_stuck`,
+        name,
+        kind: "send_stuck",
+        ok: !send?.stuck,
+        count: send?.stuck ?? 0,
+        since: send?.since ?? undefined,
+      });
+    }
+    if (!unread.nights && !send?.busy && !problems.skipping.has(id)) {
+      const nights = problems.unconfirmedNights.get(id) ?? 0;
+      results.push({
+        key: `${id}:nights_unconfirmed`,
+        name,
+        kind: "nights_unconfirmed",
+        ok: nights === 0,
+        count: nights,
+      });
+    }
+  }
+  if (!unread.late) {
     results.push({
-      key: `${id}:sync_stuck`,
-      name,
-      kind: "sync_stuck",
-      ok: !stuck,
-      count: stuck?.count ?? 0,
-      since: stuck?.since,
-    });
-    const nights = problems.unconfirmedNights.get(id) ?? 0;
-    results.push({
-      key: `${id}:nights_unconfirmed`,
-      name,
-      kind: "nights_unconfirmed",
-      ok: nights === 0,
-      count: nights,
+      key: "booking_emails:late",
+      name: "Booking emails",
+      kind: "emails_late",
+      ok: problems.lateEmails.count === 0,
+      count: problems.lateEmails.count,
+      since: problems.lateEmails.since,
     });
   }
-  results.push({
-    key: "booking_emails:late",
-    name: "Booking emails",
-    kind: "emails_late",
-    ok: problems.lateEmails.count === 0,
-    count: problems.lateEmails.count,
-    since: problems.lateEmails.since,
-  });
-  results.push({
-    key: "booking_emails:failed",
-    name: "Booking emails",
-    kind: "emails_failed",
-    ok: problems.failedEmails === 0,
-    count: problems.failedEmails,
-  });
+  // One entry per failed email while it is in the 24-hour window: each one emails once, and none sends "fixed".
+  for (const email of problems.failedEmails) {
+    results.push({
+      key: `booking_email:${email.id}:failed`,
+      name: `Booking email ${email.type} (job ${email.id})`,
+      kind: "emails_failed",
+      ok: false,
+      count: 1,
+      since: email.at,
+    });
+  }
   return results;
 }
 
@@ -212,20 +315,23 @@ function problemText(result: DeliveryCheckResult): string {
   switch (result.kind) {
     case "sync_stuck":
       return `${result.name}: ${result.count} price sync(s) waiting over an hour for the Channex worker${utc(result.since)}. Check that the Channex management worker is running and its log.`;
+    case "send_stuck":
+      return `${result.name}: ${result.count} price send(s) to Channex without an answer for over an hour${utc(result.since)}. No later price of that rate goes out until it is settled.`;
     case "nights_unconfirmed":
-      return `${result.name}: ${result.count} night(s) whose newest price send Channex hasn't confirmed for over an hour. The sync should send them again; check the Channel manager page and the worker log.`;
+      return `${result.name}: ${result.count} night(s) whose newest price send Channex hasn't confirmed for over an hour, although a price sync ran after it. Check the Channel manager page and the worker log.`;
     case "emails_late":
       return `${result.name}: ${result.count} waiting over 30 minutes to be sent${utc(result.since)}. Check next-api's email delivery and Resend.`;
     case "emails_failed":
-      return `${result.name}: ${result.count} failed for good in the last 24 hours (platform.jobs, queue platform.email, status dead_lettered). The guest or hotel didn't get them.`;
+      return `${result.name}: failed for good at ${result.since?.toISOString().slice(0, 16)}Z (platform.jobs, status dead_lettered). The guest or hotel didn't get it.`;
   }
 }
 
 const FIXED_TEXT: Record<DeliveryCheckKind, string> = {
   sync_stuck: "no price sync waits over an hour any more",
+  send_stuck: "every price send has its answer",
   nights_unconfirmed: "Channex confirmed the newest send of every night",
   emails_late: "no booking email waits over 30 minutes any more",
-  emails_failed: "no booking email failed for good in the last 24 hours",
+  emails_failed: "",
 };
 
 /** Emails the database alarms' address once when a problem starts and once when it's fixed, per hotel and kind. */

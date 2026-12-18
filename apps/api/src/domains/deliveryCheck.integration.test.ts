@@ -9,17 +9,24 @@ const url = process.env.TEST_DATABASE_URL;
 if (url && !new URL(url).pathname.endsWith("_test")) throw new Error("Test database required");
 const STUCK = "27200000-0000-4000-8000-000000000001";
 const FRESH = "27200000-0000-4000-8000-000000000002";
-const PROPERTIES = [STUCK, FRESH];
+const UNSERVED = "27200000-0000-4000-8000-000000000003";
+const PROPERTIES = [STUCK, FRESH, UNSERVED];
+const SERVED = [STUCK, FRESH];
 const RUN = `vay2720-${randomUUID()}`;
 
 describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
   const db = new pg.Pool({ connectionString: url });
 
-  const clear = () =>
-    db.query(
+  const clear = async () => {
+    await db.query(
       `DELETE FROM platform.jobs WHERE property_id = ANY($1::uuid[]) OR job_key LIKE $2 || '%'`,
       [PROPERTIES, RUN],
     );
+    await db.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      DELETE FROM pms.channel_connections WHERE property_id IN ('${PROPERTIES.join("','")}');
+      DELETE FROM pms.channel_binding_claims WHERE property_id IN ('${PROPERTIES.join("','")}');
+      COMMIT`);
+  };
 
   async function priceSync(property: string, status: "pending" | "running", since: string) {
     await db.query(
@@ -58,6 +65,19 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
          ON CONFLICT (id) DO NOTHING`,
         [id, `vay2720-${index}`, `Delivery check ${index}`],
       );
+    // Served by the Channex worker: an active claim on a connected connection.
+    for (const [index, id] of SERVED.entries()) {
+      await db.query(
+        `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+         VALUES($1,'channex',$2,'active','repair')`,
+        [id, `provider-2720-${index}`],
+      );
+      await db.query(
+        `INSERT INTO pms.channel_connections(property_id,provider,external_property_id,connection_status)
+         VALUES($1,'channex',$2,'connected')`,
+        [id, `provider-2720-${index}`],
+      );
+    }
   });
   afterAll(async () => {
     await clear();
@@ -74,6 +94,7 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
     await priceSync(STUCK, "running", "90 minutes");
     await priceSync(FRESH, "pending", "10 minutes");
     await priceSync(FRESH, "running", "20 minutes");
+    await priceSync(UNSERVED, "pending", "3 hours");
     await bookingEmail("pending", "45 minutes");
     await bookingEmail("pending", "5 minutes");
     await bookingEmail("dead_lettered", "2 hours");
@@ -81,12 +102,19 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
 
     const after = await readDeliveryProblems(db);
 
+    // Every read ran against the real schema (a failing read would only mark its part unread).
+    expect(after.unread).toEqual({ sync: false, sends: false, nights: false, late: false });
+    expect(after.channexHotels).toEqual(expect.arrayContaining(SERVED));
+    expect(after.channexHotels).not.toContain(UNSERVED);
+    expect(after.names.get(STUCK)).toBe("Delivery check 0");
     expect(after.stuckSyncs.get(STUCK)?.count).toBe(2);
     expect(after.stuckSyncs.has(FRESH)).toBe(false);
-    expect(after.lateEmails.count - before.lateEmails.count).toBe(1);
-    expect(after.failedEmails - before.failedEmails).toBe(1);
-    // The Channex reads run against the real schema; neither test hotel is connected to Channex.
-    expect(after.channexHotels).not.toContain(STUCK);
+    // A job the worker would never pick up (no claim) isn't stuck, it's not served.
+    expect(after.stuckSyncs.has(UNSERVED)).toBe(false);
+    expect(after.sends.has(STUCK)).toBe(false);
     expect(after.unconfirmedNights.has(STUCK)).toBe(false);
+    expect(after.lateEmails.count - before.lateEmails.count).toBe(1);
+    const known = new Set(before.failedEmails.map((email) => email.id));
+    expect(after.failedEmails.filter((email) => !known.has(email.id))).toHaveLength(1);
   });
 });

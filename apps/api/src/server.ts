@@ -4031,7 +4031,10 @@ const runDeliveryCheck = () => {
   const pool = deliveryCheckPool;
   const alert = deliveryCheckAlert;
   activeDeliveryCheck = (async () => {
-    const results = deliveryCheckResults(await readDeliveryProblems(pool));
+    const problems = await readDeliveryProblems(pool, (part, error) =>
+      app.log.warn({ err: error, part }, "Delivery check couldn't read"),
+    );
+    const results = deliveryCheckResults(problems);
     const failing = results.filter((result) => !result.ok);
     app.log[failing.length > 0 ? "warn" : "info"](
       {
