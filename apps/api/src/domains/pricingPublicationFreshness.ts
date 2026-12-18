@@ -1,5 +1,10 @@
-import { createHash } from "node:crypto";
 import type { Pool } from "pg";
+import {
+  createMonitoringAlert,
+  createMonitoringAlertStore,
+  type MonitoredResult,
+  type MonitoringAlertStore,
+} from "./monitoringAlert.js";
 import { lockBookingPricingTermsSource } from "./bookingPricingOfferTerms.js";
 import { lockFinanceReplacementPricingSource } from "./financeReplacementPricingSource.js";
 import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
@@ -111,7 +116,7 @@ export async function readChannexOfferSyncProblems(
         AND connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
         AND NOT (status.property_id::text = ANY($1::text[]))
         AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))
-      ORDER BY status.property_id LIMIT 50`,
+      ORDER BY status.property_id`,
       [[...RESERVED_TEST_CHANNEX_IDS]],
     );
     await client.query("COMMIT");
@@ -155,113 +160,176 @@ export type PricingPublicationFreshnessSummary = ReturnType<
   typeof summarizePricingPublicationFreshness
 >;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** VAY-2720: the run's findings, one entry per hotel and kind of problem, so a new kind at a hotel
+ * already reported (offers closed, then the sync failing for good) is news too. Every hotel checked
+ * is in it, also when fine, so a fix sends its email: the price list for each hotel the report read
+ * (one whose read timed out on a lock is left out; it usually clears on the next run), and the
+ * Channex sync for every hotel connected to Channex. */
+export type PricingFreshnessKind = "price_list" | "channex_offers" | "channex_failed";
+export type PricingFreshnessHotel = MonitoredResult & {
+  propertyId: string;
+  kind: PricingFreshnessKind;
+  problem?: string;
+  stale: boolean;
+};
 
-/** Emails one recipient at most once a day while `problems` > 0, and again the same day when a hotel, or a
- * hotel's reason, is found that no email that day named (VAY-2694: a closed offer can't wait a day). The idempotency key
- * covers the UTC day and the exact text, so another API task or a restart on the same day with the same
- * findings is deduplicated by the email provider. A failed send is retried on the next run. */
+export function pricingFreshnessResults(
+  report: readonly PricingPublicationFreshness[],
+  channexOffers: readonly ChannexOfferSyncProblem[],
+  channexHotels: readonly string[],
+  names: ReadonlyMap<string, string>,
+): PricingFreshnessHotel[] {
+  const entry = (
+    propertyId: string,
+    kind: PricingFreshnessKind,
+    problem?: string,
+    stale = false,
+  ): PricingFreshnessHotel => ({
+    key: `${propertyId}:${kind}`,
+    name: names.get(propertyId) ?? propertyId,
+    ok: problem === undefined,
+    propertyId,
+    kind,
+    ...(problem !== undefined && { problem }),
+    stale,
+  });
+  const results: PricingFreshnessHotel[] = [];
+  for (const row of report) {
+    if ("error" in row)
+      results.push(
+        ...(row.error === "unreadable"
+          ? [entry(row.propertyId, "price_list", "the published price list can't be read")]
+          : []),
+      );
+    else
+      results.push(
+        row.stale.length > 0
+          ? entry(
+              row.propertyId,
+              "price_list",
+              `published prices need "Save prices" (changed: ${row.stale.join(", ")})`,
+              true,
+            )
+          : entry(row.propertyId, "price_list"),
+      );
+  }
+  const problems = new Map(channexOffers.map((row) => [row.propertyId, row]));
+  for (const propertyId of new Set([...channexHotels, ...problems.keys()])) {
+    const row = problems.get(propertyId);
+    results.push(
+      entry(
+        propertyId,
+        "channex_offers",
+        row && !row.failed
+          ? `offers not sold as published on Booking.com and Airbnb: ${row.reasons ?? "no reason recorded"}`
+          : undefined,
+      ),
+      entry(
+        propertyId,
+        "channex_failed",
+        row?.failed
+          ? `price sync to Channex failed for good, not retried by itself: ${row.reasons ?? "no error recorded"}`
+          : undefined,
+      ),
+    );
+  }
+  return results;
+}
+
+/** The hotels the Channex read covers: connected to Channex, without our reserved test hotels. */
+export async function readChannexConnectedHotels(pool: Pick<Pool, "query">): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `SELECT DISTINCT connection.property_id::text AS id
+       FROM pms.channel_connections connection
+      WHERE connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
+        AND NOT (connection.property_id::text = ANY($1::text[]))
+        AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))`,
+    [[...RESERVED_TEST_CHANNEX_IDS]],
+  );
+  return rows.map((row) => row.id);
+}
+
+/** Hotel names for the email, by property id. */
+export async function readPropertyNames(
+  pool: Pick<Pool, "query">,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const { rows } = await pool.query<{ id: string; name: string }>(
+    `SELECT id::text AS id, display_name AS name FROM hotel_catalog.properties WHERE id = ANY($1::uuid[])`,
+    [ids],
+  );
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+export const createPricingFreshnessAlertStore = (pool: Pick<Pool, "query">) =>
+  createMonitoringAlertStore(pool, { check: "pricing_freshness", resourceType: "property" });
+
+const FIXED_TEXT: Record<PricingFreshnessKind, string> = {
+  price_list: "the published price list is current again",
+  channex_offers: "offers are sold as published again",
+  channex_failed: "the price sync to Channex works again",
+};
+
+const OFFER_REASONS = [
+  "offer_closed_...: the rate is closed on every night until the offer's meals, guests or currency match it again, or someone updates the rate (VAY-2694).",
+  "offer_more_guests_not_sold: the rate sells only the guest counts it has.",
+  "initial_ari_uploading: a new rate whose closed nights are still going out; it opens by itself.",
+  "offer_meals_updating: a live rate whose meals are being changed on Channex; it opens again by itself (VAY-2675).",
+  "offer_update_failed_...: changing the rate's meals on Channex failed; it stays closed until the next price save tries again, or someone updates the rate.",
+  "Any other reason: a live rate keeps selling at its last prices and closed nights, and isn't updated.",
+  "Check the hotel's Channel manager page.",
+];
+
+/** VAY-2720 (decision 5 on VAY-2716): one email when a hotel's pricing problem starts and one when
+ * it's fixed, at most one per hotel an hour, instead of a daily reminder. Pricing problems don't
+ * flicker, so one run decides. Each email is recorded (createPricingFreshnessAlertStore). */
 export function createPricingPublicationFreshnessAlert(options: {
   to: string;
-  delivery: {
-    send(input: {
-      to: string;
-      subject: string;
-      text: string;
-      idempotencyKey: string;
-      emailProduct?: "platform";
-    }): Promise<void>;
-  };
+  delivery: Parameters<typeof createMonitoringAlert>[0]["delivery"];
+  store: MonitoringAlertStore;
   now?: () => Date;
 }) {
-  let lastSentAt: number | undefined;
-  let lastNamed = new Set<string>();
-  return async (summary: PricingPublicationFreshnessSummary): Promise<boolean> => {
-    const now = options.now?.() ?? new Date();
-    if (summary.problems === 0) return false;
-    // A hotel and what is wrong with it: a new reason at a named hotel is news too.
-    const named = [
-      ...summary.staleProperties.map((row) => `${row.propertyId} stale ${row.stale.join(",")}`),
-      ...summary.unreadableProperties.map((row) => `${row.propertyId} unreadable`),
-      // Without the "N offer target(s)" count: another count of the same reasons isn't news.
-      ...summary.channexOfferProperties.map(
-        (row) =>
-          `${row.propertyId} offers ${row.reasons?.replace(/^\d+ offer target\(s\) not delivered: /, "")}`,
-      ),
-      ...summary.channexFailedProperties.map((row) => `${row.propertyId} failed ${row.reasons}`),
-    ];
-    const sameDay = lastSentAt !== undefined && now.getTime() - lastSentAt < DAY_MS;
-    if (sameDay && named.every((key) => lastNamed.has(key))) return false;
-    const day = now.toISOString().slice(0, 10);
-    const channex = summary.channexOffers + summary.channexFailed;
-    const lines = [
-      ...(channex === summary.problems
-        ? [
-            `The hourly pricing check on ${day} found ${summary.problems} hotel(s) whose offers don't reach Booking.com and Airbnb as published.`,
-          ]
-        : [
-            `The hourly pricing check on ${day} found ${summary.problems} published price list(s) that need attention.`,
-            'Guests cannot see offers or book online at these hotels until someone opens PMS > Pricing and presses "Save prices".',
-            "Once a hotel is live, every save reaches its booking page by itself; no republishing is needed.",
-          ]),
-      "",
-      ...(summary.stale > 0 ? ["Stale (property id: changed sources):"] : []),
-      ...summary.staleProperties.map((row) => `- ${row.propertyId}: ${row.stale.join(", ")}`),
-      ...(summary.unreadable > 0 ? ["Unreadable (property id):"] : []),
-      ...summary.unreadableProperties.map((row) => `- ${row.propertyId}`),
-      ...(summary.channexOffers > 0
-        ? [
-            "",
-            "Offers not sold as published on Booking.com and Airbnb (property id: what the price sync reports):",
-            ...summary.channexOfferProperties.map(
-              (row) => `- ${row.propertyId}: ${row.reasons ?? "no reason recorded"}`,
-            ),
-            "offer_closed_...: the rate is closed on every night until the offer's meals, guests or currency match it again, or someone updates the rate (VAY-2694).",
-            "offer_more_guests_not_sold: the rate sells only the guest counts it has.",
-            "initial_ari_uploading: a new rate whose closed nights are still going out; it opens by itself.",
-            "offer_meals_updating: a live rate whose meals are being changed on Channex; it opens again by itself (VAY-2675).",
-            "offer_update_failed_...: changing the rate's meals on Channex failed; it stays closed until the next price save tries again, or someone updates the rate.",
-            "Any other reason: a live rate keeps selling at its last prices and closed nights, and isn't updated.",
-            "Check the hotel's Channel manager page.",
-          ]
-        : []),
-      ...(summary.channexFailed > 0
-        ? [
-            "",
-            "Price sync to Channex failed for good (property id: error). It isn't retried by itself:",
-            ...summary.channexFailedProperties.map(
-              (row) => `- ${row.propertyId}: ${row.reasons ?? "no error recorded"}`,
-            ),
-          ]
-        : []),
-      ...(summary.stale > summary.staleProperties.length ||
-      summary.unreadable > summary.unreadableProperties.length ||
-      summary.channexOffers > summary.channexOfferProperties.length ||
-      summary.channexFailed > summary.channexFailedProperties.length
-        ? ['More are listed in the next-api log line "Pricing publication freshness check".']
-        : []),
-      "",
-      "This email is sent at most once a day while the problem lasts.",
-    ];
-    const text = lines.join("\n");
-    await options.delivery.send({
-      to: options.to,
-      subject:
-        summary.channexFailed > 0
-          ? `Vayada: ${summary.problems} pricing problem(s), a price sync to Channex failed for good`
-          : summary.channexOffers > 0
-            ? `Vayada: ${summary.problems} pricing problem(s), offers not sold as published on Booking.com and Airbnb`
-            : `Vayada: ${summary.problems} published price list(s) need "Save prices"`,
-      text,
-      idempotencyKey: `pricing-publication-freshness:${day}:${createHash("sha256").update(text).digest("hex").slice(0, 32)}`,
-      // VAY-2293: the Resend webhook acknowledges platform events instead of retrying them.
-      emailProduct: "platform",
-    });
-    // The day's emails add up: a hotel named this morning isn't news again this afternoon.
-    if (!sameDay) {
-      lastSentAt = now.getTime();
-      lastNamed = new Set(named);
-    } else for (const key of named) lastNamed.add(key);
-    return true;
-  };
+  return createMonitoringAlert<PricingFreshnessHotel>({
+    ...options,
+    check: "pricing_freshness",
+    breakAfter: 1,
+    outOf: 1,
+    fixAfter: 1,
+    render({ broken, fixed }) {
+      const lines = [
+        ...(broken.length > 0
+          ? [
+              "The hourly pricing check found a problem at these hotels:",
+              ...broken.map((h) => `- ${h.name} (${h.propertyId}): ${h.problem}`),
+              "",
+            ]
+          : []),
+        ...(broken.some((h) => h.stale)
+          ? [
+              'Guests cannot see offers or book online at a hotel with stale prices until someone opens PMS > Pricing and presses "Save prices".',
+              "Once a hotel is live, every save reaches its booking page by itself; no republishing is needed.",
+              "",
+            ]
+          : []),
+        ...(broken.some((h) => h.kind === "channex_offers") ? [...OFFER_REASONS, ""] : []),
+        ...(fixed.length > 0
+          ? [
+              "Fixed:",
+              ...fixed.map((h) => `- ${h.name} (${h.propertyId}): ${FIXED_TEXT[h.kind]}`),
+              "",
+            ]
+          : []),
+        "This check emails once when a problem starts and once when it's fixed, at most once an hour per hotel.",
+        'Every run is logged in next-api as "Pricing publication freshness check".',
+      ];
+      return {
+        subject:
+          broken.length > 0
+            ? `Vayada: ${broken.length} pricing problem(s)${fixed.length > 0 ? `, ${fixed.length} fixed` : ""}`
+            : `Vayada: ${fixed.length} pricing problem(s) fixed`,
+        text: lines.join("\n"),
+      };
+    },
+  });
 }

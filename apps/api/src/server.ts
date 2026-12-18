@@ -29,7 +29,11 @@ import { closeConciergeOnShutdown, createConciergeRuntime } from "./concierge/ru
 import { createPgPmsRoomClosureRepository } from "./domains/pmsRoomClosureCommandRepository.js";
 import { createPgPreparedImportRepository } from "./domains/preparedHotelImportRepository.js";
 import {
+  createPricingFreshnessAlertStore,
   createPricingPublicationFreshnessAlert,
+  pricingFreshnessResults,
+  readChannexConnectedHotels,
+  readPropertyNames,
   readChannexOfferSyncProblems,
   readPricingPublicationFreshness,
   summarizePricingPublicationFreshness,
@@ -3827,7 +3831,8 @@ app.addHook("onClose", async () => {
 
 // VAY-2088: nothing republishes a stale price list, and public offers fail closed until a
 // "Save prices". This read-only check (every transaction is rolled back) logs one line per run
-// and, with a recipient configured, emails it at most once a day while `problems` > 0.
+// and, with a recipient configured, emails per hotel once when a problem starts and once when it's
+// fixed (VAY-2720).
 const pricingFreshnessPool =
   config.backgroundWorkersEnabled &&
   config.pmsOperationsSource === "target" &&
@@ -3841,6 +3846,7 @@ const pricingFreshnessAlert =
     ? createPricingPublicationFreshnessAlert({
         to: config.pricingPublicationFreshnessAlertEmail,
         delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        store: createPricingFreshnessAlertStore(pricingFreshnessPool),
       })
     : undefined;
 let activePricingFreshnessCheck: Promise<void> | undefined;
@@ -3853,12 +3859,13 @@ const runPricingFreshnessCheck = () => {
       // VAY-2694: hotels whose offers don't reach Booking.com and Airbnb as published, read after the
       // price lists on the one connection and bounded by statement_timeout. If it fails, the price
       // lists are still reported.
-      const channexOffers = await readChannexOfferSyncProblems(freshnessPool).catch(
+      const channexRead = await readChannexOfferSyncProblems(freshnessPool).catch(
         (error: unknown) => {
           app.log.warn({ err: error }, "Channex offer sync check failed");
-          return [];
+          return null;
         },
       );
+      const channexOffers = channexRead ?? [];
       const summary = summarizePricingPublicationFreshness(report, channexOffers);
       const level = summary.problems > 0 ? "warn" : "info";
       app.log[level](
@@ -3866,7 +3873,21 @@ const runPricingFreshnessCheck = () => {
         "Pricing publication freshness check",
       );
       // A failed send is retried on the next run; it does not fail the check.
-      await pricingFreshnessAlert?.(summary).then(
+      // VAY-2720: per hotel, one email when a problem starts and one when it's fixed. Without the
+      // Channex read a hotel's offers would look fine, so that run sends nothing.
+      const alertRun =
+        pricingFreshnessAlert && channexRead
+          ? readChannexConnectedHotels(freshnessPool).then(async (channexHotels) => {
+              const ids = [...report, ...channexRead].map((row) => row.propertyId);
+              const names = await readPropertyNames(freshnessPool, [
+                ...new Set([...ids, ...channexHotels]),
+              ]);
+              return pricingFreshnessAlert(
+                pricingFreshnessResults(report, channexRead, channexHotels, names),
+              );
+            })
+          : undefined;
+      await alertRun?.then(
         (sent) => {
           if (sent)
             app.log.info(

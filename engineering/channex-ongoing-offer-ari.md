@@ -161,8 +161,9 @@ job for good.
 Every row is in the job result's `skippedOfferTargets`, so the channel manager page shows the sync as
 partial. The hourly pricing check (`pricingPublicationFreshness.ts`) reads those hotels, and hotels
 whose price sync failed for good (`status = 'failed'`, not retried), and emails
-`PRICING_PUBLICATION_FRESHNESS_ALERT_EMAIL`: once a day while it lasts, and again the same day for a
-hotel or a reason no email that day named. It leaves out our reserved test hotels and the staging
+`PRICING_PUBLICATION_FRESHNESS_ALERT_EMAIL`: once when a hotel's problem starts and once when it's
+fixed, at most once an hour per hotel (VAY-2720). The price list, offers and a failed sync count separately, so a
+new kind of problem at a hotel already reported emails too. It leaves out our reserved test hotels and the staging
 sandbox (`RESERVED_TEST_CHANNEX_IDS`, migration 0432): test hotel 65f6b2fc has a failed sync since
 November on purpose. That read runs after the price lists with a 5 s statement timeout.
 

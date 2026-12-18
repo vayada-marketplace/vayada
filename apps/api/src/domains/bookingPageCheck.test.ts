@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ALL_BOOKING_PAGES,
-  type BookingPageAlertStore,
   type BookingPageResult,
   type LiveBookingPage,
   checkBookingPage,
@@ -10,6 +9,7 @@ import {
   listLiveBookingPages,
   listResult,
 } from "./bookingPageCheck.js";
+import type { MonitoringAlertStore } from "./monitoringAlert.js";
 import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
 
 const page: LiveBookingPage = {
@@ -196,7 +196,7 @@ describe("createBookingPageAlert", () => {
     );
     const store = {
       load: vi.fn(async () => new Map(stored)),
-      save: vi.fn<BookingPageAlertStore["save"]>(async () => {}),
+      save: vi.fn<MonitoringAlertStore["save"]>(async () => {}),
     };
     const alert = createBookingPageAlert({
       to: "alerts@example.com",
@@ -220,7 +220,7 @@ describe("createBookingPageAlert", () => {
       "- Villa Tiga (https://villa-tiga.booking.vayada.com): no room shows a price. 2027-01-08: no priced room",
     );
     expect(store.save).toHaveBeenLastCalledWith([
-      { propertyId: "p-1", name: "Villa Tiga", broken: true, at: at() },
+      { key: "p-1", name: "Villa Tiga", broken: true, at: at() },
     ]);
     for (let run = 0; run < 4; run++) {
       later(15);
