@@ -3,7 +3,16 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/services/api/client";
 
-const api = vi.hoisted(() => ({ preview: vi.fn(), connect: vi.fn(), assign: vi.fn() }));
+const api = vi.hoisted(() => ({
+  preview: vi.fn(),
+  connect: vi.fn(),
+  assign: vi.fn(),
+  status: vi.fn(),
+}));
+vi.mock("@/services/api/sharedHotelSetupClient", () => ({
+  sharedHotelSetupApi: { getStatus: api.status },
+  sharedSetupClient: { post: vi.fn() },
+}));
 vi.mock("@/services/api/aiConnectClient", () => ({
   getAiConnectPreview: api.preview,
   connectAiApp: api.connect,
@@ -26,7 +35,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("window", { location: { assign: api.assign } });
   api.preview.mockResolvedValue(preview);
+  api.status.mockResolvedValue(statusWith(["property-1"]));
 });
+
+function statusWith(propertyIds: string[]) {
+  return {
+    organization: { selectedTracks: [], trackRevision: 0 },
+    propertySelection: {
+      availableProperties: propertyIds.map((propertyId) => ({ propertyId })),
+    },
+  };
+}
 afterEach(() => vi.unstubAllGlobals());
 
 async function render(externalAuthId: string | null): Promise<ReactTestRenderer> {
@@ -94,5 +113,25 @@ it("connects nothing on Cancel", async () => {
 
   expect(api.connect).not.toHaveBeenCalled();
   expect(text(view)).toContain("Nothing was connected");
+  view.unmount();
+});
+
+it("asks an account with no hotel to name it first, before the card (VAY-2723)", async () => {
+  api.status.mockResolvedValue(statusWith([]));
+  const view = await render("abc_123");
+
+  expect(text(view)).toContain("First, your hotel");
+  expect(text(view)).toContain("Commission plan, guests pay at the property");
+  expect(api.preview).not.toHaveBeenCalled();
+  expect(button(view, "Yes, connect")).toBeUndefined();
+  view.unmount();
+});
+
+it("shows the card when the hotel check fails, leaving the answer to the preview", async () => {
+  api.status.mockRejectedValue(new Error("down"));
+  const view = await render("abc_123");
+
+  expect(api.preview).toHaveBeenCalled();
+  expect(text(view)).toContain("Connect to Test Hotel?");
   view.unmount();
 });
