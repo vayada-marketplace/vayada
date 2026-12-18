@@ -18,6 +18,7 @@
 import type pg from "pg";
 
 import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { CHANGE_ACTIONS } from "../actions/registry.js";
 import { mcpAccountCapsOf } from "../mcp/mcpChangePolicy.js";
 import {
   operationBusinessKey,
@@ -26,6 +27,16 @@ import {
 } from "../executor/operationStore.js";
 
 export const MCP_CHANGES_PER_DAY = 50;
+/**
+ * VAY-2725: setting up a new hotel (setup-only changes, while its booking page isn't live) has its
+ * own 100 a day per AI app, so an onboarding (summary, photos, rooms, prices, design) never uses up
+ * the 50 and the 50 never stop an onboarding.
+ */
+export const MCP_SETUP_CHANGES_PER_DAY = 100;
+/** The setup-only changes (VAY-2725), counted apart. */
+export const SETUP_CHANGE_ACTIONS: readonly string[] = CHANGE_ACTIONS.filter(
+  (action) => action.setupOnly,
+).map((action) => action.name);
 export const MCP_ASK_FIRST_CHANGES_PER_DAY = 10;
 export const MCP_CHANGES_WAITING_AT_ONCE = 10;
 export const MCP_BOOKING_CHANGES_PER_DAY = 5;
@@ -38,7 +49,7 @@ export type ChangeCapRefusal = { message: string };
 /** null when the AI app may ask for this change now, else why not. */
 export type ChangeCaps = (
   change: ProposedChange,
-  action: Pick<ChangeAction, "name" | "groupAfterUndo">,
+  action: Pick<ChangeAction, "name" | "groupAfterUndo" | "setupOnly">,
   askFirstActions: readonly string[],
   /** Actions that run without a Yes: their cards that asked first (VAY-2635) count as asks. */
   doActions?: readonly string[],
@@ -46,6 +57,7 @@ export type ChangeCaps = (
 
 type Counts = {
   same_day: number;
+  setup: number;
   ask_first: number;
   bookings: number;
   same_booking: boolean;
@@ -57,8 +69,10 @@ type Counts = {
 // person's own presses in vayada (or undo_change), never an ask: they count toward no limit.
 const COUNTS = `
   SELECT count(*) FILTER (WHERE NOT (action = ANY($3::text[])
-                                     OR (action = ANY($6::text[]) AND action_group = 'ask')))::int
+                                     OR (action = ANY($6::text[]) AND action_group = 'ask')
+                                     OR action = ANY($10::text[])))::int
            AS same_day,
+         count(*) FILTER (WHERE action = ANY($10::text[]))::int AS setup,
          count(*) FILTER (WHERE action = ANY($3::text[])
                             OR (action = ANY($6::text[]) AND action_group = 'ask'))::int
            AS ask_first,
@@ -136,9 +150,11 @@ export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
       BOOKING_CHANGE_ACTIONS,
       action.name,
       typeof change.arguments.guestBookingId === "string" ? change.arguments.guestBookingId : null,
+      SETUP_CHANGE_ACTIONS,
     ]);
     const counts = rows[0] ?? {
       same_day: 0,
+      setup: 0,
       ask_first: 0,
       bookings: 0,
       same_booking: false,
@@ -151,13 +167,21 @@ export function createPgChangeCaps(pool: Pick<pg.Pool, "query">): ChangeCaps {
         message: `${MCP_CHANGES_WAITING_AT_ONCE} changes from this AI app are still waiting for an answer in vayada. Answer them there, or wait until they expire, then ask again.`,
       };
     }
-    const askFirst = action.groupAfterUndo === "ask";
-    const used = askFirst ? counts.ask_first : counts.same_day;
-    const cap = askFirst ? MCP_ASK_FIRST_CHANGES_PER_DAY : MCP_CHANGES_PER_DAY;
-    if (used >= cap) {
-      return {
-        message: `This AI app made ${cap} changes of this kind in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
-      };
+    if (action.setupOnly) {
+      if (counts.setup >= MCP_SETUP_CHANGES_PER_DAY) {
+        return {
+          message: `This AI app made ${MCP_SETUP_CHANGES_PER_DAY} setup changes in the last 24 hours, the most vayada allows. Try again tomorrow, or finish the setup in vayada.`,
+        };
+      }
+    } else {
+      const askFirst = action.groupAfterUndo === "ask";
+      const used = askFirst ? counts.ask_first : counts.same_day;
+      const cap = askFirst ? MCP_ASK_FIRST_CHANGES_PER_DAY : MCP_CHANGES_PER_DAY;
+      if (used >= cap) {
+        return {
+          message: `This AI app made ${cap} changes of this kind in the last 24 hours, the most vayada allows. Try again later, or make the change in vayada.`,
+        };
+      }
     }
     if (
       BOOKING_CHANGE_ACTIONS.includes(action.name) &&

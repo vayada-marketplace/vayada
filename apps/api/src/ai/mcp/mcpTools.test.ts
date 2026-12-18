@@ -585,6 +585,30 @@ describe("MCP change tools (VAY-2528)", () => {
     });
   });
 
+  // VAY-2725: with staff's changes switch off but MCP on, only a new hotel's setup changes.
+  it("offers only setup changes where only MCP is on, and none where that can't be read", async () => {
+    const setupAndBlocks = [...blocks, "hotel_catalog.setup.manage", "booking.settings.manage"];
+    const offered = async (setupState?: "on" | "off" | "unknown") => {
+      const changes = {
+        ...changesFor("off"),
+        ...(setupState ? { setupState: vi.fn(async () => setupState) } : {}),
+      };
+      const names = (await listTools(mcpApp({ permissions: setupAndBlocks, changes }).post)).map(
+        (tool) => tool.name,
+      );
+      return names.filter(
+        (name) => name === "property_presentation_set" || name.startsWith("room_block_"),
+      );
+    };
+    const all = (
+      await listTools(mcpApp({ permissions: setupAndBlocks, changes: changesFor() }).post)
+    ).map((tool) => tool.name);
+    expect(all).toEqual(expect.arrayContaining(["property_presentation_set", "room_block_create"]));
+    expect(await offered("on")).toEqual(["property_presentation_set"]);
+    for (const state of ["off", "unknown", undefined] as const)
+      expect(await offered(state)).toEqual([]);
+  });
+
   // VAY-2663: each tool says it runs at once; a money change names its amount back first.
   it("lists a money change with confirmAmount and passes the amount beside its arguments", async () => {
     const reservations = [...granted, "pms.reservation.update", "pms.reservation.read"];

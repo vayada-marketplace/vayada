@@ -41,6 +41,11 @@ export type McpChanges = {
   find(id: string): Promise<AiOperation | null>;
   /** Staff's switches for changes for this account (all, mcp, changes). */
   changesState(organizationId: string): Promise<AiSwitchReading>;
+  /**
+   * VAY-2725: staff's switches for AI apps over MCP alone (all, mcp), without "changes". With it
+   * on, a new hotel's setup changes (setupOnly) run even where the changes switch is off.
+   */
+  setupState?(organizationId: string): Promise<AiSwitchReading>;
   /** The PMS's origin: the one-tap page lives there (VAY-2528 #4257). */
   pmsOrigin: string;
   /** VAY-2559: Undo, for undo_change (ai/undo/mcpUndo.ts). */
@@ -315,6 +320,20 @@ export function mcpChangeInput(action: Pick<ChangeAction, "input" | "name">): z.
   });
 }
 
+/**
+ * Whether staff's switches let an AI app make this change for the account now: every change where
+ * the changes switch is on; a setup-only change also where only MCP is (VAY-2725, decision 4). A
+ * switch that can't be read counts as off.
+ */
+export async function mayRunChange(
+  changes: Pick<McpChanges, "changesState" | "setupState">,
+  organizationId: string,
+  action: Pick<ChangeAction, "setupOnly">,
+): Promise<boolean> {
+  if ((await changes.changesState(organizationId)) === "on") return true;
+  return action.setupOnly === true && (await changes.setupState?.(organizationId)) === "on";
+}
+
 /** The change actions to offer this connection's person on MCP: every right the route checks. */
 export function mcpChangeActions(
   context: RequestContext,
@@ -376,7 +395,7 @@ export function createMcpChangeCalls(options: {
     ): Promise<ActionResult> {
       const refused = await admit(connection);
       if (refused) return refused;
-      if ((await options.changes.changesState(connection.organizationId)) !== "on") {
+      if (!(await mayRunChange(options.changes, connection.organizationId, action))) {
         return {
           ok: false,
           error: {

@@ -125,13 +125,18 @@ function undoOver(
 
 function setUp(
   operations: AiOperation[],
-  options: { state?: "on" | "off"; endsAs?: Parameters<typeof undoOver>[1] } = {},
+  options: {
+    state?: "on" | "off";
+    setupState?: "on" | "off";
+    endsAs?: Parameters<typeof undoOver>[1];
+  } = {},
 ) {
   const rows = new Map(operations.map((row) => [row.id, row]));
   const undo = undoOver(rows, options.endsAs);
   const changes = {
     find: vi.fn(async (id: string) => rows.get(id) ?? null),
     changesState: vi.fn(async () => options.state ?? "on"),
+    ...(options.setupState ? { setupState: vi.fn(async () => options.setupState!) } : {}),
   };
   const log = memoryAiActionLog();
   const calls = createMcpUndoCalls({ changes, undo, limits: testLimits(), log, now: () => NOW });
@@ -435,6 +440,29 @@ describe("undo_change (VAY-2559)", () => {
       action: { name: "property_presentation_set", version: 1 },
       arguments: { expectedProfileRevision: 5, shortDescription: summary },
     });
+    // VAY-2725: with staff's changes switch off but MCP on, a setup change is still undone; any
+    // other change is not; with MCP off too, nothing is read.
+    const offChange = presentation();
+    const off = setUp([offChange, made()], { state: "off", setupState: "on" });
+    Object.assign(off.undo, { bookingPageLive: vi.fn(async () => false) });
+    expect(await off.call({ pendingActionId: offChange.id }, SETUP)).toMatchObject({
+      ok: true,
+      data: { state: "undone" },
+    });
+    const other = [...off.rows.values()].find((row) => row.action !== "property_presentation_set")!;
+    expect(await off.call({ pendingActionId: other.id })).toMatchObject({
+      ok: false,
+      error: { code: "switched_off" },
+    });
+    // ... before anything about it is told or read for its undo.
+    expect(off.undo.store.findUndo).not.toHaveBeenCalledWith(other.id);
+    const allOffChange = presentation();
+    const allOff = setUp([allOffChange], { state: "off", setupState: "off" });
+    expect(await allOff.call({ pendingActionId: allOffChange.id }, SETUP)).toMatchObject({
+      ok: false,
+      error: { code: "switched_off" },
+    });
+    expect(allOff.changes.find).not.toHaveBeenCalled();
   });
 
   it("leaves prices that need the charges statement to the person, in vayada (VAY-2641)", async () => {

@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { propertyPresentationSet } from "../actions/propertyPresentationSet.js";
 import { threadMarkDone } from "../actions/threadTriage.js";
 import {
   BOOKING_CHANGE_ACTIONS,
   createPgChangeCaps,
+  MCP_CHANGES_PER_DAY,
   MCP_CHANGES_WAITING_AT_ONCE,
+  MCP_SETUP_CHANGES_PER_DAY,
 } from "../changes/changeCaps.js";
 import { createPgAiOperationStore, type ProposedChange } from "../executor/operationStore.js";
 import { MCP_GUEST_CHANGES_PER_DAY, MCP_MONEY_CHANGES_PER_DAY } from "./mcpChangePolicy.js";
@@ -831,6 +834,81 @@ describe.skipIf(!url)("AI connections on PostgreSQL (VAY-2513)", () => {
         );
       }
       expect(await caps(change(claude.id), askFirst, [threadMarkDone.name])).toBeNull();
+    } finally {
+      await operations.end();
+      await pool.end();
+      await admin.query("DELETE FROM platform.ai_operations WHERE property_id = $1", [property]);
+      await admin.query("DELETE FROM hotel_catalog.properties WHERE id = $1", [property]);
+    }
+  });
+
+  // VAY-2725: a new hotel's setup changes have their own 100 a day per AI app, apart from the 50.
+  it("caps one AI app's setup changes at 100 a day, apart from the 50 that run at once (VAY-2725)", async () => {
+    const property = randomUUID();
+    await admin.query(
+      `INSERT INTO hotel_catalog.properties (id, public_id, display_name) VALUES ($1::uuid, $2, $2)`,
+      [property, `${prefix}-${property}`],
+    );
+    const operations = createPgAiOperationStore({ connectionString: url! });
+    const pool = new pg.Pool({ connectionString: url!, max: 1 });
+    const caps = createPgChangeCaps(pool);
+    const regular = (connectionId: string): ProposedChange => ({
+      organizationId: hotelA,
+      propertyId: property,
+      userId: person,
+      surface: "mcp",
+      connectionId,
+      client: CLAUDE,
+      action: threadMarkDone,
+      arguments: { propertyId: property, threadId: randomUUID(), expectedThreadVersion: 1 },
+    });
+    const setup = (connectionId: string): ProposedChange => ({
+      ...regular(connectionId),
+      action: propertyPresentationSet,
+      arguments: {
+        propertyId: property,
+        expectedProfileRevision: 1,
+        locale: "en",
+        media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+        shortDescription: `A quiet villa above the rice fields, ten minutes from the beach ${randomUUID()}.`,
+        amenities: { reviewed: true, keys: ["wifi"] },
+      },
+    });
+    const later = { name: threadMarkDone.name, groupAfterUndo: "do" } as const;
+    const setupAction = {
+      name: propertyPresentationSet.name,
+      groupAfterUndo: "do",
+      setupOnly: true,
+    } as const;
+    const answered = () =>
+      admin.query(
+        `UPDATE platform.ai_operations SET status = 'closed', close_reason = 'declined',
+                finished_at = now() - interval '10 minutes'
+          WHERE property_id = $1`,
+        [property],
+      );
+    try {
+      const claude = await connect(hotelA);
+      for (let index = 0; index < MCP_CHANGES_PER_DAY; index += 1) {
+        await operations.propose(regular(claude.id), new Date());
+      }
+      await answered();
+      // The 50 are used up; an onboarding still goes on.
+      expect((await caps(regular(claude.id), later, []))?.message).toMatch(/made 50 changes/);
+      expect(await caps(setup(claude.id), setupAction, [])).toBeNull();
+      for (let index = 0; index < MCP_SETUP_CHANGES_PER_DAY; index += 1) {
+        await operations.propose(setup(claude.id), new Date());
+      }
+      await answered();
+      expect((await caps(setup(claude.id), setupAction, []))?.message).toMatch(
+        /made 100 setup changes/,
+      );
+      // ... and the setup changes never counted against the 50: still exactly 50 there.
+      await admin.query(
+        `DELETE FROM platform.ai_operations WHERE property_id = $1 AND action = $2`,
+        [property, threadMarkDone.name],
+      );
+      expect(await caps(regular(claude.id), later, [])).toBeNull();
     } finally {
       await operations.end();
       await pool.end();

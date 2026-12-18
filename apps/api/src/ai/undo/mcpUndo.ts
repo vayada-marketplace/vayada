@@ -13,6 +13,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
 import type { AiActionLog, AiActionOutcome } from "../actionLog/actionLog.js";
+import { findChangeAction } from "../actions/registry.js";
 import { admissionError, type ActionResult } from "../actions/runRouteAction.js";
 import { undoKeptText } from "../changes/changeCard.js";
 import { mayMakeChange } from "../changes/pendingActions.js";
@@ -124,7 +125,7 @@ const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
 };
 
 export function createMcpUndoCalls(options: {
-  changes: Pick<McpChanges, "find" | "changesState">;
+  changes: Pick<McpChanges, "find" | "changesState" | "setupState">;
   undo: McpUndo;
   limits: Pick<AiCallLimits, "admit" | "slot">;
   log: AiActionLog;
@@ -148,14 +149,17 @@ export function createMcpUndoCalls(options: {
         connectionId: connection.id,
       });
       if (!admission.ok) return { ok: false, error: admissionError(admission) };
-      if ((await options.changes.changesState(connection.organizationId)) !== "on") {
-        return {
-          ok: false,
-          error: {
-            code: "switched_off",
-            message: "AI changes are not available for this vayada account right now.",
-          },
-        };
+      const switchedOff = {
+        ok: false,
+        error: {
+          code: "switched_off",
+          message: "AI changes are not available for this vayada account right now.",
+        },
+      } as const;
+      // VAY-2725: with only MCP on, a new hotel's setup changes are still undone here.
+      const changesOn = (await options.changes.changesState(connection.organizationId)) === "on";
+      if (!changesOn && (await options.changes.setupState?.(connection.organizationId)) !== "on") {
+        return switchedOff;
       }
       const started = performance.now();
       const parsed = UNDO_CHANGE_INPUT.safeParse(input ?? {});
@@ -230,6 +234,9 @@ export function createMcpUndoCalls(options: {
           error: { code: "not_found", message: "This AI app made no change with this id." },
         };
       }
+      // VAY-2725: with only MCP on, nothing about a change other than a setup one.
+      if (!changesOn && !findChangeAction(`${own.action}@${own.actionVersion}`)?.setupOnly)
+        return switchedOff;
       // An undo is not undone itself here (Redo is the person's, in vayada).
       if (own.status !== "done" || own.undoesOperationId) {
         return answer(own, own.status === "done" ? "not_undoable" : "not_done");
@@ -259,6 +266,7 @@ export function createMcpUndoCalls(options: {
           },
         };
       }
+      if (!changesOn && !plan.action.setupOnly) return switchedOff;
       // VAY-2725: a setup-only change is an AI app's only while the booking page was never
       // published; on a live hotel (or when vayada can't tell) its undo is made in vayada.
       if (
