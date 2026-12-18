@@ -178,12 +178,39 @@ export async function checkBookingPage(
     }
     tried.push(`${checkIn}: ${answer}`);
   }
+  // The page's own reason for showing no room (one more read, only for a failing page).
+  const why = failedReads > 0 ? undefined : await unavailableReason(request, page);
   return {
     page,
     ok: false,
     problem: failedReads > 0 ? "prices_error" : "no_bookable_room",
-    detail: tried.join("; "),
+    detail: why ? `the page shows no room: ${why}. ${tried.join("; ")}` : tried.join("; "),
   };
+}
+
+/** VAY-2718: the reason the page's room list gives when it has no room to sell. */
+const UNAVAILABLE_REASONS: Record<string, string> = {
+  no_payment_method: "no payment method guests can use",
+};
+
+async function unavailableReason(
+  request: (url: string) => Promise<Response>,
+  page: LiveBookingPage,
+): Promise<string | undefined> {
+  try {
+    const response = await request(
+      `${page.origin}/api/booking-web/hotels/${encodeURIComponent(page.slug)}/pricing-offers`,
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const unavailable = ((await response.json()) as { unavailable?: unknown } | null)?.unavailable;
+    if (typeof unavailable !== "string" || !/^[a-z_]{1,64}$/.test(unavailable)) return undefined;
+    return UNAVAILABLE_REASONS[unavailable] ?? unavailable.replaceAll("_", " ");
+  } catch {
+    return undefined;
+  }
 }
 
 const pricedOffer = (offers: unknown) =>

@@ -25,12 +25,12 @@ repeats a "broken" email nor loses the "fixed" one. A page that is unpublished o
 without an email. If no page can be listed although hotels are published, the email names "All
 booking pages". Each run writes one log line, `Booking page check`, in `/ecs/vayada-next-api`.
 
-| Problem in the email       | What it means                                                                 | Where to look                                                                                                 |
-| -------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| the page doesn't open      | no answer within 15 s                                                         | uptime alarms (VAY-2717), the booking-web service, the hotel's custom domain DNS                              |
-| the page shows an error    | an HTTP status other than 2xx                                                 | booking-web logs `/ecs/vayada-next-booking-frontend`                                                          |
-| the room prices don't load | the page's price read answered 5xx or timed out                               | `/ecs/vayada-next-api` around that time; a busy stay-prices pool answers 503                                  |
-| no room shows a price      | no priced room on any of the 5 stays; the email lists what each stay answered | PMS > Pricing ("Save prices"), the hourly pricing check email, the calendar's closed nights, payment settings |
+| Problem in the email       | What it means                                                                                                                                                                   | Where to look                                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| the page doesn't open      | no answer within 15 s                                                                                                                                                           | uptime alarms (VAY-2717), the booking-web service, the hotel's custom domain DNS                              |
+| the page shows an error    | an HTTP status other than 2xx                                                                                                                                                   | booking-web logs `/ecs/vayada-next-booking-frontend`                                                          |
+| the room prices don't load | the page's price read answered 5xx or timed out                                                                                                                                 | `/ecs/vayada-next-api` around that time; a busy stay-prices pool answers 503                                  |
+| no room shows a price      | no priced room on any of the 5 stays; the email lists what each stay answered, and the page's own reason when its room list gives one (e.g. "no payment method guests can use") | PMS > Pricing ("Save prices"), the hourly pricing check email, the calendar's closed nights, payment settings |
 
 | no booking page is checked | the list of live pages failed, or none is served | the next-api log line `Booking page check couldn't list the live pages`; the public site's lookup (VAY-2472-like readiness bugs) |
 
