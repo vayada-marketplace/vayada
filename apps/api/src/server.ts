@@ -37,7 +37,9 @@ import {
 import {
   checkBookingPage,
   createBookingPageAlert,
+  createBookingPageAlertStore,
   listLiveBookingPages,
+  listResult,
 } from "./domains/bookingPageCheck.js";
 import {
   republishPricingAfterCommit,
@@ -3915,34 +3917,46 @@ const bookingPageAlert =
     ? createBookingPageAlert({
         to: config.aiSpendAlertEmail,
         delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        store: createBookingPageAlertStore(bookingPageCheckPool),
       })
     : undefined;
+const bookingPageCheckStop = new AbortController();
 let activeBookingPageCheck: Promise<void> | undefined;
 const runBookingPageCheck = () => {
   if (!bookingPageCheckPool || !bookingPageAlert || activeBookingPageCheck) return;
   const startedAt = Date.now();
   const pool = bookingPageCheckPool;
   const alert = bookingPageAlert;
-  activeBookingPageCheck = listLiveBookingPages(pool, publicHotelProfileRepository)
-    .then(async (pages) => {
-      const results = [];
-      for (const page of pages) results.push(await checkBookingPage(page));
-      const failing = results.filter((result) => !result.ok);
-      app.log[failing.length > 0 ? "warn" : "info"](
-        {
-          checked: results.length,
-          failing: failing.map((result) => ({
-            propertyId: result.page.propertyId,
-            problem: result.ok ? undefined : result.problem,
-          })),
-          durationMs: Date.now() - startedAt,
-        },
-        "Booking page check",
-      );
-      // A failed send is retried on the next run (the state only moves once the email is sent).
-      if (await alert(results)) app.log.info("Booking page check alert sent");
+  const signal = bookingPageCheckStop.signal;
+  activeBookingPageCheck = (async () => {
+    const listing = await listLiveBookingPages(pool, publicHotelProfileRepository).catch(
+      (error: unknown) => {
+        app.log.warn({ err: error }, "Booking page check couldn't list the live pages");
+        return { error };
+      },
+    );
+    // The check's own entry: no listed page while hotels are published is an outage too.
+    const results = [listResult(listing)];
+    for (const page of "pages" in listing ? listing.pages : [])
+      results.push(await checkBookingPage(page, { signal }));
+    const failing = results.filter((result) => !result.ok);
+    app.log[failing.length > 0 ? "warn" : "info"](
+      {
+        checked: results.length - 1,
+        failing: failing.map((result) => ({
+          propertyId: result.page.propertyId,
+          problem: result.ok ? undefined : result.problem,
+        })),
+        durationMs: Date.now() - startedAt,
+      },
+      "Booking page check",
+    );
+    // A failed send is retried on the next run (nothing is marked as sent before it).
+    if (await alert(results)) app.log.info("Booking page check alert sent");
+  })()
+    .catch((error: unknown) => {
+      if (!signal.aborted) app.log.warn({ err: error }, "Booking page check failed");
     })
-    .catch((error: unknown) => app.log.warn({ err: error }, "Booking page check failed"))
     .finally(() => {
       activeBookingPageCheck = undefined;
     });
@@ -3958,6 +3972,8 @@ bookingPageCheckStart?.unref();
 app.addHook("onClose", async () => {
   if (bookingPageCheckTimer) clearInterval(bookingPageCheckTimer);
   if (bookingPageCheckStart) clearTimeout(bookingPageCheckStart);
+  // A run can take minutes (one hotel after another): stop its requests instead of waiting.
+  bookingPageCheckStop.abort();
   await activeBookingPageCheck;
   await bookingPageCheckPool?.end();
 });
