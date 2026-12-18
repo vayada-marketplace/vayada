@@ -232,8 +232,9 @@ describe("the registry", () => {
     const changeUrls = new Set(CHANGE_ACTIONS.map((change) => change.routeUrl));
     for (const action of [...ROUTE_ACTIONS, ...INTERNAL_ACTIONS]) {
       expect(aiActionRouteGate.allowsRoute("GET", action.routeUrl)).toBe(true);
-      if (!changeUrls.has(action.routeUrl))
-        expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(false);
+      expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(
+        changeUrls.has(action.routeUrl),
+      );
     }
     expect(
       aiActionRouteGate.allowsRoute(

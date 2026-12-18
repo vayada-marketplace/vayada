@@ -22,6 +22,8 @@ export const bookingPublicationReviewRead = defineRouteAction({
   route: "GET /api/hotel-setup/properties/:propertyId/publications/booking",
   output: z.object({
     activeContentRevisionId: z.string().nullable(),
+    /** "waiting_for_switch": guests can't open a published page here yet (not production). */
+    publicSite: z.enum(["serving", "waiting_for_switch"]),
     latestOperation: z.object({ status: z.string() }).nullable(),
     readiness: z.object({
       outcome: z.string(),
@@ -65,6 +67,8 @@ export function missingSteps(review: Review) {
     for (const step of group.steps)
       for (const entity of step.entities)
         for (const item of entity.blockers) {
+          // vayada's own failure, not a step: the answer says to check again (`checked` false).
+          if (item.kind === "system_error") continue;
           const key = `${item.code}\u0000${item.message}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -73,7 +77,7 @@ export function missingSteps(review: Review) {
             code: item.code,
             message: item.message,
             // Not the hotel's to fix: photos processing, a payment provider still checking.
-            waiting: item.kind !== "user_fixable",
+            waiting: item.kind === "external_pending",
           });
         }
   return missing;
@@ -120,14 +124,15 @@ export const setupStatusGet = defineComposedAction({
     const answer = await read(bookingPublicationReviewRead, { propertyId });
     if (!answer.ok) return answer;
     const review = answer.data as Review;
-    const checked = review.readiness.outcome === "evaluated";
+    // "error": a check failed on vayada's side, so the list may be incomplete.
+    const checked = review.readiness.outcome === "evaluated" && review.readiness.status !== "error";
     return {
       ok: true,
       data: {
         propertyId,
         checked,
         ready: checked && review.readiness.status === "ready",
-        live: review.activeContentRevisionId !== null,
+        live: review.activeContentRevisionId !== null && review.publicSite === "serving",
         publishing: ["pending", "unknown"].includes(review.latestOperation?.status ?? ""),
         missing: checked ? missingSteps(review) : [],
       },

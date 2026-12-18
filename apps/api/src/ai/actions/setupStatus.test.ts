@@ -13,6 +13,7 @@ describe("setup_status_get lists what a new hotel still needs (VAY-2724)", () =>
   it("lists each missing step once, in order, and marks the ones nobody acts on", () => {
     const review = {
       activeContentRevisionId: null,
+      publicSite: "serving" as const,
       latestOperation: null,
       readiness: {
         outcome: "evaluated",
@@ -26,7 +27,13 @@ describe("setup_status_get lists what a new hotel still needs (VAY-2724)", () =>
                 owningStepId: "rooms",
                 status: "blocked",
                 entities: [
-                  { blockers: [blocker("room_photo_required")] },
+                  {
+                    blockers: [
+                      blocker("room_photo_required"),
+                      // vayada's own failure is not a step for the hotel: left out.
+                      blocker("pricing_snapshot_unavailable", "system_error"),
+                    ],
+                  },
                   {
                     blockers: [
                       blocker("room_photo_required"),
@@ -83,6 +90,7 @@ describe("setup_status_get lists what a new hotel still needs (VAY-2724)", () =>
     expect(
       missingSteps({
         activeContentRevisionId: "r1",
+        publicSite: "serving",
         latestOperation: null,
         readiness: { outcome: "unavailable", status: "unknown" },
       }),
