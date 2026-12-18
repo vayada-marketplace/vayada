@@ -35,6 +35,13 @@ import {
   summarizePricingPublicationFreshness,
 } from "./domains/pricingPublicationFreshness.js";
 import {
+  checkBookingPage,
+  createBookingPageAlert,
+  createBookingPageAlertStore,
+  listLiveBookingPages,
+  listResult,
+} from "./domains/bookingPageCheck.js";
+import {
   republishPricingAfterCommit,
   republishPricingAfterPaymentChanges,
 } from "./domains/pricingPaymentRepublish.js";
@@ -3891,6 +3898,84 @@ app.addHook("onClose", async () => {
   if (pricingFreshnessStart) clearTimeout(pricingFreshnessStart);
   await activePricingFreshnessCheck;
   await pricingFreshnessPool?.end();
+});
+
+// VAY-2718: every 15 minutes, each live booking page is opened over the internet the way a guest's
+// browser does, and must show a room with a price on some stay 3 to 14 weeks ahead. Read-only: no
+// quote, hold or booking. Emails the database alarms' address (AI_SPEND_ALERT_EMAIL, VAY-2716)
+// once when a page breaks and once when it's fixed.
+const bookingPageCheckPool =
+  config.backgroundWorkersEnabled &&
+  config.pmsOperationsSource === "target" &&
+  config.bookingPageCheckEnabled &&
+  config.aiSpendAlertEmail &&
+  config.bookingEmailDelivery
+    ? new pg.Pool({ connectionString: targetDatabaseUrl, connectionTimeoutMillis: 5_000, max: 1 })
+    : undefined;
+const bookingPageAlert =
+  bookingPageCheckPool && config.aiSpendAlertEmail && config.bookingEmailDelivery
+    ? createBookingPageAlert({
+        to: config.aiSpendAlertEmail,
+        delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        store: createBookingPageAlertStore(bookingPageCheckPool),
+      })
+    : undefined;
+const bookingPageCheckStop = new AbortController();
+let activeBookingPageCheck: Promise<void> | undefined;
+const runBookingPageCheck = () => {
+  if (!bookingPageCheckPool || !bookingPageAlert || activeBookingPageCheck) return;
+  const startedAt = Date.now();
+  const pool = bookingPageCheckPool;
+  const alert = bookingPageAlert;
+  const signal = bookingPageCheckStop.signal;
+  activeBookingPageCheck = (async () => {
+    const listing = await listLiveBookingPages(pool, publicHotelProfileRepository).catch(
+      (error: unknown) => {
+        app.log.warn({ err: error }, "Booking page check couldn't list the live pages");
+        return { error };
+      },
+    );
+    // The check's own entry: no listed page while hotels are published is an outage too.
+    const results = [listResult(listing)];
+    for (const page of "pages" in listing ? listing.pages : [])
+      results.push(await checkBookingPage(page, { signal }));
+    const failing = results.filter((result) => !result.ok);
+    app.log[failing.length > 0 ? "warn" : "info"](
+      {
+        checked: results.length - 1,
+        failing: failing.map((result) => ({
+          propertyId: result.page.propertyId,
+          problem: result.ok ? undefined : result.problem,
+        })),
+        durationMs: Date.now() - startedAt,
+      },
+      "Booking page check",
+    );
+    // A failed send is retried on the next run (nothing is marked as sent before it).
+    if (await alert(results)) app.log.info("Booking page check alert sent");
+  })()
+    .catch((error: unknown) => {
+      if (!signal.aborted) app.log.warn({ err: error }, "Booking page check failed");
+    })
+    .finally(() => {
+      activeBookingPageCheck = undefined;
+    });
+};
+const bookingPageCheckTimer = bookingPageCheckPool
+  ? setInterval(runBookingPageCheck, 15 * 60 * 1000)
+  : undefined;
+bookingPageCheckTimer?.unref();
+const bookingPageCheckStart = bookingPageCheckPool
+  ? setTimeout(runBookingPageCheck, 120_000)
+  : undefined;
+bookingPageCheckStart?.unref();
+app.addHook("onClose", async () => {
+  if (bookingPageCheckTimer) clearInterval(bookingPageCheckTimer);
+  if (bookingPageCheckStart) clearTimeout(bookingPageCheckStart);
+  // A run can take minutes (one hotel after another): stop its requests instead of waiting.
+  bookingPageCheckStop.abort();
+  await activeBookingPageCheck;
+  await bookingPageCheckPool?.end();
 });
 
 // VAY-2504: one email a month when vayada's AI spend passes AI_SPEND_ALERT_USD (default $100),
