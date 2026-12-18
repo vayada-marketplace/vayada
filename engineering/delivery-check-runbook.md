@@ -15,7 +15,7 @@ Switch off: `DELIVERY_CHECK_ENABLED=false`. It also needs background workers, th
 email delivery.
 
 Channex kinds cover the hotels the Channex worker serves: an active claim on a connected connection, without our
-test hotels (`RESERVED_TEST_CHANNEX_IDS`).
+test hotels (`TEST_HOTEL_IDS`).
 
 | Kind                 | Problem when                                                                                                                                                                                                                                                                                                                                 | What to look at                                                                                                                                              |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -6,7 +6,7 @@ import {
   type MonitoredResult,
   type MonitoringAlertStore,
 } from "./monitoringAlert.js";
-import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
+import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 /**
  * VAY-2720: what reaches Channex and guests. Every 15 minutes, read-only, for the hotels the Channex worker serves
@@ -46,7 +46,7 @@ export type DeliveryProblems = Readonly<{
   unread: Readonly<{ sync: boolean; sends: boolean; nights: boolean; late: boolean }>;
 }>;
 
-const TEST_IDS = [...RESERVED_TEST_CHANNEX_IDS];
+const TEST_IDS = [...TEST_HOTEL_IDS];
 
 /** The hotels the Channex worker serves: an active claim on a connected connection (its own claim condition). */
 const SERVED_SQL = (property: string) => `EXISTS (SELECT 1 FROM pms.channel_binding_claims claim
