@@ -483,7 +483,12 @@ export function isPmsSetupContext(query: string): boolean {
 
 export function setupExitPathForContext(query: string, propertyId: string | null): string {
   const params = new URLSearchParams(query);
-  if (params.get("returnProduct") === "pms" && isAiConnectReturnTo(params.get("returnTo")))
+  // Only once a property exists: without one, the connect page's setup guard sends it straight back.
+  if (
+    propertyId &&
+    params.get("returnProduct") === "pms" &&
+    isAiConnectReturnTo(params.get("returnTo"))
+  )
     return params.get("returnTo")!;
   return params.get("recovery") === "pms-calendar" && params.get("returnProduct") === "pms"
     ? safeSharedHotelSetupReturnTo(params.get("returnTo"), "/settings/calendar")

@@ -104,6 +104,14 @@ describe("calendar recovery exit", () => {
       ),
     ).toBe(connect);
   });
+  it("leaves setup without a property the ordinary way, not back to the connect page", () => {
+    expect(
+      setupExitPathForContext(
+        `returnProduct=pms&returnTo=${encodeURIComponent("/ai/connect?external_auth_id=ext_1")}`,
+        null,
+      ),
+    ).toBe("/choose-property?setup=incomplete");
+  });
   it("keeps the ordinary exit for any other or unsafe return path", () => {
     for (const returnTo of [
       "/bookings",
