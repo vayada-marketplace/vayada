@@ -88,6 +88,16 @@ export const RESERVED_TEST_CHANNEX_IDS = [
   "8f4c1e47-3de1-4150-8bde-ad031a013842",
 ] as const;
 
+/** VAY-2718: every hotel of ours that is only for testing: the reserved Channex test hotels above, plus the
+ * "TEST ONLY" hotels in production (Live, Agent, and the Channex path test hotel). The monitoring checks leave
+ * them out: they sell nothing to guests, and some are closed or broken on purpose. */
+export const TEST_HOTEL_IDS = [
+  ...RESERVED_TEST_CHANNEX_IDS,
+  "7f96df25-fd2a-40fd-86ff-090b4c4e4039",
+  "103a5fe7-05a4-4bf2-8a75-67a9ceaf9f21",
+  "8eb76077-fb8a-44fb-b043-77da0b145787",
+] as const;
+
 /** The hotels whose price sync reports offers it couldn't send as published (`offer_targets_skipped`), and
  * those whose price sync failed for good. Bounded by statement_timeout, so it can't hold the hourly check. */
 export async function readChannexOfferSyncProblems(
@@ -117,7 +127,7 @@ export async function readChannexOfferSyncProblems(
         AND NOT (status.property_id::text = ANY($1::text[]))
         AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))
       ORDER BY status.property_id`,
-      [[...RESERVED_TEST_CHANNEX_IDS]],
+      [[...TEST_HOTEL_IDS]],
     );
     await client.query("COMMIT");
     return rows;
@@ -244,7 +254,7 @@ export async function readChannexConnectedHotels(pool: Pick<Pool, "query">): Pro
       WHERE connection.provider = 'channex' AND connection.connection_status IN ('connected', 'degraded')
         AND NOT (connection.property_id::text = ANY($1::text[]))
         AND NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))`,
-    [[...RESERVED_TEST_CHANNEX_IDS]],
+    [[...TEST_HOTEL_IDS]],
   );
   return rows.map((row) => row.id);
 }

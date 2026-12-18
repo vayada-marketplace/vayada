@@ -8,7 +8,7 @@ import {
   type MonitoredResult,
   type MonitoringAlertStore,
 } from "./monitoringAlert.js";
-import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
+import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 /** VAY-2718: a live hotel booking page as guests reach it. */
 export type LiveBookingPage = Readonly<{
@@ -40,9 +40,10 @@ export const ALL_BOOKING_PAGES: LiveBookingPage = {
 };
 
 /** Every hotel whose booking page the public site serves now, and how many hotels have a published
- * page at all. Candidates are the hotels with a published page (setup's active publication or an
- * older public profile); each is confirmed by the public site's own lookup, so a hidden or unpaid
- * page isn't listed. Our test hotels are left out, like in the hourly pricing check. */
+ * page at all. Candidates are the hotels published from the new setup (an active publication);
+ * an older public profile without one isn't checked (VAY-2718: three such profiles have no prices
+ * and sell nothing). Each is confirmed by the public site's own lookup, so a hidden or unpaid page
+ * isn't listed. Our test hotels (TEST_HOTEL_IDS) are left out, like in the hourly pricing check. */
 export async function listLiveBookingPages(
   pool: Pick<pg.Pool, "query">,
   publicSite: PublicSiteLookup,
@@ -51,15 +52,12 @@ export async function listLiveBookingPages(
     `SELECT s.property_id::text AS property_id, s.slug
        FROM hotel_catalog.property_slugs s
       WHERE s.locale IS NULL AND ${hotelAddressSql("s")}
-        AND s.property_id IN (
-          SELECT property_id FROM distribution.active_public_booking_revision
-          UNION SELECT property_id FROM distribution.public_hotel_bookability_profiles
-           WHERE profile_status = 'public')
+        AND s.property_id IN (SELECT property_id FROM distribution.active_public_booking_revision)
         AND NOT (s.property_id::text = ANY($1::text[]))
         AND NOT EXISTS (SELECT 1 FROM pms.channel_connections c
           WHERE c.property_id = s.property_id AND c.external_property_id = ANY($1::text[]))
       ORDER BY s.property_id, s.purpose = 'canonical' DESC, s.slug`,
-    [[...RESERVED_TEST_CHANNEX_IDS]],
+    [[...TEST_HOTEL_IDS]],
   );
   const pages: LiveBookingPage[] = [];
   const seen = new Set<string>();
@@ -180,12 +178,39 @@ export async function checkBookingPage(
     }
     tried.push(`${checkIn}: ${answer}`);
   }
+  // The page's own reason for showing no room (one more read, only for a failing page).
+  const why = failedReads > 0 ? undefined : await unavailableReason(request, page);
   return {
     page,
     ok: false,
     problem: failedReads > 0 ? "prices_error" : "no_bookable_room",
-    detail: tried.join("; "),
+    detail: why ? `the page shows no room: ${why}. ${tried.join("; ")}` : tried.join("; "),
   };
+}
+
+/** VAY-2718: the reason the page's room list gives when it has no room to sell. */
+const UNAVAILABLE_REASONS: Record<string, string> = {
+  no_payment_method: "no payment method guests can use",
+};
+
+async function unavailableReason(
+  request: (url: string) => Promise<Response>,
+  page: LiveBookingPage,
+): Promise<string | undefined> {
+  try {
+    const response = await request(
+      `${page.origin}/api/booking-web/hotels/${encodeURIComponent(page.slug)}/pricing-offers`,
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const unavailable = ((await response.json()) as { unavailable?: unknown } | null)?.unavailable;
+    if (typeof unavailable !== "string" || !/^[a-z_]{1,64}$/.test(unavailable)) return undefined;
+    return UNAVAILABLE_REASONS[unavailable] ?? unavailable.replaceAll("_", " ");
+  } catch {
+    return undefined;
+  }
 }
 
 const pricedOffer = (offers: unknown) =>

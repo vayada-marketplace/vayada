@@ -10,7 +10,7 @@ import {
   listResult,
 } from "./bookingPageCheck.js";
 import type { MonitoringAlertStore } from "./monitoringAlert.js";
-import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
+import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 const page: LiveBookingPage = {
   propertyId: "p-1",
@@ -68,7 +68,11 @@ describe("listLiveBookingPages", () => {
       published: 3,
     });
     expect(findProfileBySlug).not.toHaveBeenCalledWith("old-tiga");
-    expect((query.mock.calls[0] as unknown[])[1]).toEqual([[...RESERVED_TEST_CHANNEX_IDS]]);
+    expect((query.mock.calls[0] as unknown[])[1]).toEqual([[...TEST_HOTEL_IDS]]);
+    // VAY-2718: only pages published from the new setup; an older public profile alone isn't one.
+    const sql = String((query.mock.calls[0] as unknown[])[0]);
+    expect(sql).toContain("distribution.active_public_booking_revision");
+    expect(sql).not.toContain("public_hotel_bookability_profiles");
   });
 });
 
@@ -158,9 +162,29 @@ describe("checkBookingPage", () => {
     );
     const result = await checkBookingPage(page, { fetch: fetch as never, now });
     expect(result).toMatchObject({ ok: false, problem: "no_bookable_room" });
-    expect(fetch).toHaveBeenCalledTimes(6);
+    // Five stays, then the page's room list for its own reason (none given here).
+    expect(fetch).toHaveBeenCalledTimes(7);
     expect(!result.ok && result.detail).toBe(
       "2027-01-08: prices answered 404; 2027-01-22: no priced room; 2027-02-05: no priced room; 2027-02-26: no priced room; 2027-03-28: no priced room",
+    );
+  });
+
+  it("names the page's own reason when its room list sells nothing (VAY-2718)", async () => {
+    const fetch = vi.fn(async (url: string) =>
+      url.endsWith("/")
+        ? new Response("<html>")
+        : url.endsWith("/pricing-offers")
+          ? json({
+              version: "public-pricing-offers.v1",
+              rooms: [],
+              unavailable: "no_payment_method",
+            })
+          : json({ message: "Stay prices unavailable." }, 404),
+    );
+    const result = await checkBookingPage(page, { fetch: fetch as never, now });
+    expect(result).toMatchObject({ ok: false, problem: "no_bookable_room" });
+    expect(!result.ok && result.detail).toMatch(
+      /^the page shows no room: no payment method guests can use\. 2027-01-08: prices answered 404; /,
     );
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   RESERVED_TEST_CHANNEX_IDS,
+  TEST_HOTEL_IDS,
   createPricingPublicationFreshnessAlert,
   pricingFreshnessResults,
   readChannexOfferSyncProblems,
@@ -44,7 +45,7 @@ describe("readChannexOfferSyncProblems", () => {
     expect(transient.test(skipped("initial_ari_uploading, provider_rejected"))).toBe(false);
     expect(sql).toContain("NOT (status.property_id::text = ANY($1::text[]))");
     expect(sql).toContain("NOT (coalesce(connection.external_property_id, '') = ANY($1::text[]))");
-    expect(values).toEqual([[...RESERVED_TEST_CHANNEX_IDS]]);
+    expect(values).toEqual([[...TEST_HOTEL_IDS]]);
   });
 });
 
