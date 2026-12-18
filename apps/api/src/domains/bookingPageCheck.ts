@@ -1,8 +1,13 @@
-import { createHash } from "node:crypto";
 import type pg from "pg";
 
 import { hotelAddressSql } from "./activeBookingPublicationGate.js";
 import type { PublicSiteLookup } from "./liveBookingPageAddress.js";
+import {
+  createMonitoringAlert,
+  createMonitoringAlertStore,
+  type MonitoredResult,
+  type MonitoringAlertStore,
+} from "./monitoringAlert.js";
 import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
 
 /** VAY-2718: a live hotel booking page as guests reach it. */
@@ -219,140 +224,66 @@ const PROBLEM_TEXT: Record<BookingPageProblem, string> = {
   pages_not_listed: "no booking page is checked",
 };
 
-/** What was last emailed for each page: kept in platform.product_audit_events, so a restart or
- * release neither repeats a "broken" email nor loses the "fixed" one. */
-export type BookingPageAlertStore = {
-  load(): Promise<Map<string, { broken: boolean; at: number }>>;
-  save(
-    entries: readonly { propertyId: string; name: string; broken: boolean; at: number }[],
-  ): Promise<void>;
-};
-
-const BROKEN = "platform.monitoring.booking_page_check.broken";
-const FIXED = "platform.monitoring.booking_page_check.fixed";
-
-export function createBookingPageAlertStore(pool: Pick<pg.Pool, "query">): BookingPageAlertStore {
-  return {
-    async load() {
-      const { rows } = await pool.query<{ id: string; action: string; at: Date }>(
-        `SELECT DISTINCT ON (target_resource_id) target_resource_id AS id, action, occurred_at AS at
-           FROM platform.product_audit_events
-          WHERE product = 'platform' AND action IN ($1, $2)
-          ORDER BY target_resource_id, occurred_at DESC`,
-        [BROKEN, FIXED],
-      );
-      return new Map(
-        rows.map((row) => [row.id, { broken: row.action === BROKEN, at: row.at.getTime() }]),
-      );
-    },
-    async save(entries) {
-      for (const entry of entries) {
-        const at = new Date(entry.at);
-        await pool.query(
-          `INSERT INTO platform.product_audit_events (
-             audit_key, product, action, occurred_at, tenant_scope, actor_type,
-             target_resource_product, target_resource_type, target_resource_id, redacted_payload
-           ) VALUES ($1, 'platform', $2, $3, 'platform', 'system',
-             'platform', 'booking_page', $4, $5::jsonb)
-           ON CONFLICT (product, audit_key) DO NOTHING`,
-          [
-            `booking-page-check:${entry.propertyId}:${entry.broken ? "broken" : "fixed"}:${at.toISOString()}`,
-            entry.broken ? BROKEN : FIXED,
-            at,
-            entry.propertyId,
-            JSON.stringify({ name: entry.name }),
-          ],
-        );
-      }
-    },
-  };
-}
-
-const HOUR_MS = 60 * 60 * 1000;
+/** Each email is recorded in platform.product_audit_events (VAY-2716's shared rule). */
+export const createBookingPageAlertStore = (pool: Pick<pg.Pool, "query">) =>
+  createMonitoringAlertStore(pool, { check: "booking_page_check", resourceType: "booking_page" });
 
 /** One email when a page breaks and one when it's fixed, at most one per page an hour. A page
  * counts as broken when 2 of its last 3 runs failed (so one slow answer doesn't email, and a page
  * failing every other run does), and as fixed after 2 good runs in a row. */
 export function createBookingPageAlert(options: {
   to: string;
-  delivery: {
-    send(input: {
-      to: string;
-      subject: string;
-      text: string;
-      idempotencyKey: string;
-      emailProduct?: "platform";
-    }): Promise<void>;
-  };
-  store: BookingPageAlertStore;
+  delivery: Parameters<typeof createMonitoringAlert>[0]["delivery"];
+  store: MonitoringAlertStore;
   now?: () => Date;
 }) {
-  const history = new Map<string, boolean[]>();
-  let reported: Map<string, { broken: boolean; at: number }> | undefined;
-  return async (results: readonly BookingPageResult[]): Promise<boolean> => {
-    reported ??= await options.store.load();
-    const sent = reported;
-    const now = (options.now?.() ?? new Date()).getTime();
-    const broken: Extract<BookingPageResult, { ok: false }>[] = [];
-    const fixed: LiveBookingPage[] = [];
-    const checked = new Set<string>();
-    for (const result of results) {
-      const id = result.page.propertyId;
-      checked.add(id);
-      const runs = [...(history.get(id) ?? []), result.ok].slice(-3);
-      history.set(id, runs);
-      const last = sent.get(id);
-      if (last && now - last.at < HOUR_MS) continue;
-      if (!last?.broken && !result.ok && runs.filter((ok) => !ok).length >= 2) broken.push(result);
-      else if (last?.broken && runs.length >= 2 && runs.slice(-2).every(Boolean))
-        fixed.push(result.page);
-    }
-    // A page that is no longer live isn't "fixed": what was sent stays, its run history goes.
-    for (const id of [...history.keys()]) if (!checked.has(id)) history.delete(id);
-    if (broken.length === 0 && fixed.length === 0) return false;
-    const lines = [
-      ...(broken.length > 0
-        ? [
-            "Guests can't book on these booking pages:",
-            ...broken.map(
-              (r) => `- ${r.page.name} (${r.page.origin}): ${PROBLEM_TEXT[r.problem]}. ${r.detail}`,
-            ),
-            "",
-          ]
-        : []),
-      ...(fixed.length > 0
-        ? [
-            "These booking pages work again:",
-            ...fixed.map((page) => `- ${page.name} (${page.origin})`),
-            "",
-          ]
-        : []),
-      "The booking page check opens every live hotel's page every 15 minutes and looks for a room",
-      "with a price for 2 adults and 2 nights, trying arrivals 3 to 14 weeks ahead. It never books.",
-      "Steps: engineering/booking-page-check-runbook.md in the vayada repository.",
-    ];
-    const text = lines.join("\n");
-    const subject =
-      broken.length > 0
-        ? `Vayada: ${broken.length} booking page(s) not bookable${fixed.length > 0 ? `, ${fixed.length} fixed` : ""}`
-        : `Vayada: ${fixed.length} booking page(s) bookable again`;
-    await options.delivery.send({
-      to: options.to,
-      subject,
-      text,
-      idempotencyKey: `booking-page-check:${createHash("sha256")
-        .update(`${Math.floor(now / HOUR_MS)}\n${text}`)
-        .digest("hex")
-        .slice(0, 32)}`,
-      emailProduct: "platform",
-    });
-    const changes = [
-      ...broken.map((r) => ({ propertyId: r.page.propertyId, name: r.page.name, broken: true })),
-      ...fixed.map((page) => ({ propertyId: page.propertyId, name: page.name, broken: false })),
-    ].map((entry) => ({ ...entry, at: now }));
-    for (const entry of changes) sent.set(entry.propertyId, { broken: entry.broken, at: now });
-    // Written after the send: if this fails, a restart may email the same change once more.
-    await options.store.save(changes);
-    return true;
-  };
+  type Result = MonitoredResult & { result: BookingPageResult };
+  const alert = createMonitoringAlert<Result>({
+    ...options,
+    check: "booking_page_check",
+    breakAfter: 2,
+    outOf: 3,
+    fixAfter: 2,
+    render({ broken, fixed }) {
+      const lines = [
+        ...(broken.length > 0
+          ? [
+              "Guests can't book on these booking pages:",
+              ...broken.map(({ result: r }) =>
+                r.ok
+                  ? `- ${r.page.name} (${r.page.origin})`
+                  : `- ${r.page.name} (${r.page.origin}): ${PROBLEM_TEXT[r.problem]}. ${r.detail}`,
+              ),
+              "",
+            ]
+          : []),
+        ...(fixed.length > 0
+          ? [
+              "These booking pages work again:",
+              ...fixed.map(({ result: r }) => `- ${r.page.name} (${r.page.origin})`),
+              "",
+            ]
+          : []),
+        "The booking page check opens every live hotel's page every 15 minutes and looks for a room",
+        "with a price for 2 adults and 2 nights, trying arrivals 3 to 14 weeks ahead. It never books.",
+        "Steps: engineering/booking-page-check-runbook.md in the vayada repository.",
+      ];
+      return {
+        subject:
+          broken.length > 0
+            ? `Vayada: ${broken.length} booking page(s) not bookable${fixed.length > 0 ? `, ${fixed.length} fixed` : ""}`
+            : `Vayada: ${fixed.length} booking page(s) bookable again`,
+        text: lines.join("\n"),
+      };
+    },
+  });
+  return (results: readonly BookingPageResult[]) =>
+    alert(
+      results.map((result) => ({
+        key: result.page.propertyId,
+        name: result.page.name,
+        ok: result.ok,
+        result,
+      })),
+    );
 }
