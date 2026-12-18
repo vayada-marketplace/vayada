@@ -47,6 +47,12 @@ export const AUTHORITY_SITES = {
       "hotelCatalogStep1Repository.ts lockAuthorizedProperty (setup's Present your hotel step, " +
       "VAY-2725): the property is refused unless the narrowing allows changing it",
   },
+  property_media_scope: {
+    threaded: true,
+    where:
+      "propertyMediaCommand.ts execute (a hotel's cover and gallery, VAY-2726): the property is " +
+      "refused unless the narrowing allows changing it",
+  },
   pms_manage_scope: { threaded: false, where: "lockPmsManageScope: closures, operating calendar" },
   member_permissions: {
     threaded: false,

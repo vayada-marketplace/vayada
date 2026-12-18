@@ -364,6 +364,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId": later(),
   "POST /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId/reset": later(),
   "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel": later(),
+  // VAY-2726: the MCP tool property_photos_import comes with its own PR.
+  "POST /api/hotel-setup/properties/:propertyId/photo-imports": later(),
   "GET /api/hotel-setup/property-types": notForAi("plumbing", "static list"),
   "PUT /api/hotel-setup/tracks": askLater("product_tracks_and_modules"),
   "POST /api/maps-links/resolve": notForAi("server_fetch"),

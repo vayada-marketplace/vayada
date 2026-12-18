@@ -481,6 +481,7 @@ describe("defineChangeAction (VAY-2522)", () => {
       "pms_inbox_reply_scope",
       "pms_inbox_triage_scope",
       "pms_physical_room_scope",
+      "property_media_scope",
       "replacement_pricing",
     ]);
   });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { RequestAuditMetadata } from "@vayada/backend-auth";
+import type { AuthorityNarrowing, RequestAuditMetadata } from "@vayada/backend-auth";
 import {
   PROPERTY_MEDIA_PUBLIC_VARIANTS,
   parseAssignPropertyLogoRequest,
@@ -26,7 +26,13 @@ export type BaseCommand = {
 
 export type AssignPropertyLogoCommand = BaseCommand & AssignPropertyLogoRequest;
 export type ReplacePropertyPresentationMediaCommand = BaseCommand &
-  ReplacePropertyPresentationMediaRequest;
+  ReplacePropertyPresentationMediaRequest & {
+    /**
+     * VAY-2726: an AI request's limits, checked inside the write's transaction (authority site
+     * property_media_scope). Never stored: the command snapshot and the publication job drop it.
+     */
+    authorityNarrowing?: AuthorityNarrowing | null;
+  };
 export type ReplacePlatformAdminPropertyHeroCommand = Omit<BaseCommand, "organizationId"> & {
   expectedProfileRevision: number;
   mediaObjectId: string | null;
