@@ -5,7 +5,7 @@ import type { PermissionKey } from "@vayada/backend-auth";
 
 import type { buildApp } from "../../app.js";
 import type { PmsOperationsReadRepository } from "../../domains/pmsOperationsReadModel.js";
-import { FORBIDDEN, WORLD } from "./actionTestWorld.fixtures.js";
+import { FORBIDDEN, WORLD, worldAuthorization } from "./actionTestWorld.fixtures.js";
 import { combinedAppOptions } from "./combinedFixtures.fixtures.js";
 
 type AppOptions = NonNullable<Parameters<typeof buildApp>[0]>;
@@ -355,6 +355,112 @@ const reviewRepository = {
   },
 } as unknown as AppOptions["pmsReviewRepository"];
 
+/**
+ * VAY-2724: the booking page's publication review as setup_status_get reads it: one missing step
+ * blocking two rooms (listed once), one the hotel only waits for; the hashes and sources stay.
+ */
+function publicationReview(): Partial<AppOptions> {
+  const blocker = (code: string, kind: string, owningStepId: string, message: string) => ({
+    code,
+    message,
+    kind,
+    product: "booking",
+    groupId: "rooms_rates",
+    owningStepId,
+    source: { ownerDomain: "pms", entityType: FORBIDDEN, entityId: FORBIDDEN, revision: "1" },
+  });
+  return {
+    bookingPublication: {
+      propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+      publicSiteServesPublications: true,
+      readinessProvider: {
+        async getBookingReadiness({ propertyId }) {
+          return {
+            outcome: "evaluated",
+            contractVersion: "onboarding-product-readiness.v1",
+            propertyId,
+            product: "booking",
+            status: "blocked",
+            sourceManifest: { sources: [{ entityId: FORBIDDEN }] },
+            groups: [
+              {
+                groupId: "rooms_rates",
+                status: "blocked",
+                steps: [
+                  {
+                    owningStepId: "rooms",
+                    status: "blocked",
+                    entities: [1, 2].map((n) => ({
+                      source: { entityId: `${FORBIDDEN}-${n}` },
+                      status: "blocked",
+                      blockers: [
+                        blocker(
+                          "room_photo_required",
+                          "user_fixable",
+                          "rooms",
+                          "Add at least one room photo before publishing.",
+                        ),
+                      ],
+                    })),
+                  },
+                  {
+                    owningStepId: "present_hotel",
+                    status: "pending",
+                    entities: [
+                      {
+                        source: { entityId: FORBIDDEN },
+                        status: "pending",
+                        blockers: [
+                          blocker(
+                            "hotel_public_media_processing",
+                            "external_pending",
+                            "present_hotel",
+                            "Your hotel photos are still being processed.",
+                          ),
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            evaluatedAt: "2026-12-18T10:00:00.000Z",
+            sourceManifestHash: `sha256:${"a".repeat(64)}`,
+            readinessHash: `sha256:${"b".repeat(64)}`,
+          } as never;
+        },
+      },
+      repository: {
+        async requestPublication() {
+          throw new Error("a read never publishes");
+        },
+        async getPublicationStatus() {
+          return null;
+        },
+        async getPublicationReview(input) {
+          return {
+            propertyId: input.propertyId,
+            activeContentRevisionId: null,
+            publishedUrl: FORBIDDEN,
+            recoveredOperation: null,
+            latestOperation: {
+              operationId: FORBIDDEN,
+              propertyId: input.propertyId,
+              status: "failed",
+              expectedActiveContentRevisionId: null,
+              resultContentRevisionId: null,
+              failureCode: FORBIDDEN,
+              requestedAt: "2026-12-18T09:00:00.000Z",
+              updatedAt: "2026-12-18T09:00:00.000Z",
+              completedAt: "2026-12-18T09:01:00.000Z",
+            },
+          } as never;
+        },
+      },
+    },
+  };
+}
+
 export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "properties_list@1",
@@ -500,6 +606,17 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     appOptions: combined,
     input: (propertyId) => ({ propertyId, from: "2026-12-01", to: "2026-12-07" }),
     alsoNeeds: ["pms.rooms_rates.read"],
+  },
+  // VAY-2724: what a new hotel's setup still needs, and the review it reads.
+  {
+    action: "booking_publication_review_read@1",
+    appOptions: publicationReview,
+    input: (propertyId) => ({ propertyId }),
+  },
+  {
+    action: "setup_status_get@1",
+    appOptions: publicationReview,
+    input: (propertyId) => ({ propertyId }),
   },
   {
     action: "performance_compare@1",

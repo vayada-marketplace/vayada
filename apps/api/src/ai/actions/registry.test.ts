@@ -12,6 +12,7 @@ import {
   AI_ACTIONS,
   aiActionRouteGate,
   assertRegistry,
+  CHANGE_ACTIONS,
   INTERNAL_ACTIONS,
   listActionsFor,
   ROUTE_ACTIONS,
@@ -226,9 +227,14 @@ describe("the registry", () => {
   });
 
   it("lets the AI run exactly the routes of registered actions", () => {
+    // A read whose URL a change action also posts to (VAY-2724: the publication review and
+    // booking_page_publish) lets that POST through for the change, not for the read.
+    const changeUrls = new Set(CHANGE_ACTIONS.map((change) => change.routeUrl));
     for (const action of [...ROUTE_ACTIONS, ...INTERNAL_ACTIONS]) {
       expect(aiActionRouteGate.allowsRoute("GET", action.routeUrl)).toBe(true);
-      expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(false);
+      expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(
+        changeUrls.has(action.routeUrl),
+      );
     }
     expect(
       aiActionRouteGate.allowsRoute(
