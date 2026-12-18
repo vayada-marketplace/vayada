@@ -10,6 +10,9 @@ const draft = {
   countryCode: "id",
   city: " Ubud ",
   streetAddress: " Jl. Raya 1 ",
+  email: " Owner@Example.com ",
+  phoneCountry: "",
+  phoneNumber: "0812 3456 7890",
 };
 
 function deps() {
@@ -54,23 +57,28 @@ describe("the connect page's new hotel (VAY-2723)", () => {
         geoPublic: false,
         mapDisplayMode: "hidden",
       },
-      contacts: [],
+      contacts: [
+        { channelType: "email", value: "owner@example.com", purpose: "general", isPublic: true },
+        { channelType: "phone", value: "+6281234567890", purpose: "general", isPublic: true },
+      ],
     });
   });
 
-  it("needs a name, a known country, a city and a street", () => {
+  it("needs a name, a known country, a city, a street, an email and a valid phone", () => {
     expect(isAiConnectHotelDraftComplete(draft)).toBe(true);
     expect(isAiConnectHotelDraftComplete({ ...draft, displayName: " " })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, countryCode: "XX" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, city: "" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, streetAddress: "" })).toBe(false);
+    expect(isAiConnectHotelDraftComplete({ ...draft, email: "not-an-email" })).toBe(false);
+    expect(isAiConnectHotelDraftComplete({ ...draft, phoneNumber: "12" })).toBe(false);
   });
 
   it("adds the hotel-operations track, creates the hotel, selects it and runs the first run", async () => {
     const d = deps();
     await expect(
       createHotelForAi(draft, { selectedTracks: [], trackRevision: 3 }, "k1", d.value),
-    ).resolves.toBe("property-1");
+    ).resolves.toEqual({ propertyId: "property-1", firstRunDone: true });
     expect(d.calls).toEqual([
       "tracks:ai-connect:tracks:k1",
       "create:ai-connect:create:k1",
@@ -83,7 +91,7 @@ describe("the connect page's new hotel (VAY-2723)", () => {
     expect(d.storage.get("selectedSharedPropertyId")).toBe("property-1");
   });
 
-  it("skips the track when chosen, and a failed first run doesn't stop the connection", async () => {
+  it("skips the track when chosen, and says when the first run failed", async () => {
     const d = deps();
     d.value.runFirstRun.mockRejectedValue(new Error("409"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -94,7 +102,7 @@ describe("the connect page's new hotel (VAY-2723)", () => {
         "k2",
         d.value,
       ),
-    ).resolves.toBe("property-1");
+    ).resolves.toEqual({ propertyId: "property-1", firstRunDone: false });
     expect(d.value.setup.updateTracks).not.toHaveBeenCalled();
     warn.mockRestore();
   });

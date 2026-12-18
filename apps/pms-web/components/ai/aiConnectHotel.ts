@@ -2,6 +2,8 @@ import type { CreatePropertyProfileRequest, SetupTrack } from "@vayada/domain-ho
 import type { SharedHotelSetupApi } from "@vayada/product-onboarding";
 import { defaultTimezoneForCountry } from "@vayada/product-onboarding/timezones";
 
+import { phoneCountryOrEmpty, phoneToE164 } from "@/components/PhoneNumberInput";
+
 import {
   SELECTED_PMS_PROPERTY_ID_KEY,
   SELECTED_SHARED_PROPERTY_ID_KEY,
@@ -13,12 +15,23 @@ export type AiConnectHotelDraft = {
   countryCode: string;
   city: string;
   streetAddress: string;
+  /** The hotel's email and phone: the API needs both to create a hotel, guests see them. */
+  email: string;
+  phoneCountry: string;
+  phoneNumber: string;
 };
 
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The phone's country: the one picked, else the hotel's (the picker shows it preselected). */
+const phoneCountry = (draft: AiConnectHotelDraft) =>
+  draft.phoneCountry || phoneCountryOrEmpty(draft.countryCode);
+
 /**
- * The smallest hotel the setup API creates: the time zone is the country's (the AI app or the
- * hotel can change it), nothing is public yet, and no contact is given (the AI fills those in).
- * "hotel" is the starting type; the AI app changes it to the listing's type (villa, guesthouse…).
+ * The smallest complete hotel the setup API creates: the time zone is the country's (the AI app
+ * or the hotel can change it), the email and phone are the hotel's contacts for guests (as in
+ * Booking Admin's quick setup), and the map stays hidden. "hotel" is the starting type; the AI
+ * app changes it to the listing's type (villa, guesthouse…).
  */
 export function aiConnectHotelRequest(draft: AiConnectHotelDraft): CreatePropertyProfileRequest {
   const countryCode = draft.countryCode.trim().toUpperCase();
@@ -37,7 +50,20 @@ export function aiConnectHotelRequest(draft: AiConnectHotelDraft): CreatePropert
       geoPublic: false,
       mapDisplayMode: "hidden",
     },
-    contacts: [],
+    contacts: [
+      {
+        channelType: "email",
+        value: draft.email.trim().toLowerCase(),
+        purpose: "general",
+        isPublic: true,
+      },
+      {
+        channelType: "phone",
+        value: phoneToE164(phoneCountry(draft), draft.phoneNumber) ?? "",
+        purpose: "general",
+        isPublic: true,
+      },
+    ],
   };
 }
 
@@ -50,7 +76,10 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
     draft.city.trim().length > 0 &&
     draft.city.trim().length <= 120 &&
     draft.streetAddress.trim().length > 0 &&
-    draft.streetAddress.trim().length <= 240
+    draft.streetAddress.trim().length <= 240 &&
+    EMAIL.test(draft.email.trim()) &&
+    draft.email.trim().length <= 320 &&
+    Boolean(phoneToE164(phoneCountry(draft), draft.phoneNumber))
   );
 }
 
@@ -60,8 +89,8 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
  * first run (Flamur, 2026-12-18): guests pay at the property, the calendar opens for 365 days,
  * the guest rules, and the Commission plan, all changeable later in Settings. `key` is one per
  * form, so a retry of the same Continue never makes a second hotel. The new hotel becomes the
- * selected one. A first run that fails doesn't stop the connection: the hotel exists, and the
- * setup status the AI app reads says what is still missing.
+ * selected one. A first run that fails doesn't stop the connection (the hotel exists); the page
+ * says so, and the setup status the AI app reads says what is still missing.
  */
 export async function createHotelForAi(
   draft: AiConnectHotelDraft,
@@ -72,7 +101,7 @@ export async function createHotelForAi(
     runFirstRun: (propertyId: string) => Promise<unknown>;
     storage: Pick<Storage, "setItem"> | null;
   },
-): Promise<string> {
+): Promise<{ propertyId: string; firstRunDone: boolean }> {
   if (!organization.selectedTracks.includes("hotel_operations")) {
     await deps.setup.updateTracks(
       {
@@ -88,10 +117,14 @@ export async function createHotelForAi(
   );
   deps.storage?.setItem(SELECTED_SHARED_PROPERTY_ID_KEY, profile.propertyId);
   deps.storage?.setItem(SELECTED_PMS_PROPERTY_ID_KEY, profile.propertyId);
-  await deps.runFirstRun(profile.propertyId).catch((error: unknown) => {
-    console.warn("AI connect: the new hotel's first run did not finish", error);
-  });
-  return profile.propertyId;
+  const firstRunDone = await deps.runFirstRun(profile.propertyId).then(
+    () => true,
+    (error: unknown) => {
+      console.warn("AI connect: the new hotel's first run did not finish", error);
+      return false;
+    },
+  );
+  return { propertyId: profile.propertyId, firstRunDone };
 }
 
 /** The four-step setup's body: the only first run the API accepts (VAY-2451). */

@@ -3,9 +3,11 @@
 import { useState, type FormEvent } from "react";
 import type { SetupTrack } from "@vayada/domain-hotels";
 import { COUNTRY_OPTIONS } from "@vayada/locale-constants";
+import PhoneNumberInput, { phoneCountryOrEmpty } from "@/components/PhoneNumberInput";
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import { sharedHotelSetupApi, sharedSetupClient } from "@/services/api/sharedHotelSetupClient";
+import { getAuthSessionUser } from "@/services/auth/sessionStore";
 import {
   AI_CONNECT_FIRST_RUN_REQUEST,
   createHotelForAi,
@@ -21,12 +23,18 @@ const input =
  * VAY-2723: an account with no hotel yet names it here, then connects its AI app, which fills in
  * the rest (description, photos, rooms, prices) from the hotel's own listing.
  */
+async function firstExistingHotel(): Promise<string | null> {
+  const status = await sharedHotelSetupApi.getStatus({ entryProduct: "pms", propertyId: null });
+  return status.propertySelection.availableProperties[0]?.propertyId ?? null;
+}
+
 export default function CreateHotelForAi({
   organization,
   onCreated,
 }: {
   organization: { selectedTracks: readonly SetupTrack[]; trackRevision: number };
-  onCreated: (propertyId: string) => void;
+  /** `firstRunDone` false: the hotel exists, but its defaults (payments, plan…) didn't all save. */
+  onCreated: (propertyId: string, firstRunDone: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<AiConnectHotelDraft>({
@@ -34,6 +42,9 @@ export default function CreateHotelForAi({
     countryCode: "",
     city: "",
     streetAddress: "",
+    email: getAuthSessionUser()?.email ?? "",
+    phoneCountry: "",
+    phoneNumber: "",
   });
   const [ownListing, setOwnListing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -48,13 +59,25 @@ export default function CreateHotelForAi({
     setBusy(true);
     setError("");
     try {
-      const propertyId = await createHotelForAi(draft, organization, key, {
+      // Another tab or AI app may have added the hotel meanwhile: one hotel per new account.
+      const existing = await firstExistingHotel();
+      if (existing) {
+        onCreated(existing, true);
+        return;
+      }
+      const { propertyId, firstRunDone } = await createHotelForAi(draft, organization, key, {
         setup: sharedHotelSetupApi,
         runFirstRun: (id) => sharedSetupClient.post(firstRunPath(id), AI_CONNECT_FIRST_RUN_REQUEST),
         storage: typeof window === "undefined" ? null : window.localStorage,
       });
-      onCreated(propertyId);
+      onCreated(propertyId, firstRunDone);
     } catch (caught) {
+      // A save that went through before the error (a timeout, a changed retry): use that hotel.
+      const existing = await firstExistingHotel().catch(() => null);
+      if (existing) {
+        onCreated(existing, true);
+        return;
+      }
       setError(
         caught instanceof ApiErrorResponse && caught.status === 403
           ? t("aiConnect.hotel.ownerOnly")
@@ -64,7 +87,7 @@ export default function CreateHotelForAi({
     }
   }
 
-  const field = (name: keyof AiConnectHotelDraft) => ({
+  const field = (name: "displayName" | "countryCode" | "city" | "streetAddress" | "email") => ({
     value: draft[name],
     onChange: (event: { target: { value: string } }) =>
       setDraft((current) => ({ ...current, [name]: event.target.value })),
@@ -100,6 +123,28 @@ export default function CreateHotelForAi({
         {t("aiConnect.hotel.street")}
         <input className={input} maxLength={240} required {...field("streetAddress")} />
       </label>
+      <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
+        {t("aiConnect.hotel.email")}
+        <input className={input} type="email" maxLength={320} required {...field("email")} />
+      </label>
+      <PhoneNumberInput
+        label={t("aiConnect.hotel.phone")}
+        countryLabel={t("aiConnect.hotel.phoneCountry")}
+        countryPlaceholder={t("aiConnect.hotel.chooseCountry")}
+        country={draft.phoneCountry || phoneCountryOrEmpty(draft.countryCode)}
+        number={draft.phoneNumber}
+        onChange={(next) =>
+          setDraft((current) => ({
+            ...current,
+            phoneCountry: next.country,
+            phoneNumber: next.number,
+          }))
+        }
+        suggestedCountries={draft.countryCode ? [draft.countryCode] : []}
+        className="flex flex-col gap-1"
+        labelClassName="text-xs font-medium text-gray-700"
+        inputClassName={input}
+      />
       <label className="flex items-start gap-2 text-[13px] text-gray-700">
         <input
           type="checkbox"

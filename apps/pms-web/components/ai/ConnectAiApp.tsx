@@ -50,6 +50,8 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
   const [outcome, setOutcome] = useState<Outcome | null>(externalAuthId ? null : "link_expired");
   const [busy, setBusy] = useState(false);
   const [hotel, setHotel] = useState<HotelState>({ kind: "checking" });
+  // VAY-2723: the new hotel exists, but its first run (payments, plan…) didn't finish.
+  const [firstRunMissed, setFirstRunMissed] = useState(false);
   const name = getAuthSessionUser()?.name;
 
   useEffect(() => {
@@ -200,8 +202,20 @@ export default function ConnectAiApp({ externalAuthId }: { externalAuthId: strin
       {!outcome && hotel.kind === "needed" && (
         <CreateHotelForAi
           organization={hotel.organization}
-          onCreated={() => setHotel({ kind: "ready" })}
+          onCreated={(_propertyId, firstRunDone) => {
+            setFirstRunMissed(!firstRunDone);
+            setHotel({ kind: "ready" });
+          }}
         />
+      )}
+
+      {firstRunMissed && (
+        <p
+          role="status"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
+        >
+          {t("aiConnect.hotel.firstRunMissed")}
+        </p>
       )}
 
       {!outcome && !preview && hotel.kind !== "needed" && (
