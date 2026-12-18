@@ -3,10 +3,15 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiErrorResponse } from "@/services/api/client";
 
-const api = vi.hoisted(() => ({ status: vi.fn(), create: vi.fn(), complete: vi.fn() }));
+const api = vi.hoisted(() => ({
+  status: vi.fn(),
+  create: vi.fn(),
+  complete: vi.fn(),
+  post: vi.fn(),
+}));
 vi.mock("@/services/api/sharedHotelSetupClient", () => ({
   sharedHotelSetupApi: { getStatus: api.status },
-  sharedSetupClient: { post: vi.fn() },
+  sharedSetupClient: { post: api.post },
 }));
 vi.mock("@/services/auth/sessionStore", () => ({
   getAuthSessionUser: () => ({ email: "owner@example.com" }),
@@ -70,8 +75,29 @@ it("uses a hotel another tab added meanwhile instead of making a second one", as
   await tick(view);
   await submit(view);
   expect(api.create).not.toHaveBeenCalled();
+  // That hotel's first run may not have run: it runs now.
+  expect(api.post).toHaveBeenCalledWith("/api/hotel-setup/properties/property-9/first-run", {
+    guestPayment: "pay_at_property",
+  });
   expect(onCreated).toHaveBeenCalledWith("property-9", true);
   view.unmount();
+});
+
+it("treats a live hotel's refused first run as done, any other refusal as missed", async () => {
+  api.status.mockResolvedValue(statusWith(["property-9"]));
+  api.post.mockRejectedValueOnce(new ApiErrorResponse(409, { code: "hotel_already_live" }));
+  const first = await render();
+  await tick(first.view);
+  await submit(first.view);
+  expect(first.onCreated).toHaveBeenCalledWith("property-9", true);
+  first.view.unmount();
+
+  api.post.mockRejectedValueOnce(new ApiErrorResponse(409, { code: "first_run_failed" }));
+  const second = await render();
+  await tick(second.view);
+  await submit(second.view);
+  expect(second.onCreated).toHaveBeenCalledWith("property-9", false);
+  second.view.unmount();
 });
 
 it("passes on whether the first run finished", async () => {

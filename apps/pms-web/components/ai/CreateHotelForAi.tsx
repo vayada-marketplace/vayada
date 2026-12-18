@@ -23,6 +23,22 @@ const input =
  * VAY-2723: an account with no hotel yet names it here, then connects its AI app, which fills in
  * the rest (description, photos, rooms, prices) from the hotel's own listing.
  */
+const runFirstRun = (propertyId: string) =>
+  sharedSetupClient.post(firstRunPath(propertyId), AI_CONNECT_FIRST_RUN_REQUEST);
+
+/**
+ * A hotel this form didn't just create (another tab's, or a save whose answer was lost) may still
+ * lack its first run: run it now. A live hotel refuses it (409 hotel_already_live): nothing to do.
+ */
+async function finishExistingHotel(propertyId: string): Promise<boolean> {
+  try {
+    await runFirstRun(propertyId);
+    return true;
+  } catch (error) {
+    return error instanceof ApiErrorResponse && error.data.code === "hotel_already_live";
+  }
+}
+
 async function firstExistingHotel(): Promise<string | null> {
   const status = await sharedHotelSetupApi.getStatus({ entryProduct: "pms", propertyId: null });
   return status.propertySelection.availableProperties[0]?.propertyId ?? null;
@@ -62,12 +78,12 @@ export default function CreateHotelForAi({
       // Another tab or AI app may have added the hotel meanwhile: one hotel per new account.
       const existing = await firstExistingHotel();
       if (existing) {
-        onCreated(existing, true);
+        onCreated(existing, await finishExistingHotel(existing));
         return;
       }
       const { propertyId, firstRunDone } = await createHotelForAi(draft, organization, key, {
         setup: sharedHotelSetupApi,
-        runFirstRun: (id) => sharedSetupClient.post(firstRunPath(id), AI_CONNECT_FIRST_RUN_REQUEST),
+        runFirstRun,
         storage: typeof window === "undefined" ? null : window.localStorage,
       });
       onCreated(propertyId, firstRunDone);
@@ -75,7 +91,7 @@ export default function CreateHotelForAi({
       // A save that went through before the error (a timeout, a changed retry): use that hotel.
       const existing = await firstExistingHotel().catch(() => null);
       if (existing) {
-        onCreated(existing, true);
+        onCreated(existing, await finishExistingHotel(existing));
         return;
       }
       setError(
