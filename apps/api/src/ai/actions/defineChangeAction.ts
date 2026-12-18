@@ -63,6 +63,13 @@ export type ChangeActionDefinition<Output extends z.ZodType = z.ZodType> = {
   currentState?: ChangeCurrentState;
   /** The change only adds something new (a note, a block), so it has no state to compare. */
   addsNew?: true;
+  /**
+   * VAY-2725: a setup change (AI onboarding, VAY-2721) that runs only while the property's booking
+   * page was never published. vayada reads the publication as the person when the AI asks
+   * (SETUP_ONLY_READ) and refuses on a live hotel, which changes it in vayada. That read needs
+   * booking.settings.manage, so only people who hold it are offered the change (changeNeeds).
+   */
+  setupOnly?: true;
   /** Every rights check inside the transaction (AUTHORITY_SITES); [] if the route's is the only one. */
   authoritySites: readonly AuthoritySite[];
   /**
@@ -163,6 +170,31 @@ export type ChangeCurrentState = {
 };
 
 const REFUSAL_CODES = ["invalid_input", "not_found", "outside_limits"] as const;
+
+/** Where a setup-only change reads whether the booking page was ever published (VAY-2725). */
+export const SETUP_ONLY_READ: RouteKey =
+  "GET /api/hotel-setup/properties/:propertyId/publications/booking";
+/**
+ * Every permission a person needs to be offered and to make this change: the route's, and for a
+ * setup-only change the one the publication read takes (VAY-2725).
+ */
+export function changeNeeds(
+  action: Pick<ChangeActionDefinition, "permission" | "alsoNeeds" | "setupOnly">,
+): PermissionKey[] {
+  return [
+    action.permission,
+    ...(action.alsoNeeds ?? []),
+    ...(action.setupOnly ? (["booking.settings.manage"] as const) : []),
+  ];
+}
+/** vayada's no to a setup-only change on a hotel whose booking page is live. */
+export const HOTEL_IS_LIVE: ChangeRefusal = {
+  code: "outside_limits",
+  message:
+    "This hotel's booking page is live, so AI apps no longer change its setup. Change it in " +
+    "vayada (Booking Admin).",
+  limits: ["hotel_is_live"],
+};
 
 /** vayada's no to a change, in its words, when the AI asks for it. */
 export type ChangeRefusal = {

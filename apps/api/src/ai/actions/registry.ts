@@ -23,7 +23,7 @@ import { bookingsGet, bookingsSearch } from "./bookings.js";
 import { briefingToday } from "./briefingToday.js";
 import { calendarDays } from "./calendarDays.js";
 import { channelAlertsList } from "./channelAlertsList.js";
-import { isDefinedChangeAction, type ChangeAction } from "./defineChangeAction.js";
+import { isDefinedChangeAction, SETUP_ONLY_READ, type ChangeAction } from "./defineChangeAction.js";
 import { isComposedAction, type AiAction } from "./defineComposedAction.js";
 import type { AiSurface, RouteAction } from "./defineRouteAction.js";
 import { INTERNAL_READS } from "./internalReads.js";
@@ -49,6 +49,7 @@ import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomB
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
+import { propertyPresentationSet } from "./propertyPresentationSet.js";
 import { bookingPublicationReviewRead, setupStatusGet } from "./setupStatus.js";
 import { whyNotBookable } from "./whyNotBookable.js";
 
@@ -112,6 +113,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2526
     pricesChange,
     pricesChangeUndo,
+    // VAY-2725: a new hotel's summary and amenities (AI onboarding, VAY-2721).
+    propertyPresentationSet,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.
@@ -150,6 +153,8 @@ const ACTION_ROUTES = new Set<string>([
   ...[...ROUTE_ACTIONS, ...INTERNAL_ACTIONS, ...CHANGE_ACTIONS].map((action) => action.route),
   // vayada reads a change's expected versions as the person when the AI asks (VAY-2524).
   ...CHANGE_ACTIONS.flatMap((action) => (action.currentState ? [action.currentState.route] : [])),
+  // VAY-2725: a setup-only change reads whether the booking page was ever published.
+  ...(CHANGE_ACTIONS.some((action) => action.setupOnly) ? [SETUP_ONLY_READ] : []),
 ]);
 const BY_KEY = new Map(AI_ACTIONS.map((action) => [action.key, action]));
 const CHANGE_BY_KEY = new Map(CHANGE_ACTIONS.map((action) => [action.key, action]));

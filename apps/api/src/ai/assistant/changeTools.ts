@@ -6,7 +6,7 @@
 import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { changeNeeds, type ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, surfaceOf } from "../actions/registry.js";
 import { admissionError } from "../actions/runRouteAction.js";
 import type { AiCallLimits } from "../limits/aiCallLimits.js";
@@ -56,8 +56,7 @@ export function inAppChangeActions(
   const held = new Set(context.membership.permissions);
   return actions.filter(
     (action) =>
-      action.surfaces.includes("in_app") &&
-      [action.permission, ...(action.alsoNeeds ?? [])].every((key) => held.has(key)),
+      action.surfaces.includes("in_app") && changeNeeds(action).every((key) => held.has(key)),
   );
 }
 

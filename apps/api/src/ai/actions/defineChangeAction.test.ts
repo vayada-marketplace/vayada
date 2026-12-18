@@ -476,6 +476,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         .map(([name]) => name)
         .sort(),
     ).toEqual([
+      "hotel_catalog_setup_scope",
       "pms_calendar_room_follow_up",
       "pms_inbox_reply_scope",
       "pms_inbox_triage_scope",
@@ -634,8 +635,9 @@ describe("the change registry (VAY-2522)", () => {
     // accepting and declining the extras a guest asked for and their read. VAY-2532 D2 adds
     // rejecting a booking request and the preview vayada makes for it. VAY-2532 F adds publishing
     // the booking page and the publication review it is read from. VAY-2532 D1 adds accepting a
-    // booking request (its version read is the reservation, read already).
-    expect(reachable).toHaveLength(54);
+    // booking request (its version read is the reservation, read already). VAY-2725 adds a new
+    // hotel's summary and amenities and the setup step it is read from.
+    expect(reachable).toHaveLength(56);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -655,6 +657,8 @@ describe("the change registry (VAY-2522)", () => {
         "POST /api/pms/properties/:hotelId/reservations/:bookingId/extras-request/:requestId/decline",
         "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/preview",
         "POST /api/pms/properties/:propertyId/reservations/:guestBookingId/host-actions/apply",
+        "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel",
+        "PUT /api/hotel-setup/properties/:propertyId/steps/present-hotel",
       ]),
     );
     // A read delegation may write nothing but the preview a change reads (VAY-2532 D2).
@@ -736,6 +740,8 @@ describe("the change registry (VAY-2522)", () => {
       ["promo_code_create", ["mcp", "in_app"], "ask"],
       // VAY-2526: a bulk price change always asks first.
       ["prices_change", ["mcp"], "ask"],
+      // VAY-2725: a new hotel's summary and amenities, with Undo, until the page is live.
+      ["property_presentation_set", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).

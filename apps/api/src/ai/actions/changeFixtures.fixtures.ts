@@ -59,6 +59,61 @@ const confirmationEmails = {
   async close() {},
 } as unknown as PmsConfirmationEmails;
 
+/** VAY-2725: setup's "Present your hotel" step; each save is recorded with its AI limits. */
+const presentationCommands: { propertyId: string; narrowing: unknown; shortDescription: string }[] =
+  [];
+const presentationStep = (propertyId: string, revision: number) => ({
+  contractVersion: "hotel-catalog-step1.v1",
+  propertyId,
+  displayName: FORBIDDEN,
+  profileRevision: revision,
+  supportedLocales: ["en"],
+  profile: {
+    locale: "en",
+    shortDescription: "A quiet villa above the rice fields, ten minutes from the beach.",
+    publicSlug: FORBIDDEN,
+    amenities: { reviewed: true, keys: ["wifi", "swimming_pool"] },
+    media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+  },
+  baseRevisions: {
+    "hotel_catalog.profile": FORBIDDEN,
+    "hotel_catalog.media": FORBIDDEN,
+    "hotel_catalog.amenities": FORBIDDEN,
+  },
+});
+const presentationRepository = {
+  async getState(scope: { propertyId: string }) {
+    return { readModel: presentationStep(scope.propertyId, 2), presentationAssignments: [] };
+  },
+  async prepare(command: { propertyId: string }) {
+    return {
+      kind: "prepared",
+      claimToken: "claim",
+      mediaRequired: false,
+      state: { readModel: presentationStep(command.propertyId, 2), presentationAssignments: [] },
+    };
+  },
+  async save(command: {
+    propertyId: string;
+    authorityNarrowing?: unknown;
+    request: { shortDescription: string };
+  }) {
+    presentationCommands.push({
+      propertyId: command.propertyId,
+      narrowing: command.authorityNarrowing,
+      shortDescription: command.request.shortDescription,
+    });
+    return {
+      ok: true,
+      response: { ...presentationStep(command.propertyId, 3), outcome: "updated" },
+    };
+  },
+  async completeFailure() {
+    throw new Error("the media never changes");
+  },
+  async close() {},
+};
+
 /** The PMS read storage the PMS routes need to be mounted at all. */
 const pmsRoutes = () => ACTION_FIXTURES.find((f) => f.action === "rooms_list@1")!.appOptions();
 
@@ -673,6 +728,30 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => roomCommands,
     narrowing: () => roomCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "property_presentation_set@1",
+    appOptions: () =>
+      ({
+        hotelCatalogStep1: {
+          repository: presentationRepository,
+          mediaCommands: {
+            async replacePresentation() {
+              throw new Error("the media never changes");
+            },
+          },
+        },
+      }) as unknown as Partial<AppOptions>,
+    input: (propertyId) => ({
+      propertyId,
+      expectedProfileRevision: 2,
+      locale: "en",
+      shortDescription: "A quiet villa above the rice fields, ten minutes from the beach.",
+      amenities: { reviewed: true, keys: ["wifi", "garden"] },
+      media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+    }),
+    commands: () => presentationCommands,
+    narrowing: () => presentationCommands.at(-1)?.narrowing,
   },
   {
     action: "booking_room_move@1",

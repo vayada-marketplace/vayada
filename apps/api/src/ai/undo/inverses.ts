@@ -14,6 +14,8 @@
 // it left behind, so a person's edit since the undo makes the route refuse the Redo too.
 import { z } from "zod";
 
+import { presentHotelStep } from "../actions/propertyPresentationSet.js";
+
 /** An undo works for 7 days after the change (plan 3.6), and never for nights that have passed. */
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
@@ -164,6 +166,17 @@ function roomLine(change: UndoneChange) {
 }
 
 /** One per change action (name@version) that can be undone. */
+/** A summary and amenity keys setup accepts again, as the change's arguments carry them. */
+function presentation(
+  shortDescription: unknown,
+  amenities: unknown,
+): { shortDescription: string; amenities: { reviewed: true; keys: string[] } } | null {
+  const keys = z.object({ keys: z.array(z.string()) }).safeParse(amenities);
+  if (typeof shortDescription !== "string" || !shortDescription.trim() || !keys.success)
+    return null;
+  return { shortDescription, amenities: { reviewed: true, keys: keys.data.keys } };
+}
+
 export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
   // The note it added, deleted only if nobody edited it since (never edited: null).
   "booking_note_add@1": {
@@ -453,6 +466,37 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
         roomUnitId: change.arguments.roomUnitId,
         expectedRevision: after.data.roomUnitsRevision,
         changes: { status: before.data },
+      });
+    },
+  },
+
+  // VAY-2725: the hotel's summary and amenities before, at the profile revision the change left
+  // (a person's save since: refused). A hotel that had no summary yet has nothing to go back to:
+  // setup needs one, so that first save has no Undo.
+  "property_presentation_set@1": {
+    beforeUndo(undid) {
+      return undid.action === "property_presentation_set@1"
+        ? presentation(undid.arguments.shortDescription, undid.arguments.amenities)
+        : null;
+    },
+    before(answer) {
+      const step = presentHotelStep.safeParse(answer);
+      return step.success
+        ? presentation(step.data.profile.shortDescription, step.data.profile.amenities)
+        : null;
+    },
+    inverse(change) {
+      const after = presentHotelStep
+        .extend({ outcome: z.enum(["updated", "idempotent_replay"]) })
+        .safeParse(change.result);
+      const before = presentation(change.undoState?.shortDescription, change.undoState?.amenities);
+      if (!after.success || !before) return NOT_UNDOABLE;
+      return run("property_presentation_set@1", {
+        propertyId: change.arguments.propertyId,
+        expectedProfileRevision: after.data.profileRevision,
+        locale: after.data.profile.locale,
+        media: after.data.profile.media,
+        ...before,
       });
     },
   },

@@ -41,6 +41,12 @@ export const AUTHORITY_SITES = {
     threaded: false,
     where: "room count and room label: their routes refuse AI requests",
   },
+  hotel_catalog_setup_scope: {
+    threaded: true,
+    where:
+      "hotelCatalogStep1Repository.ts lockAuthorizedProperty (setup's Present your hotel step, " +
+      "VAY-2725): the property is refused unless the narrowing allows changing it",
+  },
   pms_manage_scope: { threaded: false, where: "lockPmsManageScope: closures, operating calendar" },
   member_permissions: {
     threaded: false,

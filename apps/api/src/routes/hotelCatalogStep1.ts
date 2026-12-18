@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { UnauthorizedError } from "@vayada/backend-auth";
+import { authorityNarrowing, UnauthorizedError } from "@vayada/backend-auth";
 import {
   AuthorizationError,
   hasActiveEntitlement,
@@ -206,6 +206,8 @@ function scope(access: AuthorizedRequest) {
     organizationId: access.context.selectedOrganization.organizationId,
     propertyId: access.propertyId,
     actorUserId: access.context.actor.internalUserId,
+    // VAY-2725: an AI request's limits, checked again inside the write.
+    authorityNarrowing: authorityNarrowing(access.context),
   };
 }
 
