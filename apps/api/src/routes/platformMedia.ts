@@ -3070,38 +3070,54 @@ export async function createPropertyMediaFromBytes(
       expiresAt,
     });
     const ownerOrganizationId = input.context.selectedOrganization.organizationId;
-    const created = await repository.createUploadSession({
-      context: input.context,
-      sessionId,
-      uploadSessionKey,
-      stagingPrefix,
-      request,
-      policy,
-      target: resolved.target,
-      ownerOrganizationId,
-      platformAdmin: false,
-      uploadTargets: [{ ...signed, clientFileId: "file_1", stagingKey }],
-      now: now().toISOString(),
-      expiresAt,
-      auditEvent: {
-        action: "platform_media.upload_session.created",
-        auditKey: uploadSessionKey,
-        actorUserId: input.context.actor.internalUserId,
-        organizationId: ownerOrganizationId,
-        targetType: "media_upload_session",
-        targetId: sessionId,
-        requestId: input.context.audit.requestId,
-        metadata: {
-          purpose: input.purpose,
-          requestedVisibility: "private",
-          resource: request.resource,
-          target: resolved.target,
-          fileCount: 1,
-          source: "photo_import",
+    let created: PlatformMediaSessionRecord;
+    try {
+      created = await repository.createUploadSession({
+        context: input.context,
+        sessionId,
+        uploadSessionKey,
+        stagingPrefix,
+        request,
+        policy,
+        target: resolved.target,
+        ownerOrganizationId,
+        platformAdmin: false,
+        uploadTargets: [{ ...signed, clientFileId: "file_1", stagingKey }],
+        now: now().toISOString(),
+        expiresAt,
+        auditEvent: {
+          action: "platform_media.upload_session.created",
+          auditKey: uploadSessionKey,
+          actorUserId: input.context.actor.internalUserId,
+          organizationId: ownerOrganizationId,
+          targetType: "media_upload_session",
+          targetId: sessionId,
+          requestId: input.context.audit.requestId,
+          metadata: {
+            purpose: input.purpose,
+            requestedVisibility: "private",
+            resource: request.resource,
+            target: resolved.target,
+            fileCount: 1,
+            source: "photo_import",
+          },
         },
-      },
-    });
-    await (options.upload ?? putToSignedUploadTarget)(signed, input.bytes);
+      });
+    } catch (error) {
+      if (error instanceof PlatformMediaPlanLimitError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      throw error;
+    }
+    try {
+      await (options.upload ?? putToSignedUploadTarget)(signed, input.bytes);
+    } catch {
+      return {
+        ok: false,
+        code: "media_upload_failed",
+        message: "The photo could not be stored; try again.",
+      };
+    }
     const finalizeRequest: PlatformMediaFinalizeRequest = {
       files: [
         {

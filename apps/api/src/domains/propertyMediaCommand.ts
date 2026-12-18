@@ -64,9 +64,10 @@ export function createPropertyMediaCommandExecutor(config: {
       ? snapshotPlatformAdminHeroCommand(input)
       : null;
     // VAY-2726: read before the snapshot, which keeps only the command's own fields.
-    const narrowing =
+    const narrowing: AuthorityNarrowing | null | undefined =
       "authorityNarrowing" in input
-        ? ((input as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing ?? null)
+        ? // Present but undefined is refused (narrowingAllowsChange), never read as a person's.
+          (input as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing
         : null;
     let command = platformAdminInput ? null : snapshotCommand(input as InternalCommand);
     const occurredAt = now();

@@ -29,6 +29,13 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
       createMedia?: HotelPhotoImports["createMedia"];
       replaceResult?: unknown;
       now?: () => number;
+      delegation?: unknown;
+      assignments?: {
+        mediaObjectId: string;
+        role: "cover" | "gallery";
+        altText: string;
+        sortOrder: number;
+      }[];
     } = {},
   ) {
     let next = 0;
@@ -58,7 +65,7 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
     const repository = {
       getState: vi.fn(async () => ({
         readModel: readModel(options.gallery ?? [existing]),
-        presentationAssignments: [],
+        presentationAssignments: options.assignments ?? [],
       })),
       prepare: vi.fn(),
       save: vi.fn(),
@@ -79,9 +86,13 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
       request.authContext = {
         actor: { internalUserId: actorUserId },
         selectedOrganization: { organizationId, kind: "hotel_group" },
-        membership: { permissions: ["hotel_catalog.setup.manage"] },
+        membership: {
+          permissions: ["hotel_catalog.setup.manage"],
+          propertyAccess: { mode: "all" },
+        },
         linkedResources: [catalogLink(), pmsLink()],
         entitlements: [pmsEntitlement()],
+        ...(options.delegation ? { delegation: options.delegation } : {}),
         audit: {
           requestId: "r",
           correlationId: "c",
@@ -247,6 +258,59 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
     expect(response.body).toMatchObject({ code: "photo_import_too_slow" });
     expect(createMedia).toHaveBeenCalledTimes(2);
     expect(replacePresentation).not.toHaveBeenCalled();
+  });
+
+  it("refuses an AI request its limits don't allow before any download", async () => {
+    const { post, fetchImage, replacePresentation } = setUp({ delegation: { access: "read" } });
+    const response = await post({ expectedProfileRevision: 7, urls: [photo(1)] });
+    expect(response.statusCode).toBe(404);
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(replacePresentation).not.toHaveBeenCalled();
+    await app!.close();
+    // Allowed: its limits go into the media write, which checks them again.
+    const allowed = setUp({ delegation: { access: "change" } });
+    expect((await allowed.post({ expectedProfileRevision: 7, urls: [photo(1)] })).statusCode).toBe(
+      200,
+    );
+    expect((allowed.replacePresentation.mock.calls as unknown[][])[0]![0]).toMatchObject({
+      authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+    });
+  });
+
+  it("keeps the alt text of the photos already there", async () => {
+    const { post, replacePresentation } = setUp({
+      assignments: [
+        { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 0 },
+      ],
+    });
+    await post({ expectedProfileRevision: 7, urls: [photo(1)] });
+    const [command] = replacePresentation.mock.calls[0] as unknown as [
+      { assignments: { mediaObjectId: string; altText: string }[] },
+    ];
+    expect(command.assignments.map(({ altText }) => altText)).toEqual([
+      "The pool at dusk",
+      "Hotel Alpenrose gallery photo 2",
+    ]);
+  });
+
+  it("counts the downloads in its time, and gives each only what is left", async () => {
+    let clock = 0;
+    const { post, fetchImage, createMedia } = setUp({
+      now: () => clock,
+      fetchImage: async () => {
+        clock += 15_000;
+        return { ok: true, bytes: JPEG, contentType: "image/jpeg" };
+      },
+    });
+    const response = await post({
+      expectedProfileRevision: 7,
+      urls: [photo(1), photo(2), photo(3), photo(4)],
+    });
+    expect(response.statusCode).toBe(503);
+    expect(fetchImage.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([
+      15_000, 15_000, 10_000,
+    ]);
+    expect(createMedia).not.toHaveBeenCalled();
   });
 
   it("passes on the media write's own refusal", async () => {

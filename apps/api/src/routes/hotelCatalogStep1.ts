@@ -53,7 +53,8 @@ const GALLERY_MAX = 25;
 const PHOTO_IMPORT_BUDGET_MS = 40_000;
 
 export type HotelPhotoImports = {
-  fetchImage(url: string): Promise<GuardedImage>;
+  /** `timeoutMs`: what is left of the call's time for this one download. */
+  fetchImage(url: string, timeoutMs: number): Promise<GuardedImage>;
   createMedia(
     context: RequestContext,
     input: {
@@ -202,8 +203,16 @@ export async function registerHotelCatalogStep1Routes(
       // All photos are downloaded before any is stored: one refused url refuses the call.
       const downloads: { url: string; bytes: Buffer; contentType: ImportedImageType }[] = [];
       const refused: { url: string; code: string; message: string }[] = [];
+      const elapsed = () => (photoImports.now ?? Date.now)() - started;
+      const tooSlow = () =>
+        reply.status(503).send({
+          code: "photo_import_too_slow",
+          message: "No photo was added: this took too long. Send fewer photos per call.",
+        });
       for (const url of urls) {
-        const image = await photoImports.fetchImage(url);
+        const left = PHOTO_IMPORT_BUDGET_MS - elapsed();
+        if (left <= 0) return tooSlow();
+        const image = await photoImports.fetchImage(url, Math.min(15_000, left));
         if (image.ok) downloads.push({ url, bytes: image.bytes, contentType: image.contentType });
         else refused.push({ url, code: image.code, message: image.message });
       }
@@ -217,12 +226,7 @@ export async function registerHotelCatalogStep1Routes(
 
       const imported: { url: string; mediaObjectId: string; role: "cover" | "gallery" }[] = [];
       for (const [index, download] of downloads.entries()) {
-        if ((photoImports.now ?? Date.now)() - started > PHOTO_IMPORT_BUDGET_MS) {
-          return reply.status(503).send({
-            code: "photo_import_too_slow",
-            message: "No photo was added: this took too long. Send fewer photos per call.",
-          });
-        }
+        if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
         const role = download.url === coverUrl ? "cover" : "gallery";
         const created = await photoImports.createMedia(access.context, {
           purpose: role === "cover" ? "property.hero_image" : "property.gallery_image",
@@ -251,16 +255,36 @@ export async function registerHotelCatalogStep1Routes(
             .map(({ mediaObjectId }) => mediaObjectId),
         ],
       };
+      if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
+      // The photos already there keep their own alt text.
+      const kept = new Map(
+        state.presentationAssignments.map((each) => [
+          `${each.role}:${each.mediaObjectId}`,
+          each.altText,
+        ]),
+      );
+      const assignments = createHotelCatalogStep1MediaAssignments(
+        media,
+        state.readModel.displayName,
+      ).map((each) => {
+        const altText = kept.get(`${each.role}:${each.mediaObjectId}`);
+        return altText === undefined ? each : { ...each, altText };
+      });
+      const outerKey = readIdempotencyKey(request);
       const saved = await options.mediaCommands.replacePresentation({
         organizationId: access.context.selectedOrganization.organizationId,
         propertyId: access.propertyId,
         actorUserId: access.context.actor.internalUserId,
         audit: access.context.audit,
+        // A retry with the same Idempotency-Key never adds its photos twice: its new media
+        // differ, so the media command refuses the key's reuse (and the revision check would too).
         idempotencyKey: `hotel-photo-import:${createHash("sha256")
-          .update(JSON.stringify([access.propertyId, expectedProfileRevision, imported]))
+          .update(
+            JSON.stringify([access.propertyId, expectedProfileRevision, outerKey ?? imported]),
+          )
           .digest("hex")}`,
         expectedProfileRevision,
-        assignments: createHotelCatalogStep1MediaAssignments(media, state.readModel.displayName),
+        assignments,
         ...mediaNarrowing(access),
       });
       if (!saved.ok) {

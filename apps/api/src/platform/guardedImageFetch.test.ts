@@ -114,6 +114,12 @@ describe("downloading a photo an AI app sent (VAY-2726)", () => {
     ).toMatchObject({ ok: false, code: "not_an_image" });
   });
 
+  it("gives up on a name lookup that never answers", async () => {
+    expect(
+      await fetchGuardedImage(PHOTO, { lookup: () => new Promise(() => {}), timeoutMs: 20 }),
+    ).toMatchObject({ ok: false, code: "timeout" });
+  });
+
   it("gives up after its time, and on a name that can't be found", async () => {
     const hanging: PinnedImageRequest = ({ signal }) =>
       new Promise((_, reject) =>
@@ -144,6 +150,9 @@ describe("downloading a photo an AI app sent (VAY-2726)", () => {
       "192.168.1.1",
       "100.64.0.1",
       "fe80::1",
+      "::7f00:1",
+      "2002:7f00:1::",
+      "2001:0:4136::1",
       "nonsense",
     ]) {
       expect(isBlockedAddress(address)).toBe(true);

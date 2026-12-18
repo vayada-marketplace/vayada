@@ -74,9 +74,12 @@ for (const [network, prefix] of [
   BLOCKED.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 128],
+  ["::", 96], // the unspecified address and IPv4-compatible ones (::7f00:1)
   ["::1", 128],
   ["64:ff9b::", 96],
+  ["64:ff9b:1::", 48],
+  ["2001::", 32], // Teredo
+  ["2002::", 16], // 6to4, which carries an IPv4 address
   ["100::", 64],
   ["2001:db8::", 32],
   ["fc00::", 7],
@@ -154,8 +157,16 @@ export async function fetchGuardedImage(
   try {
     let addresses: { address: string; family: number }[];
     try {
-      addresses = await (options.lookup ?? ((name) => dnsLookup(name, { all: true })))(host);
+      // The lookup itself can't be cancelled; the timer still ends the wait for it.
+      addresses = await Promise.race([
+        (options.lookup ?? ((name) => dnsLookup(name, { all: true })))(host),
+        new Promise<never>((_, reject) =>
+          controller.signal.addEventListener("abort", () => reject(new Error("timeout"))),
+        ),
+      ]);
     } catch {
+      if (controller.signal.aborted)
+        return refuse("timeout", "The photo took too long to download.");
       return refuse("unreachable", `${host} could not be found.`);
     }
     // Every answer must be public: a name that also points inside is refused as a whole.

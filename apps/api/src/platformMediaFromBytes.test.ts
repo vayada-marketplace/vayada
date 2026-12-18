@@ -131,4 +131,19 @@ describe("a downloaded photo becomes a finished property photo (VAY-2726)", () =
     ).toMatchObject({ ok: false, code: "media_purpose_unavailable" });
     for (const each of [big, other, off]) expect(each.upload).not.toHaveBeenCalled();
   });
+
+  it("answers a failed upload as a refusal, not an error", async () => {
+    const failing = options();
+    failing.upload.mockRejectedValueOnce(new Error("S3 said 503"));
+    expect(
+      await createPropertyMediaFromBytes(failing.media, {
+        context,
+        purpose: "property.gallery_image",
+        propertyId,
+        filename: "p.jpg",
+        contentType: "image/jpeg",
+        bytes: Buffer.from([0xff, 0xd8, 0xff]),
+      }),
+    ).toMatchObject({ ok: false, code: "media_upload_failed" });
+  });
 });

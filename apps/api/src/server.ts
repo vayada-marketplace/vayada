@@ -3103,7 +3103,7 @@ const app = buildApp({
         mediaCommands: platformMediaRuntime.propertyMediaCommands,
         // VAY-2726: a new hotel's photos from the addresses an AI app (or person) sends.
         photoImports: {
-          fetchImage: (url: string) => fetchGuardedImage(url),
+          fetchImage: (url: string, timeoutMs: number) => fetchGuardedImage(url, { timeoutMs }),
           createMedia: (context, input) =>
             createPropertyMediaFromBytes(
               {
