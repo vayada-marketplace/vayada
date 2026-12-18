@@ -21,16 +21,21 @@ import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
  *   check's `channex_offers` reports that).
  * - emails_late: booking emails waiting over 30 minutes to be sent.
  * - emails_failed: each booking email that failed for good in the last 24 hours, once.
+ * - drift_more / drift_fewer: the availability drift check (VAY-2623, every 15 minutes after the booking-feed pull)
+ *   has an open alert: Channex shows more free rooms than the PMS (a room can sell twice) or fewer (sales lost)
+ *   on nights still wrong at its next check. Read from its alerts only: this check makes no Channex call.
  */
 export type DeliveryCheckKind =
   | "sync_stuck"
   | "send_stuck"
   | "nights_unconfirmed"
   | "emails_late"
-  | "emails_failed";
+  | "emails_failed"
+  | "drift_more"
+  | "drift_fewer";
 
 export type DeliveryCheckResult = MonitoredResult &
-  Readonly<{ kind: DeliveryCheckKind; count: number; since?: Date }>;
+  Readonly<{ kind: DeliveryCheckKind; count: number; since?: Date; first?: string }>;
 
 export type DeliveryProblems = Readonly<{
   channexHotels: readonly string[];
@@ -39,11 +44,19 @@ export type DeliveryProblems = Readonly<{
   /** Hotels whose sync reports offers it skips: their unconfirmed nights are the pricing check's. */
   skipping: ReadonlySet<string>;
   unconfirmedNights: ReadonlyMap<string, number>;
+  /** Open drift alerts per hotel and direction: nights, the first wrong night, and since when. */
+  drift: ReadonlyMap<string, { nights: number; first: string | null; since: Date }>;
   lateEmails: { count: number; since?: Date };
   failedEmails: readonly { id: string; type: string; at: Date }[];
   names: ReadonlyMap<string, string>;
   /** Parts that couldn't be read this run: unknown, so left out rather than reported as fixed. */
-  unread: Readonly<{ sync: boolean; sends: boolean; nights: boolean; late: boolean }>;
+  unread: Readonly<{
+    sync: boolean;
+    sends: boolean;
+    nights: boolean;
+    late: boolean;
+    drift: boolean;
+  }>;
 }>;
 
 const TEST_IDS = [...TEST_HOTEL_IDS];
@@ -148,6 +161,18 @@ const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
            AND initial.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified'))))
    GROUP BY 1`;
 
+/** The drift check's open alerts (channexOperationalAlerts.ts), per served hotel and direction. */
+const DRIFT_SQL = `SELECT alert.property_id::text AS "propertyId",
+         CASE alert.impact->>'errorType' WHEN 'channex_shows_more' THEN 'more' ELSE 'fewer' END AS direction,
+         sum(CASE WHEN jsonb_typeof(alert.impact->'nights') = 'number'
+               THEN (alert.impact->>'nights')::int ELSE 0 END)::int AS nights,
+         min(alert.impact->>'dateFrom') AS first, min(alert.first_occurred_at) AS since
+    FROM pms.channel_operational_alerts alert
+   WHERE alert.event_type = 'availability_drift' AND alert.resolved_at IS NULL
+     AND alert.impact->>'errorType' IN ('channex_shows_more', 'channex_shows_fewer')
+     AND ${SERVED_SQL("alert.property_id")}
+   GROUP BY 1, 2`;
+
 const LATE_EMAILS_SQL = `SELECT count(*)::int AS count,
          min(CASE WHEN status = 'running' THEN locked_at ELSE run_after END) AS since
     FROM platform.jobs
@@ -224,6 +249,15 @@ export async function readDeliveryProblems(
           [TEST_IDS],
         )
       : undefined;
+  const drift = hotels
+    ? await read<{
+        propertyId: string;
+        direction: "more" | "fewer";
+        nights: number;
+        first: string | null;
+        since: Date;
+      }>("drift", DRIFT_SQL, [TEST_IDS])
+    : undefined;
   return {
     channexHotels: hotels?.map((row) => row.id) ?? [],
     names: new Map(hotels?.flatMap((row) => (row.name ? [[row.id, row.name] as const] : [])) ?? []),
@@ -235,9 +269,15 @@ export async function readDeliveryProblems(
     ),
     skipping: new Set(skipping?.map((row) => row.propertyId)),
     unconfirmedNights: new Map(nights?.map((row) => [row.propertyId, row.nights])),
+    drift: new Map(
+      drift?.map((row) => [
+        `${row.propertyId}:${row.direction}`,
+        { nights: row.nights, first: row.first, since: row.since },
+      ]),
+    ),
     lateEmails: { count: late?.[0]?.count ?? 0, since: late?.[0]?.since ?? undefined },
     failedEmails: failed ?? [],
-    unread: { sync: !stuck, sends: !sends, nights: !nights, late: !late },
+    unread: { sync: !stuck, sends: !sends, nights: !nights, late: !late, drift: !drift },
   };
 }
 
@@ -280,6 +320,20 @@ export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckR
         count: nights,
       });
     }
+    if (!unread.drift) {
+      for (const direction of ["more", "fewer"] as const) {
+        const open = problems.drift.get(`${id}:${direction}`);
+        results.push({
+          key: `${id}:drift_${direction}`,
+          name,
+          kind: `drift_${direction}`,
+          ok: !open,
+          count: open?.nights ?? 0,
+          since: open?.since,
+          first: open?.first ?? undefined,
+        });
+      }
+    }
   }
   if (!unread.late) {
     results.push({
@@ -321,6 +375,10 @@ function problemText(result: DeliveryCheckResult): string {
       return `${result.name}: ${result.count} night(s) whose newest price send Channex hasn't confirmed for over an hour, although a price sync ran after it. Check the Channel manager page and the worker log.`;
     case "emails_late":
       return `${result.name}: ${result.count} waiting over 30 minutes to be sent${utc(result.since)}. Check next-api's email delivery and Resend.`;
+    case "drift_more":
+      return `${result.name}: Channex shows MORE free rooms than the PMS on ${result.count} night(s) from ${result.first}, still wrong at the drift check's next look${utc(result.since)}. A room can sell twice. The Channel manager page shows the alert.`;
+    case "drift_fewer":
+      return `${result.name}: Channex shows fewer free rooms than the PMS on ${result.count} night(s) from ${result.first}, still wrong at the drift check's next look${utc(result.since)}. Sales are lost, or an OTA booking hasn't come in yet.`;
     case "emails_failed":
       return `${result.name}: failed for good at ${result.since?.toISOString().slice(0, 16)}Z (platform.jobs, status dead_lettered). The guest or hotel didn't get it.`;
   }
@@ -332,6 +390,8 @@ const FIXED_TEXT: Record<DeliveryCheckKind, string> = {
   nights_unconfirmed: "Channex confirmed the newest send of every night",
   emails_late: "no booking email waits over 30 minutes any more",
   emails_failed: "",
+  drift_more: "Channex no longer shows more free rooms than the PMS",
+  drift_fewer: "Channex no longer shows fewer free rooms than the PMS",
 };
 
 /** Emails the database alarms' address once when a problem starts and once when it's fixed, per hotel and kind. */

@@ -23,6 +23,7 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
       [PROPERTIES, RUN],
     );
     await db.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      DELETE FROM pms.channel_operational_alerts WHERE property_id IN ('${PROPERTIES.join("','")}');
       DELETE FROM pms.channel_connections WHERE property_id IN ('${PROPERTIES.join("','")}');
       DELETE FROM pms.channel_binding_claims WHERE property_id IN ('${PROPERTIES.join("','")}');
       COMMIT`);
@@ -100,10 +101,42 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
     await bookingEmail("dead_lettered", "2 hours");
     await bookingEmail("dead_lettered", "30 hours");
 
+    // An open drift alert (VAY-2623) of the served hotel, and a resolved one that no longer counts.
+    for (const [key, resolved] of [
+      ["vay2720-more", false],
+      ["vay2720-fewer", true],
+    ] as const)
+      await db.query(
+        `INSERT INTO pms.channel_operational_alerts(property_id,connection_id,binding_generation,problem_key,
+           event_type,impact,first_occurred_at,last_occurred_at,resolved_at)
+         SELECT connection.property_id, connection.id,
+                coalesce(connection.binding_generation, gen_random_uuid()), $2, 'availability_drift', $3::jsonb,
+                now() - interval '20 minutes', now(), CASE WHEN $4::boolean THEN now() END
+           FROM pms.channel_connections connection WHERE connection.property_id = $1::uuid`,
+        [
+          STUCK,
+          key,
+          JSON.stringify({
+            roomTypeId: "cx-room",
+            dateFrom: "2027-01-02",
+            dateTo: "2027-01-03",
+            errorType: resolved ? "channex_shows_fewer" : "channex_shows_more",
+            nights: 2,
+          }),
+          resolved,
+        ],
+      );
+
     const after = await readDeliveryProblems(db);
 
     // Every read ran against the real schema (a failing read would only mark its part unread).
-    expect(after.unread).toEqual({ sync: false, sends: false, nights: false, late: false });
+    expect(after.unread).toEqual({
+      sync: false,
+      sends: false,
+      nights: false,
+      late: false,
+      drift: false,
+    });
     expect(after.channexHotels).toEqual(expect.arrayContaining(SERVED));
     expect(after.channexHotels).not.toContain(UNSERVED);
     expect(after.names.get(STUCK)).toBe("Delivery check 0");
@@ -113,6 +146,8 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
     expect(after.stuckSyncs.has(UNSERVED)).toBe(false);
     expect(after.sends.has(STUCK)).toBe(false);
     expect(after.unconfirmedNights.has(STUCK)).toBe(false);
+    expect(after.drift.get(`${STUCK}:more`)).toMatchObject({ nights: 2, first: "2027-01-02" });
+    expect(after.drift.has(`${STUCK}:fewer`)).toBe(false);
     expect(after.lateEmails.count - before.lateEmails.count).toBe(1);
     const known = new Set(before.failedEmails.map((email) => email.id));
     expect(after.failedEmails.filter((email) => !known.has(email.id))).toHaveLength(1);
