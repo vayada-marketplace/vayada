@@ -169,7 +169,10 @@ import {
   type SharedPropertyLaunchSettingsRepository,
 } from "./routes/sharedHotelSetupStatus.js";
 import { registerPropertyMediaRoutes } from "./routes/propertyMedia.js";
-import { registerHotelCatalogStep1Routes } from "./routes/hotelCatalogStep1.js";
+import {
+  registerHotelCatalogStep1Routes,
+  type HotelPhotoImports,
+} from "./routes/hotelCatalogStep1.js";
 import {
   registerBookingDesignRoutes,
   type BookingDesignRoutesOptions,
@@ -582,6 +585,7 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   hotelCatalogStep1?: {
     repository: HotelCatalogStep1Repository;
     mediaCommands: Pick<PropertyMediaCommandRepository, "replacePresentation">;
+    photoImports?: HotelPhotoImports;
   };
   bookingDesign?: BookingDesignRoutesOptions;
   bookingDesignReadiness?: BookingDesignReadinessRoutesOptions;

@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { authorityNarrowing, UnauthorizedError } from "@vayada/backend-auth";
+import {
+  authorityNarrowing,
+  narrowingAllowsChange,
+  UnauthorizedError,
+  type RequestContext,
+} from "@vayada/backend-auth";
 import {
   AuthorizationError,
   hasActiveEntitlement,
@@ -18,9 +23,11 @@ import {
   type SaveHotelCatalogStep1Result,
 } from "@vayada/domain-hotels";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 
 import type { HotelCatalogStep1Repository } from "../domains/hotelCatalogStep1Repository.js";
 import type { PropertyMediaCommandRepository } from "../domains/propertyMediaCommandRepository.js";
+import type { GuardedImage, ImportedImageType } from "../platform/guardedImageFetch.js";
 import { enforceRoutePolicy } from "./policy.js";
 
 type Step1Params = { propertyId?: string };
@@ -39,11 +46,41 @@ const PRODUCT_ACCESS: readonly ProductAccess[] = [
   { product: "pms", key: "property-management", resourceType: "pms_property" },
 ];
 
+/** VAY-2726: at most this many photos per import call (each is downloaded and sized at once). */
+export const PHOTO_IMPORTS_PER_CALL = 5;
+const GALLERY_MAX = 25;
+/** Past this, no new photo is started: the call answers before an AI app's 55 s cut-off. */
+const PHOTO_IMPORT_BUDGET_MS = 40_000;
+
+export type HotelPhotoImports = {
+  /** `timeoutMs`: what is left of the call's time for this one download. */
+  fetchImage(url: string, timeoutMs: number): Promise<GuardedImage>;
+  createMedia(
+    context: RequestContext,
+    input: {
+      purpose: "property.gallery_image" | "property.hero_image";
+      propertyId: string;
+      filename: string;
+      contentType: ImportedImageType;
+      bytes: Buffer;
+    },
+  ): Promise<{ ok: true; mediaObjectId: string } | { ok: false; code: string; message: string }>;
+  now?: () => number;
+};
+
+const PHOTO_IMPORT_BODY = z.strictObject({
+  expectedProfileRevision: z.number().int().positive(),
+  urls: z.array(z.string().min(1).max(2048)).min(1).max(PHOTO_IMPORTS_PER_CALL),
+  coverUrl: z.string().min(1).max(2048).optional(),
+});
+
 export async function registerHotelCatalogStep1Routes(
   app: FastifyInstance,
   options: {
     repository: HotelCatalogStep1Repository;
     mediaCommands: Pick<PropertyMediaCommandRepository, "replacePresentation">;
+    /** VAY-2726: photos from addresses, for a new hotel's setup; off without it. */
+    photoImports?: HotelPhotoImports;
   },
 ): Promise<void> {
   const authorized = new WeakMap<FastifyRequest, AuthorizedRequest>();
@@ -99,6 +136,7 @@ export async function registerHotelCatalogStep1Routes(
         idempotencyKey: mediaIdempotencyKey(idempotencyKey),
         expectedProfileRevision: parsed.expectedProfileRevision,
         assignments,
+        ...mediaNarrowing(access),
       });
       if (!mediaResult.ok) {
         return sendResult(
@@ -122,6 +160,151 @@ export async function registerHotelCatalogStep1Routes(
       }),
     );
   });
+
+  if (options.photoImports) {
+    const photoImports = options.photoImports;
+    app.post("/properties/:propertyId/photo-imports", { onRequest }, async (request, reply) => {
+      const access = requireAuthorized(authorized, request);
+      const started = (photoImports.now ?? Date.now)();
+      const body = PHOTO_IMPORT_BODY.safeParse(request.body);
+      if (!body.success) {
+        return invalidRequest(
+          reply,
+          `Send expectedProfileRevision and 1 to ${PHOTO_IMPORTS_PER_CALL} photo urls (coverUrl, if any, one of them).`,
+        );
+      }
+      const { expectedProfileRevision, urls, coverUrl } = body.data;
+      if (new Set(urls).size !== urls.length || (coverUrl && !urls.includes(coverUrl))) {
+        return invalidRequest(reply, "Each photo url once; coverUrl must be one of the urls.");
+      }
+      // An AI request may only change what its limits allow: refused before any download (and
+      // again inside the media write).
+      if (!narrowingAllowsChange(authorityNarrowing(access.context), access.propertyId)) {
+        return reply.status(404).send({ code: "property_not_found" });
+      }
+      const state = await options.repository.getState(scope(access));
+      if (!state) return reply.status(404).send({ code: "property_not_found" });
+      const current = state.readModel.profile.media;
+      if (state.readModel.profileRevision !== expectedProfileRevision) {
+        return reply.status(409).send({
+          code: "profile_revision_conflict",
+          message: "The hotel's profile changed; read it again and send its current revision.",
+          currentProfileRevision: state.readModel.profileRevision,
+        });
+      }
+      const galleryUrls = urls.filter((url) => url !== coverUrl);
+      if (current.galleryMediaObjectIds.length + galleryUrls.length > GALLERY_MAX) {
+        return reply.status(422).send({
+          code: "gallery_full",
+          message: `A hotel's gallery holds at most ${GALLERY_MAX} photos; it has ${current.galleryMediaObjectIds.length}.`,
+        });
+      }
+
+      // All photos are downloaded before any is stored: one refused url refuses the call.
+      const downloads: { url: string; bytes: Buffer; contentType: ImportedImageType }[] = [];
+      const refused: { url: string; code: string; message: string }[] = [];
+      const elapsed = () => (photoImports.now ?? Date.now)() - started;
+      const tooSlow = () =>
+        reply.status(503).send({
+          code: "photo_import_too_slow",
+          message: "No photo was added: this took too long. Send fewer photos per call.",
+        });
+      for (const url of urls) {
+        const left = PHOTO_IMPORT_BUDGET_MS - elapsed();
+        if (left <= 0) return tooSlow();
+        const image = await photoImports.fetchImage(url, Math.min(15_000, left));
+        if (image.ok) downloads.push({ url, bytes: image.bytes, contentType: image.contentType });
+        else refused.push({ url, code: image.code, message: image.message });
+      }
+      if (refused.length > 0) {
+        return reply.status(422).send({
+          code: "photo_refused",
+          message: "No photo was added: these addresses were refused.",
+          refused,
+        });
+      }
+
+      const imported: { url: string; mediaObjectId: string; role: "cover" | "gallery" }[] = [];
+      for (const [index, download] of downloads.entries()) {
+        if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
+        const role = download.url === coverUrl ? "cover" : "gallery";
+        const created = await photoImports.createMedia(access.context, {
+          purpose: role === "cover" ? "property.hero_image" : "property.gallery_image",
+          propertyId: access.propertyId,
+          filename: `photo-${index + 1}.${download.contentType.slice("image/".length).replace("jpeg", "jpg")}`,
+          contentType: download.contentType,
+          bytes: download.bytes,
+        });
+        if (!created.ok) {
+          return reply.status(422).send({
+            code: "photo_refused",
+            message: "No photo was added: vayada couldn't take this photo.",
+            refused: [{ url: download.url, code: created.code, message: created.message }],
+          });
+        }
+        imported.push({ url: download.url, mediaObjectId: created.mediaObjectId, role });
+      }
+
+      const cover = imported.find(({ role }) => role === "cover")?.mediaObjectId;
+      const media = {
+        coverMediaObjectId: cover ?? current.coverMediaObjectId,
+        galleryMediaObjectIds: [
+          ...current.galleryMediaObjectIds,
+          ...imported
+            .filter(({ role }) => role === "gallery")
+            .map(({ mediaObjectId }) => mediaObjectId),
+        ],
+      };
+      if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
+      // The photos already there keep their own alt text.
+      const kept = new Map(
+        state.presentationAssignments.map((each) => [
+          `${each.role}:${each.mediaObjectId}`,
+          each.altText,
+        ]),
+      );
+      const assignments = createHotelCatalogStep1MediaAssignments(
+        media,
+        state.readModel.displayName,
+      ).map((each) => {
+        const altText = kept.get(`${each.role}:${each.mediaObjectId}`);
+        return altText === undefined ? each : { ...each, altText };
+      });
+      const outerKey = readIdempotencyKey(request);
+      const saved = await options.mediaCommands.replacePresentation({
+        organizationId: access.context.selectedOrganization.organizationId,
+        propertyId: access.propertyId,
+        actorUserId: access.context.actor.internalUserId,
+        audit: access.context.audit,
+        // A retry with the same Idempotency-Key never adds its photos twice: its new media
+        // differ, so the media command refuses the key's reuse (and the revision check would too).
+        idempotencyKey: `hotel-photo-import:${createHash("sha256")
+          .update(
+            JSON.stringify([access.propertyId, expectedProfileRevision, outerKey ?? imported]),
+          )
+          .digest("hex")}`,
+        expectedProfileRevision,
+        assignments,
+        ...mediaNarrowing(access),
+      });
+      if (!saved.ok) {
+        const status = step1ErrorStatus(saved.error as SaveHotelCatalogStep1Error);
+        return reply.status(status).send(saved.error);
+      }
+      return reply.send({
+        propertyId: access.propertyId,
+        profileRevision: saved.response.profileRevision,
+        media,
+        imported,
+      });
+    });
+  }
+}
+
+/** VAY-2726: an AI request's limits for the media write (a person's request has none). */
+function mediaNarrowing(access: AuthorizedRequest) {
+  const narrowing = authorityNarrowing(access.context);
+  return narrowing ? { authorityNarrowing: narrowing } : {};
 }
 
 function authorize(request: FastifyRequest, reply: FastifyReply): AuthorizedRequest | null {

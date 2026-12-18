@@ -1,3 +1,5 @@
+import { narrowingAllowsChange, type AuthorityNarrowing } from "@vayada/backend-auth";
+
 import type { PlatformMediaServingConfig } from "../platform/mediaServing.js";
 import { advancePublicProfileRevision } from "../platform/sharedHotelSetupStatusReadModel.js";
 import {
@@ -61,6 +63,12 @@ export function createPropertyMediaCommandExecutor(config: {
     const platformAdminInput = isPlatformAdminHeroCommand(input)
       ? snapshotPlatformAdminHeroCommand(input)
       : null;
+    // VAY-2726: read before the snapshot, which keeps only the command's own fields.
+    const narrowing: AuthorityNarrowing | null | undefined =
+      "authorityNarrowing" in input
+        ? // Present but undefined is refused (narrowingAllowsChange), never read as a person's.
+          (input as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing
+        : null;
     let command = platformAdminInput ? null : snapshotCommand(input as InternalCommand);
     const occurredAt = now();
     const client = await pool.connect();
@@ -74,7 +82,10 @@ export function createPropertyMediaCommandExecutor(config: {
       const property = platformAdminInput
         ? await lockPlatformAdminProperty(client, platformAdminInput.propertyId)
         : await lockProperty(client, command!);
-      if (!property) {
+      if (
+        !property ||
+        (!platformAdminInput && !narrowingAllowsChange(narrowing, command!.propertyId))
+      ) {
         await client.query("ROLLBACK");
         return { ok: false, error: { code: "property_not_found" } };
       }

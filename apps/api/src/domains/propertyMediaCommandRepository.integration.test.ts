@@ -73,6 +73,29 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL property media publication saga"
     await admin.end();
   });
 
+  it("refuses inside its transaction a property an AI request's limits don't allow (VAY-2726)", async () => {
+    const before = await readPropertyRevision();
+    for (const authorityNarrowing of [
+      { access: "read" as const, propertyIds: [propertyId] },
+      { access: "change" as const, propertyIds: [] },
+    ]) {
+      await expect(
+        repository.replacePresentation({
+          ...presentationCommand(`integration-narrowed-${authorityNarrowing.access}`),
+          authorityNarrowing,
+        }),
+      ).resolves.toEqual({ ok: false, error: { code: "property_not_found" } });
+    }
+    expect(copyToPublic).not.toHaveBeenCalled();
+    await expect(readPropertyRevision()).resolves.toBe(before);
+    await expect(
+      repository.replacePresentation({
+        ...presentationCommand("integration-narrowed-allowed"),
+        authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+      }),
+    ).resolves.toMatchObject({ ok: true, response: { outcome: "updated" } });
+  });
+
   it("durably publishes, projects, replays, and removes reusable property media", async () => {
     const command = presentationCommand("integration-presentation-1");
     let inspectedCommittedCas = false;

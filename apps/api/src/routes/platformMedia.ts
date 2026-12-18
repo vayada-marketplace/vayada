@@ -2977,3 +2977,210 @@ function sourceFilename(sourceImageUrl: string, index: number): string {
     return `source-${index + 1}.jpg`;
   }
 }
+
+/** VAY-2726: the PUT a browser makes to a signed upload target, made by the server instead. */
+export type PlatformMediaServerUpload = (
+  target: Pick<PlatformMediaUploadTarget, "uploadUrl" | "headers" | "method">,
+  bytes: Buffer,
+) => Promise<void>;
+
+export const putToSignedUploadTarget: PlatformMediaServerUpload = async (target, bytes) => {
+  const answer = await fetch(target.uploadUrl, {
+    method: target.method,
+    headers: target.headers,
+    body: new Uint8Array(bytes),
+  });
+  if (!answer.ok) throw new Error(`Media staging upload failed with ${answer.status}.`);
+};
+
+/**
+ * VAY-2726: one photo the server downloaded becomes a finished private media object, exactly as a
+ * browser upload does: an upload session, the staged object, the same inspection, the ready
+ * sizes and the same rows. `context` is the already authorized caller (the person, or an AI app
+ * for them) with the property's setup right; its media is not attached to anything here.
+ */
+export async function createPropertyMediaFromBytes(
+  options: PlatformMediaRoutesOptions & { upload?: PlatformMediaServerUpload },
+  input: {
+    context: RequestContext;
+    purpose: "property.gallery_image" | "property.hero_image";
+    propertyId: string;
+    filename: string;
+    contentType: "image/jpeg" | "image/png" | "image/webp";
+    bytes: Buffer;
+  },
+): Promise<{ ok: true; mediaObjectId: string } | { ok: false; code: string; message: string }> {
+  const now = options.now ?? (() => new Date());
+  const policy = policyForPurpose(input.purpose);
+  if (!isPurposeEnabled(options, input.purpose)) {
+    return {
+      ok: false,
+      code: "media_purpose_unavailable",
+      message: "Photo uploads are not available right now.",
+    };
+  }
+  const request: PlatformMediaUploadSessionRequest = {
+    purpose: input.purpose,
+    visibility: "private",
+    resource: {
+      product: "hotel_catalog",
+      resourceType: "property",
+      resourceId: input.propertyId,
+      propertyId: input.propertyId,
+    },
+    files: [
+      {
+        clientFileId: "file_1",
+        filename: normalizeFilename(input.filename),
+        contentType: input.contentType,
+        sizeBytes: input.bytes.byteLength,
+      },
+    ],
+  };
+  const fileError = validateFiles(request.files, policy);
+  if (fileError) return { ok: false, ...fileError };
+  const persistence = await resolveRequestPersistence(options, {
+    operation: "create",
+    context: input.context,
+    request,
+  });
+  const repository = persistence?.repository ?? options.repository;
+  const targetResolver = persistence?.targetResolver ?? options.targetResolver;
+  const finalizer = persistence?.finalizer ?? options.finalizer;
+  try {
+    const resolved = await targetResolver.resolveTarget({
+      context: input.context,
+      request,
+      policy,
+    });
+    if (!resolved.ok) return { ok: false, code: resolved.code, message: resolved.message };
+    const sessionId = randomUUID();
+    const uploadSessionKey = `media.upload_session:${sessionId}`;
+    const stagingPrefix = `staging/${sessionId}`;
+    const file = request.files[0]!;
+    const uploadTargetId = randomUUID();
+    const stagingKey = `${stagingPrefix}/1/${file.filename}`;
+    const expiresAt = new Date(now().getTime() + 15 * 60 * 1000).toISOString();
+    const signed = await options.signer.signUploadTarget({
+      sessionId,
+      uploadTargetId,
+      stagingKey,
+      contentType: file.contentType,
+      sizeBytes: file.sizeBytes,
+      expiresAt,
+    });
+    const ownerOrganizationId = input.context.selectedOrganization.organizationId;
+    let created: PlatformMediaSessionRecord;
+    try {
+      created = await repository.createUploadSession({
+        context: input.context,
+        sessionId,
+        uploadSessionKey,
+        stagingPrefix,
+        request,
+        policy,
+        target: resolved.target,
+        ownerOrganizationId,
+        platformAdmin: false,
+        uploadTargets: [{ ...signed, clientFileId: "file_1", stagingKey }],
+        now: now().toISOString(),
+        expiresAt,
+        auditEvent: {
+          action: "platform_media.upload_session.created",
+          auditKey: uploadSessionKey,
+          actorUserId: input.context.actor.internalUserId,
+          organizationId: ownerOrganizationId,
+          targetType: "media_upload_session",
+          targetId: sessionId,
+          requestId: input.context.audit.requestId,
+          metadata: {
+            purpose: input.purpose,
+            requestedVisibility: "private",
+            resource: request.resource,
+            target: resolved.target,
+            fileCount: 1,
+            source: "photo_import",
+          },
+        },
+      });
+    } catch (error) {
+      if (error instanceof PlatformMediaPlanLimitError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      throw error;
+    }
+    try {
+      await (options.upload ?? putToSignedUploadTarget)(signed, input.bytes);
+    } catch {
+      return {
+        ok: false,
+        code: "media_upload_failed",
+        message: "The photo could not be stored; try again.",
+      };
+    }
+    const finalizeRequest: PlatformMediaFinalizeRequest = {
+      files: [
+        {
+          uploadTargetId: created.uploadTargets[0]!.uploadTargetId,
+          contentType: file.contentType,
+          sizeBytes: file.sizeBytes,
+        },
+      ],
+    };
+    const validation = validateFinalizeRequest(finalizeRequest, created);
+    if (!validation.ok) return validation;
+    const finalized = await inspectFinalizedFiles({
+      request: finalizeRequest,
+      session: created,
+      policy,
+      finalizer,
+    });
+    if (!finalized.ok) return finalized;
+    const variantSets: PlatformMediaVariantRecord[][] = [];
+    for (const [index, each] of finalized.files.entries()) {
+      variantSets.push(
+        await finalizer.generateVariants({
+          session: created,
+          file: each,
+          fileIndex: index,
+          policy,
+        }),
+      );
+    }
+    const completed = await repository.completeUploadSession({
+      session: created,
+      files: finalized.files,
+      variantSets,
+      bucketName: options.bucketName ?? "vayada-media-local",
+      now: now().toISOString(),
+      auditEvent: {
+        action: "platform_media.upload_session.finalized",
+        auditKey: `media.finalize:${sessionId}`,
+        actorUserId: created.actorUserId,
+        organizationId: created.ownerOrganizationId,
+        targetType: "media_object",
+        targetId: created.files[0]!.mediaId,
+        requestId: input.context.audit.requestId,
+        metadata: {
+          purpose: created.purpose,
+          requestedVisibility: created.requestedVisibility,
+          effectiveVisibility: created.effectiveVisibility,
+          target: created.target,
+          mediaIds: created.files.map(({ mediaId }) => mediaId),
+          variantNames: variantSets[0]?.map(({ variantName }) => variantName) ?? [],
+          source: "photo_import",
+        },
+      },
+    });
+    await cleanupUploadedFiles({
+      finalizer,
+      session: completed.uploadSession,
+      files: finalized.files,
+      timeoutMs: options.cleanupTimeoutMs ?? 5_000,
+      onError: () => undefined,
+    });
+    return { ok: true, mediaObjectId: completed.mediaObjects[0]!.mediaId };
+  } finally {
+    await persistence?.close();
+  }
+}

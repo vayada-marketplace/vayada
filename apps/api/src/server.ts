@@ -156,6 +156,8 @@ import {
   createKmsFinanceFolioRecipientDecoder,
   createKmsFinanceFolioRecipientEncoder,
 } from "./domains/financeFolioRecipientCodec.js";
+import { fetchGuardedImage } from "./platform/guardedImageFetch.js";
+import { createPropertyMediaFromBytes } from "./routes/platformMedia.js";
 import { createPgHotelMediaResolutionPort } from "./platform/hotelMediaResolver.js";
 import { createPgBookingWebEventSink } from "./platform/bookingWebEvents.js";
 import { createTargetBookingDashboardMetricsReadPort } from "./platform/bookingDashboard.js";
@@ -3107,6 +3109,19 @@ const app = buildApp({
     ? {
         repository: hotelCatalogStep1Repository,
         mediaCommands: platformMediaRuntime.propertyMediaCommands,
+        // VAY-2726: a new hotel's photos from the addresses an AI app (or person) sends.
+        photoImports: {
+          fetchImage: (url: string, timeoutMs: number) => fetchGuardedImage(url, { timeoutMs }),
+          createMedia: (context, input) =>
+            createPropertyMediaFromBytes(
+              {
+                ...platformMediaRuntime.routes,
+                resolveRequestPersistence:
+                  hotelSetupOrdinaryLogo?.uploads.resolveRequestPersistence,
+              },
+              { context, ...input },
+            ),
+        },
       }
     : undefined,
   bookingDesign: {
