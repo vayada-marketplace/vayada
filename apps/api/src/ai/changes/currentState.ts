@@ -161,7 +161,7 @@ const publication = z.object({ activeContentRevisionId: z.string().nullable() })
  * VAY-2725: whether the property's booking page was ever published (a live version), read as the
  * person through the tool call's delegation; a failure the change must stop on otherwise.
  */
-async function readBookingPageLive(
+export async function readBookingPageLive(
   app: FastifyInstance,
   context: RequestContext,
   propertyId: string,

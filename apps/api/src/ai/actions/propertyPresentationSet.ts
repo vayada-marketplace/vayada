@@ -48,7 +48,7 @@ export const propertyPresentationSet = defineChangeAction({
     "`amenities.keys`: every amenity it has, only from this list (map the listing's names; " +
     `leave out what has no match): ${amenityList}. ` +
     "Both are replaced: send the current ones you keep. Photos stay as they are. Only while " +
-    "the booking page was never published; a live hotel changes this in vayada.",
+    "the booking page isn't live; a live hotel changes this in vayada.",
   route: "PUT /api/hotel-setup/properties/:propertyId/steps/present-hotel",
   body: z.strictObject({
     expectedProfileRevision: z.number().int().min(1).max(2147483646),
