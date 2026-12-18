@@ -464,11 +464,18 @@ export function createMcpTools(app: FastifyInstance, options: McpToolsOptions): 
         }),
       );
     // VAY-2528: changes only where staff's changes switch is on for the account (all, mcp,
-    // changes); one that can't be read counts as off.
-    const changes =
-      changeCalls && (await options.changes!.changesState(connection.organizationId)) === "on"
-        ? mcpChangeActions(context)
-        : [];
+    // changes); one that can't be read counts as off. VAY-2725: with only MCP on, a new hotel's
+    // setup changes.
+    let changes: ChangeAction[] = [];
+    if (changeCalls) {
+      const offered = mcpChangeActions(context);
+      if ((await options.changes!.changesState(connection.organizationId)) === "on") {
+        changes = offered;
+      } else if (offered.some((action) => action.setupOnly)) {
+        const setupOn = (await options.changes!.setupState?.(connection.organizationId)) === "on";
+        changes = setupOn ? offered.filter((action) => action.setupOnly) : [];
+      }
+    }
     const session: McpSession = {
       actions: await offeredActions(context, options.limits),
       call: (action, input, jsonRpcId) => track(() => call(action, input, jsonRpcId)),

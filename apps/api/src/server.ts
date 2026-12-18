@@ -2446,6 +2446,8 @@ const app = buildApp({
                   find: aiChanges.find,
                   changesState: (organizationId: string) =>
                     aiSwitches.changesState("mcp", organizationId),
+                  // VAY-2725: a new hotel's setup changes need only MCP on.
+                  setupState: (organizationId: string) => aiSwitches.state("mcp", organizationId),
                   pmsOrigin: config.authSession.authSurfaceOrigins["pms-web"],
                   // VAY-2559: an AI app's Undo of its own change (undo_change).
                   undo: aiChanges.undo,
