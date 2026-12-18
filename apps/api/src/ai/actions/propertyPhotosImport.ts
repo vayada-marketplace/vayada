@@ -20,8 +20,9 @@ export const propertyPhotosImport = defineChangeAction({
     "listing (https://a0.muscache.com/... image addresses only; vayada downloads them). 1 to 5 " +
     "`urls` a call, JPEG, PNG or WebP, at most 10 MB each; call again for more (25 in the " +
     "gallery). `coverUrl`: one of them, as the booking page's cover photo instead. If any " +
-    "address is refused, none is added, and each refused one is named. Only while the booking " +
-    "page isn't live; a live hotel changes its photos in vayada.",
+    "address is refused, none is added, and each refused one is named. Undo takes back only " +
+    "the latest import, until anything else is saved in the hotel's setup. Only while the " +
+    "booking page isn't live; a live hotel changes its photos in vayada.",
   route: "POST /api/hotel-setup/properties/:propertyId/photo-imports",
   body: z.strictObject({
     expectedProfileRevision: z.number().int().min(1).max(2147483646),

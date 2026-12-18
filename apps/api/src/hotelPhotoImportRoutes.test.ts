@@ -1,6 +1,9 @@
 import type { LinkedResource, ProductEntitlement, RequestContext } from "@vayada/backend-auth";
 import { injectJson } from "@vayada/backend-test";
-import type { HotelCatalogStep1ReadModel } from "@vayada/domain-hotels";
+import {
+  parseReplacePropertyPresentationMediaRequest,
+  type HotelCatalogStep1ReadModel,
+} from "@vayada/domain-hotels";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildApp } from "./app.js";
@@ -336,20 +339,32 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
     expect((importedSince.mock.calls as unknown[][])[0]![0]).toBe(organizationId);
     today = 95;
     expect(
-      (await post({ expectedProfileRevision: 7, urls: [photo(1), photo(2)] })).statusCode,
+      (
+        await post({
+          expectedProfileRevision: 7,
+          urls: [photo(1), photo(2), photo(3), photo(4), photo(5)],
+        })
+      ).statusCode,
     ).toBe(200);
   });
 
-  it("answers the cover and gallery as they were, for Undo", async () => {
+  it("answers the cover and gallery as they were, in the order the media write takes, for Undo", async () => {
+    // Stored with a gap (a cover removed since): Undo's restore must still be a valid save.
     const { post } = setUp({
       assignments: [
-        { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 0 },
+        { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 4 },
       ],
     });
     const response = await post({ expectedProfileRevision: 7, urls: [photo(1)] });
     expect(response.body.previous).toEqual([
       { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 0 },
     ]);
+    expect(
+      parseReplacePropertyPresentationMediaRequest({
+        expectedProfileRevision: 8,
+        assignments: response.body.previous,
+      }),
+    ).not.toBeNull();
   });
 
   it("passes on the media write's own refusal", async () => {

@@ -282,13 +282,23 @@ export async function registerHotelCatalogStep1Routes(
           each.altText,
         ]),
       );
-      const assignments = createHotelCatalogStep1MediaAssignments(
-        media,
-        state.readModel.displayName,
-      ).map((each) => {
-        const altText = kept.get(`${each.role}:${each.mediaObjectId}`);
-        return altText === undefined ? each : { ...each, altText };
-      });
+      // In the step's order (cover first, then the gallery, numbered from 0), each keeping its
+      // own alt text: the media write takes no other order.
+      const ordered = (selection: typeof media) =>
+        createHotelCatalogStep1MediaAssignments(selection, state.readModel.displayName).map(
+          (each) => {
+            const altText = kept.get(`${each.role}:${each.mediaObjectId}`);
+            return altText === undefined ? each : { ...each, altText };
+          },
+        );
+      const assignments = ordered(media);
+      // What the cover and gallery were before, for the AI change's Undo.
+      const previous = ordered(current).map(({ mediaObjectId, role, altText, sortOrder }) => ({
+        mediaObjectId,
+        role,
+        altText,
+        sortOrder,
+      }));
       const outerKey = readIdempotencyKey(request);
       const saved = await options.mediaCommands.replacePresentation({
         organizationId: access.context.selectedOrganization.organizationId,
@@ -315,15 +325,7 @@ export async function registerHotelCatalogStep1Routes(
         profileRevision: saved.response.profileRevision,
         media,
         imported,
-        // What the cover and gallery were before, for the AI change's Undo.
-        previous: state.presentationAssignments.map(
-          ({ mediaObjectId, role, altText, sortOrder }) => ({
-            mediaObjectId,
-            role,
-            altText,
-            sortOrder,
-          }),
-        ),
+        previous,
       });
     });
   }
