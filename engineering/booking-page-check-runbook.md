@@ -9,7 +9,7 @@ next-api checks every live hotel booking page every 15 minutes, as a guest's bro
    first stay with an available room that has a price.
 
 It only reads: it creates no quote, no hold and no booking. "Live" means what the public site
-serves now. Our test hotels (`RESERVED_TEST_CHANNEX_IDS`) are left out.
+serves now. Only hotels published from the new setup (an active publication) are checked; an older public profile without one isn't. Our test hotels (`TEST_HOTEL_IDS`: the reserved Channex test hotels and the TEST ONLY hotels) are left out.
 
 ## Emails
 

@@ -10,7 +10,7 @@ import {
   listResult,
 } from "./bookingPageCheck.js";
 import type { MonitoringAlertStore } from "./monitoringAlert.js";
-import { RESERVED_TEST_CHANNEX_IDS } from "./pricingPublicationFreshness.js";
+import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 const page: LiveBookingPage = {
   propertyId: "p-1",
@@ -68,7 +68,11 @@ describe("listLiveBookingPages", () => {
       published: 3,
     });
     expect(findProfileBySlug).not.toHaveBeenCalledWith("old-tiga");
-    expect((query.mock.calls[0] as unknown[])[1]).toEqual([[...RESERVED_TEST_CHANNEX_IDS]]);
+    expect((query.mock.calls[0] as unknown[])[1]).toEqual([[...TEST_HOTEL_IDS]]);
+    // VAY-2718: only pages published from the new setup; an older public profile alone isn't one.
+    const sql = String((query.mock.calls[0] as unknown[])[0]);
+    expect(sql).toContain("distribution.active_public_booking_revision");
+    expect(sql).not.toContain("public_hotel_bookability_profiles");
   });
 });
 
