@@ -366,6 +366,52 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(undoSpecOf("prices_change_undo@1")).toBeUndefined();
   });
 
+  it("sets a new hotel's summary and amenities back at the profile revision the change left (VAY-2725)", () => {
+    const media = { coverMediaObjectId: null, galleryMediaObjectIds: [] };
+    const summary = "A quiet villa above the rice fields, ten minutes from the beach.";
+    const set = (undoState: Record<string, unknown> | null) =>
+      change(
+        "property_presentation_set@1",
+        {
+          expectedProfileRevision: 4,
+          locale: "en",
+          media,
+          shortDescription: `${summary} Now with a pool.`,
+          amenities: { reviewed: true, keys: ["wifi", "swimming_pool"] },
+        },
+        {
+          propertyId: P,
+          profileRevision: 5,
+          profile: {
+            locale: "en",
+            shortDescription: `${summary} Now with a pool.`,
+            amenities: { keys: ["wifi", "swimming_pool"] },
+            media,
+          },
+          outcome: "updated",
+        },
+        undoState,
+      );
+    expect(
+      plan(set({ shortDescription: summary, amenities: { reviewed: true, keys: ["wifi"] } })),
+    ).toMatchObject({
+      action: "property_presentation_set@1",
+      arguments: {
+        propertyId: P,
+        expectedProfileRevision: 5,
+        locale: "en",
+        media,
+        shortDescription: summary,
+        amenities: { reviewed: true, keys: ["wifi"] },
+      },
+    });
+    // A hotel that had no summary yet: setup needs one, so nothing to go back to.
+    expect(plan(set({ shortDescription: null, amenities: { reviewed: false, keys: [] } }))).toEqual(
+      { ok: false, reason: "not_undoable" },
+    );
+    expect(plan(set(null))).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(
@@ -497,6 +543,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "inbox_reply_draft_save@1",
       // VAY-2641: the prices a bulk price change set, where they are still as it left them.
       "prices_change@1",
+      // VAY-2725: a new hotel's summary and amenities before.
+      "property_presentation_set@1",
       "review_reply_draft_save@1",
       "room_block_create@1",
       "room_block_release@1",

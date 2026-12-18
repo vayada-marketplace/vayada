@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { RequestAuditMetadata } from "@vayada/backend-auth";
+import {
+  narrowingAllowsChange,
+  type AuthorityNarrowing,
+  type RequestAuditMetadata,
+} from "@vayada/backend-auth";
 import {
   HOTEL_CATALOG_AMENITIES,
   HOTEL_CATALOG_CONTENT_LOCALES,
@@ -45,6 +49,9 @@ export type HotelCatalogStep1Scope = {
   organizationId: string;
   propertyId: string;
   actorUserId: string;
+  /** An AI request's limits (VAY-2725): a write is refused unless they allow changing the
+   * property. Missing or null: a person's own request. */
+  authorityNarrowing?: AuthorityNarrowing | null;
 };
 
 export type HotelCatalogStep1State = {
@@ -416,6 +423,11 @@ async function lockAuthorizedProperty(
   scope: HotelCatalogStep1Scope,
   readOnly = false,
 ): Promise<PropertyRow | null> {
+  // The AI's limits are checked here, inside the write's transaction, too (VAY-2725;
+  // ai/actions/authoritySites.ts hotel_catalog_setup_scope).
+  if (!readOnly && !narrowingAllowsChange(scope.authorityNarrowing ?? null, scope.propertyId)) {
+    return null;
+  }
   const result = await client.query<PropertyRow>(
     `SELECT property.id::text AS "propertyId",
             property.display_name AS "displayName",

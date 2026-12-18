@@ -19,7 +19,7 @@ import type { BookingPublicationRoutesOptions } from "../../routes/bookingPublic
 import type { PmsReview, PmsReviewRepository } from "../../routes/pmsReviews.js";
 import { WORLD, worldAuthorization, worldContext } from "../actions/actionTestWorld.fixtures.js";
 import { pricingSnapshot } from "../actions/combinedFixtures.fixtures.js";
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { HOTEL_IS_LIVE, type ChangeAction } from "../actions/defineChangeAction.js";
 import { pricesBasis } from "../actions/pricesChange.fixtures.js";
 import { CHANGE_ACTIONS, findChangeAction } from "../actions/registry.js";
 import { readCurrentState } from "./currentState.js";
@@ -336,6 +336,16 @@ async function read(
     bookingChangeRequestRepository: changeRequests,
     bookingHostActions: hostActions,
     bookingPublication: bookingPublication(),
+    // VAY-2725: setup's "Present your hotel" step (read only here).
+    hotelCatalogStep1: {
+      repository: {
+        async getState({ propertyId }: { propertyId: string }) {
+          return { readModel: presentHotel(propertyId), presentationAssignments: [] };
+        },
+        async close() {},
+      },
+      mediaCommands: {},
+    } as unknown as NonNullable<Parameters<typeof buildApp>[0]>["hotelCatalogStep1"],
     replacementPricing: {
       commands: () => ({
         read: async (propertyId: string) => pricingSnapshot(propertyId),
@@ -348,6 +358,27 @@ async function read(
   const context = await worldContext(user, ORG_A, permissions);
   return readCurrentState(app, context, change(key), input);
 }
+
+/** VAY-2725: the step as GET .../steps/present-hotel answers. */
+const presentHotel = (propertyId: string) => ({
+  contractVersion: "hotel-catalog-step1.v1",
+  propertyId,
+  displayName: "Villa",
+  profileRevision: 4,
+  supportedLocales: ["en"],
+  profile: {
+    locale: "en",
+    shortDescription: "A quiet villa above the rice fields, ten minutes from the beach.",
+    publicSlug: null,
+    amenities: { reviewed: true, keys: ["wifi"] },
+    media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+  },
+  baseRevisions: {
+    "hotel_catalog.profile": "profile:4",
+    "hotel_catalog.media": "profile:4",
+    "hotel_catalog.amenities": "profile:4",
+  },
+});
 
 /** The property has never published prices: the bulk change's read answers 404. */
 let unpublished = false;
@@ -412,6 +443,42 @@ describe("the versions vayada reads when the AI asks (VAY-2524)", () => {
       reason: "not_allowed",
     });
     expect(publications).toHaveLength(before);
+  });
+
+  it("reads a new hotel's setup step only while its booking page was never published (VAY-2725)", async () => {
+    const permissions: PermissionKey[] = [
+      ...READS,
+      "hotel_catalog.setup.manage",
+      "booking.settings.manage",
+    ];
+    const ask = (granted = permissions) =>
+      read("property_presentation_set@1", { propertyId: P1 }, { permissions: granted });
+    publicationState = { readiness: "blocked", activeContentRevisionId: null, publishing: false };
+    expect(await ask()).toEqual({
+      ok: true,
+      values: {
+        expectedProfileRevision: 4,
+        locale: "en",
+        media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+      },
+      // What Undo sets back.
+      undoState: {
+        shortDescription: "A quiet villa above the rice fields, ten minutes from the beach.",
+        amenities: { reviewed: true, keys: ["wifi"] },
+      },
+    });
+    // Live: vayada's no, before the step is read.
+    publicationState = {
+      ...publicationState,
+      activeContentRevisionId: "f0f0f0f0-0000-4000-8000-000000000001",
+    };
+    expect(await ask()).toEqual({ ok: false, reason: "refused", refusal: HOTEL_IS_LIVE });
+    // Without the right to read the publication: not allowed.
+    expect(await ask(permissions.filter((key) => key !== "booking.settings.manage"))).toEqual({
+      ok: false,
+      reason: "not_allowed",
+    });
+    publicationState = { readiness: "ready", activeContentRevisionId: null, publishing: false };
   });
 
   it("reads every change to a record that exists from its own read route", async () => {

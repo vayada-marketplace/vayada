@@ -383,6 +383,60 @@ describe("undo_change (VAY-2559)", () => {
     );
   });
 
+  it("undoes a setup change only while the booking page isn't live (VAY-2725)", async () => {
+    const summary = "A quiet villa above the rice fields, ten minutes from the beach.";
+    const presentation = () =>
+      made({
+        action: "property_presentation_set",
+        arguments: {
+          propertyId: P1,
+          expectedProfileRevision: 4,
+          locale: "en",
+          media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+          shortDescription: `${summary} Now with a pool.`,
+          amenities: { reviewed: true, keys: ["wifi", "swimming_pool"] },
+        },
+        undoState: { shortDescription: summary, amenities: { reviewed: true, keys: ["wifi"] } },
+        result: {
+          propertyId: P1,
+          profileRevision: 5,
+          profile: {
+            locale: "en",
+            shortDescription: `${summary} Now with a pool.`,
+            amenities: { keys: ["wifi", "swimming_pool"] },
+            media: { coverMediaObjectId: null, galleryMediaObjectIds: [] },
+          },
+          outcome: "updated",
+        },
+      });
+    const SETUP: PermissionKey[] = ["hotel_catalog.setup.manage", "booking.settings.manage"];
+    for (const live of [true, null]) {
+      const change = presentation();
+      const { undo, log, call } = setUp([change]);
+      Object.assign(undo, { bookingPageLive: vi.fn(async () => live) });
+      expect(await call({ pendingActionId: change.id }, SETUP)).toMatchObject({
+        ok: true,
+        data: {
+          state: "hotel_live",
+          message: expect.stringMatching(/^Not undone: this hotel's booking page is live/),
+        },
+      });
+      expect(undo.startUndo).not.toHaveBeenCalled();
+      expect(log.rows.at(-1)).toMatchObject({ outcome: "refused", errorCode: "hotel_live" });
+    }
+    const change = presentation();
+    const { undo, call } = setUp([change]);
+    Object.assign(undo, { bookingPageLive: vi.fn(async () => false) });
+    expect(await call({ pendingActionId: change.id }, SETUP)).toMatchObject({
+      ok: true,
+      data: { state: "undone" },
+    });
+    expect(undo.started[0]).toMatchObject({
+      action: { name: "property_presentation_set", version: 1 },
+      arguments: { expectedProfileRevision: 5, shortDescription: summary },
+    });
+  });
+
   it("leaves prices that need the charges statement to the person, in vayada (VAY-2641)", async () => {
     const prices = (chargesStatement: boolean) =>
       made({

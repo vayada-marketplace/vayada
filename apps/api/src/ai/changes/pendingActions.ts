@@ -15,7 +15,7 @@ import { hasActiveLinkedResource, hasPermission } from "@vayada/backend-authoriz
 import type { HttpErrorEnvelope } from "@vayada/backend-http";
 import type { FastifyInstance, FastifyPluginOptions, FastifyReply, FastifyRequest } from "fastify";
 
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { changeNeeds, type ChangeAction } from "../actions/defineChangeAction.js";
 import { findChangeAction } from "../actions/registry.js";
 import type {
   AiOperation,
@@ -156,11 +156,11 @@ const impersonated = (context: RequestContext) => context.actor.providerIdentity
 /** The person may make this change on this property now: its permissions and the property. */
 export function mayMakeChange(
   context: RequestContext,
-  action: Pick<ChangeAction, "permission" | "alsoNeeds">,
+  action: Pick<ChangeAction, "permission" | "alsoNeeds" | "setupOnly">,
   propertyId: string,
 ): boolean {
   return (
-    [action.permission, ...(action.alsoNeeds ?? [])].every((key) => hasPermission(context, key)) &&
+    changeNeeds(action).every((key) => hasPermission(context, key)) &&
     hasActiveLinkedResource(context, {
       product: "hotel_catalog",
       resourceType: "property",

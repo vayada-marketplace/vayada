@@ -15,8 +15,9 @@ import { createPgAiOperationStore, type AiOperation } from "../executor/operatio
 import type { AiConnectionStore } from "../mcp/connections.js";
 import { startAiChangeRecoveryWorker } from "../executor/recoveryWorker.js";
 import { createPgChangeCaps } from "./changeCaps.js";
-import { readCurrentState } from "./currentState.js";
+import { readBookingPageLive, readCurrentState } from "./currentState.js";
 import type { ChangeListRouteOptions } from "../undo/changeListRoutes.js";
+import type { McpUndo } from "../undo/mcpUndo.js";
 import type { UndoRouteOptions } from "../undo/undoRoutes.js";
 import type { PendingActionRouteOptions } from "./pendingActions.js";
 import { createPgGuestDataReads, createPgGuestTextReads } from "./guestDataReads.js";
@@ -132,7 +133,13 @@ export function createAiChangesRuntime(config: {
         return executor.startUndo(undo);
       },
       allowedOrigins: config.allowedOrigins,
-    } satisfies UndoRouteOptions,
+      // VAY-2725: the MCP undo of a setup-only change checks the booking page isn't live.
+      async bookingPageLive(context, propertyId) {
+        if (!started) return null;
+        const live = await readBookingPageLive(started, context, propertyId);
+        return typeof live === "boolean" ? live : null;
+      },
+    } satisfies UndoRouteOptions & McpUndo,
     /**
      * For buildApp: the list of AI changes with their Undo (VAY-2559). Like Undo, not tied to AI
      * being on: what AI did stays visible after it is switched off.

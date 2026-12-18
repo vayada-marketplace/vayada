@@ -10,8 +10,14 @@
 // answer reaches the model or the log.
 import { DelegationRefusedError, type RequestContext } from "@vayada/backend-auth";
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 
-import type { ChangeAction, ChangeRefusal } from "../actions/defineChangeAction.js";
+import {
+  HOTEL_IS_LIVE,
+  SETUP_ONLY_READ,
+  type ChangeAction,
+  type ChangeRefusal,
+} from "../actions/defineChangeAction.js";
 import { splitRouteKey } from "../actions/defineRouteAction.js";
 import { runDelegatedPreview, runDelegatedRead } from "../delegatedRead.js";
 import { undoSpecOf } from "../undo/inverses.js";
@@ -45,6 +51,11 @@ export async function readCurrentState(
   action: ChangeAction,
   input: Readonly<Record<string, unknown>>,
 ): Promise<CurrentState> {
+  if (action.setupOnly) {
+    const live = await readBookingPageLive(app, context, String(input["propertyId"]));
+    if (live !== false)
+      return live === true ? { ok: false, reason: "refused", refusal: HOTEL_IS_LIVE } : live;
+  }
   const read = action.currentState;
   if (!read) return { ok: true, values: {} };
   const [, routeUrl] = splitRouteKey(read.route);
@@ -142,4 +153,32 @@ export async function readCurrentState(
     ...(answerBy !== null ? { answerBy } : {}),
     ...(money ? { money } : {}),
   };
+}
+
+const publication = z.object({ activeContentRevisionId: z.string().nullable() });
+
+/**
+ * VAY-2725: whether the property's booking page was ever published (a live version), read as the
+ * person through the tool call's delegation; a failure the change must stop on otherwise.
+ */
+export async function readBookingPageLive(
+  app: FastifyInstance,
+  context: RequestContext,
+  propertyId: string,
+): Promise<boolean | Extract<CurrentState, { ok: false }>> {
+  const [, routeUrl] = splitRouteKey(SETUP_ONLY_READ);
+  let answer: Awaited<ReturnType<typeof runDelegatedRead>>;
+  try {
+    answer = await runDelegatedRead(app, { context, routeUrl, params: { propertyId } });
+  } catch (error) {
+    if (error instanceof DelegationRefusedError) return { ok: false, reason: "not_allowed" };
+    throw error;
+  }
+  if (answer.statusCode === 401 || answer.statusCode === 403) {
+    return { ok: false, reason: "not_allowed" };
+  }
+  if (answer.statusCode === 404) return { ok: false, reason: "missing" };
+  const parsed = answer.statusCode === 200 ? publication.safeParse(answer.body) : null;
+  if (!parsed?.success) return { ok: false, reason: "unavailable" };
+  return parsed.data.activeContentRevisionId !== null;
 }

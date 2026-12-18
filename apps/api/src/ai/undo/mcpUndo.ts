@@ -27,6 +27,11 @@ import { isUnsureUndo, pricesNoun, undoneCounts, undoView, type UndoState } from
 export type McpUndo = {
   store: Pick<AiOperationStore, "findUndo"> & Partial<Pick<AiOperationStore, "propertyTimeZone">>;
   startUndo(undo: ProposedUndo): Promise<AiOperation>;
+  /**
+   * VAY-2725: whether the property's booking page is live, read as the person; anything but
+   * false (a failed read) means the AI app may not undo a setup-only change.
+   */
+  bookingPageLive?(context: RequestContext, propertyId: string): Promise<boolean | null>;
 };
 
 export const UNDO_CHANGE_TOOL = "undo_change";
@@ -54,7 +59,8 @@ type UndoChangeState =
   | "redone"
   | "not_undoable"
   | "not_done"
-  | "undo_in_vayada";
+  | "undo_in_vayada"
+  | "hotel_live";
 
 /** What undo_change answers, as the AI app reads it. */
 export const UNDO_ANSWER = z.object({
@@ -87,6 +93,8 @@ const MESSAGE: Record<UndoChangeState, string> = {
   not_undoable: "vayada can't undo this change. Nothing was changed.",
   not_done:
     "This change was not made, so there is nothing to undo. change_status tells how it stands.",
+  hotel_live:
+    "Not undone: this hotel's booking page is live, so AI apps no longer change its setup. The person can undo it with Undo in vayada (Settings, AI changes), or change it in Booking Admin. Nothing was changed.",
   undo_in_vayada:
     "Not undone: this hotel's prices need the person to confirm they include all mandatory taxes and fees, so only the person can undo this change, with Undo in vayada (Settings, AI changes). Nothing was changed.",
 };
@@ -112,6 +120,7 @@ const OUTCOME: Record<UndoChangeState, AiActionOutcome> = {
   not_undoable: "refused",
   not_done: "refused",
   undo_in_vayada: "refused",
+  hotel_live: "refused",
 };
 
 export function createMcpUndoCalls(options: {
@@ -249,6 +258,14 @@ export function createMcpUndoCalls(options: {
             message: "The person's vayada access doesn't allow undoing this. Nothing was changed.",
           },
         };
+      }
+      // VAY-2725: a setup-only change is an AI app's only while the booking page was never
+      // published; on a live hotel (or when vayada can't tell) its undo is made in vayada.
+      if (
+        plan.action.setupOnly &&
+        (await options.undo.bookingPageLive?.(context, own.propertyId).catch(() => null)) !== false
+      ) {
+        return answer(own, "hotel_live");
       }
       // Running the undo's request holds a slot, as a read does.
       const release = await options.limits.slot("general");

@@ -10,7 +10,7 @@ import type { RequestContext } from "@vayada/backend-auth";
 import { z } from "zod";
 
 import type { AiActionLog } from "../actionLog/actionLog.js";
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { changeNeeds, type ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS, surfaceOf } from "../actions/registry.js";
 import {
   admissionError,
@@ -324,8 +324,7 @@ export function mcpChangeActions(
   const held = new Set(context.membership.permissions);
   return actions.filter(
     (action) =>
-      action.surfaces.includes("mcp") &&
-      [action.permission, ...(action.alsoNeeds ?? [])].every((key) => held.has(key)),
+      action.surfaces.includes("mcp") && changeNeeds(action).every((key) => held.has(key)),
   );
 }
 

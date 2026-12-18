@@ -5,6 +5,7 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { HOTEL_CATALOG_AMENITIES } from "@vayada/domain-hotels";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 
 import { aiPriceRefusal, aiPriceRequestBreaches } from "../../domains/aiPriceLimits.js";
@@ -31,10 +32,7 @@ import {
   markPaidProblem,
   type MarkPaidState,
 } from "../actions/bookingMarkPaid.js";
-import {
-  requestAcceptProblem,
-  type RequestAcceptState,
-} from "../actions/bookingRequestAccept.js";
+import { requestAcceptProblem, type RequestAcceptState } from "../actions/bookingRequestAccept.js";
 import { CLOSED_ROOM_LINE_STATUSES, LIVE_BOOKING_STATUSES } from "../actions/bookingRoomLines.js";
 import { pricesChangeRequest, type PricesChangeBasis } from "../actions/pricesChange.js";
 import { canonicalJson } from "../executor/operationStore.js";
@@ -702,6 +700,30 @@ const roomStatusSet: CardWriter = async (input) => {
   };
 };
 
+/** VAY-2725: a new hotel's summary and amenities, from what the change carries (no read). */
+const propertyPresentationSet: CardWriter = async (input) => {
+  const summary = str(input.arguments.shortDescription).trim();
+  const amenities = (input.arguments.amenities ?? {}) as { keys?: unknown };
+  const keys = Array.isArray(amenities.keys) ? amenities.keys.map(String) : [];
+  if (!summary) throw new CardTargetMissingError();
+  const names = keys.map(
+    (key) => HOTEL_CATALOG_AMENITIES[key as keyof typeof HOTEL_CATALOG_AMENITIES] ?? key,
+  );
+  return {
+    question: "Save the hotel's summary and amenities?",
+    doneTitle: "Saved the hotel's summary and amenities",
+    yesLabel: "Yes, save them",
+    details: [
+      { label: "Summary", value: summary.length > 160 ? `${summary.slice(0, 157)}...` : summary },
+      { label: "Amenities", value: names.length ? listText(names) : "none" },
+    ],
+    effects: [
+      "Guests see them once the booking page is published.",
+      "Photos, rooms and prices don't change.",
+    ],
+  };
+};
+
 /** The changes in a guest conversation: sorting it, a draft, a message (VAY-2532). */
 function threadWriter(
   write: (
@@ -1113,10 +1135,13 @@ function restAfter(charged: CardMoney, total: CardMoney): string[] {
   };
   const paid = cents(charged.amountDecimal);
   const all = cents(total.amountDecimal);
-  if (paid === null || all === null || charged.currency !== total.currency || all <= paid) return [];
+  if (paid === null || all === null || charged.currency !== total.currency || all <= paid)
+    return [];
   const rest = all - paid;
   const amountDecimal = `${rest / 100n}.${String(rest % 100n).padStart(2, "0")}`;
-  return [`The rest, ${acceptMoneyText({ amountDecimal, currency: total.currency })}, is left to pay.`];
+  return [
+    `The rest, ${acceptMoneyText({ amountDecimal, currency: total.currency })}, is left to pay.`,
+  ];
 }
 
 /** Undo of an added note (VAY-2559): no AI asks for it. */
@@ -2591,6 +2616,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_block_release_many@1": roomBlockReleaseMany,
   "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
+  "property_presentation_set@1": propertyPresentationSet,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
   "thread_reopen@1": threadReopen,
