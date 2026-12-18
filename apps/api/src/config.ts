@@ -345,6 +345,8 @@ export type ApiConfig = {
   pmsCalendarAutoOpenSchedulerIntervalMs: number;
   /** Kill switch for the hourly published-pricing freshness check (VAY-2088); on by default. */
   pricingPublicationFreshnessCheckEnabled: boolean;
+  /** VAY-2718: every 15 minutes, every live booking page opens and shows a priced room. */
+  bookingPageCheckEnabled: boolean;
   pricingPublicationFreshnessIntervalMs: number;
   /** Recipient of the at-most-daily stale-pricing email; unset sends none (log line only). */
   pricingPublicationFreshnessAlertEmail?: string;
@@ -1892,6 +1894,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       "PRICING_PUBLICATION_FRESHNESS_CHECK_ENABLED",
       true,
     ),
+    bookingPageCheckEnabled: readBooleanEnv(env, "BOOKING_PAGE_CHECK_ENABLED", true),
     pricingPublicationFreshnessIntervalMs: readPricingPublicationFreshnessIntervalEnv(env),
     pricingPaymentRepublishEnabled: readBooleanEnv(env, "PRICING_PAYMENT_REPUBLISH_ENABLED", true),
     pricingPaymentRepublishIntervalMs: readPricingPaymentRepublishIntervalEnv(env),

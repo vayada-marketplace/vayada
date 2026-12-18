@@ -1644,6 +1644,11 @@ describe("api config", () => {
     ).toBe(false);
   });
 
+  it("checks live booking pages unless switched off (VAY-2718)", () => {
+    expect(loadConfig({}).bookingPageCheckEnabled).toBe(true);
+    expect(loadConfig({ BOOKING_PAGE_CHECK_ENABLED: "false" }).bookingPageCheckEnabled).toBe(false);
+  });
+
   it("checks published pricing freshness hourly unless switched off", () => {
     expect(loadConfig({})).toMatchObject({
       pricingPublicationFreshnessCheckEnabled: true,
