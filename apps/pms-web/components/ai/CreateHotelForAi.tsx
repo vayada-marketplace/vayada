@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import type { SetupTrack } from "@vayada/domain-hotels";
+import { SHARED_PROPERTY_TYPE_OPTIONS, type SetupTrack } from "@vayada/domain-hotels";
 import { COUNTRY_OPTIONS } from "@vayada/locale-constants";
 import PhoneNumberInput, { phoneCountryOrEmpty } from "@/components/PhoneNumberInput";
 import { useTranslation } from "@/lib/i18n";
@@ -55,6 +55,7 @@ export default function CreateHotelForAi({
   const { t } = useTranslation();
   const [draft, setDraft] = useState<AiConnectHotelDraft>({
     displayName: "",
+    propertyType: "",
     countryCode: "",
     city: "",
     streetAddress: "",
@@ -103,7 +104,9 @@ export default function CreateHotelForAi({
     }
   }
 
-  const field = (name: "displayName" | "countryCode" | "city" | "streetAddress" | "email") => ({
+  const field = (
+    name: "displayName" | "propertyType" | "countryCode" | "city" | "streetAddress" | "email",
+  ) => ({
     value: draft[name],
     onChange: (event: { target: { value: string } }) =>
       setDraft((current) => ({ ...current, [name]: event.target.value })),
@@ -119,6 +122,17 @@ export default function CreateHotelForAi({
       <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
         {t("aiConnect.hotel.name")}
         <input className={input} maxLength={200} required {...field("displayName")} />
+      </label>
+      <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
+        {t("aiConnect.hotel.type")}
+        <select className={input} required {...field("propertyType")}>
+          <option value="">{t("aiConnect.hotel.chooseType")}</option>
+          {SHARED_PROPERTY_TYPE_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {t(`aiConnect.hotel.types.${option.value}`)}
+            </option>
+          ))}
+        </select>
       </label>
       <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
         {t("aiConnect.hotel.country")}

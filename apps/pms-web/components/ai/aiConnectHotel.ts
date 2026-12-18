@@ -1,5 +1,6 @@
 import type { CreatePropertyProfileRequest, SetupTrack } from "@vayada/domain-hotels";
 import type { SharedHotelSetupApi } from "@vayada/product-onboarding";
+import { SHARED_PROPERTY_TYPE_OPTIONS } from "@vayada/domain-hotels";
 import { defaultTimezoneForCountry } from "@vayada/product-onboarding/timezones";
 
 import { phoneCountryOrEmpty, phoneToE164 } from "@/components/PhoneNumberInput";
@@ -12,6 +13,8 @@ import {
 /** VAY-2723: what the connect page asks a new hotel before its AI app fills in the rest. */
 export type AiConnectHotelDraft = {
   displayName: string;
+  /** A SHARED_PROPERTY_TYPE_OPTIONS value: hotel, villa, guesthouse… */
+  propertyType: string;
   countryCode: string;
   city: string;
   streetAddress: string;
@@ -20,6 +23,10 @@ export type AiConnectHotelDraft = {
   phoneCountry: string;
   phoneNumber: string;
 };
+
+const PROPERTY_TYPES: ReadonlySet<string> = new Set(
+  SHARED_PROPERTY_TYPE_OPTIONS.map((option) => option.value),
+);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -30,14 +37,14 @@ const phoneCountry = (draft: AiConnectHotelDraft) =>
 /**
  * The smallest complete hotel the setup API creates: the time zone is the country's (the AI app
  * or the hotel can change it), the email and phone are the hotel's contacts for guests (as in
- * Booking Admin's quick setup), and the map stays hidden. "hotel" is the starting type; the AI
- * app changes it to the listing's type (villa, guesthouse…).
+ * Booking Admin's quick setup), and the map stays hidden. The owner picks the type (decision 11, 2026-12-18:
+ * AI apps don't change the profile).
  */
 export function aiConnectHotelRequest(draft: AiConnectHotelDraft): CreatePropertyProfileRequest {
   const countryCode = draft.countryCode.trim().toUpperCase();
   return {
     displayName: draft.displayName.trim(),
-    propertyType: "hotel",
+    propertyType: draft.propertyType,
     location: {
       countryCode,
       city: draft.city.trim(),
@@ -71,6 +78,7 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
   return (
     draft.displayName.trim().length > 0 &&
     draft.displayName.trim().length <= 200 &&
+    PROPERTY_TYPES.has(draft.propertyType) &&
     /^[A-Za-z]{2}$/.test(draft.countryCode.trim()) &&
     defaultTimezoneForCountry(draft.countryCode) !== "" &&
     draft.city.trim().length > 0 &&

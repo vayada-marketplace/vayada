@@ -6,6 +6,7 @@ import {
 } from "./aiConnectHotel";
 
 const draft = {
+  propertyType: "villa",
   displayName: "  Romansa Villa ",
   countryCode: "id",
   city: " Ubud ",
@@ -44,7 +45,7 @@ describe("the connect page's new hotel (VAY-2723)", () => {
   it("builds the smallest private hotel with the country's time zone", () => {
     expect(aiConnectHotelRequest(draft)).toEqual({
       displayName: "Romansa Villa",
-      propertyType: "hotel",
+      propertyType: "villa",
       location: {
         countryCode: "ID",
         city: "Ubud",
@@ -70,6 +71,8 @@ describe("the connect page's new hotel (VAY-2723)", () => {
     expect(isAiConnectHotelDraftComplete({ ...draft, countryCode: "XX" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, city: "" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, streetAddress: "" })).toBe(false);
+    expect(isAiConnectHotelDraftComplete({ ...draft, propertyType: "" })).toBe(false);
+    expect(isAiConnectHotelDraftComplete({ ...draft, propertyType: "castle" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, email: "not-an-email" })).toBe(false);
     expect(isAiConnectHotelDraftComplete({ ...draft, phoneNumber: "12" })).toBe(false);
   });
