@@ -1,4 +1,4 @@
-import { UnauthorizedError } from "@vayada/backend-auth";
+import { authorityNarrowing, UnauthorizedError } from "@vayada/backend-auth";
 import {
   AuthorizationError,
   resolveEffectivePropertyAccess,
@@ -101,6 +101,10 @@ export async function registerPropertyMediaRoutes(
         audit: access.context.audit,
         idempotencyKey,
         ...body,
+        // VAY-2726: an AI request's limits, checked again inside the media write.
+        ...(authorityNarrowing(access.context)
+          ? { authorityNarrowing: authorityNarrowing(access.context) }
+          : {}),
       }),
     );
   });

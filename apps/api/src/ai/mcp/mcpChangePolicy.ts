@@ -58,6 +58,8 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   booking_page_publish: { guests: true },
   // VAY-2725: setup text of a hotel whose booking page was never published: nobody sees it yet.
   property_presentation_set: {},
+  // VAY-2726: photos of the same never-published hotel; vayada downloads them from Airbnb's host.
+  property_photos_import: {},
 };
 
 export const reachOf = (action: string): McpChangeReach => MCP_CHANGE_REACH[action] ?? {};

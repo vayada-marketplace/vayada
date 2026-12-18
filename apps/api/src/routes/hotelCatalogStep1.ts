@@ -66,7 +66,12 @@ export type HotelPhotoImports = {
     },
   ): Promise<{ ok: true; mediaObjectId: string } | { ok: false; code: string; message: string }>;
   now?: () => number;
+  /** The photos this account imported in the last 24 hours (the daily cap); absent: no cap. */
+  importedSince?(organizationId: string, since: Date): Promise<number>;
 };
+
+/** At most this many photos imported per account a day (decision 2026-12-18). */
+export const PHOTO_IMPORTS_PER_DAY = 100;
 
 const PHOTO_IMPORT_BODY = z.strictObject({
   expectedProfileRevision: z.number().int().positive(),
@@ -200,6 +205,20 @@ export async function registerHotelCatalogStep1Routes(
         });
       }
 
+      if (photoImports.importedSince) {
+        const now = (photoImports.now ?? Date.now)();
+        const today = await photoImports.importedSince(
+          access.context.selectedOrganization.organizationId,
+          new Date(now - 24 * 60 * 60_000),
+        );
+        if (today + urls.length > PHOTO_IMPORTS_PER_DAY) {
+          return reply.status(429).send({
+            code: "photo_import_daily_limit",
+            message: `At most ${PHOTO_IMPORTS_PER_DAY} photos a day are imported per account; ${Math.max(0, PHOTO_IMPORTS_PER_DAY - today)} are left today. Add more in vayada.`,
+          });
+        }
+      }
+
       // All photos are downloaded before any is stored: one refused url refuses the call.
       const downloads: { url: string; bytes: Buffer; contentType: ImportedImageType }[] = [];
       const refused: { url: string; code: string; message: string }[] = [];
@@ -296,6 +315,15 @@ export async function registerHotelCatalogStep1Routes(
         profileRevision: saved.response.profileRevision,
         media,
         imported,
+        // What the cover and gallery were before, for the AI change's Undo.
+        previous: state.presentationAssignments.map(
+          ({ mediaObjectId, role, altText, sortOrder }) => ({
+            mediaObjectId,
+            role,
+            altText,
+            sortOrder,
+          }),
+        ),
       });
     });
   }

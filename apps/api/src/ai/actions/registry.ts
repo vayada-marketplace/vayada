@@ -45,6 +45,10 @@ import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
+import {
+  propertyMediaPresentationRestore,
+  propertyPhotosImport,
+} from "./propertyPhotosImport.js";
 import { propertyPresentationSet } from "./propertyPresentationSet.js";
 import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
@@ -115,6 +119,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     pricesChangeUndo,
     // VAY-2725: a new hotel's summary and amenities (AI onboarding, VAY-2721).
     propertyPresentationSet,
+    // VAY-2726: a new hotel's photos from its listing's addresses, and their Undo.
+    propertyPhotosImport,
+    propertyMediaPresentationRestore,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

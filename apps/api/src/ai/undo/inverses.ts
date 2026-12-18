@@ -501,6 +501,35 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
     },
   },
 
+  // VAY-2726: the cover and gallery as they were before the import (its answer carries them),
+  // from the revision it left; a person's save since makes the media write refuse it. The
+  // restore has no Undo of its own (no Redo): the AI imports again.
+  "property_photos_import@1": {
+    inverse(change) {
+      const after = z
+        .object({
+          profileRevision: z.number().int().positive(),
+          previous: z
+            .array(
+              z.object({
+                mediaObjectId: z.uuid(),
+                role: z.enum(["cover", "gallery"]),
+                altText: z.string().nullable(),
+                sortOrder: z.number().int().min(0),
+              }),
+            )
+            .max(26),
+        })
+        .safeParse(change.result);
+      if (!after.success) return NOT_UNDOABLE;
+      return run("property_media_presentation_restore@1", {
+        propertyId: change.arguments.propertyId,
+        expectedProfileRevision: after.data.profileRevision,
+        assignments: after.data.previous,
+      });
+    },
+  },
+
   // VAY-2527: Undo discards the response draft the change saved.
   "review_reply_draft_save@1": {
     inverse(change) {

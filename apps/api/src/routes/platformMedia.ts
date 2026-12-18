@@ -338,8 +338,16 @@ export type PlatformMediaRepository = {
     now: string;
   }): Promise<PlatformMediaImportJobRecord>;
   recordAudit(event: PlatformMediaAuditEvent): Promise<void>;
+  /**
+   * VAY-2726: the photos an account imported from addresses since `since` (each is one upload
+   * session whose key starts with PHOTO_IMPORT_SESSION_KEY_PREFIX), for the daily cap.
+   */
+  countPhotoImportsSince?(input: { organizationId: string; since: string }): Promise<number>;
   close?(): Promise<void>;
 };
+
+/** Marks a photo import's upload session (VAY-2726); the daily cap counts them by it. */
+export const PHOTO_IMPORT_SESSION_KEY_PREFIX = "media.upload_session:photo_import:";
 
 export type ApprovedPublicProfileImageRepository = {
   persistent?: boolean;
@@ -1897,6 +1905,14 @@ export function createInMemoryPlatformMediaRepository(): PlatformMediaRepository
     async recordAudit(event) {
       recordInMemoryAudit(auditEvents, event);
     },
+    async countPhotoImportsSince(input) {
+      return [...sessions.values()].filter(
+        (session) =>
+          session.ownerOrganizationId === input.organizationId &&
+          session.uploadSessionKey.startsWith(PHOTO_IMPORT_SESSION_KEY_PREFIX) &&
+          session.createdAt >= input.since,
+      ).length;
+    },
   };
 }
 
@@ -3055,7 +3071,7 @@ export async function createPropertyMediaFromBytes(
     });
     if (!resolved.ok) return { ok: false, code: resolved.code, message: resolved.message };
     const sessionId = randomUUID();
-    const uploadSessionKey = `media.upload_session:${sessionId}`;
+    const uploadSessionKey = `${PHOTO_IMPORT_SESSION_KEY_PREFIX}${sessionId}`;
     const stagingPrefix = `staging/${sessionId}`;
     const file = request.files[0]!;
     const uploadTargetId = randomUUID();

@@ -10,6 +10,8 @@ import {
 } from "./routes/platformMedia.js";
 
 const propertyId = "00000000-0000-4000-8000-000000000040";
+const ORG = "11111111-1111-4111-8111-111111111111";
+const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
 const context = {
   actor: { internalUserId: "22222222-2222-4222-8222-222222222222" },
   selectedOrganization: {
@@ -130,6 +132,30 @@ describe("a downloaded photo becomes a finished property photo (VAY-2726)", () =
       }),
     ).toMatchObject({ ok: false, code: "media_purpose_unavailable" });
     for (const each of [big, other, off]) expect(each.upload).not.toHaveBeenCalled();
+  });
+
+  it("marks its session as a photo import, which the daily cap counts (VAY-2726)", async () => {
+    const counted = options();
+    const since = new Date(Date.now() - 60_000).toISOString();
+    await expect(
+      counted.media.repository.countPhotoImportsSince!({ organizationId: ORG, since }),
+    ).resolves.toBe(0);
+    expect(
+      await createPropertyMediaFromBytes(counted.media, {
+        context,
+        purpose: "property.gallery_image",
+        propertyId,
+        filename: "p.jpg",
+        contentType: "image/jpeg",
+        bytes: Buffer.from([0xff, 0xd8, 0xff]),
+      }),
+    ).toMatchObject({ ok: true });
+    await expect(
+      counted.media.repository.countPhotoImportsSince!({ organizationId: ORG, since }),
+    ).resolves.toBe(1);
+    await expect(
+      counted.media.repository.countPhotoImportsSince!({ organizationId: OTHER_ORG, since }),
+    ).resolves.toBe(0);
   });
 
   it("answers a failed upload as a refusal, not an error", async () => {

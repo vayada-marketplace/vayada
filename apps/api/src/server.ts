@@ -3121,6 +3121,13 @@ const app = buildApp({
               },
               { context, ...input },
             ),
+          importedSince: platformMediaRuntime.routes.repository.countPhotoImportsSince
+            ? (organizationId: string, since: Date) =>
+                platformMediaRuntime.routes.repository.countPhotoImportsSince!({
+                  organizationId,
+                  since: since.toISOString(),
+                })
+            : undefined,
         },
       }
     : undefined,

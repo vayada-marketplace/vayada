@@ -724,6 +724,37 @@ const propertyPresentationSet: CardWriter = async (input) => {
   };
 };
 
+/** VAY-2726: a new hotel's photos from its listing's photo addresses (no read). */
+const propertyPhotosImport: CardWriter = async (input) => {
+  const urls = Array.isArray(input.arguments.urls) ? input.arguments.urls.map(str) : [];
+  if (urls.length === 0) throw new CardTargetMissingError();
+  const cover = typeof input.arguments.coverUrl === "string";
+  const gallery = urls.length - (cover ? 1 : 0);
+  const what = [
+    ...(gallery ? [`${gallery} photo${gallery === 1 ? "" : "s"} to the gallery`] : []),
+    ...(cover ? ["a cover photo"] : []),
+  ];
+  return {
+    question: `Add ${listText(what)}?`,
+    doneTitle: `Added ${listText(what)}`,
+    yesLabel: "Yes, add them",
+    details: [{ label: "From", value: "The hotel's own listing photos" }],
+    effects: [
+      "vayada downloads them from the listing; if one can't be used, none is added.",
+      "Guests see them once the booking page is published.",
+    ],
+  };
+};
+
+/** Its Undo: no AI asks for it. */
+const propertyMediaPresentationRestore: CardWriter = async () => ({
+  question: "Put the cover and gallery back as they were before the AI's photos?",
+  doneTitle: "Put the cover and gallery back as they were",
+  yesLabel: "Yes, put them back",
+  details: [],
+  effects: ["Photos added in vayada since stay: then nothing is put back."],
+});
+
 /** The changes in a guest conversation: sorting it, a draft, a message (VAY-2532). */
 function threadWriter(
   write: (
@@ -2617,6 +2648,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "prices_change_undo@1": pricesChangeUndo,
   "room_status_set@1": roomStatusSet,
   "property_presentation_set@1": propertyPresentationSet,
+  "property_photos_import@1": propertyPhotosImport,
+  "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
   "thread_reopen@1": threadReopen,

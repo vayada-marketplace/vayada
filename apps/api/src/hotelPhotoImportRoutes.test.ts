@@ -29,6 +29,7 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
       createMedia?: HotelPhotoImports["createMedia"];
       replaceResult?: unknown;
       now?: () => number;
+      importedSince?: (organizationId: string, since: Date) => Promise<number>;
       delegation?: unknown;
       assignments?: {
         mediaObjectId: string;
@@ -77,7 +78,12 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
       hotelCatalogStep1: {
         repository,
         mediaCommands: { replacePresentation },
-        photoImports: { fetchImage, createMedia, ...(options.now ? { now: options.now } : {}) },
+        photoImports: {
+          fetchImage,
+          createMedia,
+          ...(options.now ? { now: options.now } : {}),
+          ...(options.importedSince ? { importedSince: options.importedSince } : {}),
+        },
       },
     });
     app.decorateRequest("authContext", null);
@@ -311,6 +317,39 @@ describe("photo imports for a new hotel's setup (VAY-2726)", () => {
       15_000, 15_000, 10_000,
     ]);
     expect(createMedia).not.toHaveBeenCalled();
+  });
+
+  it("caps an account at 100 imported photos a day, and says what is left (VAY-2726)", async () => {
+    let today = 97;
+    const importedSince = vi.fn(async () => today);
+    const { post, fetchImage } = setUp({ importedSince });
+    const refused = await post({
+      expectedProfileRevision: 7,
+      urls: [photo(1), photo(2), photo(3), photo(4)],
+    });
+    expect(refused.statusCode).toBe(429);
+    expect(refused.body).toMatchObject({
+      code: "photo_import_daily_limit",
+      message: /3 are left/,
+    });
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect((importedSince.mock.calls as unknown[][])[0]![0]).toBe(organizationId);
+    today = 95;
+    expect(
+      (await post({ expectedProfileRevision: 7, urls: [photo(1), photo(2)] })).statusCode,
+    ).toBe(200);
+  });
+
+  it("answers the cover and gallery as they were, for Undo", async () => {
+    const { post } = setUp({
+      assignments: [
+        { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 0 },
+      ],
+    });
+    const response = await post({ expectedProfileRevision: 7, urls: [photo(1)] });
+    expect(response.body.previous).toEqual([
+      { mediaObjectId: existing, role: "gallery", altText: "The pool at dusk", sortOrder: 0 },
+    ]);
   });
 
   it("passes on the media write's own refusal", async () => {
