@@ -1649,6 +1649,11 @@ describe("api config", () => {
     expect(loadConfig({ BOOKING_PAGE_CHECK_ENABLED: "false" }).bookingPageCheckEnabled).toBe(false);
   });
 
+  it("checks syncs, Channex nights and booking emails unless switched off (VAY-2720)", () => {
+    expect(loadConfig({}).deliveryCheckEnabled).toBe(true);
+    expect(loadConfig({ DELIVERY_CHECK_ENABLED: "false" }).deliveryCheckEnabled).toBe(false);
+  });
+
   it("checks published pricing freshness hourly unless switched off", () => {
     expect(loadConfig({})).toMatchObject({
       pricingPublicationFreshnessCheckEnabled: true,

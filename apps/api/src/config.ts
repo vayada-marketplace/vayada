@@ -347,6 +347,8 @@ export type ApiConfig = {
   pricingPublicationFreshnessCheckEnabled: boolean;
   /** VAY-2718: every 15 minutes, every live booking page opens and shows a priced room. */
   bookingPageCheckEnabled: boolean;
+  /** VAY-2720: every 15 minutes, stuck price syncs, unconfirmed Channex nights and late or failed booking emails. */
+  deliveryCheckEnabled: boolean;
   pricingPublicationFreshnessIntervalMs: number;
   /** Recipient of the at-most-daily stale-pricing email; unset sends none (log line only). */
   pricingPublicationFreshnessAlertEmail?: string;
@@ -1895,6 +1897,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       true,
     ),
     bookingPageCheckEnabled: readBooleanEnv(env, "BOOKING_PAGE_CHECK_ENABLED", true),
+    deliveryCheckEnabled: readBooleanEnv(env, "DELIVERY_CHECK_ENABLED", true),
     pricingPublicationFreshnessIntervalMs: readPricingPublicationFreshnessIntervalEnv(env),
     pricingPaymentRepublishEnabled: readBooleanEnv(env, "PRICING_PAYMENT_REPUBLISH_ENABLED", true),
     pricingPaymentRepublishIntervalMs: readPricingPaymentRepublishIntervalEnv(env),

@@ -46,6 +46,12 @@ import {
   listResult,
 } from "./domains/bookingPageCheck.js";
 import {
+  createDeliveryCheckAlert,
+  createDeliveryCheckAlertStore,
+  deliveryCheckResults,
+  readDeliveryProblems,
+} from "./domains/deliveryCheck.js";
+import {
   republishPricingAfterCommit,
   republishPricingAfterPaymentChanges,
 } from "./domains/pricingPaymentRepublish.js";
@@ -3999,6 +4005,68 @@ app.addHook("onClose", async () => {
   bookingPageCheckStop.abort();
   await activeBookingPageCheck;
   await bookingPageCheckPool?.end();
+});
+
+// VAY-2720: every 15 minutes, read-only: a price sync waiting over an hour for the Channex worker, nights whose newest
+// Channex send stays unconfirmed, and booking emails late (30 minutes) or failed for good. Emails the database
+// alarms' address once when a problem starts and once when it's fixed, per hotel and kind.
+const deliveryCheckPool =
+  config.backgroundWorkersEnabled &&
+  config.pmsOperationsSource === "target" &&
+  config.deliveryCheckEnabled &&
+  config.aiSpendAlertEmail &&
+  config.bookingEmailDelivery
+    ? new pg.Pool({ connectionString: targetDatabaseUrl, connectionTimeoutMillis: 5_000, max: 1 })
+    : undefined;
+const deliveryCheckAlert =
+  deliveryCheckPool && config.aiSpendAlertEmail && config.bookingEmailDelivery
+    ? createDeliveryCheckAlert({
+        to: config.aiSpendAlertEmail,
+        delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        store: createDeliveryCheckAlertStore(deliveryCheckPool),
+      })
+    : undefined;
+let activeDeliveryCheck: Promise<void> | undefined;
+const runDeliveryCheck = () => {
+  if (!deliveryCheckPool || !deliveryCheckAlert || activeDeliveryCheck) return;
+  const startedAt = Date.now();
+  const pool = deliveryCheckPool;
+  const alert = deliveryCheckAlert;
+  activeDeliveryCheck = (async () => {
+    const problems = await readDeliveryProblems(pool, (part, error) =>
+      app.log.warn({ err: error, part }, "Delivery check couldn't read"),
+    );
+    const results = deliveryCheckResults(problems);
+    const failing = results.filter((result) => !result.ok);
+    app.log[failing.length > 0 ? "warn" : "info"](
+      {
+        checked: results.length,
+        failing: failing.map((result) => ({ key: result.key, count: result.count })),
+        durationMs: Date.now() - startedAt,
+      },
+      "Delivery check",
+    );
+    // A failed send is retried on the next run (nothing is marked as sent before it).
+    if (await alert(results)) app.log.info("Delivery check alert sent");
+  })()
+    .catch((error: unknown) => {
+      app.log.warn({ err: error }, "Delivery check failed");
+    })
+    .finally(() => {
+      activeDeliveryCheck = undefined;
+    });
+};
+const deliveryCheckTimer = deliveryCheckPool
+  ? setInterval(runDeliveryCheck, 15 * 60 * 1000)
+  : undefined;
+deliveryCheckTimer?.unref();
+const deliveryCheckStart = deliveryCheckPool ? setTimeout(runDeliveryCheck, 180_000) : undefined;
+deliveryCheckStart?.unref();
+app.addHook("onClose", async () => {
+  if (deliveryCheckTimer) clearInterval(deliveryCheckTimer);
+  if (deliveryCheckStart) clearTimeout(deliveryCheckStart);
+  await activeDeliveryCheck;
+  await deliveryCheckPool?.end();
 });
 
 // VAY-2504: one email a month when vayada's AI spend passes AI_SPEND_ALERT_USD (default $100),
