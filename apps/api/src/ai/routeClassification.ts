@@ -358,7 +358,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PUT /api/hotel-setup/properties/:propertyId/profile": notForAi("owner_session"),
   "GET /api/hotel-setup/properties/:propertyId/public-profile": later(),
   "PUT /api/hotel-setup/properties/:propertyId/public-profile": later(),
-  "GET /api/hotel-setup/properties/:propertyId/publications/booking": later(),
   "GET /api/hotel-setup/properties/:propertyId/publications/booking/operations/:operationId":
     later(),
   "GET /api/hotel-setup/properties/:propertyId/route": later(),
