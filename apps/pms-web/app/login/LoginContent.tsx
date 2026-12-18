@@ -226,6 +226,11 @@ export function LoginContent({
       }
       organizations={workspaceOptions ?? null}
       forgotPasswordHref="/forgot-password"
+      signupHref={
+        returnTo === "/dashboard"
+          ? "/signup"
+          : `/signup?${new URLSearchParams({ returnTo }).toString()}`
+      }
       onEmailChange={setEmail}
       onPasswordChange={setPassword}
       onSubmit={handleLogin}

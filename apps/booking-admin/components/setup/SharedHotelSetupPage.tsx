@@ -7,6 +7,7 @@ import {
   SharedFirstRunPropertySetupWizard,
   createBrowserAuthHandoff,
   crossAppReauthenticationUrl,
+  isSafeSharedHotelSetupReturnTo,
   isSetupExitPath,
   isSharedAccountDetailsComplete,
   normalizeSharedAccountName,
@@ -482,7 +483,23 @@ export function isPmsSetupContext(query: string): boolean {
 
 export function setupExitPathForContext(query: string, propertyId: string | null): string {
   const params = new URLSearchParams(query);
+  // Only once a property exists: without one, the connect page's setup guard sends it straight back.
+  if (
+    propertyId &&
+    params.get("returnProduct") === "pms" &&
+    isAiConnectReturnTo(params.get("returnTo"))
+  )
+    return params.get("returnTo")!;
   return params.get("recovery") === "pms-calendar" && params.get("returnProduct") === "pms"
     ? safeSharedHotelSetupReturnTo(params.get("returnTo"), "/settings/calendar")
     : setupExitPath(propertyId);
+}
+
+/**
+ * VAY-2722: a new hotel that signed up from its AI app's connect link goes back there after setup,
+ * so the AI app's connection can finish. Only the PMS connect page, as a safe same-site path.
+ */
+function isAiConnectReturnTo(value: string | null): boolean {
+  if (!isSafeSharedHotelSetupReturnTo(value)) return false;
+  return new URL(value, "https://pms.vayada.local").pathname === "/ai/connect";
 }

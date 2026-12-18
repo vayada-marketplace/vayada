@@ -335,6 +335,28 @@ describe("PMS AuthKit session refresh", () => {
     expect(getPendingEmailVerification()).toBeNull();
   });
 
+  it("keeps a safe return path through email verification and drops an unsafe one (VAY-2722)", () => {
+    mockBrowserStorage();
+    const connect = "/ai/connect?external_auth_id=ext_123";
+    storePendingEmailVerification({
+      pendingAuthenticationToken: "pending-email-token",
+      flow: "signup",
+      intent: "hotel",
+      returnTo: connect,
+    });
+    expect(getPendingEmailVerification()?.returnTo).toBe(connect);
+
+    for (const unsafe of ["https://evil.example/x", "//evil.example/x", "/%2F%2Fevil.example"]) {
+      storePendingEmailVerification({
+        pendingAuthenticationToken: "pending-email-token",
+        flow: "signup",
+        returnTo: unsafe,
+      });
+      expect(getPendingEmailVerification()?.returnTo).toBeUndefined();
+    }
+    clearPendingEmailVerification();
+  });
+
   it("resends verification through same-origin auth", async () => {
     mockBrowserStorage();
     expect(
@@ -518,6 +540,22 @@ describe("PMS AuthKit session refresh", () => {
       "https://pms.localhost/login?auth=callback&returnTo=%2Fdashboard",
     );
     expect(url.searchParams.get("error_return_to")).toBe("https://pms.localhost/login");
+  });
+
+  it("keeps the AI connect return path on Google signup success and error (VAY-2722)", () => {
+    const location = { href: "https://pms.localhost/signup", origin: "https://pms.localhost" };
+    const storage = memoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("window", { location, localStorage: storage });
+    const connect = "/ai/connect?external_auth_id=ext_123";
+
+    authService.startGoogleSignup(connect);
+
+    const url = new URL(location.href);
+    expect(new URL(url.searchParams.get("return_to")!).searchParams.get("returnTo")).toBe(connect);
+    expect(new URL(url.searchParams.get("error_return_to")!).searchParams.get("returnTo")).toBe(
+      connect,
+    );
   });
 
   it("starts hotel Google signup through the AuthKit backend", () => {

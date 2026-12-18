@@ -109,6 +109,8 @@ export type PendingEmailVerification = {
   emailVerificationId?: string;
   flow?: "login" | "signup";
   intent?: "hotel";
+  /** VAY-2722: where to go once the email is verified, e.g. back to the AI app's connect page. */
+  returnTo?: string;
 };
 
 type CompatibilityTokenResponse = {
@@ -192,6 +194,7 @@ export function storePendingEmailVerification(
     emailVerificationId: input.emailVerificationId,
     flow: input.flow,
     intent: input.intent,
+    returnTo: isSafeRelativeReturnTo(input.returnTo) ? input.returnTo : undefined,
   };
   try {
     window.sessionStorage.setItem(PENDING_EMAIL_VERIFICATION_KEY, JSON.stringify(pending));
@@ -215,6 +218,7 @@ export function getPendingEmailVerification(): PendingEmailVerification | null {
         typeof parsed.emailVerificationId === "string" ? parsed.emailVerificationId : undefined,
       flow: parsed.flow === "signup" ? "signup" : "login",
       intent: parsed.intent === "hotel" ? "hotel" : undefined,
+      returnTo: isSafeRelativeReturnTo(parsed.returnTo) ? parsed.returnTo : undefined,
     };
   } catch {
     return null;
@@ -271,6 +275,9 @@ export const authService = {
       callbackUrl.searchParams.set("returnTo", returnTo);
     }
     const errorUrl = new URL("/login", window.location.origin);
+    // VAY-2722: a failed Google start keeps a non-default return path (e.g. the AI connect page).
+    if (isSafeRelativeReturnTo(returnTo) && returnTo !== "/dashboard")
+      errorUrl.searchParams.set("returnTo", returnTo);
     const url = new URL(`${AUTH_BROWSER_BASE_PATH}/oauth/google/start`, window.location.origin);
     url.searchParams.set("surface", AUTH_SURFACE);
     url.searchParams.set("flow", "login");
@@ -288,6 +295,9 @@ export const authService = {
       callbackUrl.searchParams.set("returnTo", returnTo);
     }
     const errorUrl = new URL("/signup", window.location.origin);
+    // VAY-2722: a failed Google start keeps a non-default return path (e.g. the AI connect page).
+    if (isSafeRelativeReturnTo(returnTo) && returnTo !== "/dashboard")
+      errorUrl.searchParams.set("returnTo", returnTo);
     const url = new URL(`${AUTH_BROWSER_BASE_PATH}/oauth/google/start`, window.location.origin);
     url.searchParams.set("surface", AUTH_SURFACE);
     url.searchParams.set("flow", "signup");
