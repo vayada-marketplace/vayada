@@ -95,6 +95,28 @@ describe("calendar recovery exit", () => {
       ),
     ).toBe("/settings/calendar");
   });
+  it("returns a hotel that signed up from its AI app to the connect page (VAY-2722)", () => {
+    const connect = "/ai/connect?external_auth_id=ext_123";
+    expect(
+      setupExitPathForContext(
+        `entryProduct=pms&returnProduct=pms&returnTo=${encodeURIComponent(connect)}`,
+        "property-1",
+      ),
+    ).toBe(connect);
+  });
+  it("keeps the ordinary exit for any other or unsafe return path", () => {
+    for (const returnTo of [
+      "/bookings",
+      "//evil.example/ai/connect",
+      "https://evil.example/ai/connect",
+    ])
+      expect(
+        setupExitPathForContext(
+          `returnProduct=pms&returnTo=${encodeURIComponent(returnTo)}`,
+          "property-1",
+        ),
+      ).toBe("/dashboard?setup=incomplete&propertyId=property-1");
+  });
   it("preserves the ordinary incomplete-setup exit", () => {
     expect(setupExitPathForContext("returnProduct=pms", "property-1")).toBe(
       "/dashboard?setup=incomplete&propertyId=property-1",

@@ -542,6 +542,22 @@ describe("PMS AuthKit session refresh", () => {
     expect(url.searchParams.get("error_return_to")).toBe("https://pms.localhost/login");
   });
 
+  it("keeps the AI connect return path on Google signup success and error (VAY-2722)", () => {
+    const location = { href: "https://pms.localhost/signup", origin: "https://pms.localhost" };
+    const storage = memoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("window", { location, localStorage: storage });
+    const connect = "/ai/connect?external_auth_id=ext_123";
+
+    authService.startGoogleSignup(connect);
+
+    const url = new URL(location.href);
+    expect(new URL(url.searchParams.get("return_to")!).searchParams.get("returnTo")).toBe(connect);
+    expect(new URL(url.searchParams.get("error_return_to")!).searchParams.get("returnTo")).toBe(
+      connect,
+    );
+  });
+
   it("starts hotel Google signup through the AuthKit backend", () => {
     const location = {
       href: "https://pms.localhost/signup",

@@ -275,6 +275,9 @@ export const authService = {
       callbackUrl.searchParams.set("returnTo", returnTo);
     }
     const errorUrl = new URL("/login", window.location.origin);
+    // VAY-2722: a failed Google start keeps a non-default return path (e.g. the AI connect page).
+    if (isSafeRelativeReturnTo(returnTo) && returnTo !== "/dashboard")
+      errorUrl.searchParams.set("returnTo", returnTo);
     const url = new URL(`${AUTH_BROWSER_BASE_PATH}/oauth/google/start`, window.location.origin);
     url.searchParams.set("surface", AUTH_SURFACE);
     url.searchParams.set("flow", "login");
@@ -292,6 +295,9 @@ export const authService = {
       callbackUrl.searchParams.set("returnTo", returnTo);
     }
     const errorUrl = new URL("/signup", window.location.origin);
+    // VAY-2722: a failed Google start keeps a non-default return path (e.g. the AI connect page).
+    if (isSafeRelativeReturnTo(returnTo) && returnTo !== "/dashboard")
+      errorUrl.searchParams.set("returnTo", returnTo);
     const url = new URL(`${AUTH_BROWSER_BASE_PATH}/oauth/google/start`, window.location.origin);
     url.searchParams.set("surface", AUTH_SURFACE);
     url.searchParams.set("flow", "signup");

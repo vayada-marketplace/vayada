@@ -108,6 +108,11 @@ export default function VerifyEmailPage() {
     }
   }
 
+  // VAY-2722: going back to sign in keeps the way back to the AI app's connect page.
+  const loginHref = pending?.returnTo
+    ? `/login?${new URLSearchParams({ returnTo: pending.returnTo }).toString()}`
+    : "/login";
+
   function handleBackToLogin() {
     clearPendingEmailVerification();
   }
@@ -146,7 +151,7 @@ export default function VerifyEmailPage() {
                   <p className="text-sm font-medium text-red-700">{t("auth.verify.expired")}</p>
                 </div>
                 <Link
-                  href="/login"
+                  href={loginHref}
                   className="block rounded-lg bg-primary-600 px-4 py-2.5 text-center text-sm font-medium text-white transition-colors hover:bg-primary-700"
                 >
                   {t("auth.password.backToSignIn")}
@@ -243,7 +248,7 @@ export default function VerifyEmailPage() {
                 <p className="mt-5 text-center text-sm text-gray-600">
                   {t("auth.verify.wrongEmail")}{" "}
                   <Link
-                    href="/login"
+                    href={loginHref}
                     onClick={handleBackToLogin}
                     className="font-medium text-primary-600 hover:text-primary-700"
                   >
