@@ -38,7 +38,9 @@ export default function VerifyEmailPage() {
   }, []);
 
   async function redirectAfterVerifiedSession() {
-    const decision = await resolvePmsSetupGuard("/dashboard");
+    // VAY-2722: back to where sign-up started (e.g. the AI app's connect page), else the dashboard.
+    const target = pending?.returnTo ?? "/dashboard";
+    const decision = await resolvePmsSetupGuard(target);
     clearPendingEmailVerification();
     setVerified(true);
     setTimeout(() => {
@@ -46,7 +48,7 @@ export default function VerifyEmailPage() {
         window.location.replace(decision.redirectPath);
         return;
       }
-      router.push("/dashboard");
+      router.push(target);
     }, 1200);
   }
 

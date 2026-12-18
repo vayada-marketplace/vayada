@@ -335,6 +335,28 @@ describe("PMS AuthKit session refresh", () => {
     expect(getPendingEmailVerification()).toBeNull();
   });
 
+  it("keeps a safe return path through email verification and drops an unsafe one (VAY-2722)", () => {
+    mockBrowserStorage();
+    const connect = "/ai/connect?external_auth_id=ext_123";
+    storePendingEmailVerification({
+      pendingAuthenticationToken: "pending-email-token",
+      flow: "signup",
+      intent: "hotel",
+      returnTo: connect,
+    });
+    expect(getPendingEmailVerification()?.returnTo).toBe(connect);
+
+    for (const unsafe of ["https://evil.example/x", "//evil.example/x", "/%2F%2Fevil.example"]) {
+      storePendingEmailVerification({
+        pendingAuthenticationToken: "pending-email-token",
+        flow: "signup",
+        returnTo: unsafe,
+      });
+      expect(getPendingEmailVerification()?.returnTo).toBeUndefined();
+    }
+    clearPendingEmailVerification();
+  });
+
   it("resends verification through same-origin auth", async () => {
     mockBrowserStorage();
     expect(
