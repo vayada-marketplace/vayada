@@ -23,11 +23,79 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
       [PROPERTIES, RUN],
     );
     await db.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      DELETE FROM pms.channex_offer_create_attempts WHERE target_id IN
+        (SELECT id FROM pms.channex_offer_targets WHERE property_id IN ('${PROPERTIES.join("','")}'));
+      DELETE FROM pms.channex_offer_target_versions WHERE target_id IN
+        (SELECT id FROM pms.channex_offer_targets WHERE property_id IN ('${PROPERTIES.join("','")}'));
+      DELETE FROM pms.channex_offer_target_intents WHERE target_id IN
+        (SELECT id FROM pms.channex_offer_targets WHERE property_id IN ('${PROPERTIES.join("','")}'));
+      DELETE FROM pms.channex_offer_targets WHERE property_id IN ('${PROPERTIES.join("','")}');
+      DELETE FROM pms.room_types WHERE property_id IN ('${PROPERTIES.join("','")}');
       DELETE FROM pms.channel_operational_alerts WHERE property_id IN ('${PROPERTIES.join("','")}');
       DELETE FROM pms.channel_connections WHERE property_id IN ('${PROPERTIES.join("','")}');
       DELETE FROM pms.channel_binding_claims WHERE property_id IN ('${PROPERTIES.join("','")}');
       COMMIT`);
   };
+
+  /** One Channex offer (VAY-2731) on the hotel's connection: active version 1 on the current binding, or only a
+   * pending create whose first attempt is `attemptAgo` old. `stateAgo` null = never opened. */
+  async function offer(
+    property: string,
+    offerId: string,
+    input: {
+      sales?: "open" | "closed";
+      stateAgo?: string | null;
+      pendingCreateAgo?: string;
+    },
+  ) {
+    await db.query(`BEGIN; SET LOCAL session_replication_role=replica`);
+    try {
+      const room = randomUUID(),
+        target = randomUUID(),
+        intent = randomUUID();
+      await db.query(
+        `INSERT INTO pms.room_types(id,property_id,name,base_rate_amount,currency)
+         VALUES($1::uuid,$2::uuid,$3,100,'EUR')`,
+        [room, property, `Room ${offerId}`],
+      );
+      const pending = input.pendingCreateAgo !== undefined;
+      await db.query(
+        `INSERT INTO pms.channex_offer_targets(id,property_id,connection_id,room_type_id,offer_id,next_version,
+           active_version,sales_state,sales_state_changed_at)
+         SELECT $1::uuid,$2::uuid,connection.id,$3::uuid,$4,2,CASE WHEN $5 THEN NULL ELSE 1 END,$6,
+                now() - $7::interval
+           FROM pms.channel_connections connection WHERE connection.property_id = $2::uuid`,
+        [target, property, room, offerId, pending, input.sales ?? "closed", input.stateAgo ?? null],
+      );
+      await db.query(
+        `INSERT INTO pms.channex_offer_target_intents(id,target_id,version,operation_key,status,proposal)
+         VALUES($1::uuid,$2::uuid,1,$3,$4,'{"test":true}'::jsonb)`,
+        [intent, target, `vay2731-${offerId}`, pending ? "pending" : "sealed"],
+      );
+      if (pending)
+        await db.query(
+          `INSERT INTO pms.channex_offer_create_attempts(intent_id,target_id,version,binding_generation,
+             external_property_id,external_room_type_id,request_body,created_at)
+           SELECT $1::uuid,$2::uuid,1,coalesce(connection.binding_generation, gen_random_uuid()),'cx-property',
+                  'cx-room','{"test":true}'::jsonb,now() - $4::interval
+             FROM pms.channel_connections connection WHERE connection.property_id = $3::uuid`,
+          [intent, target, property, input.pendingCreateAgo],
+        );
+      else
+        await db.query(
+          `INSERT INTO pms.channex_offer_target_versions(target_id,version,intent_id,binding_generation,
+             external_property_id,external_room_type_id,external_rate_plan_id,configuration,readback_evidence)
+           SELECT $1::uuid,1,$2::uuid,connection.binding_generation,'cx-property','cx-room',$3,
+                  '{"test":true}'::jsonb,'{"test":true}'::jsonb
+             FROM pms.channel_connections connection WHERE connection.property_id = $4::uuid`,
+          [target, intent, `cx-rate-${offerId}`, property],
+        );
+      await db.query("COMMIT");
+    } catch (error) {
+      await db.query("ROLLBACK");
+      throw error;
+    }
+  }
 
   async function priceSync(property: string, status: "pending" | "running", since: string) {
     await db.query(
@@ -127,6 +195,16 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
         ],
       );
 
+    // VAY-2731: the selling hotel has an open offer, one closed 2 hours ago (counted), one closed 10 minutes ago
+    // and one never opened whose create has no record (counted), and a create pending for 2 hours. The hotel
+    // before go-live has only a closed offer: left out.
+    await offer(STUCK, "open", { sales: "open", stateAgo: "3 hours" });
+    await offer(STUCK, "closed-old", { stateAgo: "2 hours" });
+    await offer(STUCK, "closed-new", { stateAgo: "10 minutes" });
+    await offer(STUCK, "never-opened", { stateAgo: null });
+    await offer(STUCK, "creating", { pendingCreateAgo: "2 hours" });
+    await offer(FRESH, "before-go-live", { stateAgo: "5 hours" });
+
     const after = await readDeliveryProblems(db);
 
     // Every read ran against the real schema (a failing read would only mark its part unread).
@@ -136,6 +214,7 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
       nights: false,
       late: false,
       drift: false,
+      offers: false,
     });
     expect(after.channexHotels).toEqual(expect.arrayContaining(SERVED));
     expect(after.channexHotels).not.toContain(UNSERVED);
@@ -148,6 +227,8 @@ describe.skipIf(!url)("Delivery check reads (VAY-2720)", () => {
     expect(after.unconfirmedNights.has(STUCK)).toBe(false);
     expect(after.drift.get(`${STUCK}:more`)).toMatchObject({ nights: 2, first: "2027-01-02" });
     expect(after.drift.has(`${STUCK}:fewer`)).toBe(false);
+    expect(after.offers.get(STUCK)).toMatchObject({ closed: 2, stuck: 1 });
+    expect(after.offers.has(FRESH)).toBe(false);
     expect(after.lateEmails.count - before.lateEmails.count).toBe(1);
     const known = new Set(before.failedEmails.map((email) => email.id));
     expect(after.failedEmails.filter((email) => !known.has(email.id))).toHaveLength(1);

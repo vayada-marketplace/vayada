@@ -20,9 +20,10 @@ const fine: DeliveryProblems = {
   skipping: new Set(),
   unconfirmedNights: new Map(),
   drift: new Map(),
+  offers: new Map(),
   lateEmails: { count: 0 },
   failedEmails: [],
-  unread: { sync: false, sends: false, nights: false, late: false, drift: false },
+  unread: { sync: false, sends: false, nights: false, late: false, drift: false, offers: false },
 };
 
 const memoryStore = (): MonitoringAlertStore & { saved: unknown[] } => {
@@ -43,11 +44,15 @@ describe("deliveryCheckResults", () => {
       `${HOTEL}:sync_stuck`,
       `${HOTEL}:send_stuck`,
       `${HOTEL}:nights_unconfirmed`,
+      `${HOTEL}:offers_closed`,
+      `${HOTEL}:offer_create_stuck`,
       `${HOTEL}:drift_more`,
       `${HOTEL}:drift_fewer`,
       `${OTHER}:sync_stuck`,
       `${OTHER}:send_stuck`,
       `${OTHER}:nights_unconfirmed`,
+      `${OTHER}:offers_closed`,
+      `${OTHER}:offer_create_stuck`,
       `${OTHER}:drift_more`,
       `${OTHER}:drift_fewer`,
       "booking_emails:late",
@@ -55,7 +60,7 @@ describe("deliveryCheckResults", () => {
     const results = deliveryCheckResults(fine);
     expect(results.every((result) => result.ok)).toBe(true);
     expect(results[0]?.name).toBe(`Tiga (${HOTEL})`);
-    expect(results[5]?.name).toBe(`Hotel (${OTHER})`);
+    expect(results[7]?.name).toBe(`Hotel (${OTHER})`);
   });
 
   it("marks each problem on its own entry, and each failed email on its own", () => {
@@ -66,6 +71,7 @@ describe("deliveryCheckResults", () => {
       sends: new Map([[HOTEL, { busy: true, stuck: 1, since }]]),
       unconfirmedNights: new Map([[OTHER, 14]]),
       drift: new Map([[`${OTHER}:more`, { nights: 4, first: "2027-01-02", since }]]),
+      offers: new Map([[OTHER, { closed: 2, closedSince: since, stuck: 1, stuckSince: since }]]),
       lateEmails: { count: 3, since },
       failedEmails: [{ id: JOB, type: "booking.final_confirmation", at: since }],
     });
@@ -73,6 +79,8 @@ describe("deliveryCheckResults", () => {
       [`${HOTEL}:sync_stuck`, 2],
       [`${HOTEL}:send_stuck`, 1],
       [`${OTHER}:nights_unconfirmed`, 14],
+      [`${OTHER}:offers_closed`, 2],
+      [`${OTHER}:offer_create_stuck`, 1],
       [`${OTHER}:drift_more`, 4],
       ["booking_emails:late", 3],
       [`booking_email:${JOB}:failed`, 1],
@@ -94,7 +102,7 @@ describe("deliveryCheckResults", () => {
     const unread = keys({
       ...fine,
       lateEmails: { count: 0, since: now },
-      unread: { sync: true, sends: true, nights: true, late: true, drift: true },
+      unread: { sync: true, sends: true, nights: true, late: true, drift: true, offers: true },
     });
     expect(unread).toEqual([]);
   });
@@ -177,6 +185,10 @@ describe("readDeliveryProblems", () => {
       if (sql.includes("UNION ALL"))
         return { rows: [{ propertyId: OTHER, stuck: 0, since: null }] };
       if (sql.includes("offer_targets_skipped")) return { rows: [{ propertyId: OTHER }] };
+      if (sql.includes("current_offers"))
+        return {
+          rows: [{ propertyId: HOTEL, closed: 1, closedSince: since, stuck: 0, stuckSince: null }],
+        };
       if (sql.includes("availability_drift"))
         return {
           rows: [{ propertyId: HOTEL, direction: "more", nights: 3, first: "2027-01-02", since }],
@@ -191,9 +203,9 @@ describe("readDeliveryProblems", () => {
 
     const problems = await readDeliveryProblems(pool);
 
-    expect(calls.filter((sql) => sql === "BEGIN READ ONLY")).toHaveLength(8);
-    expect(calls.filter((sql) => sql === "COMMIT")).toHaveLength(8);
-    expect(release).toHaveBeenCalledTimes(8);
+    expect(calls.filter((sql) => sql === "BEGIN READ ONLY")).toHaveLength(9);
+    expect(calls.filter((sql) => sql === "COMMIT")).toHaveLength(9);
+    expect(release).toHaveBeenCalledTimes(9);
     expect(problems.channexHotels).toEqual([HOTEL, OTHER]);
     expect([...problems.names]).toEqual([[HOTEL, "Tiga"]]);
     expect(problems.stuckSyncs.get(HOTEL)).toEqual({ count: 1, since });
@@ -205,12 +217,19 @@ describe("readDeliveryProblems", () => {
       { id: JOB, type: "booking.final_confirmation", at: since },
     ]);
     expect(problems.drift.get(`${HOTEL}:more`)).toEqual({ nights: 3, first: "2027-01-02", since });
+    expect(problems.offers.get(HOTEL)).toEqual({
+      closed: 1,
+      closedSince: since,
+      stuck: 0,
+      stuckSince: null,
+    });
     expect(problems.unread).toEqual({
       sync: false,
       sends: false,
       nights: false,
       late: false,
       drift: false,
+      offers: false,
     });
   });
 
@@ -234,6 +253,7 @@ describe("readDeliveryProblems", () => {
       nights: true,
       late: false,
       drift: true,
+      offers: true,
     });
     expect(keys(problems)).toEqual(["booking_emails:late"]);
   });
