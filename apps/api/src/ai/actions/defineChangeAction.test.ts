@@ -637,8 +637,9 @@ describe("the change registry (VAY-2522)", () => {
     // rejecting a booking request and the preview vayada makes for it. VAY-2532 F adds publishing
     // the booking page and the publication review it is read from. VAY-2532 D1 adds accepting a
     // booking request (its version read is the reservation, read already). VAY-2725 adds a new
-    // hotel's summary and amenities and the setup step it is read from.
-    expect(reachable).toHaveLength(56);
+    // hotel's summary and amenities and the setup step it is read from. VAY-2726 adds a new
+    // hotel's photo import and the cover and gallery save its Undo makes (Undo only).
+    expect(reachable).toHaveLength(58);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -743,6 +744,8 @@ describe("the change registry (VAY-2522)", () => {
       ["prices_change", ["mcp"], "ask"],
       // VAY-2725: a new hotel's summary and amenities, with Undo, until the page is live.
       ["property_presentation_set", ["mcp"], "do"],
+      // VAY-2726: a new hotel's photos from its listing, with Undo, until the page is live.
+      ["property_photos_import", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).
@@ -776,6 +779,7 @@ describe("the change registry (VAY-2522)", () => {
       "room_block_release_many",
       "booking_check_in_reverse",
       "prices_change_undo",
+      "property_media_presentation_restore",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

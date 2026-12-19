@@ -9,6 +9,7 @@ import {
   PlatformMediaPlanLimitError,
   PlatformMediaTargetInvalidError,
   isAutoApprovedPublicMediaPurpose,
+  PHOTO_IMPORT_SESSION_KEY_PREFIX,
   type PlatformMediaObjectRecord,
   type PlatformMediaRepository,
   type PlatformMediaSessionRecord,
@@ -269,6 +270,18 @@ export function createPgPlatformMediaRepository(
       throw new Error(
         "Persistent platform media imports are not enabled for the profile-image slice",
       );
+    },
+    async countPhotoImportsSince(input) {
+      const result = await pool.query<{ count: number }>(
+        `SELECT count(*)::integer AS count
+           FROM platform.media_upload_sessions
+          WHERE owner_organization_id = $1::uuid
+            AND left(upload_session_key, length($2)) = $2
+            AND created_at >= $3::timestamptz
+         /* platform_media_photo_import_count */`,
+        [input.organizationId, PHOTO_IMPORT_SESSION_KEY_PREFIX, input.since],
+      );
+      return Number(result.rows[0]?.count ?? 0);
     },
     async recordAudit(event) {
       if (config.authorizeWriteTransaction) {

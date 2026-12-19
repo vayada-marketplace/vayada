@@ -2,7 +2,10 @@ import { PROPERTY_MEDIA_PUBLIC_VARIANTS } from "@vayada/domain-hotels";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { PlatformMediaSessionRecord } from "../routes/platformMedia.js";
+import {
+  PHOTO_IMPORT_SESSION_KEY_PREFIX,
+  type PlatformMediaSessionRecord,
+} from "../routes/platformMedia.js";
 import { createPgPlatformMediaRepository } from "./platformMediaRepository.js";
 
 const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"];
@@ -11,6 +14,8 @@ const organizationId = "96969696-9696-4696-8696-969696969602";
 const propertyId = "96969696-9696-4696-8696-969696969603";
 const initialSessionId = "96969696-9696-4696-8696-969696969604";
 const staleSessionId = "96969696-9696-4696-8696-969696969605";
+const importSessionId = "96969696-9696-4696-8696-969696969606";
+const browserSessionId = "96969696-9696-4696-8696-969696969607";
 
 describe.skipIf(!TEST_DATABASE_URL)("property hero media private staging", () => {
   const client = new pg.Client({ connectionString: TEST_DATABASE_URL });
@@ -44,6 +49,20 @@ describe.skipIf(!TEST_DATABASE_URL)("property hero media private staging", () =>
     await cleanup();
     await repository.close?.();
     await client.end();
+  });
+
+  it("counts an account's photo imports since a time, by their session key (VAY-2726)", async () => {
+    // The fixture's sessions are made at 2026-07-27T12:00Z.
+    const since = "2026-07-27T11:00:00.000Z";
+    const count = (organization: string, from = since) =>
+      repository.countPhotoImportsSince!({ organizationId: organization, since: from });
+    const before = await count(organizationId);
+    await createSession(importSessionId, `${PHOTO_IMPORT_SESSION_KEY_PREFIX}${importSessionId}`);
+    // A browser upload's session is not an import ("_" is no wildcard here).
+    await createSession(browserSessionId, "media.upload_session:photoXimport:x");
+    await expect(count(organizationId)).resolves.toBe(before + 1);
+    await expect(count(organizationId, "2026-07-27T13:00:00.000Z")).resolves.toBe(0);
+    await expect(count("96969696-9696-4696-8696-9696969696ff")).resolves.toBe(0);
   });
 
   it("does not assign media or advance the property revision during finalization", async () => {
@@ -138,11 +157,14 @@ describe.skipIf(!TEST_DATABASE_URL)("property hero media private staging", () =>
     ).resolves.toMatchObject({ rows: [{ status: "completed" }] });
   });
 
-  async function createSession(sessionId: string): Promise<PlatformMediaSessionRecord> {
+  async function createSession(
+    sessionId: string,
+    uploadSessionKey = `media.profile-revision:${sessionId}`,
+  ): Promise<PlatformMediaSessionRecord> {
     return repository.createUploadSession({
       ownerOrganizationId: organizationId,
       sessionId,
-      uploadSessionKey: `media.profile-revision:${sessionId}`,
+      uploadSessionKey,
       stagingPrefix: `staging/${sessionId}`,
       context: {
         actor: { internalUserId: userId },

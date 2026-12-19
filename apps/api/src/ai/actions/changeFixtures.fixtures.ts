@@ -114,6 +114,35 @@ const presentationRepository = {
   async close() {},
 };
 
+/** VAY-2726: the cover and gallery saves (a photo import's and its Undo's), with AI limits. */
+const mediaCommands: { propertyId: string; narrowing: unknown; assignments: unknown }[] = [];
+const mediaCommandPort = {
+  async replacePresentation(command: {
+    propertyId: string;
+    authorityNarrowing?: unknown;
+    assignments: unknown;
+  }) {
+    mediaCommands.push({
+      propertyId: command.propertyId,
+      narrowing: command.authorityNarrowing,
+      assignments: command.assignments,
+    });
+    return {
+      ok: true,
+      response: {
+        outcome: "updated",
+        profileRevision: 3,
+        propertyId: command.propertyId,
+        idempotencyKey: FORBIDDEN,
+      },
+    };
+  },
+  async assignLogo() {
+    throw new Error("no logo here");
+  },
+};
+const IMPORTED = "eeeeeeee-0000-4000-8000-00000000000c";
+
 /** The PMS read storage the PMS routes need to be mounted at all. */
 const pmsRoutes = () => ACTION_FIXTURES.find((f) => f.action === "rooms_list@1")!.appOptions();
 
@@ -752,6 +781,47 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => presentationCommands,
     narrowing: () => presentationCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "property_photos_import@1",
+    appOptions: () =>
+      ({
+        hotelCatalogStep1: {
+          repository: presentationRepository,
+          mediaCommands: mediaCommandPort,
+          photoImports: {
+            async fetchImage() {
+              return {
+                ok: true,
+                bytes: Buffer.from([0xff, 0xd8, 0xff]),
+                contentType: "image/jpeg",
+              };
+            },
+            async createMedia() {
+              return { ok: true, mediaObjectId: IMPORTED };
+            },
+          },
+        },
+      }) as unknown as Partial<AppOptions>,
+    input: (propertyId) => ({
+      propertyId,
+      expectedProfileRevision: 2,
+      urls: ["https://a0.muscache.com/im/pictures/hosting/one.jpeg"],
+    }),
+    commands: () => mediaCommands,
+    narrowing: () => mediaCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "property_media_presentation_restore@1",
+    appOptions: () =>
+      ({ propertyMediaCommandRepository: mediaCommandPort }) as unknown as Partial<AppOptions>,
+    input: (propertyId) => ({
+      propertyId,
+      expectedProfileRevision: 3,
+      assignments: [{ mediaObjectId: IMPORTED, role: "gallery", altText: null, sortOrder: 0 }],
+    }),
+    commands: () => mediaCommands,
+    narrowing: () => mediaCommands.at(-1)?.narrowing,
   },
   {
     action: "booking_room_move@1",

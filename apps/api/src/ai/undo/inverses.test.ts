@@ -412,6 +412,46 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(set(null))).toEqual({ ok: false, reason: "not_undoable" });
   });
 
+  it("puts a new hotel's cover and gallery back as they were before its photo import (VAY-2726)", () => {
+    const old = "eeeeeeee-0000-4000-8000-0000000000a1";
+    const added = "eeeeeeee-0000-4000-8000-0000000000a2";
+    const previous = [{ mediaObjectId: old, role: "gallery", altText: "The pool", sortOrder: 0 }];
+    const imported = (result: unknown) =>
+      change(
+        "property_photos_import@1",
+        { expectedProfileRevision: 4, urls: ["https://a0.muscache.com/im/pictures/one.jpeg"] },
+        result,
+      );
+    const answer = {
+      propertyId: P,
+      profileRevision: 5,
+      media: { coverMediaObjectId: null, galleryMediaObjectIds: [old, added] },
+      imported: [
+        {
+          url: "https://a0.muscache.com/im/pictures/one.jpeg",
+          mediaObjectId: added,
+          role: "gallery",
+        },
+      ],
+      previous,
+    };
+    expect(plan(imported(answer))).toMatchObject({
+      action: "property_media_presentation_restore@1",
+      arguments: { propertyId: P, expectedProfileRevision: 5, assignments: previous },
+    });
+    // An empty gallery before: Undo empties it again.
+    expect(plan(imported({ ...answer, previous: [] }))).toMatchObject({
+      arguments: { assignments: [] },
+    });
+    // An answer without what was there before has no Undo.
+    expect(plan(imported({ ...answer, previous: undefined }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    // The restore has no Undo of its own.
+    expect(undoSpecOf("property_media_presentation_restore@1")).toBeUndefined();
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(
@@ -543,6 +583,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "inbox_reply_draft_save@1",
       // VAY-2641: the prices a bulk price change set, where they are still as it left them.
       "prices_change@1",
+      // VAY-2726: a new hotel's cover and gallery before its photo import.
+      "property_photos_import@1",
       // VAY-2725: a new hotel's summary and amenities before.
       "property_presentation_set@1",
       "review_reply_draft_save@1",
