@@ -433,7 +433,9 @@ export function createAiChangeProposer(deps: {
     // A change that adds something new may read only to check (VAY-2532 card A): no values.
     /** The money the change moves, as the read found it (VAY-2663). */
     let readMoney: AiMoney | undefined;
-    if (action.currentState) {
+    // A new hotel's setup change is read even without a current state: the read refuses it once
+    // the booking page is live (VAY-2727: a room type create has nothing else to read).
+    if (action.currentState || action.setupOnly) {
       let current: Awaited<ReturnType<CurrentStateReader>>;
       try {
         current = await deps.readCurrentState(context, action, data!);
