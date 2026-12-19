@@ -1,7 +1,13 @@
-import { UnauthorizedError, authorityNarrowing } from "@vayada/backend-auth";
+import {
+  UnauthorizedError,
+  authorityNarrowing,
+  narrowingAllowsChange,
+  type RequestContext,
+} from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
   PMS_ROOM_AMENITIES_CONTRACT_VERSION,
+  ROOM_MEDIA_MAX_ITEMS,
   PMS_ROOM_PUBLICATION_CONTRACT_VERSION,
   ROOM_PUBLICATION_BLOCKER_CODES,
   ROOM_PUBLIC_MEDIA_VARIANT_NAMES,
@@ -19,7 +25,18 @@ import {
   type RoomPublicationSnapshot,
   type RoomPublicationSnapshotPort,
 } from "@vayada/domain-pms";
+import { createHash } from "node:crypto";
+
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+
+import type { RoomTypeMediaReadPort } from "../domains/pmsRoomPublicationCommandRepository.js";
+import type { GuardedImage, ImportedImageType } from "../platform/guardedImageFetch.js";
+import {
+  PHOTO_IMPORT_BUDGET_MS,
+  PHOTO_IMPORTS_PER_CALL,
+  PHOTO_IMPORTS_PER_DAY,
+} from "./hotelCatalogStep1.js";
 
 import { enforceRoutePolicy, firstHeldPermission } from "./policy.js";
 
@@ -30,11 +47,39 @@ type AuthorizedScope = {
   propertyId: string;
 };
 
+/** VAY-2727: a room type's photos from addresses, as the hotel's photos are (VAY-2726). */
+export type RoomPhotoImports = {
+  /** `timeoutMs`: what is left of the call's time for this one download. */
+  fetchImage(url: string, timeoutMs: number): Promise<GuardedImage>;
+  createMedia(
+    context: RequestContext,
+    input: {
+      purpose: "pms.room_type.media";
+      propertyId: string;
+      roomTypeId: string;
+      filename: string;
+      contentType: ImportedImageType;
+      bytes: Buffer;
+    },
+  ): Promise<{ ok: true; mediaObjectId: string } | { ok: false; code: string; message: string }>;
+  mediaReadPort: RoomTypeMediaReadPort;
+  now?: () => number;
+  /** The photos this account imported in the last 24 hours, hotel and room photos together. */
+  importedSince?(organizationId: string, since: Date): Promise<number>;
+};
+
 export type PmsRoomPublicationRoutesOptions = {
   mediaCommandPort: RoomMediaAssignmentCommandPort;
   amenitiesCommandPort: RoomAmenitiesCommandPort;
   snapshotPort: RoomPublicationSnapshotPort;
+  /** VAY-2727: a new hotel's room photos from addresses; off without it. */
+  photoImports?: RoomPhotoImports;
 };
+
+const ROOM_PHOTO_IMPORT_BODY = z.strictObject({
+  expectedRoomMediaRevision: z.number().int().positive(),
+  urls: z.array(z.string().min(1).max(2048)).min(1).max(PHOTO_IMPORTS_PER_CALL),
+});
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -148,6 +193,157 @@ export async function registerPmsRoomPublicationRoutes(
         : sendAmenitiesError(reply, result.error);
     },
   );
+
+  if (options.photoImports) {
+    const photoImports = options.photoImports;
+    app.post<{ Params: RoomTypeParams; Body: unknown }>(
+      "/properties/:propertyId/room-types/:roomTypeId/photo-imports",
+      { onRequest: authorize },
+      async (request, reply) => {
+        const scope = requireAuthorizedScope(authorized, request);
+        const roomTypeId = readRoomTypeId(request.params, reply);
+        if (!roomTypeId) return reply;
+        const clock = photoImports.now ?? Date.now;
+        const started = clock();
+        const body = ROOM_PHOTO_IMPORT_BODY.safeParse(request.body);
+        if (!body.success || new Set(body.data.urls).size !== body.data.urls.length) {
+          return invalidRequest(
+            reply,
+            `Send expectedRoomMediaRevision and 1 to ${PHOTO_IMPORTS_PER_CALL} photo urls, each once.`,
+          );
+        }
+        const { expectedRoomMediaRevision, urls } = body.data;
+        // An AI request may only change what its limits allow: refused before any download (and
+        // again inside the media command).
+        if (!narrowingAllowsChange(authorityNarrowing(scope.context), scope.propertyId)) {
+          return reply.status(404).send({ code: "setup_scope_unavailable" });
+        }
+        const current = await photoImports.mediaReadPort.readRoomTypeMedia(
+          scope.propertyId,
+          roomTypeId,
+        );
+        if (!current) return reply.status(404).send({ code: "room_type_not_found" });
+        if (current.roomMediaRevision !== expectedRoomMediaRevision) {
+          return reply.status(409).send({
+            code: "room_media_revision_conflict",
+            message: "The room's photos changed; read them again and send their current revision.",
+            currentRevision: current.roomMediaRevision,
+          });
+        }
+        if (current.legacyPhotos) {
+          return reply.status(409).send({
+            code: "room_has_old_photos",
+            message: "This room still has photos from before; change its photos in vayada.",
+          });
+        }
+        if (current.assignments.length + urls.length > ROOM_MEDIA_MAX_ITEMS) {
+          return reply.status(422).send({
+            code: "room_photos_full",
+            message: `A room holds at most ${ROOM_MEDIA_MAX_ITEMS} photos; it has ${current.assignments.length}.`,
+          });
+        }
+        if (photoImports.importedSince) {
+          const today = await photoImports.importedSince(
+            scope.context.selectedOrganization.organizationId,
+            new Date(clock() - 24 * 60 * 60_000),
+          );
+          if (today + urls.length > PHOTO_IMPORTS_PER_DAY) {
+            return reply.status(429).send({
+              code: "photo_import_daily_limit",
+              message: `At most ${PHOTO_IMPORTS_PER_DAY} photos a day are imported per account; ${Math.max(0, PHOTO_IMPORTS_PER_DAY - today)} are left today. Add more in vayada.`,
+            });
+          }
+        }
+
+        // All photos are downloaded before any is stored: one refused url refuses the call.
+        const elapsed = () => clock() - started;
+        const tooSlow = () =>
+          reply.status(503).send({
+            code: "photo_import_too_slow",
+            message: "No photo was added: this took too long. Send fewer photos per call.",
+          });
+        const downloads: { url: string; bytes: Buffer; contentType: ImportedImageType }[] = [];
+        const refused: { url: string; code: string; message: string }[] = [];
+        for (const url of urls) {
+          const left = PHOTO_IMPORT_BUDGET_MS - elapsed();
+          if (left <= 0) return tooSlow();
+          const image = await photoImports.fetchImage(url, Math.min(15_000, left));
+          if (image.ok) downloads.push({ url, bytes: image.bytes, contentType: image.contentType });
+          else refused.push({ url, code: image.code, message: image.message });
+        }
+        if (refused.length > 0) {
+          return reply.status(422).send({
+            code: "photo_refused",
+            message: "No photo was added: these addresses were refused.",
+            refused,
+          });
+        }
+        const imported: { url: string; mediaObjectId: string }[] = [];
+        for (const [index, download] of downloads.entries()) {
+          if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
+          const created = await photoImports.createMedia(scope.context, {
+            purpose: "pms.room_type.media",
+            propertyId: scope.propertyId,
+            roomTypeId,
+            filename: `room-photo-${index + 1}.${download.contentType.slice("image/".length).replace("jpeg", "jpg")}`,
+            contentType: download.contentType,
+            bytes: download.bytes,
+          });
+          if (!created.ok) {
+            return reply.status(422).send({
+              code: "photo_refused",
+              message: "No photo was added: vayada couldn't take this photo.",
+              refused: [{ url: download.url, code: created.code, message: created.message }],
+            });
+          }
+          imported.push({ url: download.url, mediaObjectId: created.mediaObjectId.toLowerCase() });
+        }
+        if (elapsed() > PHOTO_IMPORT_BUDGET_MS) return tooSlow();
+
+        // The photos already there keep their order and alt text; the new ones follow.
+        const previous = current.assignments.map((each, index) => ({ ...each, sortOrder: index }));
+        const assignments = [
+          ...previous,
+          ...imported.map(({ mediaObjectId }) => ({ mediaObjectId, altText: null })),
+        ].map((each, sortOrder) => ({ ...each, sortOrder }));
+        const outerKey = readIdempotencyKey(request);
+        const command = parseAssignRoomTypeMediaCommand({
+          organizationId: scope.context.selectedOrganization.organizationId,
+          propertyId: scope.propertyId,
+          roomTypeId,
+          expectedRoomMediaRevision,
+          assignments,
+          // A retry with the same Idempotency-Key never adds its photos twice: its new media differ,
+          // so the media command refuses the key's reuse (and the revision check would too).
+          idempotencyKey: `room-photo-import:${createHash("sha256")
+            .update(
+              JSON.stringify([
+                scope.propertyId,
+                roomTypeId,
+                expectedRoomMediaRevision,
+                outerKey ?? imported,
+              ]),
+            )
+            .digest("hex")}`,
+          audit: commandAudit(scope.context),
+        });
+        if (!command) return invalidPortResult(reply);
+        const result = parseAssignRoomTypeMediaResult(
+          await options.mediaCommandPort.assignRoomTypeMedia(withNarrowing(command, scope.context)),
+        );
+        if (!result) return invalidPortResult(reply);
+        if (!result.ok) return sendMediaError(reply, result.error);
+        return reply.status(200).send({
+          propertyId: scope.propertyId,
+          roomTypeId,
+          roomMediaRevision: result.response.roomMediaRevision,
+          imported,
+          // What the room's photos were before, for the AI change's Undo.
+          previous,
+        });
+      },
+    );
+  }
 
   app.get<{ Params: PropertyParams }>(
     "/properties/:propertyId/room-publication-snapshot",

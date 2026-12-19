@@ -158,6 +158,7 @@ import {
 } from "./domains/financeFolioRecipientCodec.js";
 import { fetchGuardedImage } from "./platform/guardedImageFetch.js";
 import { createPropertyMediaFromBytes } from "./routes/platformMedia.js";
+import type { RoomPhotoImports } from "./routes/pmsRoomPublication.js";
 import { createPgHotelMediaResolutionPort } from "./platform/hotelMediaResolver.js";
 import { createPgBookingWebEventSink } from "./platform/bookingWebEvents.js";
 import { createTargetBookingDashboardMetricsReadPort } from "./platform/bookingDashboard.js";
@@ -2921,6 +2922,33 @@ const app = buildApp({
         mediaCommandPort: pmsRoomPublicationRuntime.commandRepository,
         amenitiesCommandPort: pmsRoomPublicationRuntime.commandRepository,
         snapshotPort: pmsRoomPublicationRuntime.readModel,
+        // VAY-2727: a new hotel's room photos from addresses, with the hotel photos' guard and
+        // daily cap (VAY-2726).
+        ...(platformMediaRuntime
+          ? {
+              photoImports: {
+                fetchImage: (url: string, timeoutMs: number) =>
+                  fetchGuardedImage(url, { timeoutMs }),
+                createMedia: (context, input) =>
+                  createPropertyMediaFromBytes(
+                    {
+                      ...platformMediaRuntime.routes,
+                      resolveRequestPersistence:
+                        hotelSetupOrdinaryLogo?.uploads.resolveRequestPersistence,
+                    },
+                    { context, ...input },
+                  ),
+                mediaReadPort: pmsRoomPublicationRuntime.commandRepository,
+                importedSince: platformMediaRuntime.routes.repository.countPhotoImportsSince
+                  ? (organizationId: string, since: Date) =>
+                      platformMediaRuntime.routes.repository.countPhotoImportsSince!({
+                        organizationId,
+                        since: since.toISOString(),
+                      })
+                  : undefined,
+              } satisfies RoomPhotoImports,
+            }
+          : {}),
       }
     : undefined,
   pmsInventoryPublicOfferProjector: routePmsInventoryPublicOfferProjector,

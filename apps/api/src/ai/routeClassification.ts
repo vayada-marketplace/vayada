@@ -671,6 +671,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
     later(),
   "PUT /api/pms/properties/:propertyId/room-types/:roomTypeId/physical-units/:roomUnitId/operational-label":
     later(),
+  // VAY-2727 B2: its tool comes next.
+  "POST /api/pms/properties/:propertyId/room-types/:roomTypeId/photo-imports": later(),
   "GET /api/pms/properties/:propertyId/room-types/:roomTypeId/retirement-impact": later(),
   "PATCH /api/pms/properties/:propertyId/rooms/reorder": later(),
   "GET /api/pms/properties/:propertyId/same-day-booking": later(),
