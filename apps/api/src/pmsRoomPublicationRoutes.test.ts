@@ -36,6 +36,7 @@ type AuthOptions = {
   permissions?: PermissionKey[];
   entitlements?: ProductEntitlement[];
   links?: LinkedResource[];
+  delegated?: boolean;
 };
 
 type FakePorts = PmsRoomPublicationRoutesOptions & {
@@ -129,6 +130,20 @@ describe("PMS room publication routes", () => {
       expectedRoomAmenitiesRevision: 1,
       amenities: ["air_conditioning", "wifi"],
     });
+  });
+
+  it("hands an AI request's limits to the amenities command, a person's none (VAY-2727)", async () => {
+    const ai = fakePorts();
+    app = await testApp(ai, { delegated: true });
+    expect((await amenitiesRequest(app)).statusCode).toBe(200);
+    // The command's own rights check applies them (pms_room_publication_scope).
+    expect(ai.amenitiesCalls[0]).toMatchObject({ authorityNarrowing: { access: "change" } });
+    await app.close();
+
+    const person = fakePorts();
+    app = await testApp(person);
+    expect((await amenitiesRequest(app)).statusCode).toBe(200);
+    expect(person.amenitiesCalls[0]).not.toHaveProperty("authorityNarrowing");
   });
 
   it("passes the authenticated organization and property into the snapshot port", async () => {
@@ -545,6 +560,16 @@ async function testApp(ports: FakePorts, auth: AuthOptions = {}) {
         source: "api",
         receivedAt: now,
       },
+      ...(auth.delegated
+        ? {
+            delegation: {
+              channel: "mcp",
+              conversationId: "conversation-1",
+              toolCallId: "correlation-1",
+              access: "change",
+            },
+          }
+        : {}),
     } as RequestContext;
   });
   await app.register(registerPmsRoomPublicationRoutes, ports);

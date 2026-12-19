@@ -16,6 +16,11 @@ import { z } from "zod";
 
 import { presentHotelStep } from "../actions/propertyPresentationSet.js";
 import {
+  roomAmenitiesAnswer,
+  roomAmenitiesOf,
+  roomAmenityKeys,
+} from "../actions/roomAmenitiesSet.js";
+import {
   roomTypeAnswer,
   roomTypeCapacity,
   roomTypeFacts,
@@ -601,6 +606,32 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
         roomTypeId: change.arguments.roomTypeId,
         expectedRevision: after.data.capacity.roomUnitsRevision,
         targetActiveUnitCount: count,
+      });
+    },
+  },
+  // A room type's amenities before (none when never saved), at the revision the change left. A
+  // room that held the hotel's own wording has no Undo: the change writes vayada's keys only.
+  "room_amenities_set@1": {
+    beforeUndo(undid) {
+      const keys = roomAmenityKeys.safeParse(undid.arguments.amenities);
+      return undid.action === "room_amenities_set@1" && keys.success
+        ? { amenities: keys.data }
+        : null;
+    },
+    before(answer, input) {
+      const room = roomAmenitiesOf(answer, String(input.roomTypeId));
+      const keys = roomAmenityKeys.safeParse(room?.amenities ?? []);
+      return room && keys.success ? { amenities: keys.data } : null;
+    },
+    inverse(change) {
+      const after = roomAmenitiesAnswer.safeParse(change.result);
+      const before = roomAmenityKeys.safeParse(change.undoState?.amenities);
+      if (!after.success || !before.success) return NOT_UNDOABLE;
+      return run("room_amenities_set@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: change.arguments.roomTypeId,
+        expectedRoomAmenitiesRevision: after.data.roomAmenities.roomAmenitiesRevision,
+        amenities: before.data,
       });
     },
   },

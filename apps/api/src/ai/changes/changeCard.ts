@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 
 import { HOTEL_CATALOG_AMENITIES } from "@vayada/domain-hotels";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
+import { ROOM_AMENITY_NAMES, type RoomAmenityKey } from "@vayada/locale-constants";
 
 import { aiPriceRefusal, aiPriceRequestBreaches } from "../../domains/aiPriceLimits.js";
 import { CONFIRMATION_RESEND_STATUSES } from "../../domains/pmsConfirmationEmails.js";
@@ -792,6 +793,24 @@ const roomCountSet: CardWriter = async (input) => {
   };
 };
 
+/** VAY-2727: a room type's amenities, by their names guests see. */
+const roomAmenityNames = (input: CardInput) => {
+  const keys = Array.isArray(input.arguments.amenities)
+    ? input.arguments.amenities.map(String)
+    : [];
+  const names = keys.map((key) => ROOM_AMENITY_NAMES[key as RoomAmenityKey] ?? key);
+  return names.length ? listText(names) : "none";
+};
+const roomAmenitiesSet: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  return {
+    question: `Set the amenities of "${name}"?`,
+    doneTitle: `Set the amenities of "${name}"`,
+    yesLabel: "Yes, set them",
+    details: [{ label: "Amenities", value: roomAmenityNames(input) }],
+    effects: ["They replace the room's list. Guests see them once the booking page is published."],
+  };
+};
 /** Undo of an added room type: no AI asks for it. */
 const roomTypeSetupDelete: CardWriter = async (input) => {
   const name = await roomTypeNameOf(input);
@@ -2733,6 +2752,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_type_update@1": roomTypeUpdate,
   "room_count_set@1": roomCountSet,
   "room_type_setup_delete@1": roomTypeSetupDelete,
+  "room_amenities_set@1": roomAmenitiesSet,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,
