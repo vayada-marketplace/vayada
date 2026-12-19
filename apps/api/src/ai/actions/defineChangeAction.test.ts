@@ -483,6 +483,7 @@ describe("defineChangeAction (VAY-2522)", () => {
       "pms_physical_room_scope",
       "pms_physical_room_units",
       "pms_room_facts_scope",
+      "pms_room_publication_scope",
       "property_media_scope",
       "replacement_pricing",
     ]);
@@ -643,7 +644,8 @@ describe("the change registry (VAY-2522)", () => {
     // hotel's photo import and the cover and gallery save its Undo makes (Undo only). VAY-2727
     // adds a new hotel's room type create and change, its number of rooms, the delete its Undo
     // makes (Undo only), and the room type and capacity reads they are read from.
-    expect(reachable).toHaveLength(64);
+    // VAY-2727 B1 adds a new hotel's room amenities and the room snapshot they are read from.
+    expect(reachable).toHaveLength(66);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -754,6 +756,7 @@ describe("the change registry (VAY-2522)", () => {
       ["room_type_create", ["mcp"], "do"],
       ["room_type_update", ["mcp"], "do"],
       ["room_count_set", ["mcp"], "do"],
+      ["room_amenities_set", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).

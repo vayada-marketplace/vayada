@@ -2,7 +2,11 @@
 // world's delegated users (actionTestWorld.fixtures.ts). Each records the commands its route
 // hands to storage, and plants FORBIDDEN in every answer field the change's allow-list drops.
 import { authorityNarrowing, type RequestContext } from "@vayada/backend-auth";
-import { PMS_ROOM_FACTS_CONTRACT_VERSION } from "@vayada/domain-pms";
+import {
+  PMS_ROOM_AMENITIES_CONTRACT_VERSION,
+  PMS_ROOM_FACTS_CONTRACT_VERSION,
+  PMS_ROOM_PUBLICATION_CONTRACT_VERSION,
+} from "@vayada/domain-pms";
 import type {
   ManagePhysicalRoomCommand,
   PmsManualBookingCreateCommand,
@@ -310,6 +314,73 @@ const roomSetup = () =>
               },
             };
           },
+        },
+      },
+    },
+  }) as unknown as Partial<AppOptions>;
+
+/** VAY-2727 B1: a room type's amenities, the command recorded with its AI limits. */
+const roomAmenities = () =>
+  ({
+    pmsRoomPublication: {
+      amenitiesCommandPort: {
+        async confirmRoomTypeAmenities(command: {
+          propertyId: string;
+          roomTypeId: string;
+          expectedRoomAmenitiesRevision: number;
+          amenities: string[];
+        }) {
+          record("amenities", command);
+          return {
+            ok: true,
+            response: {
+              contractVersion: PMS_ROOM_AMENITIES_CONTRACT_VERSION,
+              outcome: "confirmed",
+              roomAmenities: {
+                contractVersion: PMS_ROOM_AMENITIES_CONTRACT_VERSION,
+                propertyId: command.propertyId,
+                roomTypeId: command.roomTypeId,
+                roomAmenitiesRevision: command.expectedRoomAmenitiesRevision + 1,
+                reviewed: true,
+                amenities: command.amenities,
+                reviewedAt: NOW,
+              },
+              acceptedAt: NOW,
+            },
+          };
+        },
+      },
+      mediaCommandPort: {
+        async assignRoomTypeMedia() {
+          throw new Error("not in this fixture");
+        },
+      },
+      snapshotPort: {
+        async getRoomPublicationSnapshot(input: { propertyId: string }) {
+          const sourceRevisions = {
+            roomFactsRevision: 1,
+            roomUnitsRevision: 1,
+            roomMediaRevision: 1,
+            roomAmenitiesRevision: 1,
+          };
+          const room = {
+            propertyId: input.propertyId,
+            roomTypeId: SETUP_ROOM_TYPE,
+            facts: setupFacts,
+            activeUnitCount: 1,
+            media: [],
+            amenities: ["wifi"],
+            sourceRevisions,
+            sourceRevision: "room-1",
+          };
+          return {
+            contractVersion: PMS_ROOM_PUBLICATION_CONTRACT_VERSION,
+            propertyId: input.propertyId,
+            status: "ready",
+            rooms: [room],
+            blockers: [],
+            sourceRevision: JSON.stringify([[SETUP_ROOM_TYPE, "room-1"]]),
+          };
         },
       },
     },
@@ -1027,6 +1098,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       roomTypeId: SETUP_ROOM_TYPE,
       expectedRevision: 1,
       targetActiveUnitCount: 3,
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_amenities_set@1",
+    appOptions: roomAmenities,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      expectedRoomAmenitiesRevision: 1,
+      amenities: ["wifi", "balcony"],
     }),
     commands: () => roomSetupCommands,
     narrowing: () => roomSetupCommands.at(-1)?.narrowing,

@@ -250,6 +250,32 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
     expect(snapshot.rooms).toEqual([expect.objectContaining({ roomTypeId, amenities: saved })]);
   });
 
+  it("refuses inside its transaction a property an AI request's limits don't allow (VAY-2727)", async () => {
+    const roomTypeId = await createFactsRoom("ai-amenities", "AI Suite");
+    await seedActiveUnit(roomTypeId);
+    for (const [index, authorityNarrowing] of [
+      { access: "read", propertyIds: [propertyId] },
+      { access: "change", propertyIds: [] },
+      undefined,
+    ].entries()) {
+      await expect(
+        repository.confirmRoomTypeAmenities({
+          ...amenitiesCommand(`ai-refused-${index}`, roomTypeId, 1, ["wifi"]),
+          authorityNarrowing,
+        } as Parameters<typeof repository.confirmRoomTypeAmenities>[0]),
+      ).resolves.toMatchObject({ ok: false });
+    }
+    await expect(
+      repository.confirmRoomTypeAmenities({
+        ...amenitiesCommand("ai-allowed", roomTypeId, 1, ["wifi"]),
+        authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+      } as Parameters<typeof repository.confirmRoomTypeAmenities>[0]),
+    ).resolves.toMatchObject({
+      ok: true,
+      response: { roomAmenities: { roomAmenitiesRevision: 2, amenities: ["wifi"] } },
+    });
+  });
+
   it("lets a Hotel Admin with Rooms & Rates edit confirm amenities, not one without it (VAY-2617)", async () => {
     const roomTypeId = await createFactsRoom("admin-amenities", "Admin Suite");
     await seedActiveUnit(roomTypeId);
@@ -270,11 +296,15 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
       [agencyManager],
     );
     await expect(
-      repository.confirmRoomTypeAmenities(amenitiesCommand("admin-denied", roomTypeId, 1, ["wifi"])),
+      repository.confirmRoomTypeAmenities(
+        amenitiesCommand("admin-denied", roomTypeId, 1, ["wifi"]),
+      ),
     ).resolves.toMatchObject({ ok: false });
     await member("permission_overrides=NULL");
     await expect(
-      repository.confirmRoomTypeAmenities(amenitiesCommand("admin-allowed", roomTypeId, 1, ["wifi"])),
+      repository.confirmRoomTypeAmenities(
+        amenitiesCommand("admin-allowed", roomTypeId, 1, ["wifi"]),
+      ),
     ).resolves.toMatchObject({
       ok: true,
       response: { roomAmenities: { roomAmenitiesRevision: 2, reviewed: true } },

@@ -26,6 +26,7 @@ import {
   type RoomAmenityVocabularyValidationPort,
   type RoomMediaAssignmentCommandPort,
 } from "@vayada/domain-pms";
+import { narrowingAllowsChange, type AuthorityNarrowing } from "@vayada/backend-auth";
 import pg, { type QueryResult, type QueryResultRow } from "pg";
 
 import { lockStaffPropertyPermission } from "./memberPermissions.js";
@@ -410,6 +411,18 @@ async function lockAuthorizedScope(
   at: Date,
 ): Promise<boolean> {
   if (command.audit.actor.kind !== "user") return false;
+  // VAY-2727 (authority site pms_room_publication_scope): an AI request's limits, checked here in
+  // the command's transaction, before any replay. Present but undefined is refused, never read as
+  // a person's request.
+  if (
+    "authorityNarrowing" in command &&
+    !narrowingAllowsChange(
+      (command as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing,
+      command.propertyId,
+    )
+  ) {
+    return false;
+  }
   const scope = await client.query(
     `SELECT property.id
      FROM hotel_catalog.properties property

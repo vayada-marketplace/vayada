@@ -1,4 +1,4 @@
-import { UnauthorizedError } from "@vayada/backend-auth";
+import { UnauthorizedError, authorityNarrowing } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
   PMS_ROOM_AMENITIES_CONTRACT_VERSION,
@@ -85,7 +85,7 @@ export async function registerPmsRoomPublicationRoutes(
       if (!command) return invalidRequest(reply, "The room media assignment body is invalid.");
 
       const result = parseAssignRoomTypeMediaResult(
-        await options.mediaCommandPort.assignRoomTypeMedia(command),
+        await options.mediaCommandPort.assignRoomTypeMedia(withNarrowing(command, scope.context)),
       );
       if (
         !result ||
@@ -128,7 +128,9 @@ export async function registerPmsRoomPublicationRoutes(
         return invalidRequest(reply, "The room amenities confirmation body is invalid.");
 
       const result = parseConfirmRoomTypeAmenitiesResult(
-        await options.amenitiesCommandPort.confirmRoomTypeAmenities(command),
+        await options.amenitiesCommandPort.confirmRoomTypeAmenities(
+          withNarrowing(command, scope.context),
+        ),
       );
       if (
         !result ||
@@ -161,6 +163,12 @@ export async function registerPmsRoomPublicationRoutes(
         : invalidPortResult(reply);
     },
   );
+}
+
+/** An AI request's limits ride on its command, which checks them in its transaction (VAY-2727). */
+function withNarrowing<C extends object>(command: C, context: AuthorizedScope["context"]): C {
+  const narrowing = authorityNarrowing(context);
+  return narrowing ? { ...command, authorityNarrowing: narrowing } : command;
 }
 
 function authorizeRequest(request: FastifyRequest, reply: FastifyReply): AuthorizedScope | null {

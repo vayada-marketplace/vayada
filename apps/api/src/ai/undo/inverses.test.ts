@@ -518,6 +518,55 @@ describe("Undo's inverses (VAY-2559)", () => {
     ).toBeNull();
   });
 
+  it("sets a room type's amenities back, none when never saved (VAY-2727)", () => {
+    const type = "eeeeeeee-0000-4000-8000-0000000000b1";
+    const spec = undoSpecOf("room_amenities_set@1")!;
+    const snapshot = (amenities: string[] | null) => ({
+      rooms: [
+        {
+          roomTypeId: type.toUpperCase(),
+          amenities,
+          sourceRevisions: { roomAmenitiesRevision: 2 },
+        },
+      ],
+    });
+    expect(spec.before!(snapshot(["wifi", "balcony"]), { roomTypeId: type })).toEqual({
+      amenities: ["wifi", "balcony"],
+    });
+    expect(spec.before!(snapshot(null), { roomTypeId: type })).toEqual({ amenities: [] });
+    // The hotel's own wording: the change can't write it back, so no Undo.
+    expect(spec.before!(snapshot(["wifi", "Scooter rental"]), { roomTypeId: type })).toBeNull();
+    expect(spec.before!(snapshot(["wifi"]), { roomTypeId: P })).toBeNull();
+
+    const set = (undoState: Record<string, unknown> | null) =>
+      change(
+        "room_amenities_set@1",
+        { roomTypeId: type, expectedRoomAmenitiesRevision: 2, amenities: ["wifi", "safe"] },
+        {
+          roomAmenities: {
+            roomTypeId: type,
+            roomAmenitiesRevision: 3,
+            amenities: ["wifi", "safe"],
+          },
+        },
+        undoState,
+      );
+    expect(plan(set({ amenities: ["balcony"] }))).toMatchObject({
+      action: "room_amenities_set@1",
+      arguments: {
+        propertyId: P,
+        roomTypeId: type,
+        expectedRoomAmenitiesRevision: 3,
+        amenities: ["balcony"],
+      },
+    });
+    expect(plan(set({ amenities: ["Scooter rental"] }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(plan(set(null))).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(
@@ -654,6 +703,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       // VAY-2725: a new hotel's summary and amenities before.
       "property_presentation_set@1",
       "review_reply_draft_save@1",
+      // VAY-2727: a new hotel's room amenities.
+      "room_amenities_set@1",
       "room_block_create@1",
       "room_block_release@1",
       "room_block_release_many@1",

@@ -48,6 +48,12 @@ export const AUTHORITY_SITES = {
       "pmsPhysicalRoomUnitReconcileRepository.ts executeReconcile (a room type's number of " +
       "rooms, VAY-2727): lockAuthorizedPmsPhysicalRoomScope with the request's narrowing",
   },
+  pms_room_publication_scope: {
+    threaded: true,
+    where:
+      "pmsRoomPublicationCommandRepository.ts lockAuthorizedScope (a room type's amenities and " +
+      "photos, VAY-2727): refused unless the narrowing allows changing the property",
+  },
   pms_room_facts_scope: {
     threaded: true,
     where:
