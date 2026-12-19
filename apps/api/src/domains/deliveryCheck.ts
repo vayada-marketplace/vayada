@@ -6,6 +6,7 @@ import {
   type MonitoredResult,
   type MonitoringAlertStore,
 } from "./monitoringAlert.js";
+import { OFFER_REMOVED_SQL, OFFER_SWITCHED_OFF_SQL } from "./pmsChannelManagerView.js";
 import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 /**
@@ -24,6 +25,11 @@ import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
  * - drift_more / drift_fewer: the availability drift check (VAY-2623, every 15 minutes after the booking-feed pull)
  *   has an open alert: Channex shows more free rooms than the PMS (a room can sell twice) or fewer (sales lost)
  *   on nights still wrong at its next check. Read from its alerts only: this check makes no Channex call.
+ * - offers_closed (VAY-2731): a hotel that has gone live has an active offer on its current connection that has been
+ *   closed for sale for over an hour: moved to a new version (a rebind closes them all) or created and never opened.
+ *   A hotel before go-live is left out, and so are offers the hotel removed or switched off.
+ * - offer_create_stuck (VAY-2731): an offer's create in Channex is pending and its first create attempt is over an
+ *   hour old. A create the sync never started is `sync_stuck` or the pricing check's `channex_offers`.
  */
 export type DeliveryCheckKind =
   | "sync_stuck"
@@ -32,7 +38,9 @@ export type DeliveryCheckKind =
   | "emails_late"
   | "emails_failed"
   | "drift_more"
-  | "drift_fewer";
+  | "drift_fewer"
+  | "offers_closed"
+  | "offer_create_stuck";
 
 export type DeliveryCheckResult = MonitoredResult &
   Readonly<{ kind: DeliveryCheckKind; count: number; since?: Date; first?: string }>;
@@ -46,6 +54,11 @@ export type DeliveryProblems = Readonly<{
   unconfirmedNights: ReadonlyMap<string, number>;
   /** Open drift alerts per hotel and direction: nights, the first wrong night, and since when. */
   drift: ReadonlyMap<string, { nights: number; first: string | null; since: Date }>;
+  /** Per hotel: offers closed for sale over an hour while the hotel sells, and creates stuck over an hour. */
+  offers: ReadonlyMap<
+    string,
+    { closed: number; closedSince: Date | null; stuck: number; stuckSince: Date | null }
+  >;
   lateEmails: { count: number; since?: Date };
   failedEmails: readonly { id: string; type: string; at: Date }[];
   names: ReadonlyMap<string, string>;
@@ -56,6 +69,7 @@ export type DeliveryProblems = Readonly<{
     nights: boolean;
     late: boolean;
     drift: boolean;
+    offers: boolean;
   }>;
 }>;
 
@@ -161,6 +175,46 @@ const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
            AND initial.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified'))))
    GROUP BY 1`;
 
+/** VAY-2731: per served hotel that has gone live (an offer on its connection was ever opened for sale), its active
+ * offers on the current connection that are closed for sale over an hour, and offers whose create waits over an
+ * hour. Offers the hotel removed or switched off are left out: the sync closes those on purpose. A closed offer's age
+ * is when it closed or, never opened, when its rate was first created (no record of that: counted). A hotel paused
+ * with close-sales emails once, too: it sells nothing on the OTAs. */
+const OFFERS_SQL = `WITH current_offers AS (
+    SELECT target.id, target.property_id, target.sales_state,
+           coalesce(target.sales_state_changed_at,
+             (SELECT min(attempt.created_at) FROM pms.channex_offer_create_attempts attempt
+               WHERE attempt.target_id = target.id)) AS state_since
+      FROM pms.channex_offer_targets target
+      JOIN pms.channex_offer_target_versions version
+        ON version.target_id = target.id AND version.version = target.active_version
+      JOIN pms.channel_connections connection
+        ON connection.id = target.connection_id AND connection.binding_generation = version.binding_generation
+       AND connection.connection_status IN ('connected', 'degraded')
+      JOIN pms.room_types room ON room.id = target.room_type_id AND room.active
+     WHERE ${SERVED_SQL("target.property_id")}
+       AND NOT ${OFFER_REMOVED_SQL} AND NOT ${OFFER_SWITCHED_OFF_SQL}),
+  closed AS (
+    SELECT offer.property_id, count(*)::int AS closed, min(offer.state_since) AS closed_since
+      FROM current_offers offer
+     WHERE offer.sales_state = 'closed'
+       AND (offer.state_since IS NULL OR offer.state_since < now() - interval '1 hour')
+       AND EXISTS (SELECT 1 FROM pms.channex_offer_targets opened
+         WHERE opened.property_id = offer.property_id AND opened.sales_state_changed_at IS NOT NULL)
+     GROUP BY 1),
+  stuck AS (
+    SELECT target.property_id, count(*)::int AS stuck, min(attempt.created_at) AS stuck_since
+      FROM pms.channex_offer_target_intents intent
+      JOIN pms.channex_offer_targets target ON target.id = intent.target_id
+      JOIN LATERAL (SELECT min(a.created_at) AS created_at FROM pms.channex_offer_create_attempts a
+                     WHERE a.intent_id = intent.id) attempt ON attempt.created_at < now() - interval '1 hour'
+     WHERE intent.status = 'pending' AND ${SERVED_SQL("target.property_id")}
+     GROUP BY 1)
+SELECT coalesce(closed.property_id, stuck.property_id)::text AS "propertyId",
+       coalesce(closed.closed, 0) AS closed, closed.closed_since AS "closedSince",
+       coalesce(stuck.stuck, 0) AS stuck, stuck.stuck_since AS "stuckSince"
+  FROM closed FULL JOIN stuck ON stuck.property_id = closed.property_id`;
+
 /** The drift check's open alerts (channexOperationalAlerts.ts), per served hotel and direction. */
 const DRIFT_SQL = `SELECT alert.property_id::text AS "propertyId",
          CASE alert.impact->>'errorType' WHEN 'channex_shows_more' THEN 'more' ELSE 'fewer' END AS direction,
@@ -258,6 +312,15 @@ export async function readDeliveryProblems(
         since: Date;
       }>("drift", DRIFT_SQL, [TEST_IDS])
     : undefined;
+  const offers = hotels
+    ? await read<{
+        propertyId: string;
+        closed: number;
+        closedSince: Date | null;
+        stuck: number;
+        stuckSince: Date | null;
+      }>("offers", OFFERS_SQL, [TEST_IDS])
+    : undefined;
   return {
     channexHotels: hotels?.map((row) => row.id) ?? [],
     names: new Map(hotels?.flatMap((row) => (row.name ? [[row.id, row.name] as const] : [])) ?? []),
@@ -277,7 +340,25 @@ export async function readDeliveryProblems(
     ),
     lateEmails: { count: late?.[0]?.count ?? 0, since: late?.[0]?.since ?? undefined },
     failedEmails: failed ?? [],
-    unread: { sync: !stuck, sends: !sends, nights: !nights, late: !late, drift: !drift },
+    offers: new Map(
+      offers?.map((row) => [
+        row.propertyId,
+        {
+          closed: row.closed,
+          closedSince: row.closedSince,
+          stuck: row.stuck,
+          stuckSince: row.stuckSince,
+        },
+      ]),
+    ),
+    unread: {
+      sync: !stuck,
+      sends: !sends,
+      nights: !nights,
+      late: !late,
+      drift: !drift,
+      offers: !offers,
+    },
   };
 }
 
@@ -319,6 +400,27 @@ export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckR
         ok: nights === 0,
         count: nights,
       });
+    }
+    if (!unread.offers) {
+      const offer = problems.offers.get(id);
+      results.push(
+        {
+          key: `${id}:offers_closed`,
+          name,
+          kind: "offers_closed",
+          ok: !offer?.closed,
+          count: offer?.closed ?? 0,
+          since: offer?.closedSince ?? undefined,
+        },
+        {
+          key: `${id}:offer_create_stuck`,
+          name,
+          kind: "offer_create_stuck",
+          ok: !offer?.stuck,
+          count: offer?.stuck ?? 0,
+          since: offer?.stuckSince ?? undefined,
+        },
+      );
     }
     if (!unread.drift) {
       for (const direction of ["more", "fewer"] as const) {
@@ -375,6 +477,10 @@ function problemText(result: DeliveryCheckResult): string {
       return `${result.name}: ${result.count} night(s) whose newest price send Channex hasn't confirmed for over an hour, although a price sync ran after it. Check the Channel manager page and the worker log.`;
     case "emails_late":
       return `${result.name}: ${result.count} waiting over 30 minutes to be sent${utc(result.since)}. Check next-api's email delivery and Resend.`;
+    case "offers_closed":
+      return `${result.name}: ${result.count} offer(s) closed for sale in Channex for over an hour${utc(result.since)}, although the hotel has gone live. Guests can't book them on the OTAs connected in Channex. The Channel manager page shows each offer's state; see the delivery check runbook to open it.`;
+    case "offer_create_stuck":
+      return `${result.name}: ${result.count} offer(s) whose rate creation in Channex has waited over an hour${utc(result.since)}. The offer isn't sold until it's created. Check the Channex worker log for that offer's create.`;
     case "drift_more":
       return `${result.name}: Channex shows MORE free rooms than the PMS on ${result.count} night(s) from ${result.first}, still wrong at the drift check's next look${utc(result.since)}. A room can sell twice. The Channel manager page shows the alert.`;
     case "drift_fewer":
@@ -392,6 +498,8 @@ const FIXED_TEXT: Record<DeliveryCheckKind, string> = {
   emails_failed: "",
   drift_more: "Channex no longer shows more free rooms than the PMS",
   drift_fewer: "Channex no longer shows fewer free rooms than the PMS",
+  offers_closed: "every offer is open for sale again",
+  offer_create_stuck: "no offer waits to be created any more",
 };
 
 /** Emails the database alarms' address once when a problem starts and once when it's fixed, per hotel and kind. */

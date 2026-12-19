@@ -215,7 +215,7 @@ export async function readChannelManagerView(
  * VAY-2705: the offer of `target` is switched off in the hotel's published prices (VAY-2285). The sync closes its
  * rate on every night (VAY-2698), whatever the rate's own sales state says. Needs the alias `target` in scope.
  */
-const OFFER_SWITCHED_OFF_SQL = `EXISTS (
+export const OFFER_SWITCHED_OFF_SQL = `EXISTS (
   SELECT 1 FROM pms.pricing_v2_heads head
   JOIN pms.pricing_v2_rooms priced
     ON priced.property_id = head.property_id AND priced.revision = head.revision
@@ -229,7 +229,7 @@ const OFFER_SWITCHED_OFF_SQL = `EXISTS (
  * extra like breakfast switched off. The sync closes its rate on every night (`selection_unavailable`). False before
  * the first publication, when the sync sends nothing. Needs the alias `target` in scope.
  */
-const OFFER_REMOVED_SQL = `EXISTS (
+export const OFFER_REMOVED_SQL = `EXISTS (
   SELECT 1 FROM pms.pricing_v2_heads head
   WHERE head.property_id = target.property_id
     AND EXISTS (SELECT 1 FROM pms.pricing_v2_rooms published
