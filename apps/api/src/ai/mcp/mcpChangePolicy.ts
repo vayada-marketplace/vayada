@@ -60,6 +60,10 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   property_presentation_set: {},
   // VAY-2726: photos of the same never-published hotel; vayada downloads them from Airbnb's host.
   property_photos_import: {},
+  // VAY-2727: rooms of the same never-published hotel.
+  room_type_create: {},
+  room_type_update: {},
+  room_count_set: {},
 };
 
 export const reachOf = (action: string): McpChangeReach => MCP_CHANGE_REACH[action] ?? {};

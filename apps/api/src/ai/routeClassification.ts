@@ -678,13 +678,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PUT /api/pms/properties/:propertyId/same-day-booking": later(),
   "GET /api/pms/setup/properties/:propertyId/room-type-bindings/:draftRoomId": later(),
   "GET /api/pms/setup/properties/:propertyId/room-types": later(),
-  "POST /api/pms/setup/properties/:propertyId/room-types": later(),
-  "DELETE /api/pms/setup/properties/:propertyId/room-types/:roomTypeId": later(),
   "GET /api/pms/setup/properties/:propertyId/room-types/:roomTypeId": later(),
-  "PUT /api/pms/setup/properties/:propertyId/room-types/:roomTypeId": later(),
   "GET /api/pms/setup/properties/:propertyId/room-types/:roomTypeId/capacity": later(),
-  "PUT /api/pms/setup/properties/:propertyId/room-types/:roomTypeId/physical-units/reconcile":
-    later(),
   "GET /api/pms/setup/properties/:propertyId/room-types/:roomTypeId/units": later(),
   "POST /api/support": later(),
 };

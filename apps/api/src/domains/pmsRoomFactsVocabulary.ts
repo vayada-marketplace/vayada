@@ -1,6 +1,7 @@
 import type { RoomFactsVocabularyValidationPort } from "@vayada/domain-pms";
 
-const ROOM_CATEGORIES = new Set([
+/** The room categories a room type may have (VAY-2727: also the AI's list). */
+export const PMS_ROOM_CATEGORY_KEYS = [
   "standard",
   "deluxe",
   "superior",
@@ -9,8 +10,19 @@ const ROOM_CATEGORIES = new Set([
   "bungalow",
   "studio",
   "penthouse",
-]);
-const BED_TYPES = new Set(["king", "queen", "double", "twin", "single", "bunk_bed", "sofa_bed"]);
+] as const;
+/** The bed types a room type's beds may be (VAY-2727: also the AI's list). */
+export const PMS_ROOM_BED_TYPE_KEYS = [
+  "king",
+  "queen",
+  "double",
+  "twin",
+  "single",
+  "bunk_bed",
+  "sofa_bed",
+] as const;
+const ROOM_CATEGORIES = new Set<string>(PMS_ROOM_CATEGORY_KEYS);
+const BED_TYPES = new Set<string>(PMS_ROOM_BED_TYPE_KEYS);
 
 export function createPmsRoomFactsVocabularyValidationPort(): RoomFactsVocabularyValidationPort {
   return Object.freeze({

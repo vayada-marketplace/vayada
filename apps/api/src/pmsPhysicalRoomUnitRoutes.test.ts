@@ -738,14 +738,19 @@ describe("physical-room management authorization and conflicts", () => {
 });
 
 describe("AI requests (VAY-2522)", () => {
-  it("room counts and labels refuse them until their commands carry the AI's limits", async () => {
+  it("room counts hand the AI's limits to their command (VAY-2727); labels still refuse them", async () => {
     const units = fakePort();
     app = await testApp(units.options, { delegated: true });
-    expect(await request(app)).toMatchObject({
-      statusCode: 403,
-      body: { code: "delegation_refused" },
-    });
-    expect(units.calls).toEqual([]);
+    expect((await request(app)).statusCode).toBe(200);
+    // The command's own rights check applies them (pms_physical_room_units).
+    expect(units.calls[0]).toMatchObject({ authorityNarrowing: { access: "change" } });
+    await app.close();
+
+    // A person's request carries none.
+    const person = fakePort();
+    app = await testApp(person.options);
+    expect((await request(app)).statusCode).toBe(200);
+    expect(person.calls[0]).not.toHaveProperty("authorityNarrowing");
     await app.close();
 
     const labels = labelPort();

@@ -91,12 +91,16 @@ async function executeReconcile(
   const fingerprint = sha256(serializeReconcilePhysicalRoomUnitsFingerprint(command));
   try {
     await client.query("BEGIN");
-    // A person's request: the route refuses AI requests until this command carries their limits
-    // (VAY-2522).
+    // VAY-2727: an AI request's limits come with the command (absent: a person's request); a
+    // narrowing present but undefined is refused by the check.
+    const narrowing =
+      "authorityNarrowing" in command
+        ? (command as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing
+        : null;
     if (
       !(await lockAuthorizedPmsPhysicalRoomScope(
         client,
-        { ...command, narrowing: null },
+        { ...command, narrowing: narrowing as AuthorityNarrowing | null },
         occurredAt,
         // A room type's room count and room names are Rooms & Rates work too (VAY-2617).
         "pms.rooms_rates.manage",

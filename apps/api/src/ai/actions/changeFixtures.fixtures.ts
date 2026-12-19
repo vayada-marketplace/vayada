@@ -2,6 +2,7 @@
 // world's delegated users (actionTestWorld.fixtures.ts). Each records the commands its route
 // hands to storage, and plants FORBIDDEN in every answer field the change's allow-list drops.
 import { authorityNarrowing, type RequestContext } from "@vayada/backend-auth";
+import { PMS_ROOM_FACTS_CONTRACT_VERSION } from "@vayada/domain-pms";
 import type {
   ManagePhysicalRoomCommand,
   PmsManualBookingCreateCommand,
@@ -142,6 +143,176 @@ const mediaCommandPort = {
   },
 };
 const IMPORTED = "eeeeeeee-0000-4000-8000-00000000000c";
+
+/** VAY-2727: setup's room type and room count commands, each recorded with its AI limits. */
+const roomSetupCommands: { kind: string; narrowing: unknown }[] = [];
+const SETUP_ROOM_TYPE = "eeeeeeee-0000-4000-8000-00000000000d";
+const setupFacts = {
+  name: "Garden double",
+  description: "A double room opening onto the garden.",
+  category: "standard",
+  occupancy: { maxGuests: 2, maxAdults: 2, maxChildren: 0 },
+  beds: [{ type: "double", quantity: 1 }],
+  bedrooms: 1,
+  bathrooms: 1,
+  bathroomType: "private",
+  size: { value: 24, unit: "sqm" },
+};
+const setupSnapshot = (propertyId: string, revision: number, facts: unknown = setupFacts) => ({
+  contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+  propertyId,
+  roomTypeId: SETUP_ROOM_TYPE,
+  roomFactsRevision: revision,
+  lifecycle: "active",
+  facts,
+  createdAt: NOW,
+  updatedAt: NOW,
+});
+const record = (kind: string, command: unknown) =>
+  roomSetupCommands.push({
+    kind,
+    narrowing: (command as { authorityNarrowing?: unknown }).authorityNarrowing,
+  });
+const roomSetup = () =>
+  ({
+    pmsRoomSetup: {
+      facts: {
+        commandPort: {
+          async createRoomTypeFacts(command: {
+            propertyId: string;
+            draftRoomId: string;
+            facts: unknown;
+          }) {
+            record("create", command);
+            return {
+              ok: true,
+              response: {
+                contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                outcome: "created",
+                roomType: setupSnapshot(command.propertyId, 1, command.facts),
+                draftRoomBinding: {
+                  propertyId: command.propertyId,
+                  draftRoomId: command.draftRoomId,
+                  roomTypeId: SETUP_ROOM_TYPE,
+                },
+                acceptedAt: NOW,
+              },
+            };
+          },
+          async updateRoomTypeFacts(command: {
+            propertyId: string;
+            expectedRevision: number;
+            facts: unknown;
+          }) {
+            record("update", command);
+            return {
+              ok: true,
+              response: {
+                contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                outcome: "updated",
+                roomType: setupSnapshot(
+                  command.propertyId,
+                  command.expectedRevision + 1,
+                  command.facts,
+                ),
+                acceptedAt: NOW,
+              },
+            };
+          },
+          async safeDeleteRoomType(command: { propertyId: string; expectedRevision: number }) {
+            record("delete", command);
+            return {
+              ok: true,
+              response: {
+                contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                outcome: "deleted",
+                propertyId: command.propertyId,
+                roomTypeId: SETUP_ROOM_TYPE,
+                lifecycle: "inactive",
+                deletedRevision: command.expectedRevision + 1,
+                acceptedAt: NOW,
+              },
+            };
+          },
+        },
+        factsReadPort: {
+          async getRoomTypeFacts(propertyId: string) {
+            return setupSnapshot(propertyId, 1);
+          },
+          async listRoomTypeFacts(propertyId: string) {
+            return [setupSnapshot(propertyId, 1)];
+          },
+        },
+        bindingReadPort: {
+          async getDraftRoomTypeBinding() {
+            return null;
+          },
+        },
+        unitReadPort: {
+          async listPhysicalRoomUnitIdentities() {
+            return [];
+          },
+        },
+        capacityReadPort: {
+          async getRoomTypeCapacity(propertyId: string) {
+            return {
+              contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+              propertyId,
+              roomTypeId: SETUP_ROOM_TYPE,
+              roomUnitsRevision: 1,
+              activeUnitCount: 1,
+              capturedAt: NOW,
+            };
+          },
+        },
+      },
+      physicalUnits: {
+        commandPort: {
+          async reconcilePhysicalRoomUnits(command: {
+            propertyId: string;
+            roomTypeId: string;
+            expectedRevision: number;
+            targetActiveUnitCount: number;
+          }) {
+            record("count", command);
+            return {
+              ok: true,
+              response: {
+                contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                outcome: "reconciled",
+                propertyId: command.propertyId,
+                roomTypeId: command.roomTypeId,
+                previousActiveUnitCount: 1,
+                capacity: {
+                  contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                  propertyId: command.propertyId,
+                  roomTypeId: command.roomTypeId,
+                  roomUnitsRevision: command.expectedRevision + 1,
+                  activeUnitCount: command.targetActiveUnitCount,
+                  capturedAt: NOW,
+                },
+                // One room before: the rest are added.
+                addedUnits: Array.from(
+                  { length: command.targetActiveUnitCount - 1 },
+                  (_, index) => ({
+                    contractVersion: PMS_ROOM_FACTS_CONTRACT_VERSION,
+                    propertyId: command.propertyId,
+                    roomTypeId: command.roomTypeId,
+                    roomUnitId: `eeeeeeee-0000-4000-8000-0000000001${String(index).padStart(2, "0")}`,
+                    lifecycle: "active",
+                    operationalLabel: null,
+                    operationalLabelStatus: "unverified",
+                  }),
+                ),
+                retiredUnitIds: [],
+                acceptedAt: NOW,
+              },
+            };
+          },
+        },
+      },
+    },
+  }) as unknown as Partial<AppOptions>;
 
 /** The PMS read storage the PMS routes need to be mounted at all. */
 const pmsRoutes = () => ACTION_FIXTURES.find((f) => f.action === "rooms_list@1")!.appOptions();
@@ -822,6 +993,49 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => mediaCommands,
     narrowing: () => mediaCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_type_create@1",
+    appOptions: roomSetup,
+    input: (propertyId) => ({
+      propertyId,
+      draftRoomId: "ai-garden-double",
+      expectedRevision: 0,
+      facts: setupFacts,
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_type_update@1",
+    appOptions: roomSetup,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      expectedRevision: 1,
+      facts: { ...setupFacts, name: "Garden double with terrace" },
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_count_set@1",
+    appOptions: roomSetup,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      expectedRevision: 1,
+      targetActiveUnitCount: 3,
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_type_setup_delete@1",
+    appOptions: roomSetup,
+    input: (propertyId) => ({ propertyId, roomTypeId: SETUP_ROOM_TYPE, expectedRevision: 1 }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
   },
   {
     action: "booking_room_move@1",

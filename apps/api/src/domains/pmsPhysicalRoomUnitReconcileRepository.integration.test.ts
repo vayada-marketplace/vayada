@@ -55,6 +55,27 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS physical-room reconciliation
     await admin.end();
   });
 
+  it("refuses inside its transaction a property an AI request's limits don't allow (VAY-2727)", async () => {
+    for (const [index, authorityNarrowing] of [
+      { access: "read", propertyIds: [propertyId] },
+      { access: "change", propertyIds: [] },
+      undefined,
+    ].entries()) {
+      await expect(
+        repository.reconcilePhysicalRoomUnits({
+          ...reconcileCommand(`ai-refused-${index}`, 1, 2),
+          authorityNarrowing,
+        } as ReconcilePhysicalRoomUnitsCommand),
+      ).resolves.toMatchObject({ ok: false });
+    }
+    await expect(
+      repository.reconcilePhysicalRoomUnits({
+        ...reconcileCommand("ai-allowed", 1, 2),
+        authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+      } as ReconcilePhysicalRoomUnitsCommand),
+    ).resolves.toMatchObject({ ok: true, response: { capacity: { activeUnitCount: 2 } } });
+  });
+
   it("atomically adds stable opaque placeholders and exactly replays without adjacent writes", async () => {
     const command = reconcileCommand("add-three", 1, 3);
     const first = await repository.reconcilePhysicalRoomUnits(command);

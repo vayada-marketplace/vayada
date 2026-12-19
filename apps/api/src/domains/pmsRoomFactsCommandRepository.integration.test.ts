@@ -200,6 +200,27 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-facts command repositor
     });
   });
 
+  it("refuses inside its transaction a property an AI request's limits don't allow (VAY-2727)", async () => {
+    for (const [index, authorityNarrowing] of [
+      { access: "read", propertyIds: [propertyId] },
+      { access: "change", propertyIds: [] },
+      undefined,
+    ].entries()) {
+      await expect(
+        repository.createRoomTypeFacts({
+          ...createCommand(`ai-refused-${index}`, `ai-refused-${index}`, facts(`Refused ${index}`)),
+          authorityNarrowing,
+        } as Parameters<typeof repository.createRoomTypeFacts>[0]),
+      ).resolves.toEqual({ ok: false, error: { code: "setup_scope_unavailable" } });
+    }
+    await expect(roomTypeCount()).resolves.toBe(0);
+    const allowed = await repository.createRoomTypeFacts({
+      ...createCommand("ai-allowed", "ai-allowed", facts("AI Suite")),
+      authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+    } as Parameters<typeof repository.createRoomTypeFacts>[0]);
+    expect(allowed).toMatchObject({ ok: true });
+  });
+
   it("lets a Hotel Admin with Rooms & Rates edit change room types, not one without it (VAY-2617)", async () => {
     const agencyManager = (
       await admin.query(
@@ -219,7 +240,9 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-facts command repositor
       [agencyManager],
     );
     await expect(
-      repository.createRoomTypeFacts(createCommand("admin-denied", "admin-denied", facts("Denied"))),
+      repository.createRoomTypeFacts(
+        createCommand("admin-denied", "admin-denied", facts("Denied")),
+      ),
     ).resolves.toEqual({ ok: false, error: { code: "setup_scope_unavailable" } });
     await expect(roomTypeCount()).resolves.toBe(0);
 

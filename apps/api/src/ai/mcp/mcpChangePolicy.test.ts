@@ -20,7 +20,7 @@ describe("what an MCP change reaches (VAY-2663)", () => {
       (action) => action.name,
     );
     expect(Object.keys(MCP_CHANGE_REACH).sort()).toEqual([...new Set(onMcp)].sort());
-    expect(onMcp).toHaveLength(30);
+    expect(onMcp).toHaveLength(33);
   });
 
   it("marks money, guests and the channels as reaching past vayada", () => {

@@ -481,6 +481,8 @@ describe("defineChangeAction (VAY-2522)", () => {
       "pms_inbox_reply_scope",
       "pms_inbox_triage_scope",
       "pms_physical_room_scope",
+      "pms_physical_room_units",
+      "pms_room_facts_scope",
       "property_media_scope",
       "replacement_pricing",
     ]);
@@ -638,8 +640,10 @@ describe("the change registry (VAY-2522)", () => {
     // the booking page and the publication review it is read from. VAY-2532 D1 adds accepting a
     // booking request (its version read is the reservation, read already). VAY-2725 adds a new
     // hotel's summary and amenities and the setup step it is read from. VAY-2726 adds a new
-    // hotel's photo import and the cover and gallery save its Undo makes (Undo only).
-    expect(reachable).toHaveLength(58);
+    // hotel's photo import and the cover and gallery save its Undo makes (Undo only). VAY-2727
+    // adds a new hotel's room type create and change, its number of rooms, the delete its Undo
+    // makes (Undo only), and the room type and capacity reads they are read from.
+    expect(reachable).toHaveLength(64);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -746,6 +750,10 @@ describe("the change registry (VAY-2522)", () => {
       ["property_presentation_set", ["mcp"], "do"],
       // VAY-2726: a new hotel's photos from its listing, with Undo, until the page is live.
       ["property_photos_import", ["mcp"], "do"],
+      // VAY-2727: a new hotel's room types and their number of rooms, with Undo, until live.
+      ["room_type_create", ["mcp"], "do"],
+      ["room_type_update", ["mcp"], "do"],
+      ["room_count_set", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).
@@ -780,6 +788,7 @@ describe("the change registry (VAY-2522)", () => {
       "booking_check_in_reverse",
       "prices_change_undo",
       "property_media_presentation_restore",
+      "room_type_setup_delete",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

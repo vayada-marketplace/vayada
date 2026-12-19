@@ -15,6 +15,12 @@
 import { z } from "zod";
 
 import { presentHotelStep } from "../actions/propertyPresentationSet.js";
+import {
+  roomTypeAnswer,
+  roomTypeCapacity,
+  roomTypeFacts,
+  roomTypeSnapshot,
+} from "../actions/roomTypeSetup.js";
 
 /** An undo works for 7 days after the change (plan 3.6), and never for nights that have passed. */
 export const UNDO_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -91,6 +97,12 @@ const threadBefore = z.object({
 });
 /** A follow-up this close to its time is not set again: it would be due before the undo ran. */
 const FOLLOW_UP_MARGIN_MS = 60_000;
+
+/** A room type's facts as the setup route takes them (VAY-2727); null if they aren't valid. */
+function factsOf(value: unknown): { facts: z.infer<typeof roomTypeFacts> } | null {
+  const facts = roomTypeFacts.safeParse(value);
+  return facts.success ? { facts: facts.data } : null;
+}
 
 /** What each conversation change sets: the state before an undo of it (Redo). */
 function threadSetBy(undid: UndidChange): Record<string, unknown> | null {
@@ -526,6 +538,69 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
         propertyId: change.arguments.propertyId,
         expectedProfileRevision: after.data.profileRevision,
         assignments: after.data.previous,
+      });
+    },
+  },
+
+  // VAY-2727: a room type an AI added is deleted again at the revision it left (the route's safe
+  // delete refuses one in use, or one changed since).
+  "room_type_create@1": {
+    inverse(change) {
+      const created = roomTypeAnswer.safeParse(change.result);
+      if (!created.success) return NOT_UNDOABLE;
+      return run("room_type_setup_delete@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: created.data.roomType.roomTypeId.toLowerCase(),
+        expectedRevision: created.data.roomType.roomFactsRevision,
+      });
+    },
+  },
+  // Its facts before, at the revision the change left.
+  "room_type_update@1": {
+    beforeUndo(undid) {
+      return undid.action === "room_type_update@1" ? factsOf(undid.arguments.facts) : null;
+    },
+    before(answer) {
+      const before = roomTypeSnapshot.safeParse(answer);
+      return before.success ? factsOf(before.data.facts) : null;
+    },
+    inverse(change) {
+      const after = roomTypeAnswer.safeParse(change.result);
+      const before = factsOf(change.undoState?.facts);
+      if (!after.success || !before) return NOT_UNDOABLE;
+      return run("room_type_update@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: change.arguments.roomTypeId,
+        expectedRevision: after.data.roomType.roomFactsRevision,
+        ...before,
+      });
+    },
+  },
+  // Its number of rooms before, at the rooms revision the change left. A room type that had no
+  // rooms yet can't go back to none this way (a room type has at least one): no Undo.
+  "room_count_set@1": {
+    beforeUndo(undid) {
+      const count = undid.arguments.targetActiveUnitCount;
+      return undid.action === "room_count_set@1" && typeof count === "number"
+        ? { activeUnitCount: count }
+        : null;
+    },
+    before(answer) {
+      const before = roomTypeCapacity.safeParse(answer);
+      return before.success && before.data.activeUnitCount >= 1
+        ? { activeUnitCount: before.data.activeUnitCount }
+        : null;
+    },
+    inverse(change) {
+      const after = z.object({ capacity: roomTypeCapacity }).safeParse(change.result);
+      const count = change.undoState?.activeUnitCount;
+      if (!after.success || typeof count !== "number" || !Number.isInteger(count) || count < 1)
+        return NOT_UNDOABLE;
+      return run("room_count_set@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: change.arguments.roomTypeId,
+        expectedRevision: after.data.capacity.roomUnitsRevision,
+        targetActiveUnitCount: count,
       });
     },
   },
