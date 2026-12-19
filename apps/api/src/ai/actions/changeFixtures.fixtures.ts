@@ -361,7 +361,8 @@ const roomAmenities = () =>
             roomFactsRevision: 1,
             roomUnitsRevision: 1,
             roomMediaRevision: 1,
-            roomAmenitiesRevision: 1,
+            // A reviewed list: saved at least once.
+            roomAmenitiesRevision: 2,
           };
           const room = {
             propertyId: input.propertyId,
@@ -1108,7 +1109,7 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     input: (propertyId) => ({
       propertyId,
       roomTypeId: SETUP_ROOM_TYPE,
-      expectedRoomAmenitiesRevision: 1,
+      expectedRoomAmenitiesRevision: 2,
       amenities: ["wifi", "balcony"],
     }),
     commands: () => roomSetupCommands,

@@ -263,7 +263,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
           ...amenitiesCommand(`ai-refused-${index}`, roomTypeId, 1, ["wifi"]),
           authorityNarrowing,
         } as Parameters<typeof repository.confirmRoomTypeAmenities>[0]),
-      ).resolves.toMatchObject({ ok: false });
+      ).resolves.toEqual({ ok: false, error: { code: "setup_scope_unavailable" } });
     }
     await expect(
       repository.confirmRoomTypeAmenities({

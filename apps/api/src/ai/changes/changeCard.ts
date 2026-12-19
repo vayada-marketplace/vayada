@@ -793,7 +793,7 @@ const roomCountSet: CardWriter = async (input) => {
   };
 };
 
-/** Undo of an added room type: no AI asks for it. */
+/** VAY-2727: a room type's amenities, by their names guests see. */
 const roomAmenityNames = (input: CardInput) => {
   const keys = Array.isArray(input.arguments.amenities)
     ? input.arguments.amenities.map(String)
@@ -811,6 +811,7 @@ const roomAmenitiesSet: CardWriter = async (input) => {
     effects: ["They replace the room's list. Guests see them once the booking page is published."],
   };
 };
+/** Undo of an added room type: no AI asks for it. */
 const roomTypeSetupDelete: CardWriter = async (input) => {
   const name = await roomTypeNameOf(input);
   return {
