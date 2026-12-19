@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import { memoryAiActionLog } from "../actionLog/memoryActionLog.fixtures.js";
 import { WORLD, FORBIDDEN, worldContext } from "../actions/actionTestWorld.fixtures.js";
-import type { ChangeAction } from "../actions/defineChangeAction.js";
+import { CHANGE_FIXTURES } from "../actions/changeFixtures.fixtures.js";
+import { HOTEL_IS_LIVE, type ChangeAction } from "../actions/defineChangeAction.js";
 import { CHANGE_ACTIONS } from "../actions/registry.js";
 import { roomBlockCreate, roomBlockRelease } from "../actions/roomBlocks.js";
 import {
@@ -1330,6 +1331,34 @@ describe("an MCP change runs at once (VAY-2663)", () => {
     ) => propose(await worldContext(OWNER, ORG_A, permissions as typeof PMS, "mcp"), request);
     return { call, started, reads, asked, log };
   }
+
+  // VAY-2727: a setup change that adds something new has nothing else to read; it was let through
+  // on a live hotel. Every setup change an AI app is offered, so a new one can't slip through.
+  it.each(
+    CHANGE_ACTIONS.filter((each) => each.setupOnly && each.surfaces.includes("mcp")).map(
+      (each) => each.key,
+    ),
+  )("refuses %s on a live hotel before it runs", async (key) => {
+    const each = action(key);
+    const fixture = CHANGE_FIXTURES.find((candidate) => candidate.action === key);
+    if (!fixture) throw new Error(`${key} has no change fixture`);
+    const input = fixture.input(P1);
+    for (const field of each.preconditions) delete input[field];
+    const { call, started, reads } = mcpSetUp({
+      ok: false,
+      reason: "refused",
+      refusal: HOTEL_IS_LIVE,
+    });
+    const permissions = [each.permission, ...(each.alsoNeeds ?? []), "booking.settings.manage"];
+    await expect(
+      call({ action: key, arguments: input, client: "claude.ai" }, permissions),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: HOTEL_IS_LIVE.code },
+    });
+    expect(reads).toEqual([key]);
+    expect(started).toEqual([]);
+  });
 
   it("runs it at once as a change without a Yes, logged as one", async () => {
     const { call, started, log } = mcpSetUp();
