@@ -45,11 +45,14 @@ import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
-import {
-  propertyMediaPresentationRestore,
-  propertyPhotosImport,
-} from "./propertyPhotosImport.js";
+import { propertyMediaPresentationRestore, propertyPhotosImport } from "./propertyPhotosImport.js";
 import { propertyPresentationSet } from "./propertyPresentationSet.js";
+import {
+  roomCountSet,
+  roomTypeCreate,
+  roomTypeSetupDelete,
+  roomTypeUpdate,
+} from "./roomTypeSetup.js";
 import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
@@ -122,6 +125,11 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2726: a new hotel's photos from its listing's addresses, and their Undo.
     propertyPhotosImport,
     propertyMediaPresentationRestore,
+    // VAY-2727: a new hotel's room types and their number of rooms; the delete is Undo's only.
+    roomTypeCreate,
+    roomTypeUpdate,
+    roomCountSet,
+    roomTypeSetupDelete,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

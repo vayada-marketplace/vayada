@@ -2,6 +2,7 @@ import { UnauthorizedError, authorityNarrowing, type PermissionKey } from "@vaya
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
   parseReconcilePhysicalRoomUnitsCommand,
+  type ReconcilePhysicalRoomUnitsCommand,
   parseReconcilePhysicalRoomUnitsResult,
   parseSetPhysicalRoomOperationalLabelCommand,
   parseSetPhysicalRoomOperationalLabelResult,
@@ -55,7 +56,6 @@ export async function registerPmsPhysicalRoomUnitRoutes(
     { onRequest: authorize },
     async (request, reply) => {
       const scope = requireAuthorizedScope(authorized, request);
-      if (scope.context.delegation) return refuseAiRequest(reply);
       const roomTypeId = readRoomTypeId(request.params, reply);
       if (!roomTypeId) return reply;
       const idempotencyKey = readIdempotencyKey(request);
@@ -73,9 +73,14 @@ export async function registerPmsPhysicalRoomUnitRoutes(
         audit: commandAudit(scope.context),
       });
       if (!command) return invalidRequest(reply, "The physical-unit reconcile body is invalid.");
+      // VAY-2727: an AI request's limits go to the command's own rights check.
+      const narrowing = authorityNarrowing(scope.context);
 
       const result = parseReconcilePhysicalRoomUnitsResult(
-        await options.commandPort.reconcilePhysicalRoomUnits(command),
+        await options.commandPort.reconcilePhysicalRoomUnits(
+          // As `narrowing`, the name the calendar follow-up wrapping this port reads too.
+          (narrowing ? { ...command, narrowing } : command) as ReconcilePhysicalRoomUnitsCommand,
+        ),
       );
       const expectedResultRevision =
         result?.ok && result.response.outcome === "reconciled"
@@ -319,8 +324,9 @@ function authorizeRequest(
 }
 
 /**
- * Room counts and room labels share the physical-room rights check, but their commands don't carry
- * an AI request's limits into it yet: until they do, they take no AI request (VAY-2522).
+ * Room labels share the physical-room rights check, but their command doesn't carry an AI
+ * request's limits into it yet: until it does, it takes no AI request (VAY-2522). Room counts
+ * carry them since VAY-2727.
  */
 function refuseAiRequest(reply: FastifyReply) {
   return reply.status(403).send({

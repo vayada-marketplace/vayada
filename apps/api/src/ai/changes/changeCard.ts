@@ -724,6 +724,86 @@ const propertyPresentationSet: CardWriter = async (input) => {
   };
 };
 
+/** VAY-2727: a new hotel's room type: its name from the change, or from the hotel's list. */
+async function roomTypeNameOf(input: CardInput): Promise<string> {
+  const id = str(input.arguments.roomTypeId).toLowerCase();
+  for (const [candidate, name] of await input.reader.roomTypeNames(input.propertyId)) {
+    if (candidate.toLowerCase() === id) return name;
+  }
+  throw new CardTargetMissingError();
+}
+
+function roomFactsDetails(facts: unknown): ChangeCard["details"] {
+  const value = (facts ?? {}) as {
+    occupancy?: { maxGuests?: unknown };
+    beds?: { type?: unknown; quantity?: unknown }[];
+    bedrooms?: unknown;
+  };
+  const beds = Array.isArray(value.beds)
+    ? value.beds.map((bed) => `${Number(bed.quantity)} ${str(bed.type).replace("_", " ")}`)
+    : [];
+  return [
+    { label: "Guests", value: `up to ${Number(value.occupancy?.maxGuests)}` },
+    { label: "Beds", value: beds.length ? listText(beds) : "none" },
+    ...(typeof value.bedrooms === "number"
+      ? [{ label: "Bedrooms", value: String(value.bedrooms) }]
+      : []),
+  ];
+}
+
+const roomTypeCreate: CardWriter = async (input) => {
+  const facts = (input.arguments.facts ?? {}) as { name?: unknown };
+  const name = str(facts.name).trim();
+  if (!name) throw new CardTargetMissingError();
+  return {
+    question: `Add the room type "${name}"?`,
+    doneTitle: `Added the room type "${name}"`,
+    yesLabel: "Yes, add it",
+    details: roomFactsDetails(input.arguments.facts),
+    effects: [
+      "Guests see it once the booking page is published.",
+      "Its number of rooms and prices are set separately.",
+    ],
+  };
+};
+
+const roomTypeUpdate: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  return {
+    question: `Change the room type "${name}"?`,
+    doneTitle: `Changed the room type "${name}"`,
+    yesLabel: "Yes, change it",
+    details: roomFactsDetails(input.arguments.facts),
+    effects: ["Guests see it once the booking page is published."],
+  };
+};
+
+const roomCountSet: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  const count = Number(input.arguments.targetActiveUnitCount);
+  if (!Number.isInteger(count) || count < 1) throw new CardTargetMissingError();
+  const rooms = plural(count, "room");
+  return {
+    question: `Set "${name}" to ${rooms}?`,
+    doneTitle: `Set "${name}" to ${rooms}`,
+    yesLabel: "Yes, set it",
+    details: [],
+    effects: ["Guests can book up to that many at once."],
+  };
+};
+
+/** Undo of an added room type: no AI asks for it. */
+const roomTypeSetupDelete: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  return {
+    question: `Delete the room type "${name}" the AI added?`,
+    doneTitle: `Deleted the room type "${name}"`,
+    yesLabel: "Yes, delete it",
+    details: [],
+    effects: ["Only while nothing uses it and nobody changed it since."],
+  };
+};
+
 /** VAY-2726: a new hotel's photos from its listing's photo addresses (no read). */
 const propertyPhotosImport: CardWriter = async (input) => {
   const urls = Array.isArray(input.arguments.urls) ? input.arguments.urls.map(str) : [];
@@ -2649,6 +2729,10 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_status_set@1": roomStatusSet,
   "property_presentation_set@1": propertyPresentationSet,
   "property_photos_import@1": propertyPhotosImport,
+  "room_type_create@1": roomTypeCreate,
+  "room_type_update@1": roomTypeUpdate,
+  "room_count_set@1": roomCountSet,
+  "room_type_setup_delete@1": roomTypeSetupDelete,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

@@ -452,6 +452,72 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(undoSpecOf("property_media_presentation_restore@1")).toBeUndefined();
   });
 
+  it("deletes a room type the AI added again, at the revision the create left (VAY-2727)", () => {
+    const type = "eeeeeeee-0000-4000-8000-0000000000b1";
+    const created = (result: unknown) =>
+      change("room_type_create@1", { draftRoomId: "ai-double", expectedRevision: 0 }, result);
+    expect(plan(created({ roomType: { roomTypeId: type, roomFactsRevision: 1 } }))).toMatchObject({
+      action: "room_type_setup_delete@1",
+      arguments: { propertyId: P, roomTypeId: type, expectedRevision: 1 },
+    });
+    expect(plan(created({}))).toEqual({ ok: false, reason: "not_undoable" });
+    // The delete is Undo's only: no Redo.
+    expect(undoSpecOf("room_type_setup_delete@1")).toBeUndefined();
+  });
+
+  it("sets a room type's facts back at the revision the change left (VAY-2727)", () => {
+    const type = "eeeeeeee-0000-4000-8000-0000000000b1";
+    const facts = {
+      name: "Garden double",
+      description: "",
+      category: null,
+      occupancy: { maxGuests: 2, maxAdults: 2, maxChildren: 0 },
+      beds: [{ type: "double", quantity: 1 }],
+      bedrooms: 1,
+      bathrooms: null,
+      bathroomType: "shared",
+      size: null,
+    };
+    const updated = (undoState: Record<string, unknown> | null) =>
+      change(
+        "room_type_update@1",
+        { roomTypeId: type, expectedRevision: 3, facts: { ...facts, name: "Garden double+" } },
+        { roomType: { roomTypeId: type, roomFactsRevision: 4 } },
+        undoState,
+      );
+    expect(plan(updated({ facts }))).toMatchObject({
+      action: "room_type_update@1",
+      arguments: { propertyId: P, roomTypeId: type, expectedRevision: 4, facts },
+    });
+    // Facts the route wouldn't take (or none read) leave no Undo.
+    expect(plan(updated({ facts: { ...facts, beds: [] } }))).toEqual({
+      ok: false,
+      reason: "not_undoable",
+    });
+    expect(plan(updated(null))).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
+  it("sets a room type's number of rooms back, never to none (VAY-2727)", () => {
+    const type = "eeeeeeee-0000-4000-8000-0000000000b1";
+    const counted = (undoState: Record<string, unknown> | null) =>
+      change(
+        "room_count_set@1",
+        { roomTypeId: type, expectedRevision: 2, targetActiveUnitCount: 5 },
+        { capacity: { activeUnitCount: 5, roomUnitsRevision: 3 }, outcome: "reconciled" },
+        undoState,
+      );
+    expect(plan(counted({ activeUnitCount: 2 }))).toMatchObject({
+      action: "room_count_set@1",
+      arguments: { propertyId: P, roomTypeId: type, expectedRevision: 3, targetActiveUnitCount: 2 },
+    });
+    expect(plan(counted({ activeUnitCount: 0 }))).toEqual({ ok: false, reason: "not_undoable" });
+    expect(plan(counted(null))).toEqual({ ok: false, reason: "not_undoable" });
+    // A room type with no rooms yet: nothing to go back to.
+    expect(
+      undoSpecOf("room_count_set@1")!.before!({ activeUnitCount: 0, roomUnitsRevision: 0 }, {}),
+    ).toBeNull();
+  });
+
   it("sets a room's status back at the rooms revision the change left", () => {
     const set = (undoState: Record<string, unknown> | null, outcome = "updated") =>
       change(
@@ -591,7 +657,11 @@ describe("Undo's inverses (VAY-2559)", () => {
       "room_block_create@1",
       "room_block_release@1",
       "room_block_release_many@1",
+      // VAY-2727: a new hotel's room types (an added one is deleted again) and room counts.
+      "room_count_set@1",
       "room_status_set@1",
+      "room_type_create@1",
+      "room_type_update@1",
       "thread_follow_up@1",
       "thread_mark_done@1",
       "thread_reopen@1",

@@ -37,9 +37,22 @@ export const AUTHORITY_SITES = {
     threaded: false,
     where: "lockPmsInboxRolePermissions in the other inbox commands (assignment, ...)",
   },
-  pms_physical_room_units: {
+  // Room labels: their route refuses AI requests.
+  pms_physical_room_labels: {
     threaded: false,
-    where: "room count and room label: their routes refuse AI requests",
+    where: "room label: its route refuses AI requests",
+  },
+  pms_physical_room_units: {
+    threaded: true,
+    where:
+      "pmsPhysicalRoomUnitReconcileRepository.ts executeReconcile (a room type's number of " +
+      "rooms, VAY-2727): lockAuthorizedPmsPhysicalRoomScope with the request's narrowing",
+  },
+  pms_room_facts_scope: {
+    threaded: true,
+    where:
+      "pmsRoomFactsCommandRepository.ts lockAuthorizedScope (a setup room type's facts: create, " +
+      "update, safe delete, VAY-2727): refused unless the narrowing allows changing the property",
   },
   hotel_catalog_setup_scope: {
     threaded: true,

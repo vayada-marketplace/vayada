@@ -1,4 +1,4 @@
-import { UnauthorizedError, type PermissionKey } from "@vayada/backend-auth";
+import { authorityNarrowing, UnauthorizedError, type PermissionKey } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
   PMS_ROOM_FACTS_CONTRACT_VERSION,
@@ -76,7 +76,7 @@ export async function registerPmsRoomFactsRoutes(
       if (!command) return invalidRequest(reply, "The room facts create body is invalid.");
 
       const result = parseCreateRoomTypeFactsResult(
-        await options.commandPort.createRoomTypeFacts(command),
+        await options.commandPort.createRoomTypeFacts(withNarrowing(command, scope.context)),
       );
       if (
         !result ||
@@ -151,7 +151,7 @@ export async function registerPmsRoomFactsRoutes(
       if (!command) return invalidRequest(reply, "The room facts update body is invalid.");
 
       const result = parseUpdateRoomTypeFactsResult(
-        await options.commandPort.updateRoomTypeFacts(command),
+        await options.commandPort.updateRoomTypeFacts(withNarrowing(command, scope.context)),
       );
       if (
         !result ||
@@ -191,7 +191,7 @@ export async function registerPmsRoomFactsRoutes(
       if (!command) return invalidRequest(reply, "The safe-delete body is invalid.");
 
       const result = parseSafeDeleteRoomTypeResult(
-        await options.commandPort.safeDeleteRoomType(command),
+        await options.commandPort.safeDeleteRoomType(withNarrowing(command, scope.context)),
       );
       if (
         !result ||
@@ -328,6 +328,16 @@ function authorizeRequest(
     }
     throw error;
   }
+}
+
+/**
+ * VAY-2727: an AI request's limits travel with the command, so the room facts command's own
+ * rights check (authority site pms_room_facts_scope) applies them in its transaction. A person's
+ * request carries none.
+ */
+function withNarrowing<C extends object>(command: C, context: AuthorizedScope["context"]): C {
+  const narrowing = authorityNarrowing(context);
+  return narrowing ? { ...command, authorityNarrowing: narrowing } : command;
 }
 
 function commandAudit(context: AuthorizedScope["context"]): RoomFactsCommandAudit {
