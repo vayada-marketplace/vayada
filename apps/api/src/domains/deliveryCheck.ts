@@ -6,6 +6,7 @@ import {
   type MonitoredResult,
   type MonitoringAlertStore,
 } from "./monitoringAlert.js";
+import { OFFER_REMOVED_SQL, OFFER_SWITCHED_OFF_SQL } from "./pmsChannelManagerView.js";
 import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
 
 /**
@@ -24,9 +25,9 @@ import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
  * - drift_more / drift_fewer: the availability drift check (VAY-2623, every 15 minutes after the booking-feed pull)
  *   has an open alert: Channex shows more free rooms than the PMS (a room can sell twice) or fewer (sales lost)
  *   on nights still wrong at its next check. Read from its alerts only: this check makes no Channex call.
- * - offers_closed (VAY-2731): a hotel that sells (some offer open) has an active offer on its current connection that
- *   has been closed for sale for over an hour: changed by an operator or a new version, or created and never opened.
- *   A hotel before go-live (no open offer) is left out: its offers stay closed until then.
+ * - offers_closed (VAY-2731): a hotel that has gone live has an active offer on its current connection that has been
+ *   closed for sale for over an hour: moved to a new version (a rebind closes them all) or created and never opened.
+ *   A hotel before go-live is left out, and so are offers the hotel removed or switched off.
  * - offer_create_stuck (VAY-2731): an offer's create in Channex is pending and its first create attempt is over an
  *   hour old. A create the sync never started is `sync_stuck` or the pricing check's `channex_offers`.
  */
@@ -174,28 +175,32 @@ const UNCONFIRMED_NIGHTS_SQL = `WITH rate AS (
            AND initial.reconciliation_evidence ->> 'completionBasis' IN ('finished_task_fifo', 'unverified'))))
    GROUP BY 1`;
 
-/** VAY-2731: per served hotel, its active offers on the current connection that are closed for sale over an hour while
- * another offer is open, and offers whose create waits over an hour. A closed offer's age is when it closed, or,
- * never opened, when its active version's rate was created (no record of that: counted). */
+/** VAY-2731: per served hotel that has gone live (an offer on its connection was ever opened for sale), its active
+ * offers on the current connection that are closed for sale over an hour, and offers whose create waits over an
+ * hour. Offers the hotel removed or switched off are left out: the sync closes those on purpose. A closed offer's age
+ * is when it closed or, never opened, when its rate was first created (no record of that: counted). A hotel paused
+ * with close-sales emails once, too: it sells nothing on the OTAs. */
 const OFFERS_SQL = `WITH current_offers AS (
     SELECT target.id, target.property_id, target.sales_state,
            coalesce(target.sales_state_changed_at,
              (SELECT min(attempt.created_at) FROM pms.channex_offer_create_attempts attempt
-               WHERE attempt.target_id = target.id AND attempt.version = target.active_version)) AS state_since
+               WHERE attempt.target_id = target.id)) AS state_since
       FROM pms.channex_offer_targets target
       JOIN pms.channex_offer_target_versions version
         ON version.target_id = target.id AND version.version = target.active_version
       JOIN pms.channel_connections connection
         ON connection.id = target.connection_id AND connection.binding_generation = version.binding_generation
        AND connection.connection_status IN ('connected', 'degraded')
-     WHERE ${SERVED_SQL("target.property_id")}),
+      JOIN pms.room_types room ON room.id = target.room_type_id AND room.active
+     WHERE ${SERVED_SQL("target.property_id")}
+       AND NOT ${OFFER_REMOVED_SQL} AND NOT ${OFFER_SWITCHED_OFF_SQL}),
   closed AS (
     SELECT offer.property_id, count(*)::int AS closed, min(offer.state_since) AS closed_since
       FROM current_offers offer
      WHERE offer.sales_state = 'closed'
        AND (offer.state_since IS NULL OR offer.state_since < now() - interval '1 hour')
-       AND EXISTS (SELECT 1 FROM current_offers other
-         WHERE other.property_id = offer.property_id AND other.sales_state = 'open')
+       AND EXISTS (SELECT 1 FROM pms.channex_offer_targets opened
+         WHERE opened.property_id = offer.property_id AND opened.sales_state_changed_at IS NOT NULL)
      GROUP BY 1),
   stuck AS (
     SELECT target.property_id, count(*)::int AS stuck, min(attempt.created_at) AS stuck_since
@@ -473,9 +478,9 @@ function problemText(result: DeliveryCheckResult): string {
     case "emails_late":
       return `${result.name}: ${result.count} waiting over 30 minutes to be sent${utc(result.since)}. Check next-api's email delivery and Resend.`;
     case "offers_closed":
-      return `${result.name}: ${result.count} offer(s) closed for sale in Channex for over an hour${utc(result.since)}, while the hotel sells other offers. Guests can't book them on Booking.com or Airbnb. The Channel manager page shows each offer's state and reason.`;
+      return `${result.name}: ${result.count} offer(s) closed for sale in Channex for over an hour${utc(result.since)}, although the hotel has gone live. Guests can't book them on the OTAs connected in Channex. The Channel manager page shows each offer's state; see the delivery check runbook to open it.`;
     case "offer_create_stuck":
-      return `${result.name}: ${result.count} offer(s) whose rate creation in Channex has waited over an hour${utc(result.since)}. The offer isn't sold until it's created. Check the worker log for creation_reconciliation_required.`;
+      return `${result.name}: ${result.count} offer(s) whose rate creation in Channex has waited over an hour${utc(result.since)}. The offer isn't sold until it's created. Check the Channex worker log for that offer's create.`;
     case "drift_more":
       return `${result.name}: Channex shows MORE free rooms than the PMS on ${result.count} night(s) from ${result.first}, still wrong at the drift check's next look${utc(result.since)}. A room can sell twice. The Channel manager page shows the alert.`;
     case "drift_fewer":
