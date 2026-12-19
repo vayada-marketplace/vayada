@@ -90,11 +90,10 @@ export const roomTypeCreate = defineChangeAction({
   name: "room_type_create",
   version: 1,
   description:
-    "Adds a room type to a new hotel (one kind of room guests book, e.g. 'Double room with " +
-    "garden view'), from the hotel's own listing or what it told you. `draftRoomId`: an id of " +
-    "your own for it, 'ai-' and lowercase letters, digits or '-', not used before in this " +
-    `hotel. ${FACTS_TEXT} Then set its number of rooms with room_count_set. Only while the ` +
-    "booking page isn't live; a live hotel adds rooms in vayada.",
+    "Adds a room type to a new hotel (one kind of room guests book), from its own listing. " +
+    "`draftRoomId`: your own id for it, 'ai-' + lowercase letters, digits or '-', new in this " +
+    `hotel. ${FACTS_TEXT} Then room_count_set; get the facts right first: once its rooms ` +
+    "exist, Undo may not remove it. Only while the booking page isn't live.",
   route: "POST /api/pms/setup/properties/:propertyId/room-types",
   body: z.strictObject({
     draftRoomId: z.string().regex(/^ai-[a-z0-9-]{1,40}$/),
@@ -161,7 +160,7 @@ export const roomCountSet = defineChangeAction({
     "PUT /api/pms/setup/properties/:propertyId/room-types/:roomTypeId/physical-units/reconcile",
   pathParams: { roomTypeId: z.uuid() },
   body: z.strictObject({
-    expectedRevision: z.number().int().min(0).max(2147483646),
+    expectedRevision: REVISION,
     targetActiveUnitCount: z.number().int().min(1).max(500),
   }),
   idempotency: { in: "header" },

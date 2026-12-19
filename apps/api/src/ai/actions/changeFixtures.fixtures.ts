@@ -273,8 +273,9 @@ const roomSetup = () =>
             roomTypeId: string;
             expectedRevision: number;
             targetActiveUnitCount: number;
+            narrowing?: unknown;
           }) {
-            record("count", command);
+            roomSetupCommands.push({ kind: "count", narrowing: command.narrowing });
             return {
               ok: true,
               response: {

@@ -64,14 +64,14 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS physical-room reconciliation
       await expect(
         repository.reconcilePhysicalRoomUnits({
           ...reconcileCommand(`ai-refused-${index}`, 1, 2),
-          authorityNarrowing,
+          narrowing: authorityNarrowing,
         } as ReconcilePhysicalRoomUnitsCommand),
       ).resolves.toMatchObject({ ok: false });
     }
     await expect(
       repository.reconcilePhysicalRoomUnits({
         ...reconcileCommand("ai-allowed", 1, 2),
-        authorityNarrowing: { access: "change", propertyIds: [propertyId] },
+        narrowing: { access: "change", propertyIds: [propertyId] },
       } as ReconcilePhysicalRoomUnitsCommand),
     ).resolves.toMatchObject({ ok: true, response: { capacity: { activeUnitCount: 2 } } });
   });

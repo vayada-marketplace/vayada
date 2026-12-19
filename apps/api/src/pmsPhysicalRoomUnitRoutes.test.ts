@@ -743,14 +743,14 @@ describe("AI requests (VAY-2522)", () => {
     app = await testApp(units.options, { delegated: true });
     expect((await request(app)).statusCode).toBe(200);
     // The command's own rights check applies them (pms_physical_room_units).
-    expect(units.calls[0]).toMatchObject({ authorityNarrowing: { access: "change" } });
+    expect(units.calls[0]).toMatchObject({ narrowing: { access: "change" } });
     await app.close();
 
     // A person's request carries none.
     const person = fakePort();
     app = await testApp(person.options);
     expect((await request(app)).statusCode).toBe(200);
-    expect(person.calls[0]).not.toHaveProperty("authorityNarrowing");
+    expect(person.calls[0]).not.toHaveProperty("narrowing");
     await app.close();
 
     const labels = labelPort();

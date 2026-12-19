@@ -78,9 +78,8 @@ export async function registerPmsPhysicalRoomUnitRoutes(
 
       const result = parseReconcilePhysicalRoomUnitsResult(
         await options.commandPort.reconcilePhysicalRoomUnits(
-          (narrowing
-            ? { ...command, authorityNarrowing: narrowing }
-            : command) as ReconcilePhysicalRoomUnitsCommand,
+          // As `narrowing`, the name the calendar follow-up wrapping this port reads too.
+          (narrowing ? { ...command, narrowing } : command) as ReconcilePhysicalRoomUnitsCommand,
         ),
       );
       const expectedResultRevision =

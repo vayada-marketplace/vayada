@@ -94,8 +94,8 @@ async function executeReconcile(
     // VAY-2727: an AI request's limits come with the command (absent: a person's request); a
     // narrowing present but undefined is refused by the check.
     const narrowing =
-      "authorityNarrowing" in command
-        ? (command as { authorityNarrowing?: AuthorityNarrowing | null }).authorityNarrowing
+      "narrowing" in command
+        ? (command as { narrowing?: AuthorityNarrowing | null }).narrowing
         : null;
     if (
       !(await lockAuthorizedPmsPhysicalRoomScope(
