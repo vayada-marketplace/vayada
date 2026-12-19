@@ -48,6 +48,7 @@ import { promoCodeCreate } from "./promoCodeCreate.js";
 import { propertyMediaPresentationRestore, propertyPhotosImport } from "./propertyPhotosImport.js";
 import { propertyPresentationSet } from "./propertyPresentationSet.js";
 import { roomAmenitiesSet } from "./roomAmenitiesSet.js";
+import { roomMediaRestore, roomPhotosImport } from "./roomPhotosImport.js";
 import {
   roomCountSet,
   roomTypeCreate,
@@ -133,6 +134,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     roomTypeSetupDelete,
     // VAY-2727: a new hotel's room amenities, with Undo.
     roomAmenitiesSet,
+    // VAY-2727: a new hotel's room photos from its listing; the restore is Undo's only.
+    roomPhotosImport,
+    roomMediaRestore,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

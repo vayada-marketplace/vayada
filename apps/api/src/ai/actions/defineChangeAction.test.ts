@@ -645,7 +645,8 @@ describe("the change registry (VAY-2522)", () => {
     // adds a new hotel's room type create and change, its number of rooms, the delete its Undo
     // makes (Undo only), and the room type and capacity reads they are read from.
     // VAY-2727 B1 adds a new hotel's room amenities and the room snapshot they are read from.
-    expect(reachable).toHaveLength(66);
+    // VAY-2727 B2 adds a new hotel's room photo import and the room photo save its Undo makes.
+    expect(reachable).toHaveLength(68);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -757,6 +758,7 @@ describe("the change registry (VAY-2522)", () => {
       ["room_type_update", ["mcp"], "do"],
       ["room_count_set", ["mcp"], "do"],
       ["room_amenities_set", ["mcp"], "do"],
+      ["room_photos_import", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).
@@ -792,6 +794,7 @@ describe("the change registry (VAY-2522)", () => {
       "prices_change_undo",
       "property_media_presentation_restore",
       "room_type_setup_delete",
+      "room_media_restore",
       "inbox_reply_draft_discard",
       "review_reply_draft_discard",
     ]);

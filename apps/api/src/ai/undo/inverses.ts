@@ -609,6 +609,36 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       });
     },
   },
+  // A room photo import: the room's photos put back as they were, from the revision it left.
+  "room_photos_import@1": {
+    inverse(change) {
+      const after = z
+        .object({
+          roomMediaRevision: z.number().int().positive(),
+          previous: z
+            .array(
+              z.object({
+                mediaObjectId: z.uuid(),
+                altText: z.string().max(500).nullable(),
+                sortOrder: z.number().int().min(0),
+              }),
+            )
+            .max(20),
+        })
+        .safeParse(change.result);
+      if (!after.success) return NOT_UNDOABLE;
+      return run("room_media_restore@1", {
+        propertyId: change.arguments.propertyId,
+        roomTypeId: change.arguments.roomTypeId,
+        expectedRoomMediaRevision: after.data.roomMediaRevision,
+        assignments: after.data.previous.map((each, sortOrder) => ({
+          mediaObjectId: each.mediaObjectId.toLowerCase(),
+          altText: each.altText,
+          sortOrder,
+        })),
+      });
+    },
+  },
   // A room type's amenities before (none when never saved), at the revision the change left. A
   // room that held the hotel's own wording has no Undo: the change writes vayada's keys only.
   "room_amenities_set@1": {

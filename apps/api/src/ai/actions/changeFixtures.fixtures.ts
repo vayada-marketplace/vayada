@@ -319,7 +319,7 @@ const roomSetup = () =>
     },
   }) as unknown as Partial<AppOptions>;
 
-/** VAY-2727 B1: a room type's amenities, the command recorded with its AI limits. */
+/** VAY-2727 B1/B2: a room type's amenities and photos, each command recorded with its AI limits. */
 const roomAmenities = () =>
   ({
     pmsRoomPublication: {
@@ -351,8 +351,39 @@ const roomAmenities = () =>
         },
       },
       mediaCommandPort: {
-        async assignRoomTypeMedia() {
-          throw new Error("not in this fixture");
+        async assignRoomTypeMedia(command: {
+          propertyId: string;
+          roomTypeId: string;
+          expectedRoomMediaRevision: number;
+          assignments: unknown[];
+        }) {
+          record("media", command);
+          return {
+            ok: true,
+            response: {
+              contractVersion: PMS_ROOM_PUBLICATION_CONTRACT_VERSION,
+              outcome: "assigned",
+              propertyId: command.propertyId,
+              roomTypeId: command.roomTypeId,
+              roomMediaRevision: command.expectedRoomMediaRevision + 1,
+              assignments: command.assignments,
+              acceptedAt: NOW,
+            },
+          };
+        },
+      },
+      // VAY-2727 B2: a room photo import downloads and stores nothing here.
+      photoImports: {
+        async fetchImage() {
+          return { ok: true, bytes: Buffer.from([0xff, 0xd8, 0xff]), contentType: "image/jpeg" };
+        },
+        async createMedia() {
+          return { ok: true, mediaObjectId: "eeeeeeee-0000-4000-8000-0000000000e1" };
+        },
+        mediaReadPort: {
+          async readRoomTypeMedia() {
+            return { roomMediaRevision: 1, assignments: [], legacyPhotos: false, maxPhotos: 20 };
+          },
         },
       },
       snapshotPort: {
@@ -1111,6 +1142,30 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
       roomTypeId: SETUP_ROOM_TYPE,
       expectedRoomAmenitiesRevision: 2,
       amenities: ["wifi", "balcony"],
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_photos_import@1",
+    appOptions: roomAmenities,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      expectedRoomMediaRevision: 1,
+      urls: ["https://a0.muscache.com/im/pictures/room-1.jpg"],
+    }),
+    commands: () => roomSetupCommands,
+    narrowing: () => roomSetupCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "room_media_restore@1",
+    appOptions: roomAmenities,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      expectedRoomMediaRevision: 1,
+      assignments: [],
     }),
     commands: () => roomSetupCommands,
     narrowing: () => roomSetupCommands.at(-1)?.narrowing,
