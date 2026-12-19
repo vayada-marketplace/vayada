@@ -258,6 +258,8 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
       roomMediaRevision: 1,
       assignments: [],
       legacyPhotos: false,
+      // The property's plan's limit, which the media command enforces.
+      maxPhotos: expect.any(Number),
     });
     await repository.assignRoomTypeMedia(
       mediaCommand("read-media", roomTypeId, 1, [
@@ -270,6 +272,7 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
       roomMediaRevision: 2,
       assignments: [{ mediaObjectId, altText: "Garden suite", sortOrder: 0 }],
       legacyPhotos: false,
+      maxPhotos: expect.any(Number),
     });
     // Photos from before Platform Media: kept as addresses only.
     await admin.query(

@@ -40,6 +40,7 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
       now?: () => number;
       importedSince?: (organizationId: string, since: Date) => Promise<number>;
       delegation?: unknown;
+      permissions?: string[];
     } = {},
   ) {
     let next = 0;
@@ -78,6 +79,7 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
             roomMediaRevision: 3,
             assignments: [{ mediaObjectId: existing, altText: "Garden view", sortOrder: 0 }],
             legacyPhotos: false,
+            maxPhotos: 20,
           }
         : options.current;
     app = Fastify({ logger: false });
@@ -90,7 +92,7 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
           actor: { internalUserId: actorUserId },
           selectedOrganization: { organizationId, kind: "hotel_group" },
           membership: {
-            permissions: ["pms.rooms_rates.manage", "pms.rooms_rates.read"],
+            permissions: options.permissions ?? ["pms.rooms_rates.manage", "pms.rooms_rates.read"],
             propertyAccess: { mode: "all" },
           },
           linkedResources: [
@@ -248,7 +250,7 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
     ],
     [
       "old photos",
-      { current: { roomMediaRevision: 3, assignments: [], legacyPhotos: true } },
+      { current: { roomMediaRevision: 3, assignments: [], legacyPhotos: true, maxPhotos: 20 } },
       { expectedRoomMediaRevision: 3, urls: [photo(1)] },
       409,
       "room_has_old_photos",
@@ -264,9 +266,24 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
             sortOrder: index,
           })),
           legacyPhotos: false,
+          maxPhotos: 20,
         },
       },
       { expectedRoomMediaRevision: 3, urls: [photo(1), photo(2)] },
+      422,
+      "room_photos_full",
+    ],
+    [
+      "a room at its plan's limit",
+      {
+        current: {
+          roomMediaRevision: 3,
+          assignments: [{ mediaObjectId: existing, altText: null, sortOrder: 0 }],
+          legacyPhotos: false,
+          maxPhotos: 1,
+        },
+      },
+      { expectedRoomMediaRevision: 3, urls: [photo(1)] },
       422,
       "room_photos_full",
     ],
@@ -279,6 +296,16 @@ describe("photo imports for a new hotel's room type (VAY-2727)", () => {
     expect(response.body).toMatchObject({ code });
     expect(fetchImage).not.toHaveBeenCalled();
     expect(assignRoomTypeMedia).not.toHaveBeenCalled();
+  });
+
+  it("takes Booking Admin's room photo rights: operations rights alone download nothing", async () => {
+    const { post, fetchImage, createMedia } = await setUp({
+      permissions: ["pms.operations.manage", "pms.operations.read"],
+    });
+    const response = await post({ expectedRoomMediaRevision: 3, urls: [photo(1)] });
+    expect(response.statusCode).toBe(403);
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(createMedia).not.toHaveBeenCalled();
   });
 
   it("adds nothing when any address is refused, and names each refused one", async () => {

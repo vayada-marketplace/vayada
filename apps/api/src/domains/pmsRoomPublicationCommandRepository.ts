@@ -61,6 +61,8 @@ export type RoomTypeMediaState = {
   assignments: { mediaObjectId: string; altText: string | null; sortOrder: number }[];
   /** Photos from before Platform Media, kept only as addresses: an import can't add to those. */
   legacyPhotos: boolean;
+  /** The property's plan's room photo limit, which the media command enforces. */
+  maxPhotos: number;
 };
 
 export type RoomTypeMediaReadPort = {
@@ -720,6 +722,7 @@ async function readRoomTypeMediaWith(
       sortOrder: Number(sortOrder),
     })),
     legacyPhotos: row.legacyPhotos === true,
+    maxPhotos: (await readPropertyPlan(client, propertyId)).limits.maxRoomPhotosPerType,
   };
 }
 

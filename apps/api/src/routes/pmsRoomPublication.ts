@@ -5,6 +5,7 @@ import {
   type RequestContext,
 } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
+import { PROPERTY_MEDIA_AUTHORIZATION } from "@vayada/domain-hotels";
 import {
   PMS_ROOM_AMENITIES_CONTRACT_VERSION,
   ROOM_MEDIA_MAX_ITEMS,
@@ -218,6 +219,27 @@ export async function registerPmsRoomPublicationRoutes(
         if (!narrowingAllowsChange(authorityNarrowing(scope.context), scope.propertyId)) {
           return reply.status(404).send({ code: "setup_scope_unavailable" });
         }
+        // Storing a room photo takes the media upload's own rights (Booking Admin's room photos):
+        // Rooms & Rates edit or setup, on a hotel the account owns or runs; not front desk's.
+        try {
+          enforceRoutePolicy(request, {
+            permission: firstHeldPermission(request, [
+              PROPERTY_MEDIA_AUTHORIZATION.permission,
+              "pms.rooms_rates.manage",
+            ]),
+            resource: {
+              product: PROPERTY_MEDIA_AUTHORIZATION.product,
+              resourceType: PROPERTY_MEDIA_AUTHORIZATION.resourceType,
+              resourceId: scope.propertyId,
+              allowedRelationships: [...PROPERTY_MEDIA_AUTHORIZATION.allowedRelationships],
+            },
+          });
+        } catch (error) {
+          if (error instanceof AuthorizationError) {
+            return reply.status(403).send({ code: "forbidden" });
+          }
+          throw error;
+        }
         const current = await photoImports.mediaReadPort.readRoomTypeMedia(
           scope.propertyId,
           roomTypeId,
@@ -236,10 +258,12 @@ export async function registerPmsRoomPublicationRoutes(
             message: "This room still has photos from before; change its photos in vayada.",
           });
         }
-        if (current.assignments.length + urls.length > ROOM_MEDIA_MAX_ITEMS) {
+        // The plan's limit too, which the media command enforces: checked before any download.
+        const maxPhotos = Math.min(ROOM_MEDIA_MAX_ITEMS, current.maxPhotos);
+        if (current.assignments.length + urls.length > maxPhotos) {
           return reply.status(422).send({
             code: "room_photos_full",
-            message: `A room holds at most ${ROOM_MEDIA_MAX_ITEMS} photos; it has ${current.assignments.length}.`,
+            message: `This room holds at most ${maxPhotos} photos on this plan; it has ${current.assignments.length}.`,
           });
         }
         if (photoImports.importedSince) {
@@ -331,7 +355,16 @@ export async function registerPmsRoomPublicationRoutes(
         const result = parseAssignRoomTypeMediaResult(
           await options.mediaCommandPort.assignRoomTypeMedia(withNarrowing(command, scope.context)),
         );
-        if (!result) return invalidPortResult(reply);
+        if (
+          !result ||
+          (result.ok &&
+            (result.response.propertyId !== scope.propertyId ||
+              result.response.roomTypeId !== roomTypeId ||
+              result.response.roomMediaRevision !== expectedRoomMediaRevision + 1 ||
+              !sameMediaAssignments(result.response.assignments, command.assignments)))
+        ) {
+          return invalidPortResult(reply);
+        }
         if (!result.ok) return sendMediaError(reply, result.error);
         return reply.status(200).send({
           propertyId: scope.propertyId,
