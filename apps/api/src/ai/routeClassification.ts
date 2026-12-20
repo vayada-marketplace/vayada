@@ -566,9 +566,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   ),
   // VAY-2526: the read prices_change@1 plans from when the AI asks (its POST is that change).
   "GET /api/pms/properties/:propertyId/pricing-v2/bulk-change": later(),
-  // VAY-2728: a new hotel's first prices; its tool (prices_set_initial) comes next.
+  // VAY-2728: the read prices_set_initial@1 sets a new hotel's first price from.
   "GET /api/pms/properties/:propertyId/pricing-v2/first-prices": later(),
-  "POST /api/pms/properties/:propertyId/pricing-v2/first-prices": later(),
   "GET /api/pms/properties/:propertyId/pricing-v2/card-readiness": notForAi(
     "side_effect_read",
     PRICING_LOCK,

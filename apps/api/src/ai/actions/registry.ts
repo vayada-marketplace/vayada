@@ -42,6 +42,7 @@ import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDraf
 import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { reviewGet, reviewsList } from "./reviews.js";
 import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
+import { pricesSetInitial } from "./pricesSetInitial.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
 import { promoCodeCreate } from "./promoCodeCreate.js";
@@ -137,6 +138,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     // VAY-2727: a new hotel's room photos from its listing; the restore is Undo's only.
     roomPhotosImport,
     roomMediaRestore,
+    // VAY-2728: a new hotel's first price for a room type (no Undo; set again replaces it).
+    pricesSetInitial,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

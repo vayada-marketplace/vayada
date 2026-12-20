@@ -10,6 +10,7 @@
 // - the caps every AI app already had (changeCaps.ts), Undo (7 days) and the owner's daily email.
 //
 // The numbers are kept small on purpose and named here, so they can be shown and changed in one place.
+import { aiFirstPriceBreach } from "../../domains/aiPriceLimits.js";
 import { absoluteAmount, compareAmounts, type AiMoney } from "../money.js";
 
 /** What a change reaches beyond the hotel's own records. */
@@ -21,6 +22,14 @@ export type McpChangeReach = Readonly<{
   guests?: true;
   /** Reaches the booking channels through Channex (availability, prices, channel bookings). */
   channels?: true;
+  /**
+   * VAY-2728 (coordinator 2026-12-20): sets a never-published hotel's first price. The AI app
+   * names the price back (confirmAmount) like money, under the first-price ceiling
+   * (AI_FIRST_PRICE_CEILING, 1,000 EUR a night), not MCP_MONEY_CEILING; no money moves, so it
+   * isn't counted in the money cap and needs no payment amounts. Only prices_set_initial, which
+   * is setup-only (refused once the booking page is live; registry test).
+   */
+  price?: true;
 }>;
 
 /**
@@ -66,7 +75,20 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   room_count_set: {},
   room_amenities_set: {},
   room_photos_import: {},
+  // VAY-2728: the first price of a room type of the same never-published hotel.
+  prices_set_initial: { price: true },
 };
+
+/** The only changes with the "price" mark (VAY-2728; registry test). */
+export const MCP_PRICE_ACTIONS: readonly string[] = ["prices_set_initial"];
+
+/** Whether a price stays within the AI's first-price ceiling (false for a currency not listed). */
+export function withinFirstPriceCeiling(money: AiMoney): boolean {
+  return (
+    /^\d{1,15}(\.\d{1,6})?$/.test(money.amountDecimal) &&
+    aiFirstPriceBreach(money.amountDecimal, money.currency) === null
+  );
+}
 
 export const reachOf = (action: string): McpChangeReach => MCP_CHANGE_REACH[action] ?? {};
 

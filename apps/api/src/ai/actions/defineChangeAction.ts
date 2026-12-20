@@ -162,10 +162,12 @@ export type ChangeCurrentState = {
    * VAY-2663: the money the change moves or records, as this read found it: a card charge or
    * refund, a payment, a stay's price difference. An AI app's MCP call runs only with this amount
    * named back (confirmAmount), and only below MCP's ceiling. Null when the read shows none.
+   * VAY-2728: for a change with MCP's "price" mark, the price it sets (from its input).
    */
   money?(
     answer: unknown,
     values: Readonly<Record<string, unknown>>,
+    input?: Readonly<Record<string, unknown>>,
   ): Readonly<{ amountDecimal: string; currency: string }> | null;
 };
 
