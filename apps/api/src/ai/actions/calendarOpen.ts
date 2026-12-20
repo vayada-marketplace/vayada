@@ -15,7 +15,8 @@ export const calendarOpen = defineChangeAction({
     "Opens a new hotel's calendar all year (one-night minimum, the next 365 days bookable), as " +
     "vayada's setup does. Call it once, after the room types and their number of rooms are set " +
     "and before publishing the booking page: publishing needs it. A hotel that has a calendar " +
-    "keeps it (opened: false). Only while the booking page isn't live.",
+    "keeps its settings (opened: false when nothing changed); calling it again after a failure " +
+    "finishes what is missing. Only while the booking page isn't live.",
   route: "POST /api/hotel-setup/properties/:propertyId/first-run/calendar",
   body: z.strictObject({}),
   idempotency: { in: "header" },

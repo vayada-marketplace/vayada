@@ -255,9 +255,32 @@ describe("opening a new hotel's calendar after its rooms (VAY-2729)", () => {
     }
   });
 
-  it("leaves a calendar the hotel has as it is", async () => {
+  it("prepares a current calendar's days when a try stopped before; leaves a stale one", async () => {
+    steps.calendar.mockResolvedValue({ ok: true, wrote: false });
+    const current = { configuration: {}, sourceStatus: "current" };
+    expect(await service({ calendar: current }).first.openCalendar(actor, null)).toEqual({
+      ok: true,
+      opened: false,
+    });
+    expect(steps.calendar).toHaveBeenCalledTimes(1);
+    steps.calendar.mockResolvedValue({ ok: true, wrote: true });
     expect(
-      await service({ calendar: { configuration: {} } }).first.openCalendar(actor, null),
+      await service({
+        calendar: current,
+        facts: { ...facts, calendar: { configured: true, stale: false, inventoryPrepared: false } },
+      }).first.openCalendar(actor, null),
+    ).toEqual({ ok: true, opened: true });
+    expect(steps.calendar).toHaveBeenLastCalledWith(
+      expect.anything(),
+      actor,
+      expect.objectContaining({ inventoryPrepared: false }),
+    );
+    steps.calendar.mockClear();
+    expect(
+      await service({ calendar: { configuration: {}, sourceStatus: "stale" } }).first.openCalendar(
+        actor,
+        null,
+      ),
     ).toEqual({ ok: true, opened: false });
     expect(steps.calendar).not.toHaveBeenCalled();
   });

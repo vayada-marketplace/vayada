@@ -118,9 +118,9 @@ export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
     /**
      * VAY-2729 (AI onboarding, VAY-2721): opens the calendar all year with the first run's own
      * defaults (its calendar step), for a hotel that got its rooms after its first run (that run
-     * skipped the calendar: no room type yet). Only when the hotel has no calendar at all: an
-     * existing one, however set, is left as it is (rooms changed since are followed by the room
-     * change itself).
+     * skipped the calendar: no room type yet). A current calendar keeps its settings and only gets
+     * its next 365 days prepared when they aren't (`opened: false` when nothing was written); one
+     * behind the rooms is followed by the room change itself.
      */
     async openCalendar(
       actor: HotelFirstRunActor,
@@ -138,7 +138,13 @@ export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
           if (await ports.facts.isLive(actor)) {
             return Object.freeze({ ok: false, code: "hotel_already_live" });
           }
-          if (await ports.calendarRead.getCurrentOperatingCalendarConfiguration(actor.propertyId)) {
+          // A calendar behind the rooms is the room change's to follow (it keeps its settings);
+          // a current one whose next 365 days aren't prepared yet (a try that stopped there)
+          // gets them below.
+          const current = await ports.calendarRead.getCurrentOperatingCalendarConfiguration(
+            actor.propertyId,
+          );
+          if (current?.sourceStatus === "stale") {
             return Object.freeze({ ok: true, opened: false });
           }
           const facts = await ports.facts.read(actor);
@@ -157,7 +163,7 @@ export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
             inventoryPrepared: facts.calendar.inventoryPrepared,
           });
           return outcome.ok
-            ? Object.freeze({ ok: true, opened: true })
+            ? Object.freeze({ ok: true, opened: outcome.wrote })
             : Object.freeze({ ok: false, code: outcome.code });
         },
       );
