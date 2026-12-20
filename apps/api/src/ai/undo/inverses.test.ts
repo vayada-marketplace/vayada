@@ -548,6 +548,28 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(imported({}))).toEqual({ ok: false, reason: "not_undoable" });
   });
 
+  it("puts back the Airbnb listing recorded before, or none, from the revision it left (VAY-2729)", () => {
+    const recorded = (result: unknown) =>
+      change(
+        "listing_source_set@1",
+        { listingUrl: "https://www.airbnb.com/rooms/222", expectedRevision: 1 },
+        result,
+      );
+    expect(
+      plan(recorded({ revision: 2, replayed: false, listingId: "222", previousListingId: "111" })),
+    ).toMatchObject({
+      action: "listing_source_restore@1",
+      arguments: { propertyId: P, expectedRevision: 2, listingId: "111" },
+    });
+    expect(
+      plan(recorded({ revision: 1, replayed: false, listingId: "222", previousListingId: null })),
+    ).toMatchObject({ arguments: { expectedRevision: 1, listingId: null } });
+    // A replay doesn't know the listing before.
+    expect(
+      plan(recorded({ revision: 2, replayed: true, listingId: "222", previousListingId: null })),
+    ).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
   it("sets a room type's amenities back, none when never saved (VAY-2727)", () => {
     const type = "eeeeeeee-0000-4000-8000-0000000000b1";
     const spec = undoSpecOf("room_amenities_set@1")!;
@@ -726,6 +748,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "booking_room_move@1",
       // VAY-2527: Undo discards a saved draft.
       "inbox_reply_draft_save@1",
+      // VAY-2729: the Airbnb listing recorded before (or none).
+      "listing_source_set@1",
       // VAY-2641: the prices a bulk price change set, where they are still as it left them.
       "prices_change@1",
       // VAY-2726: a new hotel's cover and gallery before its photo import.

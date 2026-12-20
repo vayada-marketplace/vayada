@@ -609,6 +609,28 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
       });
     },
   },
+  // VAY-2729: the listing recorded before (or none), from the revision the change left. A replay
+  // doesn't know the listing before, so it has no Undo.
+  "listing_source_set@1": {
+    inverse(change) {
+      const after = z
+        .object({
+          revision: z.number().int().positive(),
+          replayed: z.literal(false),
+          previousListingId: z
+            .string()
+            .regex(/^[1-9][0-9]{0,24}$/)
+            .nullable(),
+        })
+        .safeParse(change.result);
+      if (!after.success) return NOT_UNDOABLE;
+      return run("listing_source_restore@1", {
+        propertyId: change.arguments.propertyId,
+        expectedRevision: after.data.revision,
+        listingId: after.data.previousListingId,
+      });
+    },
+  },
   // A room photo import: the room's photos put back as they were, from the revision it left.
   "room_photos_import@1": {
     inverse(change) {

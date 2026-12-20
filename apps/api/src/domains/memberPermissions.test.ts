@@ -24,7 +24,8 @@ const GRANT_ROW_CHECKS: Record<string, readonly string[]> = {
     "pmsRoomPublicationCommandRepository.ts",
   ],
   "pms.finance.manage": ["financePaymentReadinessCommandRepository.ts"],
-  "hotel_catalog.setup.manage": ["hotelCatalogStep1Repository.ts"],
+  // VAY-2729: propertyListingSource.ts, a new hotel's Airbnb listing.
+  "hotel_catalog.setup.manage": ["hotelCatalogStep1Repository.ts", "propertyListingSource.ts"],
 };
 // Grant-row readers that resolve team-roles themselves, or serve accounts without team-roles.
 const OTHER_GRANT_READERS = [

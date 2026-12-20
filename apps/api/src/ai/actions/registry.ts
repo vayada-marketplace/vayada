@@ -42,6 +42,7 @@ import { reviewReplyDraftDiscard, reviewReplyDraftSave } from "./reviewReplyDraf
 import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { reviewGet, reviewsList } from "./reviews.js";
 import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
+import { listingSourceRestore, listingSourceSet } from "./listingSourceSet.js";
 import { pricesSetInitial } from "./pricesSetInitial.js";
 import { pricingGet } from "./pricingGet.js";
 import { propertiesList } from "./propertiesList.js";
@@ -140,6 +141,9 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     roomMediaRestore,
     // VAY-2728: a new hotel's first price for a room type (no Undo; set again replaces it).
     pricesSetInitial,
+    // VAY-2729: the Airbnb listing a new hotel is set up from; the restore is Undo's only.
+    listingSourceSet,
+    listingSourceRestore,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

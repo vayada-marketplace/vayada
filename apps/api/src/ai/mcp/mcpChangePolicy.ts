@@ -77,6 +77,8 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   room_photos_import: {},
   // VAY-2728: the first price of a room type of the same never-published hotel.
   prices_set_initial: { price: true },
+  // VAY-2729: which Airbnb listing the same never-published hotel is set up from.
+  listing_source_set: {},
 };
 
 /** The only changes with the "price" mark (VAY-2728; registry test). */

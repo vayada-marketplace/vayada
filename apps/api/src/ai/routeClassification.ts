@@ -363,6 +363,8 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId": later(),
   "POST /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId/reset": later(),
   "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel": later(),
+  // VAY-2729: the read listing_source_set@1 is read from.
+  "GET /api/hotel-setup/properties/:propertyId/listing-source": later(),
   "GET /api/hotel-setup/property-types": notForAi("plumbing", "static list"),
   "PUT /api/hotel-setup/tracks": askLater("product_tracks_and_modules"),
   "POST /api/maps-links/resolve": notForAi("server_fetch"),
