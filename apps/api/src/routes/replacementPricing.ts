@@ -1,5 +1,6 @@
 import { parseBookingPricingOfferTerms } from "../domains/bookingPricingOfferTerms.js";
 import { parsePricingBulkChangeRequest } from "../domains/pricingBulkChange.js";
+import { isFirstRunFreeCancellationDays } from "@vayada/domain-booking";
 import { UnauthorizedError, type RequestContext } from "@vayada/backend-auth";
 import { AuthorizationError } from "@vayada/backend-authorization";
 import {
@@ -505,6 +506,29 @@ export async function registerReplacementPricingRoutes(
       baseRevision: body.baseRevision as number,
       changeRevision: body.changeRevision as number,
       chargesStatement: body.chargesStatement,
+    });
+  });
+  // VAY-2728: a new hotel's first price for one room type, from an AI app (prices_set_initial).
+  // GET: the published revision, the hotel's currency and how each room type is priced now.
+  route("GET", "/first-prices", (commands, id) => commands.firstPricesBasis(id));
+  route("POST", "/first-prices", (commands, id, request) => {
+    const requestId = key(request),
+      body = request.body;
+    if (
+      !exact(body, ["expectedRevision", "roomTypeId", "pricePerNight", "freeCancellationDays"]) ||
+      !revision(body.expectedRevision) ||
+      !uuid(body.roomTypeId) ||
+      typeof body.pricePerNight !== "string" ||
+      !/^[0-9]{1,15}(\.[0-9]{1,3})?$/.test(body.pricePerNight) ||
+      !isFirstRunFreeCancellationDays(body.freeCancellationDays)
+    )
+      return invalid();
+    return commands.firstPrices(id, {
+      requestId,
+      expectedRevision: body.expectedRevision as number,
+      roomTypeId: body.roomTypeId,
+      pricePerNight: body.pricePerNight,
+      freeCancellationDays: body.freeCancellationDays,
     });
   });
   route("POST", "/publish", (commands, id, request) => {
