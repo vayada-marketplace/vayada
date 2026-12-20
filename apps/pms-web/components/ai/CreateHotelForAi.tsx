@@ -13,6 +13,7 @@ import {
   createHotelForAi,
   firstRunPath,
   isAiConnectHotelDraftComplete,
+  ownListingConfirmationPath,
   type AiConnectHotelDraft,
 } from "./aiConnectHotel";
 
@@ -26,16 +27,27 @@ const input =
 const runFirstRun = (propertyId: string) =>
   sharedSetupClient.post(firstRunPath(propertyId), AI_CONNECT_FIRST_RUN_REQUEST);
 
+/** VAY-2723: the person's tick on this form, saved for the hotel (the first tick is kept). */
+const confirmOwnListing = (propertyId: string) =>
+  sharedSetupClient.put(ownListingConfirmationPath(propertyId), {});
+
 /**
  * A hotel this form didn't just create (another tab's, or a save whose answer was lost) may still
- * lack its first run: run it now. A live hotel refuses it (409 hotel_already_live): nothing to do.
+ * lack the tick and its first run: save them now. A live hotel refuses the first run (409
+ * hotel_already_live): nothing to do there.
  */
 async function finishExistingHotel(propertyId: string): Promise<boolean> {
+  const confirmed = await confirmOwnListing(propertyId).then(
+    () => true,
+    () => false,
+  );
   try {
     await runFirstRun(propertyId);
-    return true;
+    return confirmed;
   } catch (error) {
-    return error instanceof ApiErrorResponse && error.data.code === "hotel_already_live";
+    return (
+      confirmed && error instanceof ApiErrorResponse && error.data.code === "hotel_already_live"
+    );
   }
 }
 
@@ -85,6 +97,7 @@ export default function CreateHotelForAi({
       const { propertyId, firstRunDone } = await createHotelForAi(draft, organization, key, {
         setup: sharedHotelSetupApi,
         runFirstRun,
+        confirmOwnListing,
         storage: typeof window === "undefined" ? null : window.localStorage,
       });
       onCreated(propertyId, firstRunDone);

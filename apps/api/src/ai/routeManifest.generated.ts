@@ -670,6 +670,7 @@ export const ROUTE_MANIFEST = [
   "PUT /api/hotel-setup/properties/:propertyId/media/logo",
   "PUT /api/hotel-setup/properties/:propertyId/media/presentation",
   "PUT /api/hotel-setup/properties/:propertyId/nearby/curation",
+  "PUT /api/hotel-setup/properties/:propertyId/own-listing-confirmation",
   "PUT /api/hotel-setup/properties/:propertyId/profile",
   "PUT /api/hotel-setup/properties/:propertyId/public-profile",
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId",

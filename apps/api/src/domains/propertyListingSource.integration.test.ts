@@ -140,6 +140,23 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL property listing source (VAY-272
     ).resolves.toMatchObject({ ok: true, revision: 1 });
   });
 
+  // VAY-2723: the AI connect page's "this is my own listing" tick.
+  it("keeps who ticked the hotel's listing as their own, and when: the first tick", async () => {
+    const first = await repository.confirmOwnListing(scope());
+    expect(first).toEqual({ confirmedByUserId: USER, confirmedAt: expect.any(String) });
+    await expect(repository.confirmOwnListing(scope())).resolves.toEqual(first);
+    await expect(repository.confirmOwnListing(scope(PROPERTY_A, ORG_B))).resolves.toBeNull();
+    await expect(
+      repository.confirmOwnListing({ ...scope(PROPERTY_B, ORG_B), actorUserId: STRANGER }),
+    ).resolves.toBeNull();
+    const rows = await admin.query(
+      `SELECT property_id::text AS "propertyId" FROM hotel_catalog.property_own_listing_confirmations
+       WHERE property_id = ANY($1::uuid[])`,
+      [PROPERTIES],
+    );
+    expect(rows.rows).toEqual([{ propertyId: PROPERTY_A }]);
+  });
+
   async function seed() {
     await admin.query(
       `INSERT INTO identity.users (id, email, name, status) VALUES
@@ -180,6 +197,10 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL property listing source (VAY-272
       await admin.query("SET LOCAL session_replication_role = replica");
       await admin.query(
         "DELETE FROM hotel_catalog.property_listing_sources WHERE property_id = ANY($1::uuid[])",
+        [PROPERTIES],
+      );
+      await admin.query(
+        "DELETE FROM hotel_catalog.property_own_listing_confirmations WHERE property_id = ANY($1::uuid[])",
         [PROPERTIES],
       );
       await admin.query(

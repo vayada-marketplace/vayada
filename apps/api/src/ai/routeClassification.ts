@@ -364,6 +364,11 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel": later(),
   // VAY-2729: the read listing_source_set@1 is read from.
   "GET /api/hotel-setup/properties/:propertyId/listing-source": later(),
+  // VAY-2723: the person's "this is my own listing" tick on the AI connect page.
+  "PUT /api/hotel-setup/properties/:propertyId/own-listing-confirmation": notForAi(
+    "owner_session",
+    "the person's own-listing tick (VAY-2723)",
+  ),
   "GET /api/hotel-setup/property-types": notForAi("plumbing", "static list"),
   "PUT /api/hotel-setup/tracks": askLater("product_tracks_and_modules"),
   "POST /api/maps-links/resolve": notForAi("server_fetch"),
