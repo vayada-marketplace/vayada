@@ -601,6 +601,18 @@ const pricingRoutes = (): Partial<AppOptions> => ({
             requestHash: FORBIDDEN,
           };
         },
+        // VAY-2728: a new hotel's first price for a room type.
+        async firstPrices(propertyId: string, command: unknown) {
+          priceCommands.push({ propertyId, command, narrowing: authorityNarrowing(context) });
+          return {
+            revision: 1,
+            replayed: false,
+            roomTypeId: SETUP_ROOM_TYPE,
+            currency: "EUR",
+            pricePerNightMinor: FORBIDDEN,
+            freeCancellationDays: 7,
+          };
+        },
       }) as unknown as PricingCommands,
   },
 });
@@ -1314,6 +1326,19 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     appOptions: () => ({ pmsConfirmationEmails: confirmationEmails }),
     input: (propertyId) => ({ propertyId, guestBookingId: BOOKING }),
     commands: () => confirmationCommands,
+  },
+  {
+    action: "prices_set_initial@1",
+    appOptions: pricingRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      roomTypeId: SETUP_ROOM_TYPE,
+      pricePerNight: "120",
+      freeCancellationDays: 7,
+      expectedRevision: 0,
+    }),
+    commands: () => priceCommands,
+    narrowing: () => priceCommands.at(-1)?.narrowing,
   },
   {
     action: "prices_change_undo@1",

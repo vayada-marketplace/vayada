@@ -299,16 +299,30 @@ export const MCP_CONFIRM_AMOUNT =
   "answers with the amount and changes nothing; tell the person, then call it again with the same " +
   'arguments and confirmAmount set to exactly that amount (e.g. "120.00 EUR"). It is made here ' +
   "only where the hotel account lets AI apps see payment amounts; otherwise in vayada.";
+/** VAY-2728: what a change that sets a first price adds: the price is named back before it runs. */
+export const MCP_CONFIRM_PRICE =
+  "It sets a price, so it runs in two calls: call it first without confirmAmount, and vayada " +
+  "answers with the price a night and changes nothing; tell the person, then call it again with " +
+  'the same arguments and confirmAmount set to exactly that price (e.g. "120.00 EUR"). That ' +
+  "second call is the person's confirmation of the price, including that it includes all " +
+  "mandatory taxes and fees.";
+
+/** Whether a change's tool takes confirmAmount: one that moves money or sets a first price. */
+const namesAmount = (name: string): boolean => {
+  const reach = reachOf(name);
+  return reach.money === true || reach.price === true;
+};
 
 /** The description an MCP change tool is listed with (VAY-2663). */
 export function mcpChangeDescription(action: Pick<ChangeAction, "description" | "name">): string {
-  const money = reachOf(action.name).money ? ` ${MCP_CONFIRM_AMOUNT}` : "";
-  return `${action.description} ${MCP_RUNS_AT_ONCE}${money}`;
+  const reach = reachOf(action.name);
+  const named = reach.money ? ` ${MCP_CONFIRM_AMOUNT}` : reach.price ? ` ${MCP_CONFIRM_PRICE}` : "";
+  return `${action.description} ${MCP_RUNS_AT_ONCE}${named}`;
 }
 
 /** The input an MCP change tool is listed with: a money change's also takes confirmAmount. */
 export function mcpChangeInput(action: Pick<ChangeAction, "input" | "name">): z.ZodType {
-  if (!reachOf(action.name).money) return action.input;
+  if (!namesAmount(action.name)) return action.input;
   return (action.input as unknown as z.ZodObject).extend({
     confirmAmount: z
       .string()
@@ -361,7 +375,7 @@ export function changeAnnotations(action: Pick<ChangeAction, "addsNew" | "draft"
     destructiveHint: action.addsNew !== true && action.draft !== true,
     // A retry within its window gets the same change back; a message, an email or money sent
     // again later is another one, so those don't claim it (VAY-2663).
-    idempotentHint: reach.guests !== true && reach.money !== true,
+    idempotentHint: reach.guests !== true && reach.money !== true && reach.price !== true,
     openWorldHint: reachesOutside(action.name),
   } as const;
 }
@@ -417,7 +431,7 @@ export function createMcpChangeCalls(options: {
         };
       }
       // A money change's amount comes beside its arguments, never in them (VAY-2663).
-      const money = reachOf(action.name).money === true;
+      const money = namesAmount(action.name);
       const { confirmAmount, ...args } =
         money && input && typeof input === "object" && !Array.isArray(input)
           ? (input as Record<string, unknown>)

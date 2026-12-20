@@ -30,6 +30,7 @@ import {
   MCP_GUEST_TEXT_GUARD_MS,
   MCP_MONEY_CEILING,
   reachOf,
+  withinFirstPriceCeiling,
   withinMoneyCeiling,
 } from "../mcp/mcpChangePolicy.js";
 import { guestDataForCall, type GuestDataKind } from "../guestData/guestData.js";
@@ -390,10 +391,12 @@ export function createAiChangeProposer(deps: {
     // not decide one that moves money or reaches a guest: those are made in vayada for 24 hours.
     // A retry of a change that already ran gets how it went first, never "nothing was changed".
     const reach = surface === "mcp" ? reachOf(action.name) : {};
-    if (reach.money || reach.guests) {
+    if (reach.money || reach.guests || reach.price) {
       const ran = await stored(() => deps.store.findRun(asked, now()));
       if (ran) return answer(ran, false);
-      if (await guestTextRead(asked)) return refuse("after_guest_text", AFTER_GUEST_TEXT_MESSAGE);
+      // VAY-2728: a first price reaches no guest (the hotel was never published): no guard.
+      if (!reach.price && (await guestTextRead(asked)))
+        return refuse("after_guest_text", AFTER_GUEST_TEXT_MESSAGE);
     }
     // A money change names its amount to the AI app: only where it may see finance figures.
     if (reach.money && !guestDataForCall(request.guestData, context, propertyId).has("finance")) {
@@ -489,13 +492,24 @@ export function createAiChangeProposer(deps: {
     }
 
     // VAY-2663: money moves only as vayada read it, named back by the AI app, and up to MCP's
-    // ceiling (mcpChangePolicy.ts). The first call names no amount and learns it.
-    if (reach.money) {
+    // ceiling (mcpChangePolicy.ts). The first call names no amount and learns it. VAY-2728: a
+    // first price ("price" mark) is named back the same way, under the first-price ceiling, and
+    // only on a setup-only change (refused once the booking page is live).
+    if (reach.price && !action.setupOnly) {
+      return refuse("unavailable", "vayada can't make this change right now. Try again.");
+    }
+    if (reach.money || reach.price) {
       const money = readMoney;
       if (!money) {
         return refuse("unavailable", "vayada can't read the amount of this change now. Try again.");
       }
-      if (!withinMoneyCeiling(money)) {
+      if (reach.price && !withinFirstPriceCeiling(money)) {
+        return refuse(
+          "outside_limits",
+          `vayada didn't make this change: ${formatMoney(money)} a night is more than an AI app may set. The person sets it in Rooms & Rates. Nothing was changed.`,
+        );
+      }
+      if (reach.money && !withinMoneyCeiling(money)) {
         const ceiling = MCP_MONEY_CEILING[money.currency];
         return refuse(
           "outside_limits",
@@ -506,7 +520,8 @@ export function createAiChangeProposer(deps: {
       }
       // A change that moves nothing (a cancel paid at the hotel) has no amount to name back.
       const named = parseMoney(request.confirmAmount);
-      const moves = absoluteAmount(money.amountDecimal) !== "0";
+      // A first price is always named back, even one of 0 (the route refuses that).
+      const moves = reach.price === true || absoluteAmount(money.amountDecimal) !== "0";
       if (moves && (!named || !sameMoney(named, money))) {
         return refuse(
           "confirm_amount",

@@ -142,7 +142,7 @@ export async function readCurrentState(
   // then isn't made (proposeChange.ts).
   let money: Readonly<{ amountDecimal: string; currency: string }> | null = null;
   try {
-    money = read.money?.(answer.body, values) ?? null;
+    money = read.money?.(answer.body, values, input) ?? null;
   } catch {
     money = null;
   }

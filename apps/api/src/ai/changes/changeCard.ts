@@ -837,6 +837,29 @@ const roomMediaRestore: CardWriter = async (input) => {
     effects: ["Only while nobody changed them since."],
   };
 };
+const pricesSetInitial: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  const price = str(input.arguments.pricePerNight);
+  const days = Number(input.arguments.freeCancellationDays);
+  if (!price || !Number.isInteger(days)) throw new CardTargetMissingError();
+  // After it ran, the answer names the hotel's currency.
+  const answered = input.result as { currency?: unknown } | undefined;
+  const currency = typeof answered?.currency === "string" ? ` ${answered.currency}` : "";
+  return {
+    question: `Set the price of "${name}"?`,
+    doneTitle: `Set the price of "${name}"`,
+    yesLabel: "Yes, set it",
+    details: [
+      { label: "Price a night", value: `${price}${currency}` },
+      { label: "Free cancellation", value: `Until ${plural(days, "day")} before arrival` },
+      { label: "Payment", value: "At the hotel" },
+    ],
+    effects: [
+      "The price includes all mandatory taxes and fees, as the person confirmed.",
+      "Guests see it once the booking page is published.",
+    ],
+  };
+};
 /** Undo of an added room type: no AI asks for it. */
 const roomTypeSetupDelete: CardWriter = async (input) => {
   const name = await roomTypeNameOf(input);
@@ -2781,6 +2804,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_amenities_set@1": roomAmenitiesSet,
   "room_photos_import@1": roomPhotosImport,
   "room_media_restore@1": roomMediaRestore,
+  "prices_set_initial@1": pricesSetInitial,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

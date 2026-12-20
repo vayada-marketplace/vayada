@@ -1539,6 +1539,92 @@ describe("an MCP change runs at once (VAY-2663)", () => {
     }
   });
 
+  // VAY-2728: a never-published hotel's first price is named back like money, under the
+  // first-price ceiling (1,000 EUR a night); no guest text guard and no finance figures needed.
+  describe("a first price (the price mark)", () => {
+    const ROOM = "eeeeeeee-0000-4000-8000-00000000000d";
+    const RATES = ["pms.rooms_rates.manage", "booking.settings.manage"] as const;
+    const setPrice = (pricePerNight: string, confirmAmount?: string) => ({
+      action: "prices_set_initial@1",
+      arguments: { propertyId: P1, roomTypeId: ROOM, pricePerNight, freeCancellationDays: 7 },
+      client: "claude.ai",
+      ...(confirmAmount !== undefined ? { confirmAmount } : {}),
+    });
+    const read = (amountDecimal: string, currency = "EUR"): CurrentState => ({
+      ok: true,
+      values: { expectedRevision: 0 },
+      money: { amountDecimal, currency },
+    });
+
+    it("names the price first, then runs with exactly that price", async () => {
+      const first = mcpSetUp(read("120"));
+      await expect(first.call(setPrice("120"), RATES)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "confirm_amount" },
+      });
+      expect(first.started).toEqual([]);
+      for (const named of ["119 EUR", "120 USD"]) {
+        const { call, started } = mcpSetUp(read("120"));
+        await expect(call(setPrice("120", named), RATES), named).resolves.toMatchObject({
+          ok: false,
+          error: { code: "confirm_amount" },
+        });
+        expect(started).toEqual([]);
+      }
+      const again = mcpSetUp(read("120"));
+      await expect(again.call(setPrice("120", "120.00 EUR"), RATES)).resolves.toMatchObject({
+        ok: true,
+        status: "done",
+      });
+      expect(again.started[0]!.arguments).not.toHaveProperty("confirmAmount");
+    });
+
+    it("always names a price, even 0", async () => {
+      const { call, started } = mcpSetUp(read("0"));
+      await expect(call(setPrice("0"), RATES)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "confirm_amount" },
+      });
+      expect(started).toEqual([]);
+    });
+
+    it("sets up to 1,000 EUR a night (scaled), not MCP's money ceiling, and no other currency", async () => {
+      for (const [amount, currency] of [
+        ["1000", "EUR"],
+        ["999.99", "EUR"],
+        ["18000000", "IDR"],
+      ] as const) {
+        const { call, started } = mcpSetUp(read(amount, currency));
+        await expect(
+          call(setPrice(amount, `${amount} ${currency}`), RATES),
+          `${amount} ${currency}`,
+        ).resolves.toMatchObject({ ok: true });
+        expect(started).toHaveLength(1);
+      }
+      for (const [amount, currency] of [
+        ["1000.01", "EUR"],
+        ["18000001", "IDR"],
+        ["100", "BRL"],
+      ] as const) {
+        const { call, started } = mcpSetUp(read(amount, currency));
+        const result = await call(setPrice(amount, `${amount} ${currency}`), RATES);
+        expect(result, `${amount} ${currency}`).toMatchObject({
+          ok: false,
+          error: { code: "outside_limits" },
+        });
+        expect(started).toEqual([]);
+      }
+    });
+
+    it("needs no finance figures and isn't held back by guest text read", async () => {
+      const { call, started } = mcpSetUp(read("120"), async () => true);
+      await expect(call(setPrice("120", "120 EUR"), RATES)).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(started).toHaveLength(1);
+    });
+  });
+
   it("asks for no amount when the change moves none (a cancel paid at the hotel)", async () => {
     const { call, started } = mcpSetUp(balance("0.00"));
     await expect(call(markPaid())).resolves.toMatchObject({ ok: true, status: "done" });
