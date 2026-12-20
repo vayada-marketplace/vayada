@@ -87,6 +87,10 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL property listing source (VAY-272
       revision: 0,
       listing: null,
     });
+    // Undo's restore can't put another hotel's listing on this one either.
+    await expect(
+      repository.change(scope(PROPERTY_B, ORG_B), { expectedRevision: 0, listingId: "111" }),
+    ).resolves.toEqual({ ok: false, code: "listing_already_used" });
     // Once taken back, it may set up the other hotel.
     await repository.change(scope(), { expectedRevision: 1, listingId: null });
     await expect(

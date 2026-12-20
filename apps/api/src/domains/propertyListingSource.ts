@@ -16,8 +16,8 @@ export function airbnbListingIdFromUrl(url: string): string | null {
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) {
     return null;
   }
-  // airbnb.com, airbnb.de, airbnb.co.uk, de.airbnb.ch, ...: Airbnb's own hosts only.
-  if (!/^([a-z]{2,3}\.)?airbnb\.(com|[a-z]{2}|com?\.[a-z]{2})$/.test(parsed.hostname)) return null;
+  // airbnb.com, airbnb.de, airbnb.co.uk, de.airbnb.ch, m.airbnb.com ...: Airbnb's own hosts only.
+  if (!/^([a-z]{1,3}\.)?airbnb\.(com|[a-z]{2}|com?\.[a-z]{2})$/.test(parsed.hostname)) return null;
   const match = /^\/rooms\/(?:plus\/)?([1-9][0-9]{0,24})\/?$/.exec(parsed.pathname);
   return match ? match[1]! : null;
 }

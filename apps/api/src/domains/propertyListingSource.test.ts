@@ -12,6 +12,7 @@ describe("an Airbnb listing's number from its address (VAY-2729)", () => {
       ["https://de.airbnb.ch/rooms/987654321012345678", "987654321012345678"],
       ["https://www.airbnb.com.au/rooms/plus/4455", "4455"],
       ["  https://www.airbnb.com/rooms/1#photos ", "1"],
+      ["https://m.airbnb.com/rooms/12345678", "12345678"],
     ] as const) {
       expect(airbnbListingIdFromUrl(url), url).toBe(id);
     }

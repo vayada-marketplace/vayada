@@ -15,7 +15,7 @@
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE hotel_catalog.property_listing_sources (
-  property_id UUID PRIMARY KEY REFERENCES hotel_catalog.properties(id),
+  property_id UUID PRIMARY KEY REFERENCES hotel_catalog.properties(id) ON DELETE CASCADE,
   provider TEXT NOT NULL CHECK (provider = 'airbnb'),
   -- Airbnb's listing number (airbnb.*/rooms/<id>); NULL once taken back.
   listing_id TEXT CHECK (listing_id ~ '^[1-9][0-9]{0,24}$'),
@@ -30,7 +30,7 @@ COMMENT ON TABLE hotel_catalog.property_listing_sources IS
   'VAY-2729: the Airbnb listing a new hotel was set up from by its AI app; a listing sets up one hotel.';
 
 CREATE TABLE hotel_catalog.property_own_listing_confirmations (
-  property_id UUID PRIMARY KEY REFERENCES hotel_catalog.properties(id),
+  property_id UUID PRIMARY KEY REFERENCES hotel_catalog.properties(id) ON DELETE CASCADE,
   confirmed_by_user_id UUID NOT NULL REFERENCES identity.users(id),
   confirmed_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
