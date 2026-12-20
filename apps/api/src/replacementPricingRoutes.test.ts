@@ -6,7 +6,7 @@ import {
   type ReplacementPricingRoutesOptions,
 } from "./routes/replacementPricing.js";
 import { PricingStorageError } from "./domains/replacementPricingStore.js";
-import { buildApp } from "./app.js";
+import { buildApp, handleApiError } from "./app.js";
 const id = "61000000-0000-4000-8000-000000000001",
   draftId = "61000000-0000-4000-8000-000000000002";
 const resource = { product: "pms", resourceType: "pms_property", resourceId: id };
@@ -682,6 +682,79 @@ describe("replacement pricing HTTP boundary", () => {
         code: "forbidden",
         logged: false,
       },
+    ]);
+  });
+  it("reads the Prices page with the lock-free commands, and answers a lock wait with busy_try_again (VAY-2732)", async () => {
+    const logs = { text: "" },
+      app = Fastify({
+        logger: { level: "info", stream: { write: (chunk: string) => (logs.text += chunk) } },
+      });
+    apps.push(app);
+    app.setErrorHandler(handleApiError);
+    app.decorateRequest("authContext", null);
+    app.addHook("onRequest", async (request) => {
+      request.authContext = context;
+    });
+    const published = { publishedRevision: 1, rates: [], methods: [], cardChosen: false };
+    const locking = {
+        read: vi.fn().mockResolvedValue(snapshot),
+        readDraft: vi.fn().mockResolvedValue({ snapshot, revision: 2 }),
+        publishedRatePayments: vi.fn().mockResolvedValue(published),
+        authorizeRead: vi.fn().mockResolvedValue(true),
+      },
+      lockFree = {
+        read: vi.fn().mockResolvedValue(snapshot),
+        readDraft: vi.fn(),
+        publishedRatePayments: vi.fn().mockResolvedValue(published),
+        authorizeRead: vi.fn().mockResolvedValue(true),
+      };
+    type Commands = ReturnType<ReplacementPricingRoutesOptions["commands"]>;
+    await app.register(registerReplacementPricingRoutes, {
+      prefix: "/api/pms",
+      commands: () => locking as unknown as Commands,
+      readCommands: () => lockFree as unknown as Commands,
+    });
+    const get = (path: string) =>
+      app.inject({ url: `/api/pms/properties/${id}/pricing-v2${path}` });
+    expect((await get("")).statusCode).toBe(200);
+    expect((await get("/not-selling")).statusCode).toBe(200);
+    for (const path of ["/payment-methods", "/card-readiness", "/guest-display-rate"])
+      expect((await get(path)).statusCode).toBe(200);
+    expect((await get(`/drafts/${draftId}`)).statusCode).toBe(200);
+    expect(lockFree.read).toHaveBeenCalledWith(id);
+    expect(lockFree.authorizeRead).toHaveBeenCalledTimes(3);
+    expect(locking.authorizeRead).not.toHaveBeenCalled();
+    expect(lockFree.publishedRatePayments).toHaveBeenCalledWith(id);
+    expect(locking.read).not.toHaveBeenCalled();
+    expect(locking.publishedRatePayments).not.toHaveBeenCalled();
+    // Drafts and saves keep the locking commands.
+    expect(locking.readDraft).toHaveBeenCalledWith(id, draftId);
+    expect(lockFree.readDraft).not.toHaveBeenCalled();
+
+    // 2026-12-20: a lock wait that gave up was a level-50 "pricing_unavailable"; now it's "busy, try again",
+    // still a 503, which the PMS retries keeping the edits (it takes a 409 as "prices changed").
+    const lockTimeout = Object.assign(new Error("canceling statement due to lock timeout"), {
+      code: "55P03",
+    });
+    lockFree.read.mockRejectedValueOnce(lockTimeout);
+    locking.readDraft.mockRejectedValueOnce(lockTimeout);
+    for (const path of ["", `/drafts/${draftId}`]) {
+      const busy = await get(path);
+      expect(busy.statusCode).toBe(503);
+      expect(busy.headers["retry-after"]).toBe("3");
+      expect(busy.json()).toEqual({ code: "busy_try_again" });
+    }
+    expect(logs.text).not.toContain("pricing request failed");
+    // Counted with the refused requests, with its step (VAY-2471).
+    const busyLines = logs.text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line["code"] === "busy_try_again")
+      .map(({ level, msg, pricingStep }) => ({ level, msg, pricingStep }));
+    expect(busyLines).toEqual([
+      { level: 40, msg: "pricing request refused", pricingStep: "GET pricing-v2" },
+      { level: 40, msg: "pricing request refused", pricingStep: "GET pricing-v2/drafts/:draftId" },
     ]);
   });
   it("registers the protected API only when its runtime is supplied", async () => {

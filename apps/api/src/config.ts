@@ -359,6 +359,9 @@ export type ApiConfig = {
   /** Kill switch for the booking page status' lock-free reads (VAY-2662): "false" brings the locking
    * reads back after a restart. On by default. */
   bookingStatusLockFreeReadsEnabled: boolean;
+  /** Kill switch for the Prices page's lock-free reads (VAY-2732): "false" brings the locking
+   * reads back after a restart. On by default. */
+  pricingLockFreeReadsEnabled: boolean;
   /** VAY-2286: vayada.com contact-form messages are emailed here (Reply-To: the visitor). */
   contactNotificationRecipient?: string;
   /** VAY-2504: the monthly AI budget of every hotel account staff have not set; 0 = no AI. */
@@ -1911,6 +1914,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       "BOOKING_STATUS_LOCK_FREE_READS_ENABLED",
       true,
     ),
+    pricingLockFreeReadsEnabled: readBooleanEnv(env, "PRICING_LOCK_FREE_READS_ENABLED", true),
     contactNotificationRecipient: readSingleRecipientEnv(
       env,
       "CONTACT_NOTIFICATION_RECIPIENT",

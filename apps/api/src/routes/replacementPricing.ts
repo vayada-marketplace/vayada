@@ -27,10 +27,18 @@ import {
   type PricingStorageSources,
 } from "../domains/replacementPricingStore.js";
 import { enforceRoutePolicy } from "./policy.js";
+import { isPostgresLockTimeoutError } from "../platform/postgresRuntime.js";
 
 type Commands = ReturnType<typeof createReplacementPricingCommands>;
+/** How long a "busy, try again" answer asks the PMS to wait, as the app's own (app.ts). */
+const BUSY_RETRY_AFTER_SECONDS = 3;
 export type ReplacementPricingRoutesOptions = {
   commands(context: RequestContext): Commands;
+  /** VAY-2732: the same commands on lock-free, read-only connections, for the Prices page's reads
+   * (`GET pricing-v2`, `/not-selling`, `/payment-methods`, `/card-readiness`, `/guest-display-rate`),
+   * so a publish or a booking page refresh of the hotel doesn't hold them up. Without it they read
+   * with the locking commands. Drafts, terms and saves always lock. */
+  readCommands?(context: RequestContext): Commands;
   /** Present only while bank-transfer and PayPal acceptance is on (VAY-2139). */
   manualPayments?: FinanceManualPaymentMethodsReadPort;
   /** Whether rates can take card and deposits on the booking page now (VAY-2205). */
@@ -119,6 +127,7 @@ export async function registerReplacementPricingRoutes(
       propertyId: string,
       request: FastifyRequest<{ Params: Params }>,
     ) => Promise<unknown>,
+    reads: "lock_free" | "locking" = "locking",
   ) {
     // Every refusal and failure is logged with its step, code and reason, so failed saves can be counted (VAY-2471).
     const step = `${method} pricing-v2${suffix}`;
@@ -183,7 +192,11 @@ export async function registerReplacementPricingRoutes(
         try {
           const context = authorized.get(request);
           if (!context) return reply.code(401).send({ code: "unauthenticated" });
-          const result = await run(options.commands(context), request.params.propertyId, request);
+          const commands =
+            reads === "lock_free" && options.readCommands
+              ? options.readCommands(context)
+              : options.commands(context);
+          const result = await run(commands, request.params.propertyId, request);
           return result === null
             ? reply.code(404).send({ code: "not_found" })
             : reply.code(200).send(result);
@@ -202,6 +215,16 @@ export async function registerReplacementPricingRoutes(
               )
               .send({ code: error.code, ...(error.reason ? { reason: error.reason } : {}) });
           }
+          // VAY-2732: another request held the hotel's lock past the wait. Not a failure: "busy, try
+          // again" as a 503, because the PMS and onboarding take any 409 here as "prices changed" and
+          // drop the save; a 503 keeps the edits and offers Retry with the same idempotency keys.
+          if (isPostgresLockTimeoutError(error)) {
+            refused(request, "busy_try_again");
+            return reply
+              .code(503)
+              .header("retry-after", String(BUSY_RETRY_AFTER_SECONDS))
+              .send({ code: "busy_try_again" });
+          }
           request.log.error(
             { err: error, pricingStep: step, propertyId: request.params.propertyId },
             "pricing request failed",
@@ -213,72 +236,92 @@ export async function registerReplacementPricingRoutes(
   }
   // Which of bank transfer and PayPal the rate pickers may offer: their acceptance is on and the
   // hotel takes them with their details in place (VAY-2139).
-  route("GET", "/payment-methods", async (commands, id) => {
-    if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
-    return options.manualPayments
-      ? {
-          acceptanceEnabled: true,
-          readyMethods: await options.manualPayments.acceptedMethods({ propertyId: id }),
-        }
-      : { acceptanceEnabled: false, readyMethods: [] };
-  });
+  route(
+    "GET",
+    "/payment-methods",
+    async (commands, id) => {
+      if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
+      return options.manualPayments
+        ? {
+            acceptanceEnabled: true,
+            readyMethods: await options.manualPayments.acceptedMethods({ propertyId: id }),
+          }
+        : { acceptanceEnabled: false, readyMethods: [] };
+    },
+    "lock_free",
+  );
   // Card and deposits for the rate screens' "Paid when booking" (VAY-2205); none without the read.
-  route("GET", "/card-readiness", async (commands, id, request) => {
-    if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
-    const organizationId = authorized.get(request)!.selectedOrganization.organizationId;
-    return options.cardReadiness
-      ? options.cardReadiness.read({ organizationId, propertyId: id })
-      : {
-          card: { ready: false, reason: "switch_off", charge: "at_booking" },
-          deposits: { ready: false },
-        };
-  });
+  route(
+    "GET",
+    "/card-readiness",
+    async (commands, id, request) => {
+      if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
+      const organizationId = authorized.get(request)!.selectedOrganization.organizationId;
+      return options.cardReadiness
+        ? options.cardReadiness.read({ organizationId, propertyId: id })
+        : {
+            card: { ready: false, reason: "switch_off", charge: "at_booking" },
+            deposits: { ready: false },
+          };
+    },
+    "lock_free",
+  );
   // VAY-2390: the Prices footer's "They see ≈ US$73 first", when guests start in another currency than the prices'.
   // A read that fails says nothing rather than guess; it is logged, never shown.
-  route("GET", "/guest-display-rate", async (commands, id, request) => {
-    if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
-    const guestDisplay = await options.guestDisplayRate?.read(id).catch((error: unknown) => {
-      request.log.error({ err: error }, "pricing guest display rate read failed");
-      return null;
-    });
-    return { guestDisplay: guestDisplay ?? null };
-  });
+  route(
+    "GET",
+    "/guest-display-rate",
+    async (commands, id, request) => {
+      if (!(await commands.authorizeRead(id))) throw new PricingStorageError("denied");
+      const guestDisplay = await options.guestDisplayRate?.read(id).catch((error: unknown) => {
+        request.log.error({ err: error }, "pricing guest display rate read failed");
+        return null;
+      });
+      return { guestDisplay: guestDisplay ?? null };
+    },
+    "lock_free",
+  );
   // VAY-2304: the published rates guests can't pay now, why, and what fixes each, main fix first
   // (pricing-rates-not-selling.v1; the PMS rate cards show it). Every other rate sells.
-  route("GET", "/not-selling", async (commands, id, request) => {
-    const organizationId = authorized.get(request)!.selectedOrganization.organizationId;
-    const published = await commands.publishedRatePayments(id);
-    const ready = options.cardReadiness
-      ? await options.cardReadiness.read({ organizationId, propertyId: id })
-      : null;
-    const manual = options.manualPayments
-      ? await options.manualPayments.acceptedMethods({ propertyId: id })
-      : [];
-    // The same switches as the public catalog: bank transfer also needs the booking page's operations.
-    const now = pricingPaymentsNow(published.methods, {
-      card: ready?.card.ready === true,
-      deposits: ready?.deposits.ready === true,
-      manual: manual.filter(
-        (method) => method !== "bank_transfer" || options.bankTransfers === true,
-      ),
-    });
-    const card: PricingCardState =
-      ready?.card.ready === true
-        ? "ready"
-        : !published.cardChosen
-          ? "not_chosen"
-          : ready?.card.reason === "not_connected"
-            ? "setup_incomplete"
-            : "off";
-    return {
-      version: "pricing-rates-not-selling.v1",
-      publishedRevision: published.publishedRevision,
-      rates: published.rates.flatMap((terms) => {
-        const why = pricingRateNotSelling(terms, { ...now, card });
-        return why ? [{ roomTypeId: terms.roomTypeId, offerId: terms.offerId, ...why }] : [];
-      }),
-    };
-  });
+  route(
+    "GET",
+    "/not-selling",
+    async (commands, id, request) => {
+      const organizationId = authorized.get(request)!.selectedOrganization.organizationId;
+      const published = await commands.publishedRatePayments(id);
+      const ready = options.cardReadiness
+        ? await options.cardReadiness.read({ organizationId, propertyId: id })
+        : null;
+      const manual = options.manualPayments
+        ? await options.manualPayments.acceptedMethods({ propertyId: id })
+        : [];
+      // The same switches as the public catalog: bank transfer also needs the booking page's operations.
+      const now = pricingPaymentsNow(published.methods, {
+        card: ready?.card.ready === true,
+        deposits: ready?.deposits.ready === true,
+        manual: manual.filter(
+          (method) => method !== "bank_transfer" || options.bankTransfers === true,
+        ),
+      });
+      const card: PricingCardState =
+        ready?.card.ready === true
+          ? "ready"
+          : !published.cardChosen
+            ? "not_chosen"
+            : ready?.card.reason === "not_connected"
+              ? "setup_incomplete"
+              : "off";
+      return {
+        version: "pricing-rates-not-selling.v1",
+        publishedRevision: published.publishedRevision,
+        rates: published.rates.flatMap((terms) => {
+          const why = pricingRateNotSelling(terms, { ...now, card });
+          return why ? [{ roomTypeId: terms.roomTypeId, offerId: terms.offerId, ...why }] : [];
+        }),
+      };
+    },
+    "lock_free",
+  );
   route("GET", "/rooms/:roomTypeId/offers/:offerId/terms", (commands, id, request) =>
     commands.readTerms(id, request.params.roomTypeId!, request.params.offerId!),
   );
@@ -348,7 +391,7 @@ export async function registerReplacementPricingRoutes(
   route("GET", "/drafts/:draftId/charge-review", (commands, id, request) =>
     commands.reviewCharges(id, request.params.draftId!),
   );
-  route("GET", "", (commands, id) => commands.read(id));
+  route("GET", "", (commands, id) => commands.read(id), "lock_free");
   route("GET", "/drafts/:draftId", (commands, id, request) =>
     commands.readDraft(id, request.params.draftId!),
   );
