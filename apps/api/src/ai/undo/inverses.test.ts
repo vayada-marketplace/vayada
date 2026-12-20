@@ -837,7 +837,9 @@ describe("Undo's inverses (VAY-2559)", () => {
     // VAY-2728 (Flamur, 2026-12-20, Q5): a new hotel's first price has no Undo; while the booking
     // page was never published (setup-only, refused once it is live) setting it again replaces
     // it. MCP runs it at once like every change (decision 279a), with the price named back.
-    expect(doWithoutUndo).toEqual(["prices_set_initial@1"]);
+    // VAY-2729 (coordinator, 2026-12-20): opening a new hotel's calendar all year has no Undo
+    // either; guests see nothing until the booking page is published.
+    expect(doWithoutUndo.sort()).toEqual(["calendar_open@1", "prices_set_initial@1"]);
   });
 
   it("undoes only a done change, for 7 days, on its own property, and an undo only as a Redo", () => {

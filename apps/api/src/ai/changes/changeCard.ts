@@ -886,6 +886,16 @@ const bookingDesignSet: CardWriter = async (input) => {
     effects: ["Guests see it once the booking page is published."],
   };
 };
+const calendarOpen: CardWriter = async () => ({
+  question: "Open the calendar all year?",
+  doneTitle: "Opened the calendar",
+  yesLabel: "Yes, open it",
+  details: [
+    { label: "Open", value: "All year, the next 365 days" },
+    { label: "Minimum stay", value: "1 night" },
+  ],
+  effects: ["Guests can book these days once the booking page is published."],
+});
 const listingSourceSet: CardWriter = async (input) => {
   const url = str(input.arguments.listingUrl);
   if (!url) throw new CardTargetMissingError();
@@ -2859,6 +2869,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "prices_set_initial@1": pricesSetInitial,
   "listing_source_set@1": listingSourceSet,
   "booking_design_set@1": bookingDesignSet,
+  "calendar_open@1": calendarOpen,
   "listing_source_restore@1": listingSourceRestore,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,

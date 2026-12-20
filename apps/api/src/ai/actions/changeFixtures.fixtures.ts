@@ -51,6 +51,24 @@ const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
 
+/** VAY-2729: a new hotel's calendar, opened after its rooms. */
+const calendarCommands: { propertyId: string; narrowing: unknown }[] = [];
+const firstRunCalendarRoutes = () =>
+  ({
+    hotelFirstRun: () => ({
+      async read() {
+        throw new Error("not in this fixture");
+      },
+      async run() {
+        throw new Error("not in this fixture");
+      },
+      async openCalendar(actor: { propertyId: string }, narrowing: unknown) {
+        calendarCommands.push({ propertyId: actor.propertyId, narrowing });
+        return { ok: true as const, opened: true };
+      },
+    }),
+  }) as unknown as Partial<AppOptions>;
+
 /** VAY-2729: a new hotel's booking page design. */
 const designCommands: { propertyId: string; narrowing: unknown; choices: unknown }[] = [];
 const bookingDesignRoutes = () =>
@@ -1187,6 +1205,13 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => designCommands,
     narrowing: () => designCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "calendar_open@1",
+    appOptions: firstRunCalendarRoutes,
+    input: (propertyId) => ({ propertyId }),
+    commands: () => calendarCommands,
+    narrowing: () => calendarCommands.at(-1)?.narrowing,
   },
   {
     action: "listing_source_restore@1",

@@ -490,6 +490,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/hotel-setup/properties/:propertyId/checklist/v2/acknowledgements",
   "POST /api/hotel-setup/properties/:propertyId/delete",
   "POST /api/hotel-setup/properties/:propertyId/first-run",
+  "POST /api/hotel-setup/properties/:propertyId/first-run/calendar",
   "POST /api/hotel-setup/properties/:propertyId/import",
   "POST /api/hotel-setup/properties/:propertyId/nearby/refresh",
   "POST /api/hotel-setup/properties/:propertyId/photo-imports",

@@ -81,6 +81,7 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   listing_source_set: {},
   // VAY-2729: the same never-published hotel's booking page design.
   booking_design_set: {},
+  calendar_open: {},
 };
 
 /** The only changes with the "price" mark (VAY-2728; registry test). */

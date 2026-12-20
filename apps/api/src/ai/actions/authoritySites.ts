@@ -66,6 +66,12 @@ export const AUTHORITY_SITES = {
       "hotelCatalogStep1Repository.ts lockAuthorizedProperty (setup's Present your hotel step, " +
       "VAY-2725): the property is refused unless the narrowing allows changing it",
   },
+  first_run_calendar_scope: {
+    threaded: true,
+    where:
+      "hotelFirstRunService.ts openCalendar (a new hotel's calendar, VAY-2729): refused unless " +
+      "the narrowing allows changing the property, before the calendar writes",
+  },
   booking_design_scope: {
     threaded: true,
     where:

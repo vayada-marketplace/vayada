@@ -52,6 +52,7 @@ async function call(
   service: Partial<HotelFirstRunRouteService>,
   payload?: unknown,
   id = propertyId,
+  path = "first-run",
 ) {
   const app = Fastify();
   await registerHotelFirstRunRoutes(app, {
@@ -60,7 +61,7 @@ async function call(
   });
   const response = await app.inject({
     method,
-    url: `/properties/${id}/first-run`,
+    url: `/properties/${id}/${path}`,
     ...(payload === undefined
       ? {}
       : { payload: JSON.stringify(payload), headers: { "content-type": "application/json" } }),
@@ -154,5 +155,33 @@ describe("hotel first run routes (VAY-2247)", () => {
     const other = "0b1c2d3e-4f50-4617-8899-aabbccddeeff";
     expect((await call("GET", { read: vi.fn() }, undefined, other)).statusCode).toBe(403);
     expect((await call("GET", { read: vi.fn() }, undefined, "not-a-uuid")).statusCode).toBe(400);
+  });
+});
+
+// VAY-2729: the AI app opens a new hotel's calendar after its rooms (calendar_open).
+describe("opening a new hotel's calendar (VAY-2729)", () => {
+  const open = (service: object, payload?: unknown) =>
+    call("POST", service, payload, propertyId, "first-run/calendar");
+
+  it("opens it for a member who sets the hotel up, without an owner session", async () => {
+    policy.context = {
+      ...ownerContext({ roleKey: "hotel_manager", sessionId: null }),
+      linkedResources: [],
+    };
+    const openCalendar = vi.fn(async () => ({ ok: true as const, opened: true }));
+    const response = await open({ openCalendar }, {});
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ opened: true });
+    expect(openCalendar).toHaveBeenCalledWith(expect.objectContaining({ propertyId }), null);
+  });
+
+  it("answers a refusal with 409 and its code; refuses a body with fields", async () => {
+    const openCalendar = vi.fn(async () => ({ ok: false as const, code: "hotel_already_live" }));
+    const refused = await open({ openCalendar });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toEqual({ code: "hotel_already_live" });
+    const invalid = await open({ openCalendar }, { days: 30 });
+    expect(invalid.statusCode).toBe(400);
+    expect(openCalendar).toHaveBeenCalledTimes(1);
   });
 });
