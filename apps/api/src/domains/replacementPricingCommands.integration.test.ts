@@ -9,6 +9,8 @@ import { createBookingPricingOfferTermsStore } from "./bookingPricingOfferTerms.
 import { replacementChargeFingerprint } from "./replacementChargeDeclarations.js";
 import { readPricingPublicationFreshness } from "./pricingPublicationFreshness.js";
 import { createReplacementPricingCommands } from "./replacementPricingCommands.js";
+import { lockPmsInventoryMutationScope } from "./pmsInventoryMutationLock.js";
+import { createPublicPricingDisplayPool } from "./publicPricingDisplayPool.js";
 const url = process.env["TEST_DATABASE_URL"];
 describe.skipIf(!url)("trusted replacement pricing commands", () => {
   const pool = new pg.Pool({ connectionString: url, max: 5 });
@@ -227,6 +229,43 @@ describe.skipIf(!url)("trusted replacement pricing commands", () => {
     expect(await counts(id)).toEqual({ drafts: 1, revisions: 1, events: 1 });
     expect(await f.commands.read(id)).toMatchObject({ revision: 1, stale: false });
   });
+  it("reads the Prices page while a refresh or publish holds the hotel's locks (VAY-2732)", async () => {
+    const f = await fixture(),
+      id = f.scope.propertyId;
+    expect(await f.commands.publish(id, await confirmed(f))).toMatchObject({ revision: 1 });
+    const reads = createPublicPricingDisplayPool({
+        connectionString: url!,
+        max: 2,
+        applicationName: "vayada-pricing-reads-test",
+      }),
+      lockFree = createReplacementPricingCommands(reads, f.context);
+    const expected = {
+      read: await f.commands.read(id),
+      payments: await f.commands.publishedRatePayments(id),
+    };
+    expect(expected.read).toMatchObject({ revision: 1, stale: false });
+    // What the hourly booking page refresh held on 2026-12-20: the inventory lock and the hotel row.
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await lockPmsInventoryMutationScope(holder, id);
+      await holder.query("SELECT id FROM hotel_catalog.properties WHERE id=$1 FOR UPDATE", [id]);
+      const started = Date.now();
+      expect(await lockFree.read(id)).toEqual(expected.read);
+      expect(await lockFree.publishedRatePayments(id)).toEqual(expected.payments);
+      // The read check of payment methods, card readiness and the guest currency.
+      expect(await lockFree.authorizeRead(id)).toBeTruthy();
+      expect(Date.now() - started).toBeLessThan(3000);
+      // The locking read gives up after its 5 s wait, which the API answers with busy_try_again.
+      await expect(f.commands.read(id)).rejects.toMatchObject({ code: "55P03" });
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await reads.end();
+    }
+    // Nothing written by the reads: still one publication, one draft.
+    expect(await counts(id)).toEqual({ drafts: 1, revisions: 1, events: 1 });
+  }, 30_000);
   it("reports which recorded source of a publication went stale, read-only (VAY-2088)", async () => {
     const f = await fixture(),
       id = f.scope.propertyId;

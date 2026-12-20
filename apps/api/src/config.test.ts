@@ -1644,6 +1644,13 @@ describe("api config", () => {
     ).toBe(false);
   });
 
+  it("reads the Prices page without locks unless switched off (VAY-2732)", () => {
+    expect(loadConfig({}).pricingLockFreeReadsEnabled).toBe(true);
+    expect(
+      loadConfig({ PRICING_LOCK_FREE_READS_ENABLED: "false" }).pricingLockFreeReadsEnabled,
+    ).toBe(false);
+  });
+
   it("checks live booking pages unless switched off (VAY-2718)", () => {
     expect(loadConfig({}).bookingPageCheckEnabled).toBe(true);
     expect(loadConfig({ BOOKING_PAGE_CHECK_ENABLED: "false" }).bookingPageCheckEnabled).toBe(false);

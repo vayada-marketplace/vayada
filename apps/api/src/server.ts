@@ -21,6 +21,7 @@ import { reconcilePendingChannexRoomAvailability } from "./domains/channexPendin
 import { reconcilePendingChannexRoomAvailabilityBatch } from "./domains/channexRoomAvailabilityBatch.js";
 import { readChannexOfferPreview } from "./domains/channexOfferPreviewReader.js";
 import { createReplacementPricingCommands } from "./domains/replacementPricingCommands.js";
+import { createPublicPricingDisplayPool } from "./domains/publicPricingDisplayPool.js";
 import { externalBookingChanges } from "./integrations/externalBookingChanges.js";
 import { createAirbnbAlterationRuntime } from "./airbnbAlterationRuntime.js";
 import { airbnbImportPrepare, createAirbnbImportRuntime } from "./airbnbImportRuntime.js";
@@ -2114,6 +2115,15 @@ const financeManualPaymentReadiness = config.replacementPricingManualPaymentAcce
 const bookingStatusReads = config.bookingStatusLockFreeReadsEnabled
   ? createBookingStatusReads(targetDatabaseUrl)
   : undefined;
+// VAY-2732: the Prices page reads without locks, on a few connections of its own, so a publish or a
+// booking page refresh of the hotel doesn't make it wait and give up. Saves keep the locking reads.
+const pricingLockFreeReadPool = config.pricingLockFreeReadsEnabled
+  ? createPublicPricingDisplayPool({
+      connectionString: targetDatabaseUrl,
+      max: 4,
+      applicationName: "vayada-pricing-reads",
+    })
+  : undefined;
 const bookingPublicationRuntime = (() => {
   const dependenciesMissing =
     config.apiRuntime !== "next" ||
@@ -2776,6 +2786,10 @@ const app = buildApp({
     config.pmsOperationsSource === "target"
       ? {
           commands: (context) => createReplacementPricingCommands(propertySetupOwnerPool, context),
+          ...(pricingLockFreeReadPool && {
+            readCommands: (context) =>
+              createReplacementPricingCommands(pricingLockFreeReadPool, context),
+          }),
           manualPayments: financeManualPaymentReadiness,
           bankTransfers: !!bankTransferBookings,
           // The booking page's own rates and cache (VAY-2390): no second provider.
@@ -3609,6 +3623,7 @@ app.addHook("onClose", async () => {
     bookingGuestPolicyRepository.close(),
     propertySetupOwnerPool.end(),
     bookingStatusReads?.end(),
+    pricingLockFreeReadPool?.end(),
     hotelSetupOrdinaryPool?.end(),
     propertySetupDraftRepository.close(),
     ...propertySetupPmsRuntime.resources.map((resource) => resource.close?.()),
