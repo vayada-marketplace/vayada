@@ -860,6 +860,28 @@ const pricesSetInitial: CardWriter = async (input) => {
     ],
   };
 };
+const BOOKING_FONTS: Readonly<Record<string, string>> = {
+  "high-end-serif": "Playfair Display and Source Sans Pro",
+  "modern-minimalist": "Inter",
+  "grand-classic": "Lora and Source Sans Pro",
+  "imperial-serif": "Cinzel and Source Sans Pro",
+  "italiana-serif": "Italiana and Source Sans Pro",
+};
+const bookingDesignSet: CardWriter = async (input) => {
+  const color = str(input.arguments.primaryColor);
+  const fonts = BOOKING_FONTS[str(input.arguments.fontPairing)];
+  if (!color || !fonts) throw new CardTargetMissingError();
+  return {
+    question: "Set the booking page design?",
+    doneTitle: "Set the booking page design",
+    yesLabel: "Yes, set it",
+    details: [
+      { label: "Colour", value: color },
+      { label: "Fonts", value: fonts },
+    ],
+    effects: ["Guests see it once the booking page is published."],
+  };
+};
 const listingSourceSet: CardWriter = async (input) => {
   const url = str(input.arguments.listingUrl);
   if (!url) throw new CardTargetMissingError();
@@ -2832,6 +2854,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_media_restore@1": roomMediaRestore,
   "prices_set_initial@1": pricesSetInitial,
   "listing_source_set@1": listingSourceSet,
+  "booking_design_set@1": bookingDesignSet,
   "listing_source_restore@1": listingSourceRestore,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,

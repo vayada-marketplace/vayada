@@ -1,4 +1,4 @@
-import { UnauthorizedError } from "@vayada/backend-auth";
+import { authorityNarrowing, UnauthorizedError } from "@vayada/backend-auth";
 import { AuthorizationError, type PropertyAccessRepository } from "@vayada/backend-authorization";
 import {
   parseBookingDesignRevision,
@@ -81,6 +81,8 @@ export async function registerBookingDesignRoutes(
         idempotencyKey,
         expectedRevision: body.expectedRevision,
         choices: body.choices,
+        // VAY-2729: an AI request's limits, for the command's own rights check.
+        authorityNarrowing: authorityNarrowing(scope.context),
         audit: {
           requestId: scope.context.audit.requestId,
           source: scope.context.audit.source,

@@ -76,6 +76,14 @@ export type UpsertBookingDesignCommand = Readonly<{
   audit: BookingDesignCommandAudit;
   expectedRevision: number;
   choices: BookingDesignChoices;
+  /**
+   * VAY-2729: an AI request's limits (backend-auth AuthorityNarrowing), checked again in the
+   * command's own rights check; null or absent for a person's request.
+   */
+  authorityNarrowing?: Readonly<{
+    access: "read" | "change";
+    propertyIds: readonly string[];
+  }> | null;
 }>;
 export type BookingDesignCommandError =
   | { code: "design_revision_conflict"; currentRevision: number }

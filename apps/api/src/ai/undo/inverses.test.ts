@@ -548,6 +548,43 @@ describe("Undo's inverses (VAY-2559)", () => {
     expect(plan(imported({}))).toEqual({ ok: false, reason: "not_undoable" });
   });
 
+  it("puts the booking page design back, from the revision the change left (VAY-2729)", () => {
+    const spec = undoSpecOf("booking_design_set@1")!;
+    const design = (revision: number, primaryColor: string, fontPairing: string) => ({
+      revision,
+      choices: { primaryColor, fontPairing },
+    });
+    expect(spec.before!(design(1, "#4F46E5", "high-end-serif"), {})).toEqual({
+      primaryColor: "#4F46E5",
+      fontPairing: "high-end-serif",
+    });
+    const set = change(
+      "booking_design_set@1",
+      { primaryColor: "#2D6A4F", fontPairing: "grand-classic", expectedRevision: 1 },
+      { outcome: "updated", design: design(2, "#2D6A4F", "grand-classic") },
+      { primaryColor: "#4F46E5", fontPairing: "high-end-serif" },
+    );
+    expect(plan(set)).toMatchObject({
+      action: "booking_design_set@1",
+      arguments: {
+        propertyId: P,
+        expectedRevision: 2,
+        primaryColor: "#4F46E5",
+        fontPairing: "high-end-serif",
+      },
+    });
+    // Without the design before, no Undo.
+    expect(
+      plan(
+        change(
+          "booking_design_set@1",
+          {},
+          { outcome: "updated", design: design(2, "#2D6A4F", "grand-classic") },
+        ),
+      ),
+    ).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
   it("puts back the Airbnb listing recorded before, or none, from the revision it left (VAY-2729)", () => {
     const recorded = (result: unknown) =>
       change(
@@ -743,6 +780,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "booking_check_in@1",
       // Only Undo makes these three: their inverse is a Redo.
       "booking_check_in_reverse@1",
+      // VAY-2729: a new hotel's booking page design before.
+      "booking_design_set@1",
       "booking_note_add@1",
       "booking_note_delete@1",
       "booking_room_move@1",

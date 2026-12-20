@@ -14,6 +14,7 @@
 // it left behind, so a person's edit since the undo makes the route refuse the Redo too.
 import { z } from "zod";
 
+import { bookingDesignRead } from "../actions/bookingDesignSet.js";
 import { presentHotelStep } from "../actions/propertyPresentationSet.js";
 import {
   roomAmenitiesAnswer,
@@ -192,6 +193,12 @@ function presentation(
   if (typeof shortDescription !== "string" || !shortDescription.trim() || !keys.success)
     return null;
   return { shortDescription, amenities: { reviewed: true, keys: keys.data.keys } };
+}
+
+/** A booking page design's choices, as booking_design_set takes them (VAY-2729). */
+function designChoices(value: unknown): { primaryColor: string; fontPairing: string } | null {
+  const choices = bookingDesignRead.shape.choices.safeParse(value);
+  return choices.success ? { ...choices.data } : null;
 }
 
 export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
@@ -628,6 +635,32 @@ export const UNDO_SPECS: Readonly<Record<string, UndoSpec>> = {
         propertyId: change.arguments.propertyId,
         expectedRevision: after.data.revision,
         listingId: after.data.previousListingId,
+      });
+    },
+  },
+  // VAY-2729: the booking page design before (colour and fonts), from the revision the change
+  // left; a design changed since refuses it. Its own Undo is the Redo.
+  "booking_design_set@1": {
+    beforeUndo(undid) {
+      return undid.action === "booking_design_set@1"
+        ? designChoices({
+            primaryColor: undid.arguments.primaryColor,
+            fontPairing: undid.arguments.fontPairing,
+          })
+        : null;
+    },
+    before(answer) {
+      const design = bookingDesignRead.safeParse(answer);
+      return design.success ? { ...design.data.choices } : null;
+    },
+    inverse(change) {
+      const after = z.object({ design: bookingDesignRead }).safeParse(change.result);
+      const before = designChoices(change.undoState);
+      if (!after.success || !before) return NOT_UNDOABLE;
+      return run("booking_design_set@1", {
+        propertyId: change.arguments.propertyId,
+        expectedRevision: after.data.design.revision,
+        ...before,
       });
     },
   },
