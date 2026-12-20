@@ -860,6 +860,32 @@ const pricesSetInitial: CardWriter = async (input) => {
     ],
   };
 };
+const listingSourceSet: CardWriter = async (input) => {
+  const url = str(input.arguments.listingUrl);
+  if (!url) throw new CardTargetMissingError();
+  return {
+    question: "Record the Airbnb listing this hotel is set up from?",
+    doneTitle: "Recorded the Airbnb listing",
+    yesLabel: "Yes, record it",
+    details: [{ label: "Listing", value: url }],
+    effects: ["A listing sets up one hotel in vayada, so it can't set up another one."],
+  };
+};
+/** Undo of a recorded listing: no AI asks for it. */
+const listingSourceRestore: CardWriter = async (input) => {
+  const id = input.arguments.listingId;
+  return {
+    question:
+      typeof id === "string"
+        ? "Put back the Airbnb listing recorded before?"
+        : "Take back the recorded Airbnb listing?",
+    doneTitle:
+      typeof id === "string" ? "Put back the listing recorded before" : "Took back the listing",
+    yesLabel: "Yes, do it",
+    details: typeof id === "string" ? [{ label: "Listing", value: `airbnb.com/rooms/${id}` }] : [],
+    effects: ["Only while nobody changed it since."],
+  };
+};
 /** Undo of an added room type: no AI asks for it. */
 const roomTypeSetupDelete: CardWriter = async (input) => {
   const name = await roomTypeNameOf(input);
@@ -2805,6 +2831,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_photos_import@1": roomPhotosImport,
   "room_media_restore@1": roomMediaRestore,
   "prices_set_initial@1": pricesSetInitial,
+  "listing_source_set@1": listingSourceSet,
+  "listing_source_restore@1": listingSourceRestore,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

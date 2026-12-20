@@ -158,6 +158,7 @@ import type { PropertyNearbyRepository } from "./domains/propertyNearbyRepositor
 import { registerHotelFirstRunRoutes } from "./routes/hotelFirstRun.js";
 import { registerHotelSetupChecklistRoutes } from "./routes/hotelSetupChecklist.js";
 import { registerHotelAccountAgreementsRoutes } from "./routes/hotelAccountAgreements.js";
+import { registerPropertyListingSourceRoutes } from "./routes/propertyListingSource.js";
 import {
   registerHotelPropertyDeletionRoutes,
   type HotelPropertyDeletionRoutesOptions,
@@ -403,6 +404,8 @@ type BuildAppOptions = Pick<FastifyServerOptions, "logger" | "trustProxy"> & {
   hotelSetupChecklist?: import("./routes/hotelSetupChecklist.js").HotelSetupChecklistRouteOptions["createService"];
   /** VAY-2246: the hotel account's terms and DPA acceptance (GET/POST /api/hotel-account/agreements). */
   hotelAccountAgreements?: import("./routes/hotelAccountAgreements.js").HotelAccountAgreementsRouteOptions["repository"];
+  /** VAY-2729: the Airbnb listing a new hotel is set up from (one listing, one hotel). */
+  propertyListingSource?: import("./domains/propertyListingSource.js").PropertyListingSourceRepository;
   /** VAY-2444: resolve Google Maps short links for signed-in hotel accounts (POST /api/maps-links/resolve). */
   googleMapsLinks?: import("./routes/googleMapsLinks.js").GoogleMapsLinksRouteOptions;
   /** Owner-only Feature Hub Financials on the ordinary login; unset keeps the shared repository. */
@@ -1037,6 +1040,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     app.register(registerHotelPropertyDeletionRoutes, {
       prefix: "/api/hotel-setup",
       ...options.hotelPropertyDeletion,
+    });
+  }
+  if (options.propertyListingSource) {
+    app.register(registerPropertyListingSourceRoutes, {
+      prefix: "/api/hotel-setup",
+      repository: options.propertyListingSource,
     });
   }
   if (options.hotelAccountAgreements) {

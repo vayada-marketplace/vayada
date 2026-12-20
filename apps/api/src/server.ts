@@ -391,6 +391,7 @@ import {
 import { createHotelFirstRunStateReads } from "./domains/hotelFirstRunStateReads.js";
 import { createPgHotelSetupChecklistRepository } from "./domains/hotelSetupChecklistRepository.js";
 import { createPgHotelAccountAgreementsRepository } from "./domains/hotelAccountAgreementsRepository.js";
+import { createPgPropertyListingSourceRepository } from "./domains/propertyListingSource.js";
 import { createHotelSetupChecklistService } from "./domains/hotelSetupChecklistService.js";
 import { createTargetBookingCustomDomainRepository } from "./routes/bookingCustomDomain.js";
 import {
@@ -1519,6 +1520,12 @@ const hotelSetupOrdinaryPool = config.auth
 // sign-up records it here too, since the identity login can't write hotel_catalog.
 const hotelAccountAgreements = config.auth
   ? createPgHotelAccountAgreementsRepository(
+      new pg.Pool({ connectionString: targetDatabaseUrl, connectionTimeoutMillis: 5_000, max: 2 }),
+    )
+  : undefined;
+// VAY-2729: the Airbnb listing a new hotel is set up from, on the ordinary API login (hotel_catalog).
+const propertyListingSource = config.auth
+  ? createPgPropertyListingSourceRepository(
       new pg.Pool({ connectionString: targetDatabaseUrl, connectionTimeoutMillis: 5_000, max: 2 }),
     )
   : undefined;
@@ -2887,6 +2894,7 @@ const app = buildApp({
   hotelFirstRun,
   hotelSetupChecklist,
   hotelAccountAgreements,
+  ...(propertyListingSource ? { propertyListingSource } : {}),
   // VAY-2444: needs signed-in users, so only with WorkOS auth configured.
   googleMapsLinks: config.auth ? {} : undefined,
   financialsActivationPropertyIds: config.financialsActivationPropertyIds,

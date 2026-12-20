@@ -51,6 +51,34 @@ const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
 
+/** VAY-2729: the Airbnb listing a new hotel is set up from. */
+const listingCommands: { propertyId: string; narrowing: unknown; change: unknown }[] = [];
+const listingSourceRepository = () =>
+  ({
+    propertyListingSource: {
+      async read() {
+        return { revision: 0, listing: null };
+      },
+      async change(
+        scope: { propertyId: string; authorityNarrowing?: unknown },
+        change: { listingId: string | null },
+      ) {
+        listingCommands.push({
+          propertyId: scope.propertyId,
+          narrowing: scope.authorityNarrowing,
+          change,
+        });
+        return {
+          ok: true,
+          revision: 1,
+          replayed: false,
+          listingId: change.listingId,
+          previousListingId: null,
+        };
+      },
+    },
+  }) as unknown as Partial<AppOptions>;
+
 /** VAY-2532 B1: the resend of a booking confirmation; its job id never reaches the AI. */
 const confirmationCommands: unknown[] = [];
 const confirmationEmails = {
@@ -1097,6 +1125,24 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => mediaCommands,
     narrowing: () => mediaCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "listing_source_set@1",
+    appOptions: listingSourceRepository,
+    input: (propertyId) => ({
+      propertyId,
+      expectedRevision: 0,
+      listingUrl: "https://www.airbnb.com/rooms/12345678",
+    }),
+    commands: () => listingCommands,
+    narrowing: () => listingCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "listing_source_restore@1",
+    appOptions: listingSourceRepository,
+    input: (propertyId) => ({ propertyId, expectedRevision: 1, listingId: null }),
+    commands: () => listingCommands,
+    narrowing: () => listingCommands.at(-1)?.narrowing,
   },
   {
     action: "property_media_presentation_restore@1",
