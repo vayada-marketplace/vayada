@@ -102,6 +102,8 @@ type Locked = {
   active: Map<string, PricingCapacity | null>;
   /** The terms of each published offer, by its terms revision. */
   terms: Map<string, unknown>;
+  /** Each room as the latest first-prices publish of that room published it. */
+  setHere: Map<string, unknown>;
 };
 
 /**
@@ -114,6 +116,7 @@ function classify(
   room: PricingConfiguration,
   placeholder: boolean,
   terms: Map<string, unknown>,
+  setHere: unknown,
 ): FirstPricesRoom {
   const roomTypeId = room.roomTypeId;
   const placeholderOffer = firstRunUuid(propertyId, "first_run_offer", roomTypeId);
@@ -121,7 +124,14 @@ function classify(
     return { roomTypeId, state: "placeholder" };
   const offer = room.offers[0];
   const base = offer?.price.kind === "independent" ? offer.price.calendar.base : null;
+  // Untouched since: exactly as this route published it, terms revision included (a person's
+  // change in Rooms & Rates, even one of the same shape, publishes another configuration).
+  const unchanged =
+    setHere !== undefined &&
+    canonical({ ...room, revision: null }) ===
+      canonical({ ...(setHere as object), revision: null });
   if (
+    unchanged &&
     room.offers.length === 1 &&
     offer!.id === firstPriceOfferId(propertyId, roomTypeId) &&
     base?.mode === "flat"
@@ -205,8 +215,21 @@ async function readLocked(
           )
         ).rows.map((row) => [row.revision as string, row.terms]),
   );
+  // The revision a first price was set in names its room in its request id (publishKey).
+  const setHere = new Map(
+    (
+      await client.query(
+        `SELECT DISTINCT ON (r.room_type_id) r.room_type_id::text AS room_type_id, r.configuration
+        FROM pms.pricing_v2_rooms r JOIN pms.pricing_v2_revisions v USING(property_id,revision)
+        WHERE r.property_id=$1 AND v.request_id LIKE 'first-prices:' || r.room_type_id::text || ':%'
+        ORDER BY r.room_type_id, r.revision DESC`,
+        [propertyId],
+      )
+    ).rows.map((row) => [row.room_type_id as string, row.configuration]),
+  );
   return {
     stored,
+    setHere,
     placeholder: isFirstRunPlaceholderPricingRequestId(requestId),
     currency: typeof currency === "string" ? currency : (stored?.currency ?? null),
     active,
@@ -231,7 +254,13 @@ function basisOf(propertyId: string, locked: Locked): FirstPricesBasis {
     rooms: [...locked.active.keys()].sort().map((roomTypeId) => {
       const room = published.get(roomTypeId);
       return room
-        ? classify(propertyId, room, locked.placeholder, locked.terms)
+        ? classify(
+            propertyId,
+            room,
+            locked.placeholder,
+            locked.terms,
+            locked.setHere.get(roomTypeId),
+          )
         : { roomTypeId, state: "none" as const };
     }),
   };
@@ -271,8 +300,9 @@ export async function readFirstPricesBasis(
 }
 
 /** The draft of one request: the same request (key and body) always names the same draft. */
-function draftIdFor(propertyId: string, command: FirstPricesCommand): string {
-  return firstRunUuid("pricing.v2.first-prices", propertyId, canonical(command));
+function draftIdFor(propertyId: string, command: FirstPricesCommand, ai: boolean): string {
+  // An AI request never resumes a person's draft (its ceiling is checked when the draft is made).
+  return firstRunUuid("pricing.v2.first-prices", propertyId, ai, canonical(command));
 }
 
 export async function applyFirstPrices(
@@ -291,10 +321,11 @@ export async function applyFirstPrices(
 }> {
   const propertyId = scope.propertyId;
   const roomTypeId = command.roomTypeId.toLowerCase();
-  // Each step's key adds a suffix (":terms", ":charges", ":publish") and the stored keys hold 200.
-  if (command.requestId.length > 190) throw new PricingStorageError("invalid");
+  // Each step's key adds to it ("first-prices:<room>:" and ":publish" the most) and the stored keys
+  // hold 200.
+  if (command.requestId.length > 140) throw new PricingStorageError("invalid");
   const ai = !!context && authorityNarrowing(context) !== null;
-  const draftId = draftIdFor(propertyId, command);
+  const draftId = draftIdFor(propertyId, command, ai);
   let draft = await commands.readDraft(propertyId, draftId);
   let currency = draft?.snapshot.currency ?? null;
   if (!draft) {
@@ -420,7 +451,7 @@ export async function applyFirstPrices(
     ...(draft.effectiveSources ? { effectiveSources: draft.effectiveSources } : {}),
     snapshot,
     draft: { id: draftId, revision: draft.revision },
-    requestId: `${command.requestId}:publish`,
+    requestId: `first-prices:${roomTypeId}:${command.requestId}:publish`,
   });
   const minor = firstRunPriceMinor(command.pricePerNight, currency ?? snapshot.currency);
   if (!minor) throw new PricingStorageError("invalid", "price_invalid");

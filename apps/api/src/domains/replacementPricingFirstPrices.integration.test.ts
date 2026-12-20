@@ -109,6 +109,75 @@ describe.skipIf(!url)("first prices", () => {
     expect(await refusal(set(f, 1, "100"))).toEqual({ code: "stale", reason: "prices_changed" });
   });
 
+  it("treats a person's own change of a first price as set up in Rooms & Rates", async () => {
+    const f = await hotel();
+    await set(f, 0, "120");
+    // "Save prices" with only the price changed: the same shape, the same offer and terms.
+    const current = (await f.commands.read(f.propertyId))!;
+    const room = current.rooms[0]!;
+    const offer = room.offers[0]!;
+    const prepared = await f.commands.prepare(f.propertyId, {
+      currency: "EUR",
+      rooms: [
+        {
+          ...room,
+          revision: 2,
+          offers: [
+            {
+              ...offer,
+              price: {
+                kind: "independent",
+                calendar: {
+                  ...(offer.price as { calendar: object }).calendar,
+                  base: { mode: "flat", amountMinor: "15000" },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    } as never);
+    const draftId = randomUUID();
+    await f.commands.saveDraft(f.propertyId, {
+      draftId,
+      expectedDraftRevision: 0,
+      baseRevision: 1,
+      ...prepared,
+    });
+    const review = (await f.commands.reviewCharges(f.propertyId, draftId))!;
+    const declared = await f.commands.confirmCharges(f.propertyId, {
+      draftId,
+      expectedDraftRevision: review.revision,
+      claimedFingerprint: review.fingerprint,
+      declaration: review.declaration,
+      requestId: randomUUID(),
+    });
+    const snapshot = {
+      ...review.snapshot,
+      ownerReferences: { ...review.snapshot.ownerReferences, charges: declared.id },
+    };
+    const revision = await f.commands.saveDraft(f.propertyId, {
+      draftId,
+      expectedDraftRevision: review.revision,
+      baseRevision: 1,
+      sources: review.sources,
+      ...(review.effectiveSources ? { effectiveSources: review.effectiveSources } : {}),
+      snapshot,
+    });
+    await f.commands.publish(f.propertyId, {
+      requestId: randomUUID(),
+      expectedRevision: 1,
+      sources: review.sources,
+      ...(review.effectiveSources ? { effectiveSources: review.effectiveSources } : {}),
+      snapshot,
+      draft: { id: draftId, revision },
+    });
+    expect((await f.commands.firstPricesBasis(f.propertyId)).rooms).toEqual([
+      { roomTypeId: f.roomTypeId, state: "set_in_vayada" },
+    ]);
+    expect(await refusal(set(f, 2, "130"))).toEqual({ code: "invalid", reason: "set_in_vayada" });
+  });
+
   it("never sets a price over prices set up in Rooms & Rates", async () => {
     const f = await hotel();
     await (
