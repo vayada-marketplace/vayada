@@ -24,8 +24,8 @@ export const bookingDesignSet = defineChangeAction({
   description:
     "Sets a new hotel's booking page design: primaryColor, the main colour as an uppercase " +
     `#RRGGBB (e.g. "#2D6A4F"), and fontPairing, one of ${FONT_PAIRINGS.join(", ")} ` +
-    "(high-end-serif: Playfair Display with Source Sans Pro; modern-minimalist: Inter; " +
-    "grand-classic: Lora; imperial-serif: Cinzel; italiana-serif: Italiana). Pick what fits " +
+    "(headings: high-end-serif Playfair Display, modern-minimalist Inter, grand-classic Lora, " +
+    "imperial-serif Cinzel, italiana-serif Italiana). Pick what fits " +
     "the hotel's listing, or what the person asks. Only while the booking page isn't live; a " +
     "live hotel changes its design in Booking Admin.",
   route: "PUT /api/booking/properties/:propertyId/booking-design",

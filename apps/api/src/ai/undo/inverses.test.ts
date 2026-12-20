@@ -573,6 +573,13 @@ describe("Undo's inverses (VAY-2559)", () => {
         fontPairing: "high-end-serif",
       },
     });
+    // Redo: the design before the Undo is what the change set.
+    expect(
+      spec.beforeUndo!({
+        action: "booking_design_set@1",
+        arguments: { primaryColor: "#2D6A4F", fontPairing: "grand-classic" },
+      } as never),
+    ).toEqual({ primaryColor: "#2D6A4F", fontPairing: "grand-classic" });
     // Without the design before, no Undo.
     expect(
       plan(

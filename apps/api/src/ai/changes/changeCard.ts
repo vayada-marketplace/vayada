@@ -5,6 +5,7 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { BOOKING_DESIGN_FONT_PAIRINGS } from "@vayada/domain-booking";
 import { HOTEL_CATALOG_AMENITIES } from "@vayada/domain-hotels";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 import { ROOM_AMENITY_NAMES, type RoomAmenityKey } from "@vayada/locale-constants";
@@ -860,16 +861,19 @@ const pricesSetInitial: CardWriter = async (input) => {
     ],
   };
 };
-const BOOKING_FONTS: Readonly<Record<string, string>> = {
-  "high-end-serif": "Playfair Display and Source Sans Pro",
-  "modern-minimalist": "Inter",
-  "grand-classic": "Lora and Source Sans Pro",
-  "imperial-serif": "Cinzel and Source Sans Pro",
-  "italiana-serif": "Italiana and Source Sans Pro",
+/** A font pairing's fonts, from the booking design's own list (one name when both are one). */
+const bookingFonts = (key: string): string | null => {
+  const pairing = (BOOKING_DESIGN_FONT_PAIRINGS as Readonly<Record<string, unknown>>)[key] as
+    | { headingFamily: string; bodyFamily: string }
+    | undefined;
+  if (!pairing || !Object.hasOwn(BOOKING_DESIGN_FONT_PAIRINGS, key)) return null;
+  const name = (family: string) => family.split(",")[0]!.replace(/'/g, "").trim();
+  const [heading, body] = [name(pairing.headingFamily), name(pairing.bodyFamily)];
+  return heading === body ? heading : `${heading} and ${body}`;
 };
 const bookingDesignSet: CardWriter = async (input) => {
   const color = str(input.arguments.primaryColor);
-  const fonts = BOOKING_FONTS[str(input.arguments.fontPairing)];
+  const fonts = bookingFonts(str(input.arguments.fontPairing));
   if (!color || !fonts) throw new CardTargetMissingError();
   return {
     question: "Set the booking page design?",
