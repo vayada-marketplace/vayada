@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   aiConnectHotelRequest,
+  ownListingConfirmationPath,
   createHotelForAi,
   isAiConnectHotelDraftComplete,
 } from "./aiConnectHotel";
@@ -35,6 +36,9 @@ function deps() {
       },
       runFirstRun: vi.fn(async (propertyId: string) => {
         calls.push(`first-run:${propertyId}`);
+      }),
+      confirmOwnListing: vi.fn(async (propertyId: string) => {
+        calls.push(`own-listing:${propertyId}`);
       }),
       storage: { setItem: (k: string, v: string) => void storage.set(k, v) },
     },
@@ -85,6 +89,7 @@ describe("the connect page's new hotel (VAY-2723)", () => {
     expect(d.calls).toEqual([
       "tracks:ai-connect:tracks:k1",
       "create:ai-connect:create:k1",
+      "own-listing:property-1",
       "first-run:property-1",
     ]);
     expect(d.value.setup.updateTracks).toHaveBeenCalledWith(
@@ -108,5 +113,25 @@ describe("the connect page's new hotel (VAY-2723)", () => {
     ).resolves.toEqual({ propertyId: "property-1", firstRunDone: false });
     expect(d.value.setup.updateTracks).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  // VAY-2723: who ticked "this is my own listing", and when, is saved before the first run.
+  it("says so when the own-listing tick wasn't saved, and still runs the first run", async () => {
+    const d = deps();
+    d.value.confirmOwnListing.mockRejectedValue(new Error("500"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(
+      createHotelForAi(
+        draft,
+        { selectedTracks: ["hotel_operations"], trackRevision: 1 },
+        "k3",
+        d.value,
+      ),
+    ).resolves.toEqual({ propertyId: "property-1", firstRunDone: false });
+    expect(d.calls).toContain("first-run:property-1");
+    warn.mockRestore();
+    expect(ownListingConfirmationPath("property-1")).toBe(
+      "/api/hotel-setup/properties/property-1/own-listing-confirmation",
+    );
   });
 });

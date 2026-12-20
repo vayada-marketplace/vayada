@@ -59,9 +59,14 @@ export type ListingSourceResult =
       code: "property_not_found" | "revision_conflict" | "listing_already_used";
     }>;
 
+/** VAY-2723: who ticked "this is my own listing" on the AI connect page, and when (the first tick). */
+export type OwnListingConfirmation = Readonly<{ confirmedByUserId: string; confirmedAt: string }>;
+
 export type PropertyListingSourceRepository = {
   read(scope: ListingSourceScope): Promise<ListingSourceState | null>;
   change(scope: ListingSourceScope, change: ListingSourceChange): Promise<ListingSourceResult>;
+  /** Records the tick once; a second one keeps the first. Null: not this actor's property. */
+  confirmOwnListing(scope: ListingSourceScope): Promise<OwnListingConfirmation | null>;
 };
 
 const PERMISSION = "hotel_catalog.setup.manage";
@@ -216,6 +221,28 @@ export function createPgPropertyListingSourceRepository(
           replayed: false,
           listingId: change.listingId,
           previousListingId: before?.listingId ?? null,
+        };
+      }),
+
+    confirmOwnListing: (scope) =>
+      inTransaction(async (client): Promise<OwnListingConfirmation | null> => {
+        if (!(await authorizedProperty(client, scope, true))) return null;
+        await client.query(
+          `INSERT INTO hotel_catalog.property_own_listing_confirmations
+             (property_id, confirmed_by_user_id, confirmed_at)
+           VALUES ($1::uuid, $2::uuid, now())
+           ON CONFLICT (property_id) DO NOTHING`,
+          [scope.propertyId, scope.actorUserId],
+        );
+        const row = await client.query<{ confirmedByUserId: string; confirmedAt: Date }>(
+          `SELECT confirmed_by_user_id AS "confirmedByUserId", confirmed_at AS "confirmedAt"
+           FROM hotel_catalog.property_own_listing_confirmations WHERE property_id = $1::uuid`,
+          [scope.propertyId],
+        );
+        const confirmation = row.rows[0]!;
+        return {
+          confirmedByUserId: confirmation.confirmedByUserId,
+          confirmedAt: confirmation.confirmedAt.toISOString(),
         };
       }),
   };

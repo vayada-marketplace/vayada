@@ -97,8 +97,9 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
  * first run (Flamur, 2026-12-18): guests pay at the property, the calendar opens for 365 days,
  * the guest rules, and the Commission plan, all changeable later in Settings. `key` is one per
  * form, so a retry of the same Continue never makes a second hotel. The new hotel becomes the
- * selected one. A first run that fails doesn't stop the connection (the hotel exists); the page
- * says so, and the setup status the AI app reads says what is still missing.
+ * selected one. Before the first run it records the person's "this is my own listing" tick
+ * (VAY-2723: who and when). A tick or first run that fails doesn't stop the connection (the hotel
+ * exists); the page says so, and the setup status the AI app reads says what is still missing.
  */
 export async function createHotelForAi(
   draft: AiConnectHotelDraft,
@@ -107,6 +108,7 @@ export async function createHotelForAi(
   deps: {
     setup: Pick<SharedHotelSetupApi, "createPropertyProfile" | "updateTracks">;
     runFirstRun: (propertyId: string) => Promise<unknown>;
+    confirmOwnListing: (propertyId: string) => Promise<unknown>;
     storage: Pick<Storage, "setItem"> | null;
   },
 ): Promise<{ propertyId: string; firstRunDone: boolean }> {
@@ -125,6 +127,13 @@ export async function createHotelForAi(
   );
   deps.storage?.setItem(SELECTED_SHARED_PROPERTY_ID_KEY, profile.propertyId);
   deps.storage?.setItem(SELECTED_PMS_PROPERTY_ID_KEY, profile.propertyId);
+  const confirmed = await deps.confirmOwnListing(profile.propertyId).then(
+    () => true,
+    (error: unknown) => {
+      console.warn("AI connect: the own-listing tick was not saved", error);
+      return false;
+    },
+  );
   const firstRunDone = await deps.runFirstRun(profile.propertyId).then(
     () => true,
     (error: unknown) => {
@@ -132,11 +141,16 @@ export async function createHotelForAi(
       return false;
     },
   );
-  return { propertyId: profile.propertyId, firstRunDone };
+  return { propertyId: profile.propertyId, firstRunDone: confirmed && firstRunDone };
 }
 
 /** The four-step setup's body: the only first run the API accepts (VAY-2451). */
 export const AI_CONNECT_FIRST_RUN_REQUEST = Object.freeze({ guestPayment: "pay_at_property" });
+
+/** VAY-2723: where the person's "this is my own listing" tick is saved (a person's session only). */
+export function ownListingConfirmationPath(propertyId: string): string {
+  return `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/own-listing-confirmation`;
+}
 
 export function firstRunPath(propertyId: string): string {
   return `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/first-run`;

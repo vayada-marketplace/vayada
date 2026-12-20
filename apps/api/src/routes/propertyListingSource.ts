@@ -19,6 +19,9 @@ import { enforceRoutePolicy } from "./policy.js";
  *   PUT /api/hotel-setup/properties/:propertyId/listing-source          { expectedRevision, listingUrl }
  *   PUT /api/hotel-setup/properties/:propertyId/listing-source/restore  { expectedRevision, listingId }
  *       (Undo's: puts back the listing before, or none)
+ *   PUT /api/hotel-setup/properties/:propertyId/own-listing-confirmation  {}
+ *       (VAY-2723: the AI connect page's "this is my own listing" tick; a person's own session
+ *       only, never an AI app. The first tick is kept.)
  */
 export type PropertyListingSourceRouteOptions = {
   repository: PropertyListingSourceRepository;
@@ -82,6 +85,26 @@ export async function registerPropertyListingSourceRoutes(
     return change(reply, scope, body.data);
   });
 
+  app.put("/properties/:propertyId/own-listing-confirmation", async (request, reply) => {
+    const scope = authorize(request, reply, { personOnly: true });
+    if (!scope) return reply;
+    const body = request.body;
+    if (
+      body !== undefined &&
+      body !== null &&
+      (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0)
+    ) {
+      return reply.status(400).send({ code: "invalid_request" });
+    }
+    const confirmation = await options.repository.confirmOwnListing(scope);
+    if (!confirmation) {
+      return reply
+        .status(404)
+        .send({ code: "property_not_found", message: MESSAGES.property_not_found });
+    }
+    return reply.send(confirmation);
+  });
+
   async function change(
     reply: FastifyReply,
     scope: ListingSourceScope,
@@ -101,7 +124,11 @@ export async function registerPropertyListingSourceRoutes(
   }
 }
 
-function authorize(request: FastifyRequest, reply: FastifyReply): ListingSourceScope | null {
+function authorize(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: Readonly<{ personOnly?: boolean }> = {},
+): ListingSourceScope | null {
   const raw = (request.params as { propertyId?: unknown }).propertyId;
   if (typeof raw !== "string" || !UUID.test(raw)) {
     reply.status(400).send({ code: "invalid_request" });
@@ -132,6 +159,14 @@ function authorize(request: FastifyRequest, reply: FastifyReply): ListingSourceS
   }
   if (context.selectedOrganization.kind !== "hotel_group") {
     reply.status(403).send({ code: "forbidden" });
+    return null;
+  }
+  // The tick is the person's own word: their signed-in session, never an AI app on their behalf.
+  if (
+    options.personOnly &&
+    (authorityNarrowing(context) !== null || !context.actor.providerIdentity.sessionId)
+  ) {
+    reply.status(403).send({ code: "person_session_required" });
     return null;
   }
   return {

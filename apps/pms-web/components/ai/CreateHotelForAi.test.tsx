@@ -8,10 +8,11 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
   complete: vi.fn(),
   post: vi.fn(),
+  put: vi.fn(),
 }));
 vi.mock("@/services/api/sharedHotelSetupClient", () => ({
   sharedHotelSetupApi: { getStatus: api.status },
-  sharedSetupClient: { post: api.post },
+  sharedSetupClient: { post: api.post, put: api.put },
 }));
 vi.mock("@/services/auth/sessionStore", () => ({
   getAuthSessionUser: () => ({ email: "owner@example.com" }),
@@ -32,6 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.complete.mockReturnValue(true);
   api.status.mockResolvedValue(statusWith([]));
+  api.put.mockResolvedValue({});
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -79,7 +81,23 @@ it("uses a hotel another tab added meanwhile instead of making a second one", as
   expect(api.post).toHaveBeenCalledWith("/api/hotel-setup/properties/property-9/first-run", {
     guestPayment: "pay_at_property",
   });
+  // The tick on this form is saved for that hotel too (VAY-2723).
+  expect(api.put).toHaveBeenCalledWith(
+    "/api/hotel-setup/properties/property-9/own-listing-confirmation",
+    {},
+  );
   expect(onCreated).toHaveBeenCalledWith("property-9", true);
+  view.unmount();
+});
+
+it("says the hotel isn't fully set up when its own-listing tick wasn't saved (VAY-2723)", async () => {
+  api.status.mockResolvedValue(statusWith(["property-9"]));
+  api.put.mockRejectedValueOnce(new ApiErrorResponse(500, { code: "internal" }));
+  const { view, onCreated } = await render();
+  await tick(view);
+  await submit(view);
+  expect(api.post).toHaveBeenCalled();
+  expect(onCreated).toHaveBeenCalledWith("property-9", false);
   view.unmount();
 });
 
