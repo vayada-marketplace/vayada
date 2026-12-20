@@ -10,6 +10,7 @@ import {
   MCP_MONEY_CEILING,
   MCP_MONEY_CHANGES_PER_DAY,
   MCP_PRICE_ACTIONS,
+  mcpAccountCapsOf,
   reachesOutside,
   reachOf,
   withinFirstPriceCeiling,
@@ -61,6 +62,8 @@ describe("what an MCP change reaches (VAY-2663)", () => {
       // Neither money nor guests: no money moves and nobody sees it while it is setup-only.
       expect(reachOf(name).money, name).toBeUndefined();
       expect(reachOf(name).guests, name).toBeUndefined();
+      // Not in the money or guest caps; the setup cap counts it (changeCaps.ts, setupOnly).
+      expect(mcpAccountCapsOf(name), name).toEqual([]);
     }
   });
 

@@ -52,6 +52,16 @@ describe("prices_set_initial's read (VAY-2728)", () => {
       code: "outside_limits",
       limits: ["price_ceiling"],
     });
+    // The route's price rule, before the person confirms a price it would refuse.
+    for (const [price, currency] of [
+      ["0", "EUR"],
+      ["120.505", "EUR"],
+      ["120.5", "JPY"],
+    ] as const) {
+      expect(read.refusal!(basis("none", currency), input(price)), price).toMatchObject({
+        code: "invalid_input",
+      });
+    }
     expect(read.refusal!(basis("none", "BRL"), input())).toMatchObject({
       code: "outside_limits",
     });

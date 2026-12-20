@@ -5,6 +5,7 @@
 // (confirmAmount, MCP's "price" mark): that call is also the owner's statement that the price
 // includes all mandatory taxes and fees. No Undo: while the booking page was never published
 // (setupOnly), setting the price again replaces it; prices set up in Rooms & Rates stay.
+import { firstRunPriceMinor } from "@vayada/domain-booking";
 import { z } from "zod";
 
 import { aiFirstPriceBreach } from "../../domains/aiPriceLimits.js";
@@ -60,6 +61,14 @@ export function firstPriceRefusal(
   if (!room) return NO_ROOM;
   if (!basis.currency) return NO_CURRENCY;
   if (room.state === "set_in_vayada") return SET_IN_VAYADA;
+  // The price rule the route builds with: above 0, the currency's decimals and price step. Told
+  // before the person confirms a price the route would refuse.
+  if (firstRunPriceMinor(String(input.pricePerNight), basis.currency) === null) {
+    return {
+      code: "invalid_input",
+      message: `vayada can't set ${String(input.pricePerNight)} ${basis.currency} a night: use a price above 0 in whole units or the currency's usual cents.`,
+    };
+  }
   const breach = aiFirstPriceBreach(String(input.pricePerNight), basis.currency);
   return breach ? { code: "outside_limits", message: breach, limits: ["price_ceiling"] } : null;
 }
