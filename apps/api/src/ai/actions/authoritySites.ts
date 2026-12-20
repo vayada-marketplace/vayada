@@ -66,6 +66,13 @@ export const AUTHORITY_SITES = {
       "hotelCatalogStep1Repository.ts lockAuthorizedProperty (setup's Present your hotel step, " +
       "VAY-2725): the property is refused unless the narrowing allows changing it",
   },
+  booking_design_scope: {
+    threaded: true,
+    where:
+      "bookingDesignRepository.ts lockAuthorizedScope (a new hotel's booking page design, " +
+      "VAY-2729): refused unless the narrowing allows changing the property, before its member " +
+      "permission check",
+  },
   property_listing_source_scope: {
     threaded: true,
     where:

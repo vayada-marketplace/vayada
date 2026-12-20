@@ -200,6 +200,8 @@ describe("Booking design routes", () => {
           fontPairing: BOOKING_DESIGN_DEFAULT_FONT_PAIRING,
         },
         audit: { requestId: "request-1", correlationId: "correlation-1", source: "api" },
+        // VAY-2729: a person's request carries no AI limits.
+        authorityNarrowing: null,
       },
       expect.objectContaining({
         idempotencyKey: "update-key",

@@ -216,6 +216,28 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL Booking design repository", () =
     await expect(counts()).resolves.toMatchObject({ revisions: "1", audits: "1" });
   });
 
+  // VAY-2729: an AI request's limits, checked again inside the write.
+  it("changes the design for an AI request only where its limits allow", async () => {
+    for (const authorityNarrowing of [
+      { access: "read", propertyIds: [propertyId] },
+      { access: "change", propertyIds: ["a1000000-0000-4000-8000-0000000000ff"] },
+    ] as const) {
+      await expect(
+        repository.upsertDesign({
+          ...command(`ai-${authorityNarrowing.access}`, 0, "#2D6A4F", "grand-classic"),
+          authorityNarrowing,
+        }),
+      ).resolves.toEqual({ ok: false, error: { code: "setup_scope_unavailable" } });
+    }
+    await expect(counts()).resolves.toMatchObject({ revisions: "0" });
+    await expect(
+      repository.upsertDesign({
+        ...command("ai-change", 0, "#2D6A4F", "grand-classic"),
+        authorityNarrowing: { access: "change", propertyIds: [propertyId.toUpperCase()] },
+      }),
+    ).resolves.toMatchObject({ ok: true, outcome: "created" });
+  });
+
   it("returns changed-key conflict before stale revision and safely replays stale results", async () => {
     await repository.upsertDesign(command("shared-key", 0, "#4F46E5", "high-end-serif"));
     await expect(

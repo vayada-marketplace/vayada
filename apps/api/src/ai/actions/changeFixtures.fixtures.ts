@@ -51,6 +51,45 @@ const OTHER_ROOM = "eeeeeeee-0000-4000-8000-000000000008";
 const SELECTION = "eeeeeeee-0000-4000-8000-00000000000b";
 const NOW = "2026-12-01T09:00:00.000Z";
 
+/** VAY-2729: a new hotel's booking page design. */
+const designCommands: { propertyId: string; narrowing: unknown; choices: unknown }[] = [];
+const bookingDesignRoutes = () =>
+  ({
+    bookingDesign: {
+      propertyAccessRepository: worldAuthorization([]).auth.propertyAccessRepository,
+      readPort: {
+        async getCurrentDesign() {
+          return null;
+        },
+      },
+      commandPort: {
+        async upsertDesign(command: {
+          propertyId: string;
+          expectedRevision: number;
+          choices: { primaryColor: string; fontPairing: string };
+          authorityNarrowing?: unknown;
+        }) {
+          designCommands.push({
+            propertyId: command.propertyId,
+            narrowing: command.authorityNarrowing,
+            choices: command.choices,
+          });
+          return {
+            ok: true,
+            outcome: "updated",
+            design: {
+              contractVersion: "booking-design.v1",
+              propertyId: command.propertyId,
+              revision: command.expectedRevision + 1,
+              choices: command.choices,
+              createdAt: "2026-12-20T12:00:00.000Z",
+            },
+          };
+        },
+      },
+    },
+  }) as unknown as Partial<AppOptions>;
+
 /** VAY-2729: the Airbnb listing a new hotel is set up from. */
 const listingCommands: { propertyId: string; narrowing: unknown; change: unknown }[] = [];
 const listingSourceRepository = () =>
@@ -1136,6 +1175,18 @@ export const CHANGE_FIXTURES: readonly ChangeFixture[] = [
     }),
     commands: () => listingCommands,
     narrowing: () => listingCommands.at(-1)?.narrowing,
+  },
+  {
+    action: "booking_design_set@1",
+    appOptions: bookingDesignRoutes,
+    input: (propertyId) => ({
+      propertyId,
+      expectedRevision: 1,
+      primaryColor: "#2D6A4F",
+      fontPairing: "grand-classic",
+    }),
+    commands: () => designCommands,
+    narrowing: () => designCommands.at(-1)?.narrowing,
   },
   {
     action: "listing_source_restore@1",

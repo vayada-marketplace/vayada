@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { narrowingAllowsChange } from "@vayada/backend-auth";
 import {
   BOOKING_DESIGN_CHANGED_EVENT_TYPE,
   BOOKING_DESIGN_CONTRACT_VERSION,
@@ -253,9 +254,15 @@ export function createPgBookingDesignRepository(config: {
 
 async function lockAuthorizedScope(
   client: RepositoryClient,
-  command: Pick<UpsertBookingDesignCommand, "organizationId" | "propertyId" | "actorUserId">,
+  command: Pick<
+    UpsertBookingDesignCommand,
+    "organizationId" | "propertyId" | "actorUserId" | "authorityNarrowing"
+  >,
   at: Date,
 ): Promise<boolean> {
+  // VAY-2729: an AI request's limits, checked here inside the write's transaction too
+  // (ai/actions/authoritySites.ts booking_design_scope).
+  if (!narrowingAllowsChange(command.authorityNarrowing ?? null, command.propertyId)) return false;
   const scope = await client.query(
     `SELECT property.id
      FROM hotel_catalog.properties property
@@ -765,7 +772,9 @@ function failure(code: string, currentRevision?: number): BookingDesignCommandRe
         ok: false,
         error: {
           code: code as
-            "command_in_progress" | "idempotency_key_conflict" | "setup_scope_unavailable",
+            | "command_in_progress"
+            | "idempotency_key_conflict"
+            | "setup_scope_unavailable",
         },
       };
 }

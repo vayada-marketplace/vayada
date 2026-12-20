@@ -5,6 +5,7 @@
 // whose record moved past the version vayada read when the AI asked (proposeChange.ts).
 import { createHash } from "node:crypto";
 
+import { BOOKING_DESIGN_FONT_PAIRINGS } from "@vayada/domain-booking";
 import { HOTEL_CATALOG_AMENITIES } from "@vayada/domain-hotels";
 import { pricingCurrencyScale } from "@vayada/domain-pms";
 import { ROOM_AMENITY_NAMES, type RoomAmenityKey } from "@vayada/locale-constants";
@@ -858,6 +859,31 @@ const pricesSetInitial: CardWriter = async (input) => {
       "The price includes all mandatory taxes and fees, as the person confirmed.",
       "Guests see it once the booking page is published.",
     ],
+  };
+};
+/** A font pairing's fonts, from the booking design's own list (one name when both are one). */
+const bookingFonts = (key: string): string | null => {
+  const pairing = (BOOKING_DESIGN_FONT_PAIRINGS as Readonly<Record<string, unknown>>)[key] as
+    | { headingFamily: string; bodyFamily: string }
+    | undefined;
+  if (!pairing || !Object.hasOwn(BOOKING_DESIGN_FONT_PAIRINGS, key)) return null;
+  const name = (family: string) => family.split(",")[0]!.replace(/'/g, "").trim();
+  const [heading, body] = [name(pairing.headingFamily), name(pairing.bodyFamily)];
+  return heading === body ? heading : `${heading} and ${body}`;
+};
+const bookingDesignSet: CardWriter = async (input) => {
+  const color = str(input.arguments.primaryColor);
+  const fonts = bookingFonts(str(input.arguments.fontPairing));
+  if (!color || !fonts) throw new CardTargetMissingError();
+  return {
+    question: "Set the booking page design?",
+    doneTitle: "Set the booking page design",
+    yesLabel: "Yes, set it",
+    details: [
+      { label: "Colour", value: color },
+      { label: "Fonts", value: fonts },
+    ],
+    effects: ["Guests see it once the booking page is published."],
   };
 };
 const listingSourceSet: CardWriter = async (input) => {
@@ -2832,6 +2858,7 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_media_restore@1": roomMediaRestore,
   "prices_set_initial@1": pricesSetInitial,
   "listing_source_set@1": listingSourceSet,
+  "booking_design_set@1": bookingDesignSet,
   "listing_source_restore@1": listingSourceRestore,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,

@@ -202,7 +202,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/booking/hotels/:hotelId/settings/same-day-booking": later(),
   "PUT /api/booking/hotels/:hotelId/settings/same-day-booking": later(),
   "GET /api/booking/properties/:propertyId/booking-design": later(),
-  "PUT /api/booking/properties/:propertyId/booking-design": later(),
   "GET /api/booking/properties/:propertyId/booking-design/readiness": later(),
   "GET /api/booking/properties/:propertyId/booking-guest-policy": notForAi(
     "no_caller",
