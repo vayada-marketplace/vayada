@@ -99,6 +99,15 @@ it("says the hotel isn't fully set up when its own-listing tick wasn't saved (VA
   expect(api.post).toHaveBeenCalled();
   expect(onCreated).toHaveBeenCalledWith("property-9", false);
   view.unmount();
+
+  // A live hotel's refused first run counts as done, but not a tick that didn't save.
+  api.put.mockRejectedValueOnce(new ApiErrorResponse(500, { code: "internal" }));
+  api.post.mockRejectedValueOnce(new ApiErrorResponse(409, { code: "hotel_already_live" }));
+  const live = await render();
+  await tick(live.view);
+  await submit(live.view);
+  expect(live.onCreated).toHaveBeenCalledWith("property-9", false);
+  live.view.unmount();
 });
 
 it("treats a live hotel's refused first run as done, any other refusal as missed", async () => {
