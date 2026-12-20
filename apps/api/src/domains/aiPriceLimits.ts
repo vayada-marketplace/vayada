@@ -98,3 +98,36 @@ export function aiPriceRefusal(
     "The person can change these prices by hand in Rooms & Rates.",
   ].join("\n");
 }
+
+/**
+ * VAY-2728: the most an AI app may set as a new hotel's first price per night, in its currency
+ * (about 1,000 euros; pending Flamur's answer to Q1). A currency not listed has no AI first price:
+ * the person sets it in Rooms & Rates.
+ */
+export const AI_FIRST_PRICE_CEILING: Readonly<Record<string, string>> = {
+  EUR: "1000",
+  USD: "1100",
+  GBP: "860",
+  CHF: "960",
+  AUD: "1700",
+  NZD: "1900",
+  CAD: "1500",
+  SGD: "1500",
+  IDR: "18000000",
+  THB: "38000",
+  MYR: "5000",
+  JPY: "170000",
+};
+
+/** Why an AI may not set this first price per night ("120.50"), or null within the ceiling. */
+export function aiFirstPriceBreach(pricePerNight: string, currency: string): string | null {
+  const ceiling = AI_FIRST_PRICE_CEILING[currency];
+  if (!ceiling) return `AI can't set prices in ${currency}. The person sets them in Rooms & Rates.`;
+  const [whole = "", fraction = ""] = pricePerNight.trim().split(".");
+  const over =
+    BigInt(whole || "0") > BigInt(ceiling) ||
+    (BigInt(whole || "0") === BigInt(ceiling) && /[1-9]/.test(fraction));
+  return over
+    ? `AI can set a price of at most ${ceiling} ${currency} a night. The person sets higher prices in Rooms & Rates.`
+    : null;
+}

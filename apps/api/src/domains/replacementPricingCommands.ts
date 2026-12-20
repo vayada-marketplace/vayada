@@ -1,3 +1,9 @@
+import {
+  applyFirstPrices,
+  readFirstPricesBasis,
+  type FirstPricesBasis,
+  type FirstPricesCommand,
+} from "./replacementPricingFirstPrices.js";
 import type { RequestContext } from "@vayada/backend-auth";
 import {
   parsePricingConfiguration,
@@ -78,6 +84,20 @@ export function createReplacementPricingCommands(pool: Pool, context: RequestCon
     /** One bulk price change, published as "Save prices" would (VAY-2526). */
     async bulkChange(propertyId: string, command: PricingBulkChangeCommand) {
       return applyPricingBulkChange(
+        commands,
+        pool,
+        trustedContext,
+        pricingScope(trustedContext, propertyId),
+        command,
+      );
+    },
+    /** What a new hotel's first price is set from (VAY-2728). */
+    async firstPricesBasis(propertyId: string): Promise<FirstPricesBasis> {
+      return readFirstPricesBasis(pool, trustedContext, pricingScope(trustedContext, propertyId));
+    },
+    /** A new hotel's first price for one room type, published as the first run would (VAY-2728). */
+    async firstPrices(propertyId: string, command: FirstPricesCommand) {
+      return applyFirstPrices(
         commands,
         pool,
         trustedContext,

@@ -1117,6 +1117,7 @@ jobs:
             src/domains/pmsInventoryPublicOfferProjection.integration.test.ts \
             src/domains/replacementPricingCommands.integration.test.ts \
             src/domains/replacementPricingAuthorization.integration.test.ts \
+            src/domains/replacementPricingFirstPrices.integration.test.ts \
             src/domains/pricingPaymentRepublish.integration.test.ts \
             src/domains/pricingPaymentRepublishTriggers.integration.test.ts \
             src/domains/pricingRatePayability.integration.test.ts \
