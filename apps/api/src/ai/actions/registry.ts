@@ -43,6 +43,7 @@ import { reviewReplyPublish } from "./reviewReplyPublish.js";
 import { reviewGet, reviewsList } from "./reviews.js";
 import { pricesChange, pricesChangeUndo } from "./pricesChange.js";
 import { bookingDesignSet } from "./bookingDesignSet.js";
+import { calendarOpen } from "./calendarOpen.js";
 import { listingSourceRestore, listingSourceSet } from "./listingSourceSet.js";
 import { pricesSetInitial } from "./pricesSetInitial.js";
 import { pricingGet } from "./pricingGet.js";
@@ -147,6 +148,8 @@ export const CHANGE_ACTIONS: readonly ChangeAction[] = assertChangeRegistry(
     listingSourceRestore,
     // VAY-2729: a new hotel's booking page design, with Undo.
     bookingDesignSet,
+    // VAY-2729: a new hotel's calendar, opened all year after its rooms (no Undo).
+    calendarOpen,
     // VAY-2532 B1: the booking confirmation again; always asks first (no Undo).
     bookingConfirmationEmailSend,
     // VAY-2532 B2: a payment recorded, only for the balance on the card.

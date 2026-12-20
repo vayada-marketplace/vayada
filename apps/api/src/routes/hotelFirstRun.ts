@@ -1,4 +1,8 @@
-import type { RequestContext } from "@vayada/backend-auth";
+import {
+  authorityNarrowing,
+  type AuthorityNarrowing,
+  type RequestContext,
+} from "@vayada/backend-auth";
 import {
   AuthorizationError,
   resolveEffectivePropertyAccess,
@@ -6,7 +10,11 @@ import {
 } from "@vayada/backend-authorization";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import type { HotelFirstRunRequest, HotelFirstRunResult } from "../domains/hotelFirstRunService.js";
+import type {
+  HotelFirstRunCalendarResult,
+  HotelFirstRunRequest,
+  HotelFirstRunResult,
+} from "../domains/hotelFirstRunService.js";
 import type { HotelFirstRunState } from "../domains/hotelFirstRunState.js";
 import type { HotelFirstRunActor } from "../domains/hotelFirstRunSteps.js";
 import { enforceRoutePolicy } from "./policy.js";
@@ -21,6 +29,10 @@ import { enforceRoutePolicy } from "./policy.js";
 export type HotelFirstRunRouteService = {
   read(actor: HotelFirstRunActor): Promise<HotelFirstRunState>;
   run(actor: HotelFirstRunActor, request: HotelFirstRunRequest): Promise<HotelFirstRunResult>;
+  openCalendar(
+    actor: HotelFirstRunActor,
+    authorityNarrowing: AuthorityNarrowing | null,
+  ): Promise<HotelFirstRunCalendarResult>;
 };
 
 export type HotelFirstRunRouteOptions = {
@@ -89,6 +101,38 @@ async function ownerActor(
   };
 }
 
+/**
+ * VAY-2729: who may open a new hotel's calendar, the owner's AI app included: a member who sets the
+ * hotel up, on a property they may reach. The calendar writes check their rights to it again.
+ */
+async function setupActor(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  repository: PropertyAccessRepository,
+): Promise<{ context: RequestContext; actor: HotelFirstRunActor } | null> {
+  const propertyId = (request.params as { propertyId?: string }).propertyId ?? "";
+  if (!UUID.test(propertyId)) {
+    reply.status(400).send({ code: "invalid_property_id" });
+    return null;
+  }
+  const context = enforceRoutePolicy(request, { permission: "hotel_catalog.setup.manage" });
+  const effective = await resolveEffectivePropertyAccess(context, repository);
+  if (!effective?.propertyIds.some((id) => id.toLowerCase() === propertyId.toLowerCase())) {
+    throw new AuthorizationError();
+  }
+  return {
+    context,
+    actor: Object.freeze({
+      organizationId: context.selectedOrganization.organizationId,
+      propertyId: propertyId.toLowerCase(),
+      userId: context.actor.internalUserId,
+      requestId: context.audit.requestId,
+      correlationId: context.audit.correlationId ?? null,
+      requestedAt: context.audit.receivedAt,
+    }),
+  };
+}
+
 export async function registerHotelFirstRunRoutes(
   app: FastifyInstance,
   options: HotelFirstRunRouteOptions,
@@ -113,5 +157,32 @@ export async function registerHotelFirstRunRoutes(
     return reply
       .status(409)
       .send({ code: result.code, step: result.step, state: result.state, ran: result.ran });
+  });
+
+  /**
+   * VAY-2729 (AI onboarding, VAY-2721): opens the calendar all year with the first run's defaults,
+   * for a hotel whose rooms came after its first run. Only while the hotel isn't live and has no
+   * calendar yet; an existing calendar answers `opened: false`. No body.
+   */
+  app.post("/properties/:propertyId/first-run/calendar", async (request, reply) => {
+    const member = await setupActor(request, reply, options.propertyAccessRepository);
+    if (!member) return reply;
+    const body = request.body;
+    if (
+      body !== undefined &&
+      body !== null &&
+      (typeof body !== "object" || Array.isArray(body) || Object.keys(body).length > 0)
+    ) {
+      return reply.status(400).send({ code: "invalid_calendar_open_request" });
+    }
+    const result = await options
+      .createService(member.context)
+      .openCalendar(member.actor, authorityNarrowing(member.context) ?? null);
+    if (result.ok) return reply.status(200).send({ opened: result.opened });
+    request.log.warn(
+      { propertyId: member.actor.propertyId, code: result.code },
+      "Hotel first-run calendar not opened",
+    );
+    return reply.status(409).send({ code: result.code });
   });
 }

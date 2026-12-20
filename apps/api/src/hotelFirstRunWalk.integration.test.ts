@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { RequestContext } from "@vayada/backend-auth";
 import { createPgPropertyAccessRepository } from "@vayada/backend-authorization";
 import {
+  FIRST_RUN_DEFAULT_FREE_CANCELLATION_DAYS,
   FIRST_RUN_GUEST_TERMS,
   createBookingDesignReadinessProvider,
   type FirstRunRoomInput,
@@ -1064,6 +1065,72 @@ describe.skipIf(!url)(
           await h.close();
         }
       });
+    });
+
+    // VAY-2729 (AI onboarding from an Airbnb link, VAY-2721): the AI app's hotel gets its rooms after
+    // its first run, so the first run left the calendar for later; calendar_open opens it.
+    it("opens a new hotel's calendar after its rooms, so its first prices leave nothing blocking the page (VAY-2729)", async () => {
+      const h = await hotel();
+      try {
+        expect(await h.service().run(h.actor, request)).toMatchObject({
+          ok: true,
+          ran: ["currency", "payments", "guest_rules", "plan"],
+        });
+        // Not before the hotel has a room type.
+        expect(await h.service().openCalendar(h.actor, null)).toEqual({
+          ok: false,
+          code: "room_type_required",
+        });
+        expect(await h.setupRoom("Pool Villa", 2, 4)).toMatchObject({ ok: true, wrote: true });
+        // Only the calendar and the price are left.
+        expect(blockerCodes(await h.readiness())).toEqual([
+          "booking.calendar:operating_calendar_missing",
+          "booking.pricing:pricing_not_published",
+        ]);
+
+        // An AI request whose limits don't allow changing this hotel writes nothing.
+        for (const narrowing of [
+          { access: "read" as const, propertyIds: [h.propertyId] },
+          { access: "change" as const, propertyIds: [randomUUID()] },
+        ]) {
+          expect(await h.service().openCalendar(h.actor, narrowing)).toEqual({
+            ok: false,
+            code: "setup_scope_unavailable",
+          });
+        }
+        expect(
+          await h.ports.operatingCalendar.getCurrentOperatingCalendarConfiguration(h.propertyId),
+        ).toBeNull();
+
+        expect(
+          await h
+            .service()
+            .openCalendar(h.actor, { access: "change", propertyIds: [h.propertyId] }),
+        ).toEqual({ ok: true, opened: true });
+        expect(
+          await h.ports.operatingCalendar.getCurrentOperatingCalendarConfiguration(h.propertyId),
+        ).not.toBeNull();
+        // Once more: the calendar it has stays as it is.
+        expect(await h.service().openCalendar(h.actor, null)).toEqual({ ok: true, opened: false });
+        expect(blockerCodes(await h.readiness())).toEqual([
+          "booking.pricing:pricing_not_published",
+        ]);
+
+        // The first price (prices_set_initial), and nothing blocks the page any more.
+        const pricing = h.pricing();
+        const basis = await pricing.firstPricesBasis(h.propertyId);
+        expect(basis.rooms).toEqual([expect.objectContaining({ state: "none" })]);
+        await pricing.firstPrices(h.propertyId, {
+          requestId: randomUUID(),
+          expectedRevision: basis.revision,
+          roomTypeId: basis.rooms[0]!.roomTypeId,
+          pricePerNight: "18500",
+          freeCancellationDays: FIRST_RUN_DEFAULT_FREE_CANCELLATION_DAYS,
+        });
+        expect(blockerCodes(await h.readiness())).toEqual([]);
+      } finally {
+        await h.close();
+      }
     });
 
     it("keeps a hotel with only its basics being set up on old-setup saves until it has a description and a photo", async () => {

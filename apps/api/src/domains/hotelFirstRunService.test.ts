@@ -75,6 +75,7 @@ function service(
     stateFacts?: HotelFirstRunPorts["stateFacts"];
     live?: boolean;
     plan?: object;
+    calendar?: object | null;
     activation?: Awaited<ReturnType<HotelFirstRunPorts["activation"]["activateWhenComplete"]>>;
   } = {},
 ) {
@@ -101,6 +102,9 @@ function service(
         options.busy ? "busy" : work(),
     },
     activation,
+    calendarRead: {
+      getCurrentOperatingCalendarConfiguration: vi.fn(async () => options.calendar ?? null),
+    },
     roomRead: {
       listRoomTypeFacts: vi.fn(async () => [
         { roomTypeId, facts: { occupancy: { maxGuests: 3, maxAdults: 3, maxChildren: 2 } } },
@@ -226,6 +230,66 @@ describe("hotel first run (VAY-2247, VAY-2451)", () => {
   it("leaves the owner's own room types to them", async () => {
     await service({ facts: { ...facts, firstRunRoomTypeIds: [] } }).first.run(actor, request);
     expect(steps.pricing).not.toHaveBeenCalled();
+  });
+});
+
+// VAY-2729: a hotel the AI app sets up gets its rooms after its first run.
+describe("opening a new hotel's calendar after its rooms (VAY-2729)", () => {
+  it("runs the first run's calendar step with the hotel's rooms", async () => {
+    expect(await service().first.openCalendar(actor, null)).toEqual({ ok: true, opened: true });
+    expect(steps.calendar).toHaveBeenCalledWith(expect.anything(), actor, {
+      propertyProfileRevision: 2,
+      timezone: "Europe/Berlin",
+      roomTypes: [
+        {
+          roomTypeId,
+          expectedRoomFactsRevision: 1,
+          expectedRoomUnitsRevision: 9,
+          activeUnitCount: 8,
+        },
+      ],
+      inventoryPrepared: false,
+    });
+    for (const step of [steps.currency, steps.pricing, steps.guestRules]) {
+      expect(step).not.toHaveBeenCalled();
+    }
+  });
+
+  it("leaves a calendar the hotel has as it is", async () => {
+    expect(
+      await service({ calendar: { configuration: {} } }).first.openCalendar(actor, null),
+    ).toEqual({ ok: true, opened: false });
+    expect(steps.calendar).not.toHaveBeenCalled();
+  });
+
+  it("refuses a live hotel, a hotel without rooms, a busy first run and a step that fails", async () => {
+    const refused = async (first: ReturnType<typeof service>["first"], code: string) =>
+      expect(await first.openCalendar(actor, null)).toEqual({ ok: false, code });
+    await refused(service({ live: true }).first, "hotel_already_live");
+    await refused(service({ facts: { ...facts, roomTypes: [] } }).first, "room_type_required");
+    await refused(service({ busy: true }).first, "first_run_in_progress");
+    expect(steps.calendar).not.toHaveBeenCalled();
+    steps.calendar.mockResolvedValue({ ok: false, code: "first_run_calendar_failed" });
+    await refused(service().first, "first_run_calendar_failed");
+  });
+
+  it("writes only where an AI request's limits allow changing the hotel", async () => {
+    for (const narrowing of [
+      { access: "read" as const, propertyIds: [propertyId] },
+      { access: "change" as const, propertyIds: [roomTypeId] },
+    ]) {
+      expect(await service().first.openCalendar(actor, narrowing)).toEqual({
+        ok: false,
+        code: "setup_scope_unavailable",
+      });
+    }
+    expect(steps.calendar).not.toHaveBeenCalled();
+    expect(
+      await service().first.openCalendar(actor, {
+        access: "change",
+        propertyIds: [propertyId.toUpperCase()],
+      }),
+    ).toEqual({ ok: true, opened: true });
   });
 });
 

@@ -477,6 +477,7 @@ describe("defineChangeAction (VAY-2522)", () => {
         .sort(),
     ).toEqual([
       "booking_design_scope",
+      "first_run_calendar_scope",
       "hotel_catalog_setup_scope",
       "pms_calendar_room_follow_up",
       "pms_inbox_reply_scope",
@@ -651,7 +652,7 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2728 adds a new hotel's first price and the first-prices read it is read from.
     // VAY-2729 adds a new hotel's Airbnb listing, its Undo's restore and the read of both.
     // VAY-2729 B adds a new hotel's booking page design and the design read it is read from.
-    expect(reachable).toHaveLength(75);
+    expect(reachable).toHaveLength(76);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",
@@ -770,6 +771,7 @@ describe("the change registry (VAY-2522)", () => {
       ["listing_source_set", ["mcp"], "do"],
       // VAY-2729: a new hotel's booking page design, with Undo, until live.
       ["booking_design_set", ["mcp"], "do"],
+      ["calendar_open", ["mcp"], "do"],
       // VAY-2532 B1: the booking confirmation again always asks first.
       ["booking_confirmation_email_send", ["mcp"], "ask"],
       // VAY-2532 B2: a payment recorded always asks first (no Undo).

@@ -1,3 +1,4 @@
+import { narrowingAllowsChange, type AuthorityNarrowing } from "@vayada/backend-auth";
 import { FIRST_RUN_DEFAULT_FREE_CANCELLATION_DAYS } from "@vayada/domain-booking";
 
 import { runFirstRunCalendar, type HotelFirstRunCalendarPorts } from "./hotelFirstRunCalendar.js";
@@ -79,6 +80,11 @@ export type HotelFirstRunResult =
       ran: readonly HotelFirstRunStepId[];
     }>;
 
+/** VAY-2729: the first run's calendar step on its own; `opened` is false when a calendar exists. */
+export type HotelFirstRunCalendarResult =
+  | Readonly<{ ok: true; opened: boolean }>
+  | Readonly<{ ok: false; code: string }>;
+
 export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
   return {
     async read(actor: HotelFirstRunActor): Promise<HotelFirstRunState> {
@@ -106,6 +112,57 @@ export function createHotelFirstRunService(ports: HotelFirstRunPorts) {
             state: null,
             ran: [],
           })
+        : result;
+    },
+
+    /**
+     * VAY-2729 (AI onboarding, VAY-2721): opens the calendar all year with the first run's own
+     * defaults (its calendar step), for a hotel that got its rooms after its first run (that run
+     * skipped the calendar: no room type yet). Only when the hotel has no calendar at all: an
+     * existing one, however set, is left as it is (rooms changed since are followed by the room
+     * change itself).
+     */
+    async openCalendar(
+      actor: HotelFirstRunActor,
+      authorityNarrowing: AuthorityNarrowing | null,
+    ): Promise<HotelFirstRunCalendarResult> {
+      // An AI request's limits (VAY-2522): the calendar writes check the person's rights again,
+      // not these, and touch only this property.
+      if (!narrowingAllowsChange(authorityNarrowing, actor.propertyId)) {
+        return Object.freeze({ ok: false, code: "setup_scope_unavailable" });
+      }
+      const result = await ports.lock.withPropertyLock(
+        actor.propertyId,
+        async (): Promise<HotelFirstRunCalendarResult> => {
+          // A live hotel's calendar is changed in the PMS (VAY-2582).
+          if (await ports.facts.isLive(actor)) {
+            return Object.freeze({ ok: false, code: "hotel_already_live" });
+          }
+          if (await ports.calendarRead.getCurrentOperatingCalendarConfiguration(actor.propertyId)) {
+            return Object.freeze({ ok: true, opened: false });
+          }
+          const facts = await ports.facts.read(actor);
+          if (facts.roomTypes.length === 0) {
+            return Object.freeze({ ok: false, code: "room_type_required" });
+          }
+          const outcome = await runFirstRunCalendar(ports, actor, {
+            propertyProfileRevision: facts.profile?.revision ?? 0,
+            timezone: facts.profile?.timezone ?? null,
+            roomTypes: facts.roomTypes.map((room) => ({
+              roomTypeId: room.roomTypeId,
+              expectedRoomFactsRevision: room.roomFactsRevision,
+              expectedRoomUnitsRevision: room.roomUnitsRevision,
+              activeUnitCount: room.activeUnitCount,
+            })),
+            inventoryPrepared: facts.calendar.inventoryPrepared,
+          });
+          return outcome.ok
+            ? Object.freeze({ ok: true, opened: true })
+            : Object.freeze({ ok: false, code: outcome.code });
+        },
+      );
+      return result === "busy"
+        ? Object.freeze({ ok: false, code: "first_run_in_progress" })
         : result;
     },
   };
