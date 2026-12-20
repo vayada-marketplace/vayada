@@ -811,6 +811,32 @@ const roomAmenitiesSet: CardWriter = async (input) => {
     effects: ["They replace the room's list. Guests see them once the booking page is published."],
   };
 };
+const roomPhotosImport: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  const urls = Array.isArray(input.arguments.urls) ? input.arguments.urls : [];
+  if (urls.length === 0) throw new CardTargetMissingError();
+  const photos = plural(urls.length, "photo");
+  return {
+    question: `Add ${photos} to "${name}"?`,
+    doneTitle: `Added ${photos} to "${name}"`,
+    yesLabel: urls.length === 1 ? "Yes, add it" : "Yes, add them",
+    details: [],
+    effects: [
+      "vayada downloads them from the hotel's listing. They follow the room's own photos.",
+      "Guests see them once the booking page is published.",
+    ],
+  };
+};
+const roomMediaRestore: CardWriter = async (input) => {
+  const name = await roomTypeNameOf(input);
+  return {
+    question: `Put the photos of "${name}" back as they were?`,
+    doneTitle: `Put the photos of "${name}" back`,
+    yesLabel: "Yes, put them back",
+    details: [],
+    effects: ["Only while nobody changed them since."],
+  };
+};
 /** Undo of an added room type: no AI asks for it. */
 const roomTypeSetupDelete: CardWriter = async (input) => {
   const name = await roomTypeNameOf(input);
@@ -2753,6 +2779,8 @@ export const CARD_WRITERS: Readonly<Record<string, CardWriter>> = {
   "room_count_set@1": roomCountSet,
   "room_type_setup_delete@1": roomTypeSetupDelete,
   "room_amenities_set@1": roomAmenitiesSet,
+  "room_photos_import@1": roomPhotosImport,
+  "room_media_restore@1": roomMediaRestore,
   "property_media_presentation_restore@1": propertyMediaPresentationRestore,
   "thread_mark_done@1": threadMarkDone,
   "thread_follow_up@1": threadFollowUp,

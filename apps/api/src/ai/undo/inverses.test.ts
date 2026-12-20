@@ -518,6 +518,36 @@ describe("Undo's inverses (VAY-2559)", () => {
     ).toBeNull();
   });
 
+  it("puts a room's photos back as the import found them, from the revision it left (VAY-2727)", () => {
+    const type = "eeeeeeee-0000-4000-8000-0000000000b1";
+    const old = "eeeeeeee-0000-4000-8000-0000000000c1";
+    const imported = (result: unknown) =>
+      change("room_photos_import@1", { roomTypeId: type, expectedRoomMediaRevision: 3 }, result);
+    expect(
+      plan(
+        imported({
+          roomTypeId: type,
+          roomMediaRevision: 4,
+          imported: [{ url: "https://a0.muscache.com/x.jpg", mediaObjectId: P }],
+          previous: [{ mediaObjectId: old.toUpperCase(), altText: "Garden", sortOrder: 0 }],
+        }),
+      ),
+    ).toMatchObject({
+      action: "room_media_restore@1",
+      arguments: {
+        propertyId: P,
+        roomTypeId: type,
+        expectedRoomMediaRevision: 4,
+        assignments: [{ mediaObjectId: old, altText: "Garden", sortOrder: 0 }],
+      },
+    });
+    // A room that had none goes back to none.
+    expect(
+      plan(imported({ roomTypeId: type, roomMediaRevision: 2, imported: [], previous: [] })),
+    ).toMatchObject({ arguments: { expectedRoomMediaRevision: 2, assignments: [] } });
+    expect(plan(imported({}))).toEqual({ ok: false, reason: "not_undoable" });
+  });
+
   it("sets a room type's amenities back, none when never saved (VAY-2727)", () => {
     const type = "eeeeeeee-0000-4000-8000-0000000000b1";
     const spec = undoSpecOf("room_amenities_set@1")!;
@@ -710,6 +740,8 @@ describe("Undo's inverses (VAY-2559)", () => {
       "room_block_release_many@1",
       // VAY-2727: a new hotel's room types (an added one is deleted again) and room counts.
       "room_count_set@1",
+      // VAY-2727: a new hotel's room photos (put back as they were).
+      "room_photos_import@1",
       "room_status_set@1",
       "room_type_create@1",
       "room_type_update@1",

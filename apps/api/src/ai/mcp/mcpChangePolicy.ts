@@ -65,6 +65,7 @@ export const MCP_CHANGE_REACH: Readonly<Record<string, McpChangeReach>> = {
   room_type_update: {},
   room_count_set: {},
   room_amenities_set: {},
+  room_photos_import: {},
 };
 
 export const reachOf = (action: string): McpChangeReach => MCP_CHANGE_REACH[action] ?? {};
