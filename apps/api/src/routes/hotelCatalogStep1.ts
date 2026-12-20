@@ -50,7 +50,7 @@ const PRODUCT_ACCESS: readonly ProductAccess[] = [
 export const PHOTO_IMPORTS_PER_CALL = 5;
 const GALLERY_MAX = 25;
 /** Past this, no new photo is started: the call answers before an AI app's 55 s cut-off. */
-const PHOTO_IMPORT_BUDGET_MS = 40_000;
+export const PHOTO_IMPORT_BUDGET_MS = 40_000;
 
 export type HotelPhotoImports = {
   /** `timeoutMs`: what is left of the call's time for this one download. */

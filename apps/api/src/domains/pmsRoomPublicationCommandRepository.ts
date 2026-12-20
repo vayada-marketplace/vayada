@@ -55,8 +55,24 @@ export type PmsRoomPublicationCommandRepositoryConfig = {
   randomId?: () => string;
 };
 
+/** A room type's photos as stored, for a photo import to add to (VAY-2727). */
+export type RoomTypeMediaState = {
+  roomMediaRevision: number;
+  assignments: { mediaObjectId: string; altText: string | null; sortOrder: number }[];
+  /** Photos from before Platform Media, kept only as addresses: an import can't add to those. */
+  legacyPhotos: boolean;
+  /** The property's plan's room photo limit, which the media command enforces. */
+  maxPhotos: number;
+};
+
+export type RoomTypeMediaReadPort = {
+  /** Null: no such active room type on the property. Read only; the command checks rights. */
+  readRoomTypeMedia(propertyId: string, roomTypeId: string): Promise<RoomTypeMediaState | null>;
+};
+
 export type PmsRoomPublicationCommandRepository = RoomMediaAssignmentCommandPort &
-  RoomAmenitiesCommandPort & { close(): Promise<void> };
+  RoomAmenitiesCommandPort &
+  RoomTypeMediaReadPort & { close(): Promise<void> };
 
 type AnyCommand = AssignRoomTypeMediaCommand | ConfirmRoomTypeAmenitiesCommand;
 type AnyResult = AssignRoomTypeMediaResult | ConfirmRoomTypeAmenitiesResult;
@@ -390,6 +406,15 @@ export function createPgPmsRoomPublicationCommandRepository(
       });
     },
 
+    async readRoomTypeMedia(propertyId, roomTypeId) {
+      const client = await pool.connect();
+      try {
+        return await readRoomTypeMediaWith(client, propertyId, roomTypeId);
+      } finally {
+        client.release();
+      }
+    },
+
     async close() {
       if (!ownsPool || closed) return;
       await pool.end();
@@ -654,6 +679,51 @@ async function countRoomMedia(
   );
   if (result.rows.length !== 1) throw new Error("PMS room media count returned no row");
   return nonNegativeDatabaseInteger(result.rows[0]!.currentMediaCount);
+}
+
+async function readRoomTypeMediaWith(
+  client: PmsRoomPublicationCommandClient,
+  propertyId: string,
+  roomTypeId: string,
+): Promise<RoomTypeMediaState | null> {
+  const room = await client.query<{ roomMediaRevision: number | string; legacyPhotos: boolean }>(
+    `SELECT room_media_revision AS "roomMediaRevision",
+                COALESCE(
+                  jsonb_typeof(media_snapshot) = 'array'
+                  AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(media_snapshot) item
+                    WHERE item->>'mediaObjectId' IS NULL
+                  ),
+                  false
+                ) AS "legacyPhotos"
+         FROM pms.room_types
+         WHERE property_id = $1::uuid AND id = $2::uuid AND active`,
+    [propertyId, roomTypeId],
+  );
+  const row = room.rows[0];
+  if (!row) return null;
+  const assignments = await client.query<{
+    mediaObjectId: string;
+    altText: string | null;
+    sortOrder: number;
+  }>(
+    `SELECT platform_media_object_id::text AS "mediaObjectId", alt_text AS "altText",
+                sort_order AS "sortOrder"
+         FROM pms.room_type_media
+         WHERE property_id = $1::uuid AND room_type_id = $2::uuid
+         ORDER BY sort_order, platform_media_object_id`,
+    [propertyId, roomTypeId],
+  );
+  return {
+    roomMediaRevision: positiveDatabaseInteger(row.roomMediaRevision),
+    assignments: assignments.rows.map(({ mediaObjectId, altText, sortOrder }) => ({
+      mediaObjectId: mediaObjectId.toLowerCase(),
+      altText,
+      sortOrder: Number(sortOrder),
+    })),
+    legacyPhotos: row.legacyPhotos === true,
+    maxPhotos: (await readPropertyPlan(client, propertyId)).limits.maxRoomPhotosPerType,
+  };
 }
 
 async function readRoomMediaObjectIds(

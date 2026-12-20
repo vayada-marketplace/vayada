@@ -3019,8 +3019,10 @@ export async function createPropertyMediaFromBytes(
   options: PlatformMediaRoutesOptions & { upload?: PlatformMediaServerUpload },
   input: {
     context: RequestContext;
-    purpose: "property.gallery_image" | "property.hero_image";
+    purpose: "property.gallery_image" | "property.hero_image" | "pms.room_type.media";
     propertyId: string;
+    /** A room type's photo (VAY-2727): its room type, and public as Booking Admin's are. */
+    roomTypeId?: string;
     filename: string;
     contentType: "image/jpeg" | "image/png" | "image/webp";
     bytes: Buffer;
@@ -3035,14 +3037,20 @@ export async function createPropertyMediaFromBytes(
       message: "Photo uploads are not available right now.",
     };
   }
+  const room = input.purpose === "pms.room_type.media";
+  if (room !== (input.roomTypeId !== undefined)) {
+    throw new Error("A room type's photo needs its room type, and only it");
+  }
+  const visibility = room ? "public" : "private";
   const request: PlatformMediaUploadSessionRequest = {
     purpose: input.purpose,
-    visibility: "private",
+    visibility,
     resource: {
       product: "hotel_catalog",
       resourceType: "property",
       resourceId: input.propertyId,
       propertyId: input.propertyId,
+      ...(room ? { targetResourceId: input.roomTypeId } : {}),
     },
     files: [
       {
@@ -3111,7 +3119,7 @@ export async function createPropertyMediaFromBytes(
           requestId: input.context.audit.requestId,
           metadata: {
             purpose: input.purpose,
-            requestedVisibility: "private",
+            requestedVisibility: visibility,
             resource: request.resource,
             target: resolved.target,
             fileCount: 1,

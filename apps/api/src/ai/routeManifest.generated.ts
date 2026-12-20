@@ -596,6 +596,7 @@ export const ROUTE_MANIFEST = [
   "POST /api/pms/properties/:propertyId/room-blocks/release",
   "POST /api/pms/properties/:propertyId/room-types/:roomTypeId/close",
   "POST /api/pms/properties/:propertyId/room-types/:roomTypeId/duplicate",
+  "POST /api/pms/properties/:propertyId/room-types/:roomTypeId/photo-imports",
   "POST /api/pms/properties/:propertyId/room-types/:roomTypeId/physical-units",
   "POST /api/pms/setup/properties/:propertyId/room-types",
   "POST /api/support",

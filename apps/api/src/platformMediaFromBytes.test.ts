@@ -60,7 +60,9 @@ function options(enabled = true) {
       targetResolver,
       signer: createDeterministicPlatformMediaUploadSigner(),
       finalizer: createDeterministicPlatformMediaFinalizer(),
-      enabledPurposes: enabled ? (["property.gallery_image", "property.hero_image"] as const) : [],
+      enabledPurposes: enabled
+        ? (["property.gallery_image", "property.hero_image", "pms.room_type.media"] as const)
+        : [],
       upload,
     },
   };
@@ -95,6 +97,55 @@ describe("a downloaded photo becomes a finished property photo (VAY-2726)", () =
       "platform_media.upload_session.finalized",
     ]);
     expect(repository.auditEvents[0]!.metadata).toMatchObject({ source: "photo_import" });
+  });
+
+  it("makes a room type's photo public for its room type, as Booking Admin's are (VAY-2727)", async () => {
+    const { media, repository } = options();
+    const roomTypeId = "00000000-0000-4000-8000-000000000041";
+    const resolve = vi.spyOn(targetResolver, "resolveTarget");
+    const result = await createPropertyMediaFromBytes(media, {
+      context,
+      purpose: "pms.room_type.media",
+      propertyId,
+      roomTypeId,
+      filename: "room-photo-1.jpg",
+      contentType: "image/jpeg",
+      bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]),
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(resolve.mock.calls.at(-1)![0].request).toMatchObject({
+      purpose: "pms.room_type.media",
+      visibility: "public",
+      resource: { resourceId: propertyId, targetResourceId: roomTypeId },
+    });
+    const [session] = [...repository.sessions.values()];
+    expect(session).toMatchObject({
+      purpose: "pms.room_type.media",
+      requestedVisibility: "public",
+    });
+    resolve.mockRestore();
+    // A room's photo needs its room type, and only a room's photo takes one.
+    await expect(
+      createPropertyMediaFromBytes(media, {
+        context,
+        purpose: "pms.room_type.media",
+        propertyId,
+        filename: "x.jpg",
+        contentType: "image/jpeg",
+        bytes: Buffer.from([0xff, 0xd8]),
+      }),
+    ).rejects.toThrow();
+    await expect(
+      createPropertyMediaFromBytes(media, {
+        context,
+        purpose: "property.gallery_image",
+        propertyId,
+        roomTypeId,
+        filename: "x.jpg",
+        contentType: "image/jpeg",
+        bytes: Buffer.from([0xff, 0xd8]),
+      }),
+    ).rejects.toThrow();
   });
 
   it("refuses an oversize photo, another property and a switched-off purpose before any upload", async () => {

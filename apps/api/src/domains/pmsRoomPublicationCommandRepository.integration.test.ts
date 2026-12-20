@@ -250,6 +250,50 @@ describe.skipIf(!TEST_DATABASE_URL)("PostgreSQL PMS room-publication adapters", 
     expect(snapshot.rooms).toEqual([expect.objectContaining({ roomTypeId, amenities: saved })]);
   });
 
+  it("reads a room type's photos as stored, for a photo import to add to (VAY-2727)", async () => {
+    const roomTypeId = await createFactsRoom("read-media", "Read Suite");
+    await seedActiveUnit(roomTypeId);
+    await seedReusablePublicMedia();
+    await expect(repository.readRoomTypeMedia(propertyId, roomTypeId)).resolves.toEqual({
+      roomMediaRevision: 1,
+      assignments: [],
+      legacyPhotos: false,
+      // The property's plan's limit, which the media command enforces.
+      maxPhotos: expect.any(Number),
+    });
+    await repository.assignRoomTypeMedia(
+      mediaCommand("read-media", roomTypeId, 1, [
+        { mediaObjectId, altText: "Garden suite", sortOrder: 0 },
+      ]),
+    );
+    await expect(
+      repository.readRoomTypeMedia(propertyId, roomTypeId.toUpperCase()),
+    ).resolves.toEqual({
+      roomMediaRevision: 2,
+      assignments: [{ mediaObjectId, altText: "Garden suite", sortOrder: 0 }],
+      legacyPhotos: false,
+      maxPhotos: expect.any(Number),
+    });
+    // Photos from before Platform Media: kept as addresses only.
+    await admin.query(
+      `UPDATE pms.room_types SET media_snapshot = $3::jsonb WHERE property_id = $1 AND id = $2`,
+      [
+        propertyId,
+        roomTypeId,
+        JSON.stringify([
+          { mediaObjectId: null, url: "https://example.com/a.jpg", altText: null, sortOrder: 0 },
+        ]),
+      ],
+    );
+    await expect(repository.readRoomTypeMedia(propertyId, roomTypeId)).resolves.toMatchObject({
+      legacyPhotos: true,
+    });
+    // No such room type here.
+    await expect(
+      repository.readRoomTypeMedia(propertyId, "00000000-0000-4000-8000-0000000000ff"),
+    ).resolves.toBeNull();
+  });
+
   it("refuses inside its transaction a property an AI request's limits don't allow (VAY-2727)", async () => {
     const roomTypeId = await createFactsRoom("ai-amenities", "AI Suite");
     await seedActiveUnit(roomTypeId);
