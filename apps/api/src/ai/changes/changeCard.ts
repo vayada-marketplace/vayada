@@ -819,7 +819,7 @@ const roomPhotosImport: CardWriter = async (input) => {
   return {
     question: `Add ${photos} to "${name}"?`,
     doneTitle: `Added ${photos} to "${name}"`,
-    yesLabel: "Yes, add them",
+    yesLabel: urls.length === 1 ? "Yes, add it" : "Yes, add them",
     details: [],
     effects: [
       "vayada downloads them from the hotel's listing. They follow the room's own photos.",
