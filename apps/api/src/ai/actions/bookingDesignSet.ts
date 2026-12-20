@@ -26,7 +26,8 @@ export const bookingDesignSet = defineChangeAction({
     `#RRGGBB (e.g. "#2D6A4F"), and fontPairing, one of ${FONT_PAIRINGS.join(", ")} ` +
     "(headings: high-end-serif Playfair Display, modern-minimalist Inter, grand-classic Lora, " +
     "imperial-serif Cinzel, italiana-serif Italiana). Pick what fits " +
-    "the hotel's listing, or what the person asks. Only while the booking page isn't live; a " +
+    "the hotel's listing, or what the person asks. Set it after the hotel's summary and photos " +
+    "(the design is checked against them before publishing). Only while the booking page isn't live; a " +
     "live hotel changes its design in Booking Admin.",
   route: "PUT /api/booking/properties/:propertyId/booking-design",
   body: z.strictObject({
