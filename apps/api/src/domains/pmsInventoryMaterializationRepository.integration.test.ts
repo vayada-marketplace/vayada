@@ -7695,6 +7695,19 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
   ] as const)(
     "creates, opens and sends a room with %s, each step using the last one's result",
     async (_room, capacity, childPlaces, batchSelfServe, booking) => {
+      // The walk lists its nights from the hotel's (Berlin) today once, and the worker reads today
+      // again at each step. A walk that crosses Berlin midnight loses its first night halfway, so
+      // one that would start within 90 s of midnight waits until just after it.
+      const toMidnight = Number(
+        (
+          await pool.query<{ ms: string }>(
+            `SELECT (extract(epoch FROM date_trunc('day',clock_timestamp() AT TIME ZONE 'Europe/Berlin')
+               + interval '1 day' - (clock_timestamp() AT TIME ZONE 'Europe/Berlin')) * 1000)::bigint::text AS ms`,
+          )
+        ).rows[0]!.ms,
+      );
+      if (toMidnight < 90_000)
+        await new Promise((resolve) => setTimeout(resolve, toMidnight + 1_000));
       const admin = await pool.connect();
       let f: Fixture;
       try {
@@ -8687,7 +8700,8 @@ describe.skipIf(!TEST_DATABASE_URL)("self-serve Channex set-up, from Start to re
       }
       expect(cleanUpFailures).toEqual([]);
     },
-    120_000,
+    // 120 s for the walk itself, plus up to 91 s waiting out Berlin midnight.
+    211_000,
   );
 });
 
