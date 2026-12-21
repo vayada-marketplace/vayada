@@ -42,6 +42,7 @@ export const ROUTE_MANIFEST = [
   "GET /api/booking-web/agency-pages/:slug",
   "GET /api/booking-web/agency-pages/:slug/stay-prices",
   "GET /api/booking-web/hosts/:host",
+  "GET /api/booking-web/hosts/:host/offline",
   "GET /api/booking-web/hotels/:slug",
   "GET /api/booking-web/hotels/:slug/bookings/:bookingId/change-request",
   "GET /api/booking-web/hotels/:slug/bookings/:handle/payment-instructions",

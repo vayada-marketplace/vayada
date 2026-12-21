@@ -29,6 +29,8 @@ interface HotelContextValue {
   addons: Addon[];
   loading: boolean;
   error: string | null;
+  /** VAY-2739: this hotel's page isn't online. Only My Booking opens then, with `hotel` null. */
+  offline: boolean;
   locale: string;
   slug: string;
   /** Where the stay's own pages (checkout, its bookings) start on this address: "" on a hotel's
@@ -42,6 +44,7 @@ const HotelContext = createContext<HotelContextValue>({
   addons: [],
   loading: true,
   error: null,
+  offline: false,
   locale: "en",
   slug: "",
   basePath: "",
@@ -62,6 +65,9 @@ const DEV_SLUG_STORAGE_KEY = "dev-hotel-slug";
 
 // An agency's overview ("/", "/de"); everything else on its address is one of its stays'.
 const HOME_PATH = new RegExp(`^/(?:(?:${routing.locales.join("|")})/?)?$`);
+
+// VAY-2739: guests who booked keep their booking while the hotel's page is offline.
+const MY_BOOKING_PATH = new RegExp(`^(?:/(?:${routing.locales.join("|")}))?/my-booking/?$`);
 
 function resolveSlug(slugProp?: string): string | null {
   if (slugProp) return slugProp;
@@ -227,7 +233,8 @@ export function HotelProvider({
     (agency
       ? !home && !(staySlug && agency.stays.some((stay) => stay.slug === staySlug))
       : !!hotel && staySlug !== null);
-  if (offline || error) {
+  const bookedGuest = notOnline && !!slug && MY_BOOKING_PATH.test(pathname);
+  if ((offline && !bookedGuest) || error) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
         <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-8 max-w-md w-full text-center">
@@ -271,7 +278,7 @@ export function HotelProvider({
   // The first load only. A hotel fetched again (moving between /book and the other pages, which
   // load the add-ons) keeps the page mounted: a remount would lose what it read once on arrival,
   // such as the room to change or a room's Undo (VAY-2393).
-  if (loading && !hotel && !agency) {
+  if (loading && !hotel && !agency && !bookedGuest) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white">
         <div className="animate-spin w-8 h-8 border-4 border-gray-200 border-t-gray-900 rounded-full" />
@@ -282,11 +289,12 @@ export function HotelProvider({
   return (
     <HotelContext.Provider
       value={{
-        hotel,
+        hotel: bookedGuest ? null : hotel,
         agency,
         addons,
         loading,
         error,
+        offline: bookedGuest,
         locale,
         slug: slug ?? "",
         basePath: "",
@@ -391,6 +399,12 @@ export function StayHotelProvider({ slug, children }: { slug: string; children: 
 export function useHotel() {
   const { hotel, loading, error } = useContext(HotelContext);
   return { hotel: hotel!, loading, error };
+}
+
+/** For My Booking, which also opens while the hotel's page is offline (VAY-2739): null then. */
+export function useHotelIfOnline(): Hotel | null {
+  const { hotel, offline } = useContext(HotelContext);
+  return offline ? null : hotel;
 }
 
 /** The agency page at this address (VAY-2459); null on a hotel's. */

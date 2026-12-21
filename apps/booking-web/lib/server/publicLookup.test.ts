@@ -69,7 +69,7 @@ const cantTell: [string, Answer][] = [
   ["a timeout", () => Promise.reject(new DOMException("timed out", "TimeoutError"))],
 ];
 
-let hotel: Answer, agency: Answer, hostAnswer: Answer;
+let hotel: Answer, agency: Answer, hostAnswer: Answer, offlineHost: Answer;
 let calls = 0;
 beforeEach(() => {
   vi.useFakeTimers();
@@ -77,11 +77,12 @@ beforeEach(() => {
   forgetPublicLookups();
   calls = 0;
   host = HOST;
-  [hotel, agency, hostAnswer] = [liveHotel, noAgency, noHost];
+  [hotel, agency, hostAnswer, offlineHost] = [liveHotel, noAgency, noHost, noHost];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       calls += 1;
+      if (url.endsWith("/offline")) return offlineHost();
       if (url.includes("/hosts/")) return hostAnswer();
       return url.includes("/agency-pages/") ? agency() : hotel();
     }),
@@ -99,7 +100,7 @@ const later = (seconds: number) => vi.advanceTimersByTime(seconds * 1000);
 describe("a hotel's page for search engines and link previews", () => {
   it("goes away within a minute of the hotel going offline, and comes back", async () => {
     expect((await page()).title).toBe("Hotel Alpenrose");
-    expect(await sitemap()).toHaveLength(1);
+    expect((await sitemap()).map((entry) => entry.url)).toEqual([`https://${HOST}/en`]);
 
     hotel = noHotel;
     later(59);
@@ -184,6 +185,46 @@ describe("a custom domain", () => {
     hostAnswer = answer;
     later(600);
     expect(await resolveSlugFromHost(host)).toBe("hotel-alpenrose");
+  });
+});
+
+describe("an offline hotel's own domain (VAY-2739)", () => {
+  beforeEach(() => {
+    host = "book.alpenrose.example";
+    offlineHost = () => Response.json({ slug: "hotel-alpenrose" });
+    hotel = noHotel;
+  });
+
+  it("still leads to the hotel for its guests, hidden from search engines", async () => {
+    expect(await resolveSlugFromHost(host)).toBe("hotel-alpenrose");
+    expect(await page()).toBe(offlineHotelMetadata);
+    expect(await sitemap()).toEqual([]);
+  });
+
+  it("follows the hotel back online, and stops when the domain is removed", async () => {
+    await resolveSlugFromHost(host);
+    hostAnswer = () => Response.json({ slug: "hotel-alpenrose" });
+    offlineHost = noHost;
+    hotel = liveHotel;
+    later(60);
+    expect(await resolveSlugFromHost(host)).toBe("hotel-alpenrose");
+    expect((await page()).title).toBe("Hotel Alpenrose");
+    hostAnswer = noHost;
+    later(60);
+    expect(await resolveSlugFromHost(host)).toBeNull();
+  });
+
+  // An API without this answer yet ("a missing route") changes nothing: as before VAY-2739.
+  it.each(cantTell)("is as an unknown domain because of %s", async (_name, answer) => {
+    offlineHost = answer;
+    expect(await resolveSlugFromHost(host)).toBeNull();
+    expect(await page()).toBe(offlineHotelMetadata);
+  });
+
+  it("is asked for only after the API said no live hotel has the domain", async () => {
+    hostAnswer = () => new Response("", { status: 503 });
+    expect(await resolveSlugFromHost(host)).toBeNull();
+    expect(calls).toBe(1);
   });
 });
 

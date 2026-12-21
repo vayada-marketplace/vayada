@@ -15,7 +15,7 @@ import { useLocale, useTranslations } from "next-intl";
 import BookingNavigation from "@/components/layout/BookingNavigation";
 import BookingFooter from "@/components/layout/BookingFooter";
 import { bookingImageSizes } from "@/components/booking/imageSizes";
-import { useHotel, useSlug } from "@/contexts/HotelContext";
+import { useHotelIfOnline, useSlug } from "@/contexts/HotelContext";
 import { useCurrency } from "@/contexts/CurrencyContext";
 import { bookingService, CancelPreview, type BookingLookupResponse } from "@/services/api/booking";
 import { ApiError } from "@/services/api/client";
@@ -56,7 +56,8 @@ export default function MyBookingPageClient() {
   const tc = useTranslations("common");
   const tconf = useTranslations("confirmation");
   const th = useTranslations("home");
-  const { hotel } = useHotel();
+  // Null while the hotel's page is offline: the details then come with the booking (VAY-2739).
+  const onlineHotel = useHotelIfOnline();
   const { formatPrice } = useCurrency();
   const errorText = useGuestErrorText();
   const confirmTitleId = useId();
@@ -140,6 +141,16 @@ export default function MyBookingPageClient() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const hotel = onlineHotel ?? booking?.hotel ?? null;
+  const times = {
+    checkInTime: hotel?.checkInTime ?? "",
+    checkInUntil: hotel?.checkInUntil ?? undefined,
+    checkOutFrom: hotel?.checkOutFrom ?? undefined,
+    checkOutTime: hotel?.checkOutTime ?? "",
+  };
+  const withTime = (date: string, time: string) =>
+    time ? `${formatStayDate(date, locale)}, ${time}` : formatStayDate(date, locale);
 
   const isPending = booking?.status === "pending";
   const isConfirmed = booking?.status === "confirmed";
@@ -242,7 +253,9 @@ export default function MyBookingPageClient() {
   // older answer without it.
   const isPastStay =
     booking?.status === "no_show" ||
-    (isConfirmed && !!booking && (booking.stayEnded ?? booking.checkOut < todayIn(hotel.timezone)));
+    (isConfirmed &&
+      !!booking &&
+      (booking.stayEnded ?? booking.checkOut < todayIn(hotel?.timezone)));
 
   // VAY-2360 D7: the meal in plain words ("No meals included"); a group lists each room's below.
   const meal = booking
@@ -252,17 +265,37 @@ export default function MyBookingPageClient() {
       })
     : null;
 
+  const contact = hotel?.contact;
+  const contactHotel = (contact?.email || contact?.phone) && (
+    <a
+      href={
+        contact.email ? `mailto:${contact.email}` : `tel:${contact.phone.replace(/[^\d+]/g, "")}`
+      }
+      className="mt-4 block w-full py-3 text-center border border-gray-300 bg-white text-gray-700 font-semibold rounded-full hover:bg-gray-100 transition-colors"
+    >
+      {t("contactHotel")}
+    </a>
+  );
+
   return (
     <div className="min-h-screen bg-surface flex flex-col">
-      {/* Mini Hero */}
-      <div className="relative h-48 w-full">
-        <HotelHeroImage src={hotel.heroImage} alt={hotel.name} sizes={bookingImageSizes.hero} />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/40 to-black/60" />
-        <BookingNavigation />
-        <div className="absolute inset-0 flex items-center justify-center">
-          <h1 className="text-3xl md:text-4xl font-heading italic text-white">{t("title")}</h1>
+      {/* Mini Hero; an offline hotel's page shows nothing of the hotel (VAY-2739). */}
+      {onlineHotel ? (
+        <div className="relative h-48 w-full">
+          <HotelHeroImage
+            src={onlineHotel.heroImage}
+            alt={onlineHotel.name}
+            sizes={bookingImageSizes.hero}
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/40 to-black/60" />
+          <BookingNavigation />
+          <div className="absolute inset-0 flex items-center justify-center">
+            <h1 className="text-3xl md:text-4xl font-heading italic text-white">{t("title")}</h1>
+          </div>
         </div>
-      </div>
+      ) : (
+        <h1 className="pt-12 text-center text-3xl font-bold text-gray-900">{t("title")}</h1>
+      )}
 
       <div className="max-w-lg mx-auto px-4 sm:px-6 lg:px-8 py-12 flex-1">
         {/* Lookup Form */}
@@ -414,13 +447,13 @@ export default function MyBookingPageClient() {
               <div className="flex justify-between py-3">
                 <span className="text-gray-600 text-sm">{t("checkIn")}</span>
                 <span className="font-medium text-gray-900 text-sm">
-                  {formatStayDate(booking.checkIn, locale)}, {formatCheckInTime(hotel)}
+                  {withTime(booking.checkIn, formatCheckInTime(times))}
                 </span>
               </div>
               <div className="flex justify-between py-3">
                 <span className="text-gray-600 text-sm">{t("checkOut")}</span>
                 <span className="font-medium text-gray-900 text-sm">
-                  {formatStayDate(booking.checkOut, locale)}, {formatCheckOutTime(hotel)}
+                  {withTime(booking.checkOut, formatCheckOutTime(times))}
                 </span>
               </div>
               <div className="flex justify-between py-3">
@@ -444,7 +477,7 @@ export default function MyBookingPageClient() {
                 <BookedRoomsList
                   rooms={booking.bookedRooms}
                   checkIn={booking.checkIn}
-                  timezone={hotel.timezone}
+                  timezone={hotel?.timezone}
                   labelClass="text-xs font-semibold uppercase tracking-wider text-gray-500"
                 />
               </div>
@@ -455,7 +488,7 @@ export default function MyBookingPageClient() {
                   lines={booking.roomLines}
                   currency={booking.currency}
                   checkIn={booking.checkIn}
-                  country={hotel.country}
+                  country={hotel?.country}
                 />
               </div>
             )}
@@ -464,18 +497,7 @@ export default function MyBookingPageClient() {
               (cancelRefusal ? (
                 <div className="mt-6 rounded-xl border border-gray-200 bg-gray-50 p-4">
                   <p className="text-sm text-gray-700">{cancelRefusal}</p>
-                  {(hotel.contact.email || hotel.contact.phone) && (
-                    <a
-                      href={
-                        hotel.contact.email
-                          ? `mailto:${hotel.contact.email}`
-                          : `tel:${hotel.contact.phone.replace(/[^\d+]/g, "")}`
-                      }
-                      className="mt-4 block w-full py-3 text-center border border-gray-300 bg-white text-gray-700 font-semibold rounded-full hover:bg-gray-100 transition-colors"
-                    >
-                      {t("contactHotel")}
-                    </a>
-                  )}
+                  {contactHotel}
                 </div>
               ) : (
                 <button
@@ -486,6 +508,8 @@ export default function MyBookingPageClient() {
                   {loadingPreview ? "..." : isPending ? t("withdrawBooking") : t("cancelBooking")}
                 </button>
               ))}
+            {/* No footer with the hotel's contacts there. */}
+            {!onlineHotel && !(canCancel && cancelRefusal) && contactHotel}
           </div>
         )}
       </div>
@@ -603,7 +627,7 @@ export default function MyBookingPageClient() {
         </div>
       )}
 
-      <BookingFooter />
+      {onlineHotel && <BookingFooter />}
     </div>
   );
 }

@@ -117,6 +117,25 @@ export function createActiveBookingPublicationProfileRepository(config: {
         : null;
     },
 
+    async findSuspendedSlugByVerifiedDomain(value) {
+      const domain = normalizedDomain(value);
+      if (!domain) return null;
+      const result = await pool.query<{ slug: string }>(
+        `SELECT slug.slug
+         FROM hotel_catalog.property_domains domain
+         JOIN hotel_catalog.properties property ON property.id = domain.property_id
+         JOIN hotel_catalog.property_slugs slug ON slug.property_id = property.id
+           AND slug.locale IS NULL AND slug.purpose = 'canonical' AND slug.status = 'active'
+         WHERE domain.hostname = $1
+           AND domain.verification_status = 'verified'
+           AND domain.canonical_when_verified = TRUE
+           AND property.lifecycle_status = 'suspended'
+         LIMIT 1`,
+        [domain],
+      );
+      return result.rows[0]?.slug ?? null;
+    },
+
     async close() {
       if (ownsPool) await pool.end();
     },

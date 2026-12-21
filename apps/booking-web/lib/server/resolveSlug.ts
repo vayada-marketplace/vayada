@@ -43,6 +43,20 @@ const lookupHost = cache(
   },
 );
 
+/** VAY-2739: an offline hotel's own domain still leads to that hotel, whose page says it isn't
+ * online and keeps My Booking for its guests. Null when there is none, or it can't tell. */
+const lookupOfflineHost = cache(async (host: string): Promise<string | null> => {
+  try {
+    return await publicLookup(
+      `offline-host:${host}`,
+      (init) => bookingWebPublicApi.resolveOfflineHost(host, init),
+      3_000,
+    );
+  } catch {
+    return null;
+  }
+});
+
 /** Whether the API itself says no live hotel has this host; false when it couldn't be asked. */
 export async function hostHasNoHotel(hostname: string): Promise<boolean> {
   return (await lookupHost(normalizeHost(hostname))) === null;
@@ -80,5 +94,7 @@ async function resolveSlugFromHostUncached(hostname: string): Promise<string | n
     return sub || process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
   }
 
-  return (await lookupHost(host))?.slug || process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
+  const found = await lookupHost(host);
+  const slug = found === null ? await lookupOfflineHost(host) : found?.slug;
+  return slug || process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
 }

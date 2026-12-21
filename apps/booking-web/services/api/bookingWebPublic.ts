@@ -148,6 +148,23 @@ export const bookingWebPublicApi = {
     }
   },
 
+  /** VAY-2739: the slug of an offline hotel by its own domain, for its guests' booking lookup. Null
+   * when the API says there is none; throws when it can't tell (an older API has no such answer). */
+  async resolveOfflineHost(host: string, init?: ApiRequestInit): Promise<string | null> {
+    const path = `/api/booking-web/hosts/${encodeURIComponent(host)}/offline`;
+    try {
+      const found = await bookingWebPublic.get<{ slug?: unknown }>(
+        typeof window === "undefined" ? serverBookingWebApiUrl(path) : path,
+        init,
+      );
+      if (typeof found?.slug !== "string") throw new Error("Unreadable host answer.");
+      return found.slug;
+    } catch (error) {
+      if (isApiNotFound(error, "Booking Web host not found.")) return null;
+      throw error;
+    }
+  },
+
   async getHotel(
     slug: string,
     query: { locale?: string } = {},

@@ -20,6 +20,9 @@ import { LIVE_PROMO_CODES_SQL } from "../domains/bookingGuestModules.js";
 export type PublicHotelProfileRepository = {
   findProfileBySlug(slug: string): Promise<PublicBookabilityProfileProjection | null>;
   findProfileByCustomDomain?(domain: string): Promise<PublicBookabilityProfileProjection | null>;
+  /** VAY-2739: the slug of the suspended hotel whose verified own domain this is. Only the slug:
+   * nothing else of a suspended hotel is public. */
+  findSuspendedSlugByVerifiedDomain?(domain: string): Promise<string | null>;
   close?(): Promise<void>;
 };
 
