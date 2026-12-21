@@ -127,7 +127,7 @@ describe("a hotel's page for search engines and link previews", () => {
     // Back: the API's word counts again at the next try.
     hotel = noHotel;
     agency = noAgency;
-    later(10);
+    later(30);
     expect(await page()).toBe(offlineHotelMetadata);
   });
 
@@ -135,6 +135,8 @@ describe("a hotel's page for search engines and link previews", () => {
     hotel = answer;
     expect(await page()).toBe(fallbackHotelMetadata);
     expect((await page()).robots).toBeUndefined();
+    // The sitemap answers an error then, not an empty list.
+    await expect(sitemap()).rejects.toThrow();
     // Nor when only the agency page can't be read.
     forgetPublicLookups();
     hotel = noHotel;
@@ -150,7 +152,7 @@ describe("a hotel's page for search engines and link previews", () => {
     later(60);
     expect((await page()).title).toBe("Alpen Stays");
     agency = noAgency;
-    later(10);
+    later(30);
     expect(await page()).toBe(offlineHotelMetadata);
   });
 });
@@ -166,6 +168,15 @@ describe("a custom domain", () => {
     hostAnswer = noHost;
     later(60);
     expect(await resolveSlugFromHost(host)).toBeNull();
+    // Search engines are told so on the domain itself.
+    expect(await page()).toBe(offlineHotelMetadata);
+    expect(await sitemap()).toEqual([]);
+  });
+
+  it.each(cantTell)("never says so because of %s", async (_name, answer) => {
+    hostAnswer = answer;
+    expect(await page()).toBe(fallbackHotelMetadata);
+    await expect(sitemap()).rejects.toThrow();
   });
 
   it.each(cantTell)("keeps leading to it through %s", async (_name, answer) => {
@@ -184,7 +195,7 @@ describe("the copies", () => {
     hotel = () => new Response("", { status: 503 });
     await Promise.all([page(), page()]);
     expect(calls).toBe(2);
-    later(9);
+    later(29);
     await page();
     expect(calls).toBe(2);
     later(1);
@@ -192,18 +203,29 @@ describe("the copies", () => {
     expect(calls).toBe(3);
   });
 
-  it("don't wait long for an API that hangs", async () => {
-    vi.useRealTimers();
-    const timeout = vi.spyOn(AbortSignal, "timeout");
-    const now = vi.spyOn(Date, "now");
+  it("make nobody wait long for a slow API, and take its answer when it comes", async () => {
+    await publicLookup("k", async () => "old");
+    later(60);
+    let answer!: (value: string) => void;
+    const slow = vi.fn(() => new Promise<string>((resolve) => (answer = resolve)));
+    const first = publicLookup("k", slow);
+    // Everyone else gets the old copy at once.
+    expect(await publicLookup("k", slow)).toBe("old");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await first).toBe("old");
+    expect(slow).toHaveBeenCalledOnce();
+    answer("new");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await publicLookup("k", slow)).toBe("new");
+    expect(slow).toHaveBeenCalledOnce();
+  });
+
+  it("are shared by separately bundled parts of the server", async () => {
     await publicLookup("k", async () => "copy");
-    expect(timeout).toHaveBeenLastCalledWith(10_000);
-    now.mockReturnValue(performance.timeOrigin + performance.now() + 61_000);
-    timeout.mockImplementationOnce(() => AbortSignal.abort());
-    const hangs = ({ signal }: { signal: AbortSignal }) =>
-      signal.aborted ? Promise.reject(signal.reason) : new Promise<string>(() => {});
-    expect(await publicLookup("k", hangs)).toBe("copy");
-    expect(timeout).toHaveBeenLastCalledWith(3_000);
+    vi.resetModules();
+    const other = await import("./publicLookup");
+    expect(other.publicLookup).not.toBe(publicLookup);
+    expect(await other.publicLookup("k", async () => "read again")).toBe("copy");
   });
 
   it("made-up addresses can't push out a live hotel's", async () => {

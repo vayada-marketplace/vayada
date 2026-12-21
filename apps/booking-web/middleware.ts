@@ -214,8 +214,10 @@ function isPageLoad(request: NextRequest): boolean {
 /** Whether this address shows the stay; null when it can't tell. */
 async function addressShowsStay(slug: string, staySlug: string): Promise<boolean | null> {
   try {
-    const stays = await publicLookup(`agency-stays:${slug}`, (init) =>
-      bookingWebPublicApi.agencyPageStays(slug, init),
+    const stays = await publicLookup(
+      `agency-stays:${slug}`,
+      (init) => bookingWebPublicApi.agencyPageStays(slug, init),
+      3_000,
     );
     return stays !== null && stays.includes(staySlug);
   } catch {
@@ -225,7 +227,8 @@ async function addressShowsStay(slug: string, staySlug: string): Promise<boolean
 
 async function fetchHostResolution(hostname: string): Promise<BookingWebPublicHostResponse | null> {
   try {
-    return await publicLookup(`host:${hostname}`, (init) =>
+    // One copy per hotel address: a made-up `<hotel>.anything.booking.vayada.com` is the same one.
+    return await publicLookup(`host:${getKnownSubdomainSlug(hostname) ?? hostname}`, (init) =>
       bookingWebPublicApi.resolveHost(hostname, init),
     );
   } catch {

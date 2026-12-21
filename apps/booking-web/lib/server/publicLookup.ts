@@ -8,15 +8,23 @@
  */
 const FRESH_MS = 60_000;
 /** After a failed read, the copy is served this long before the API is asked again. */
-const RETRY_MS = 10_000;
-/** With a copy at hand nobody waits long for a slow API. */
-const TIMEOUT_WITH_COPY_MS = 3_000;
+const RETRY_MS = 30_000;
 const TIMEOUT_MS = 10_000;
+/** With an old copy at hand a visitor waits only this long for a new one; the read goes on. */
+const WAIT_WITH_COPY_MS = 1_000;
 const MAX_COPIES = 1_000;
 
 type Copy = { value: unknown; freshUntil: number };
-const copies = new Map<string, Copy>();
-const reads = new Map<string, Promise<unknown>>();
+type Lookups = { copies: Map<string, Copy>; reads: Map<string, Promise<unknown>> };
+type LookupInit = { cache: "no-store"; signal: AbortSignal };
+
+// Pages and the sitemap are bundled apart, each with its own instance of this module; on
+// globalThis they share the copies. (The middleware has its own globalThis, and so its own.)
+const shared = globalThis as typeof globalThis & { __vayadaPublicLookups?: Lookups };
+const { copies, reads } = (shared.__vayadaPublicLookups ??= {
+  copies: new Map(),
+  reads: new Map(),
+});
 
 /**
  * `read` resolves to the value, or to null when the API itself says there is none; it throws when
@@ -24,29 +32,36 @@ const reads = new Map<string, Promise<unknown>>();
  */
 export async function publicLookup<T>(
   key: string,
-  read: (init: { cache: "no-store"; signal: AbortSignal }) => Promise<T | null>,
+  read: (init: LookupInit) => Promise<T | null>,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<T | null> {
   const copy = copies.get(key);
   if (copy && Date.now() < copy.freshUntil) return copy.value as T | null;
 
   let reading = reads.get(key) as Promise<T | null> | undefined;
+  // Someone is already asking: no need for this visitor to wait too.
+  if (reading && copy) return copy.value as T | null;
   if (!reading) {
-    reading = readAndKeep(key, read, copy).finally(() => reads.delete(key));
+    reading = readAndKeep(key, read, timeoutMs, copy).finally(() => reads.delete(key));
     reads.set(key, reading);
   }
-  return reading;
+  if (!copy) return reading;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const oldCopy = new Promise<T | null>((resolve) => {
+    timer = setTimeout(() => resolve(copy.value as T | null), WAIT_WITH_COPY_MS);
+  });
+  return Promise.race([reading, oldCopy]).finally(() => clearTimeout(timer));
 }
 
 async function readAndKeep<T>(
   key: string,
-  read: (init: { cache: "no-store"; signal: AbortSignal }) => Promise<T | null>,
+  read: (init: LookupInit) => Promise<T | null>,
+  timeoutMs: number,
   copy: Copy | undefined,
 ): Promise<T | null> {
   try {
-    const value = await read({
-      cache: "no-store",
-      signal: AbortSignal.timeout(copy ? TIMEOUT_WITH_COPY_MS : TIMEOUT_MS),
-    });
+    const value = await read({ cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
     keep(key, { value, freshUntil: Date.now() + FRESH_MS });
     return value;
   } catch (error) {

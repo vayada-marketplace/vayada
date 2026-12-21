@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 
 import { routing } from "@/i18n/routing";
 import { getRequestHost } from "@/lib/requestHost";
-import { resolveSlugFromHost } from "@/lib/server/resolveSlug";
+import { hostHasNoHotel, resolveSlugFromHost } from "@/lib/server/resolveSlug";
 import type { PublicHotelUrlPolicy } from "@/lib/server/publicUrls";
 import {
   absoluteImages,
@@ -42,7 +42,10 @@ export async function generateMetadata({
   const headersList = await headers();
   const hostname = getRequestHost(headersList);
   const slug = await resolveSlugFromHost(hostname);
-  if (!slug) return fallbackHotelMetadata;
+  if (!slug)
+    return slug === null && (await hostHasNoHotel(hostname))
+      ? offlineHotelMetadata
+      : fallbackHotelMetadata;
 
   const hotel = await fetchPublicHotel(slug, locale);
   if (!hotel) {
