@@ -1,7 +1,9 @@
 import type { PmsPricingCurrencyChangeBlocker } from "@vayada/domain-pms";
+import type { PropertyLaunchSettings } from "@vayada/product-onboarding";
 import { ApiErrorResponse } from "../api/client";
 import { pmsOperationsClient, pmsOperationsRequestOptions } from "../api/pmsOperationsClient";
 import { resolveSelectedPmsPropertyId } from "../api/pmsPropertyClient";
+import { sharedSetupClient } from "../api/sharedHotelSetupClient";
 
 /** VAY-2390 P5: the property's pricing currency, which guests are charged in, as the Owner's
  * protected change needs it: its revision and the currencies it may change to. */
@@ -24,8 +26,9 @@ const notConfigured = (error: unknown) =>
   error.status === 404 &&
   error.data.code === "pricing_currency_not_configured";
 
-/** VAY-2737: a new hotel's own pricing currency. Asks what is saved first, so trying again after a
- * lost answer is safe. `onlyIfUnset` leaves a hotel that already has one as it is. */
+/** VAY-2737: a new hotel's own currency: for its prices, and as the one guests see first
+ * (VAY-2741). Asks what is saved first, so trying again after a lost answer is safe. `onlyIfUnset`
+ * leaves a hotel that already has one as it is, and never changes what its guests see. */
 export async function saveNewHotelCurrency(
   propertyId: string,
   currency: string,
@@ -43,7 +46,17 @@ export async function saveNewHotelCurrency(
         throw error;
       },
     );
-  if (saved && (onlyIfUnset || saved.currency === currency)) return;
+  if (saved && onlyIfUnset) return;
+  if (saved?.currency !== currency) await savePricingCurrency(propertyId, currency, key, saved);
+  if (!onlyIfUnset) await showGuestsCurrency(propertyId, currency);
+}
+
+async function savePricingCurrency(
+  propertyId: string,
+  currency: string,
+  key: string,
+  saved: { pricingCurrencyRevision: number } | null,
+): Promise<void> {
   const revision = saved?.pricingCurrencyRevision ?? 0;
   // The setup route takes a hotel's first currency only; another one is the owner's change.
   await pmsOperationsClient.put(
@@ -57,6 +70,15 @@ export async function saveNewHotelCurrency(
       },
     },
   );
+}
+
+/** A hotel is made with euros as the currency guests see first (Localization's guest display
+ * currency), whatever its prices are in. The other settings go back as they are. */
+async function showGuestsCurrency(propertyId: string, currency: string): Promise<void> {
+  const path = `/api/hotel-setup/properties/${encodeURIComponent(propertyId)}/launch-settings`;
+  const settings = await sharedSetupClient.get<PropertyLaunchSettings>(path);
+  if (settings.defaultCurrency === currency) return;
+  await sharedSetupClient.put(path, { ...settings, defaultCurrency: currency });
 }
 
 export const pricingCurrencyService = {
