@@ -10,7 +10,7 @@ import {
   isAuthOrganizationSelectionResponse,
   type AuthOrganizationSelectionResponse,
 } from "@/services/auth/sessionStore";
-import { resolvePmsSetupGuard } from "@/lib/utils/sharedSetupGuard";
+import { resolvePmsSetupGuard, returnsToAiConnect } from "@/lib/utils/sharedSetupGuard";
 import { chooseLinkedPmsProperty } from "@/lib/utils/linkedProperty";
 import { useTranslation } from "@/lib/i18n";
 
@@ -69,6 +69,10 @@ export function LoginContent({
       // VAY-2099: a link that names its hotel opens it, also for a login with no hotel chosen yet
       // (which would otherwise land on the hotel picker and lose the link).
       await chooseLinkedPmsProperty(target);
+      if (returnsToAiConnect(target)) {
+        router.push(target);
+        return;
+      }
       const decision = await resolvePmsSetupGuard(target);
       if (decision.action === "redirect_to_setup") {
         window.location.replace(decision.redirectPath);

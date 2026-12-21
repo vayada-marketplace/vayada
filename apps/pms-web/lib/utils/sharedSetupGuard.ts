@@ -17,6 +17,21 @@ type PmsSetupGuardOptions = {
 };
 
 /**
+ * VAY-2723: sign-in and sign-up that started at an AI app's connect link go straight back there,
+ * without the setup guard. The connect page makes a new account's hotel itself (one with none sees
+ * its hotel step), so the guard would only send it to Booking Admin's setup instead. Only the
+ * exact path /ai/connect, with any query.
+ */
+export function returnsToAiConnect(returnTo: string): boolean {
+  try {
+    const url = new URL(returnTo, "https://vayada.local");
+    return url.origin === "https://vayada.local" && url.pathname === "/ai/connect";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Booking Admin hosts the shared hotel setup wizard (VAY-2261). By default a redirect decision
  * points at the PMS's own relative /setup alias, which hands the session to Booking Admin
  * (VAY-2266); an explicit setupBaseUrl makes the path absolute for callers that need it.

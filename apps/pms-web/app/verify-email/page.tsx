@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircleIcon, XCircleIcon } from "@heroicons/react/24/outline";
-import { resolvePmsSetupGuard } from "@/lib/utils/sharedSetupGuard";
+import { resolvePmsSetupGuard, returnsToAiConnect } from "@/lib/utils/sharedSetupGuard";
 import {
   authService,
   clearPendingEmailVerification,
@@ -40,11 +40,11 @@ export default function VerifyEmailPage() {
   async function redirectAfterVerifiedSession() {
     // VAY-2722: back to where sign-up started (e.g. the AI app's connect page), else the dashboard.
     const target = pending?.returnTo ?? "/dashboard";
-    const decision = await resolvePmsSetupGuard(target);
+    const decision = returnsToAiConnect(target) ? null : await resolvePmsSetupGuard(target);
     clearPendingEmailVerification();
     setVerified(true);
     setTimeout(() => {
-      if (decision.action === "redirect_to_setup") {
+      if (decision?.action === "redirect_to_setup") {
         window.location.replace(decision.redirectPath);
         return;
       }
