@@ -1154,9 +1154,11 @@ describe.skipIf(!url)(
     // VAY-2736: run 1 with a real AI app stopped because no tool told it the new room type's id. Here
     // an AI app sets a hotel up over /mcp alone, and may only send ids an earlier tool answered.
     it("an AI app sets a new hotel up and publishes it with only the ids its tools answer (VAY-2736)", async () => {
-      // AI apps set first prices in the currencies of AI_FIRST_PRICE_CEILING: IDR is one, LKR isn't.
       const h = await hotel({ countryCode: "ID", city: "Canggu", timezone: "Asia/Makassar" });
-      const mcp = await createMcpSetupApp(h.mcpParts);
+      const mcp = await createMcpSetupApp(h.mcpParts).catch(async (error: unknown) => {
+        await h.close();
+        throw error;
+      });
       try {
         // What the connect page does before the AI app starts.
         expect(await h.service().run(h.actor, request)).toMatchObject({ ok: true });
@@ -1260,7 +1262,7 @@ describe.skipIf(!url)(
           mcp.read("change_status", { pendingActionId: published.pendingActionId });
         expect(await status()).toMatchObject({ publication: { state: "publishing" } });
         // The background worker's next round (the API runs it every few seconds).
-        await h.mcpParts.publication.projector.runRetryBatch({ workerId: "mcp-setup-walk" });
+        await h.mcpParts.publication.projector.projectPending({ propertyId });
         expect(await status()).toMatchObject({ publication: { state: "live" } });
         expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({ live: true });
         // Every setup tool an AI app is offered was used, so a new one can't skip this walk.

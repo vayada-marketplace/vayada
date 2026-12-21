@@ -16,7 +16,8 @@ export const promoCodeCreate = defineChangeAction({
     "Booking Admin \u203a Promos. A code made by AI takes a percentage of at most 20% off " +
     '(discountValue, e.g. "15"), ends at most 90 days from today (validUntil, required) and ' +
     "has at most 20 uses (maxUses, required); vayada refuses a code past these limits. " +
-    "applicableRoomIds are room type ids (rooms_list): leave it out for all rooms. " +
+    "applicableRoomIds are room type ids (a roomTypeId from the list of rooms or of room types): " +
+    "leave it out for all rooms. " +
     "stayDateFrom and stayDateUntil limit the nights it takes off.",
   route: "POST /api/booking/hotels/:hotelId/promo-codes",
   body: z.strictObject({

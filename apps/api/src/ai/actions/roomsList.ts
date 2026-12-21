@@ -7,7 +7,7 @@ export const roomsList = defineRouteAction({
   name: "rooms_list",
   version: 1,
   description:
-    "Lists the rooms of one property with their room number, floor, room type and state " +
+    "Lists the rooms of one property whose name the hotel confirmed, with their room number, floor, room type and state " +
     "(available, maintenance, out of order or retired). There is no clean/dirty housekeeping " +
     "state. Use properties_list first to get the property id.",
   route: "GET /api/pms/properties/:propertyId/rooms",
