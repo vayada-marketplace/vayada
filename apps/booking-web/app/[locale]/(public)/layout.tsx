@@ -12,6 +12,7 @@ import {
   buildPublicHotelMetadata,
   fallbackHotelMetadata,
   fetchPublicHotel,
+  offlineHotelMetadata,
   requestProtocol,
   resolveHotelUrlPolicy,
   type PublicHotelMetadata,
@@ -47,14 +48,14 @@ export async function generateMetadata({
   if (!hotel) {
     // VAY-2459: an agency's address: its page title and description.
     const agency = await fetchPublicAgencyPage(slug);
-    return agency
-      ? buildPublicAgencyMetadata({
-          agency,
-          hostname,
-          protocol: requestProtocol(headersList),
-          locale,
-        })
-      : fallbackHotelMetadata;
+    if (agency)
+      return buildPublicAgencyMetadata({
+        agency,
+        hostname,
+        protocol: requestProtocol(headersList),
+        locale,
+      });
+    return hotel === null && agency === null ? offlineHotelMetadata : fallbackHotelMetadata;
   }
   const policy = resolveHotelUrlPolicy(hostname, requestProtocol(headersList), locale, hotel, slug);
   return buildPublicHotelMetadata({ hotel, policy });
@@ -95,7 +96,7 @@ function HotelStructuredData({
   hotel,
   policy,
 }: {
-  hotel: PublicHotelMetadata | null;
+  hotel: PublicHotelMetadata | null | undefined;
   policy: PublicHotelUrlPolicy | null;
 }) {
   if (!hotel || !policy) return null;

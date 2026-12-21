@@ -1,7 +1,7 @@
 import { cache } from "react";
 
+import { publicLookup } from "@/lib/server/publicLookup";
 import { bookingWebPublicApi } from "@/services/api/bookingWebPublic";
-import { PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS } from "@/services/api/bookingWebPublic";
 
 /**
  * Server-side hostname → hotel-slug resolver. Mirrors the client-edge
@@ -60,9 +60,9 @@ async function resolveSlugFromHostUncached(hostname: string): Promise<string | n
   }
 
   try {
-    const data = await bookingWebPublicApi.resolveHost(host, {
-      next: { revalidate: PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS },
-    });
+    const data = await publicLookup(`host:${host}`, (init) =>
+      bookingWebPublicApi.resolveHost(host, init),
+    );
     if (data?.slug) return data.slug;
   } catch {
     // fall through

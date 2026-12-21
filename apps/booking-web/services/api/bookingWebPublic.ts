@@ -1,9 +1,7 @@
 import type { Hotel } from "@/lib/types";
 
-import { ApiError, bookingWebPublic, type ApiRequestInit } from "./client";
+import { bookingWebPublic, isApiNotFound, type ApiRequestInit } from "./client";
 import { rememberReadyPhotoSizes } from "@/lib/readyPhotoSizes";
-
-export const PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS = 60;
 
 export type BookingWebPublicHotelResponse = {
   /** VAY-2666: the photos' ready sizes, by original-safe address (see lib/readyPhotoSizes). */
@@ -119,12 +117,7 @@ export const bookingWebPublicApi = {
     try {
       raw = await bookingWebPublic.get<unknown>(serverBookingWebApiUrl(path), init);
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        error.status === 404 &&
-        (error.detail as { message?: unknown } | null)?.message === "Agency page not found."
-      )
-        return null;
+      if (isApiNotFound(error, "Agency page not found.")) return null;
       throw error;
     }
     const stays = (raw as { stays?: unknown } | null)?.stays;
@@ -136,12 +129,23 @@ export const bookingWebPublicApi = {
     );
   },
 
-  async resolveHost(host: string, init?: ApiRequestInit): Promise<BookingWebPublicHostResponse> {
+  /** Null when the API says no hotel has this host; throws when it can't tell. */
+  async resolveHost(
+    host: string,
+    init?: ApiRequestInit,
+  ): Promise<BookingWebPublicHostResponse | null> {
     const path = `/api/booking-web/hosts/${encodeURIComponent(host)}`;
-    return bookingWebPublic.get<BookingWebPublicHostResponse>(
-      typeof window === "undefined" ? serverBookingWebApiUrl(path) : path,
-      init,
-    );
+    try {
+      const found = await bookingWebPublic.get<BookingWebPublicHostResponse>(
+        typeof window === "undefined" ? serverBookingWebApiUrl(path) : path,
+        init,
+      );
+      if (typeof found?.slug !== "string") throw new Error("Unreadable host answer.");
+      return found;
+    } catch (error) {
+      if (isApiNotFound(error, "Booking Web host not found.")) return null;
+      throw error;
+    }
   },
 
   async getHotel(

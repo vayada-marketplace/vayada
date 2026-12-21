@@ -5,29 +5,36 @@ import { routing } from "@/i18n/routing";
 import { resolvePublicHotelUrls } from "@/lib/server/publicUrls";
 import { fallbackHotelMetadata } from "@/lib/server/publicHotelMetadata";
 import { readAgencyPage, type AgencyPage } from "@/services/api/agencyPage";
-import { fetchApi } from "@/services/api/client";
+import { publicLookup } from "@/lib/server/publicLookup";
+import { bookingWebPublic, isApiNotFound } from "@/services/api/client";
 
-const REVALIDATE_SECONDS = 60;
-
-/** A live agency page for the link previews and the title (VAY-2459); null when there is none. */
-export const fetchPublicAgencyPage = cache(async (slug: string): Promise<AgencyPage | null> => {
-  const apiUrl =
-    process.env.BOOKING_WEB_API_URL ||
-    process.env.NEXT_PUBLIC_BOOKING_WEB_API_URL ||
-    "https://api.localhost";
-  try {
-    const res = await fetchApi(
-      `${apiUrl}/api/booking-web/agency-pages/${encodeURIComponent(slug)}`,
-      {
-        next: { revalidate: REVALIDATE_SECONDS },
-      },
-    );
-    if (!res.ok) return null;
-    return readAgencyPage(await res.json());
-  } catch {
-    return null;
-  }
-});
+/** A live agency page for the link previews and the title (VAY-2459); null when the API says there
+ * is none, undefined when it can't tell. */
+export const fetchPublicAgencyPage = cache(
+  async (slug: string): Promise<AgencyPage | null | undefined> => {
+    const apiUrl =
+      process.env.BOOKING_WEB_API_URL ||
+      process.env.NEXT_PUBLIC_BOOKING_WEB_API_URL ||
+      "https://api.localhost";
+    try {
+      return await publicLookup(`agency:${slug}`, async (init) => {
+        try {
+          return readAgencyPage(
+            await bookingWebPublic.get<unknown>(
+              `${apiUrl}/api/booking-web/agency-pages/${encodeURIComponent(slug)}`,
+              init,
+            ),
+          );
+        } catch (error) {
+          if (isApiNotFound(error, "Agency page not found.")) return null;
+          throw error;
+        }
+      });
+    } catch {
+      return undefined;
+    }
+  },
+);
 
 /** The agency page's title and description (Settings › page title, VAY-2457), its header image
  * for link previews, and its address in each of its languages. */

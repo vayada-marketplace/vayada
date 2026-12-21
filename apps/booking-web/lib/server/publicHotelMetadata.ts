@@ -3,8 +3,9 @@ import { cache } from "react";
 
 import { routing } from "@/i18n/routing";
 import { getRequestHost } from "@/lib/requestHost";
+import { publicLookup } from "@/lib/server/publicLookup";
 import { resolvePublicHotelUrls, type PublicHotelUrlPolicy } from "@/lib/server/publicUrls";
-import { fetchApi } from "@/services/api/client";
+import { bookingWebPublic, isApiNotFound } from "@/services/api/client";
 
 export type PublicHotelMetadata = {
   name?: string;
@@ -57,37 +58,43 @@ export const fallbackHotelMetadata: Metadata = {
   icons: { icon: [{ url: "/vayada-logo.png" }] },
 };
 
-export const PUBLIC_HOTEL_METADATA_REVALIDATE_SECONDS = 60;
+/** An address the API says has no live page, such as a suspended hotel's: not for search engines
+ * (VAY-2738). Never for one the API couldn't be asked about. */
+export const offlineHotelMetadata: Metadata = {
+  ...fallbackHotelMetadata,
+  robots: { index: false, follow: false },
+};
 
+/** Null when the API says this address has no live hotel, undefined when it can't tell. */
 export const fetchPublicHotel = cache(
-  async (slug: string, locale: string): Promise<PublicHotelMetadata | null> =>
-    fetchPublicHotelUncached(slug, locale),
+  async (slug: string, locale: string): Promise<PublicHotelMetadata | null | undefined> => {
+    const apiUrl =
+      process.env.BOOKING_WEB_API_URL ||
+      process.env.NEXT_PUBLIC_BOOKING_WEB_API_URL ||
+      "https://api.localhost";
+    const params = new URLSearchParams();
+    if (locale) params.set("locale", locale);
+    const qs = params.toString();
+    const path = `${encodeURIComponent(slug)}${qs ? `?${qs}` : ""}`;
+    try {
+      return await publicLookup(`hotel:${path}`, async (init) => {
+        try {
+          return toPublicHotelMetadata(
+            await bookingWebPublic.get<PublicHotelProfileResponse>(
+              `${apiUrl}/api/booking-web/hotels/${path}`,
+              init,
+            ),
+          );
+        } catch (error) {
+          if (isApiNotFound(error, "Booking Web hotel profile not found.")) return null;
+          throw error;
+        }
+      });
+    } catch {
+      return undefined;
+    }
+  },
 );
-
-async function fetchPublicHotelUncached(
-  slug: string,
-  locale: string,
-): Promise<PublicHotelMetadata | null> {
-  const apiUrl =
-    process.env.BOOKING_WEB_API_URL ||
-    process.env.NEXT_PUBLIC_BOOKING_WEB_API_URL ||
-    "https://api.localhost";
-  const params = new URLSearchParams();
-  if (locale) params.set("locale", locale);
-  const qs = params.toString();
-  try {
-    const res = await fetchApi(
-      `${apiUrl}/api/booking-web/hotels/${encodeURIComponent(slug)}${qs ? `?${qs}` : ""}`,
-      {
-        next: { revalidate: PUBLIC_HOTEL_METADATA_REVALIDATE_SECONDS },
-      },
-    );
-    if (!res.ok) throw new Error(`Booking Web API returned ${res.status}`);
-    return toPublicHotelMetadata((await res.json()) as PublicHotelProfileResponse);
-  } catch {
-    return null;
-  }
-}
 
 export function resolveHotelUrlPolicy(
   hostname: string,

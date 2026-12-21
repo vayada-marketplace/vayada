@@ -72,6 +72,7 @@ describe("public hotel layout: an address whose first part isn't a page language
       "/api/booking-web/hosts/booking.alpenrose.example",
       "/api/booking-web/hotels/hotel-alpenrose",
     ];
-    expect(apiCalls).toEqual([...lookup, ...lookup]);
+    // The metadata and the layout share one read of each.
+    expect(apiCalls).toEqual(lookup);
   });
 });
