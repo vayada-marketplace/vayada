@@ -104,7 +104,7 @@ describe.skipIf(!url)("public nearby live PostgreSQL gates", () => {
         propertyId,
         JSON.stringify([
           { placeId: "hidden-beach", category: "nature" },
-          { placeId: "cafe", category: "food" },
+          { placeId: "sunset-cafe", category: "food" },
         ]),
       ],
     );
@@ -122,7 +122,7 @@ describe.skipIf(!url)("public nearby live PostgreSQL gates", () => {
       latitude: -1.13,
       longitude: 1.01,
     });
-    // Guests get only the host's own places in v1 (VAY-2326), not the Google suggestion "cafe".
+    // Guests get only the host's own places in v1 (VAY-2326), not the Google suggestion "sunset-cafe".
     expect(result?.public).toMatchObject({
       status: "ready",
       places: [{ source: "custom", name: "Our beach", favorite: true }],
@@ -135,7 +135,7 @@ describe.skipIf(!url)("public nearby live PostgreSQL gates", () => {
       "-1.125",
       "1.005",
       "hidden-beach",
-      "cafe",
+      "sunset-cafe",
       "profileRevision",
       "retryAfter",
     ])

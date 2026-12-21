@@ -57,6 +57,15 @@ const hostContact = (db: pg.PoolClient, propertyId: string) =>
   );
 
 /** cal500: the PMS calendar route over this transaction: each night's occupied rooms by room type. */
+/** VAY-2739: takes the hotel's page offline, as an administrator's Suspend does. */
+async function suspend(db: pg.PoolClient, propertyId: string) {
+  const { rowCount } = await db.query(
+    "UPDATE hotel_catalog.properties SET lifecycle_status='suspended' WHERE id=$1",
+    [propertyId],
+  );
+  expect(rowCount).toBe(1);
+}
+
 async function calendarOccupancy(db: pg.PoolClient, organizationId: string, propertyId: string) {
   const app = Fastify({ logger: false });
   app.decorateRequest("authContext", null);
@@ -221,6 +230,9 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
     "repository-stay-cancel-guest-route-mixed-terms",
     // VAY-2320: a non-refundable room beside partial-refund rooms; each keeps by its own terms.
     "repository-stay-cancel-guest-route-non-refundable-room",
+    // VAY-2739: the hotel's page is offline; its guests keep their booking.
+    "repository-stay-cancel-guest-route-suspended",
+    "repository-stay-cancel-guest-paid-card-suspended",
     "repository-stay-cancel-guest-paid-card-non-refundable-room",
     "repository-stay-cancel-guest-paid-bank-transfer-non-refundable-room",
     "repository-stay-cancel-guest-paid-card",
@@ -1100,6 +1112,7 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           "INSERT INTO hotel_catalog.property_slugs(property_id,slug,purpose) VALUES($1,$2,'canonical')",
           [propertyId, propertyId],
         );
+        if (scenario.endsWith("-suspended")) await suspend(db, propertyId);
         await db.query(
           `INSERT INTO booking.booking_guests(guest_booking_id,guest_role,first_name,last_name,email)
            VALUES($1,'booker','Jane','Guest','jane@example.test')`,
@@ -1134,12 +1147,56 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           occurredAt: new Date("2026-09-21T08:00:00Z"),
         });
         const guest = { guest_email: "jane@example.test" };
+        await db.query("SAVEPOINT booked_hotel");
+        await db.query(
+          `INSERT INTO hotel_catalog.property_contact_channels
+             (property_id,channel_type,value,source_system,purpose,is_public)
+           VALUES($1,'email','stay@example.test','platform','guest',true),
+                 ($1,'phone','+49 30 000000','platform','operations',false)`,
+          [propertyId],
+        );
+        await db.query(
+          `INSERT INTO hotel_catalog.property_policy_summaries
+             (property_id,check_in_time,check_in_until,check_out_time)
+           VALUES($1,'15:00','22:00','11:00')
+           ON CONFLICT (property_id) DO UPDATE SET check_in_time=EXCLUDED.check_in_time,
+             check_in_until=EXCLUDED.check_in_until, check_out_time=EXCLUDED.check_out_time`,
+          [propertyId],
+        );
+        await db.query(
+          `INSERT INTO hotel_catalog.property_locations(property_id,country_code,timezone)
+           VALUES($1,'DE','Europe/Berlin')
+           ON CONFLICT (property_id) DO UPDATE SET country_code='DE', timezone='Europe/Berlin'`,
+          [propertyId],
+        );
         // VAY-2320: the guest's booking lists each room with its own type, guests, meal and terms.
         const looked = (await adapter.lookup(
           propertyId,
           { bookingReference: bookingId, guestEmail: "jane@example.test" },
           context("l"),
-        )) as { bookedRooms?: unknown };
+        )) as { bookedRooms?: unknown; hotel?: unknown };
+        // VAY-2739: the hotel's public contacts and arrival times come with a found booking only.
+        expect(looked.hotel).toEqual({
+          contact: { email: "stay@example.test", phone: "", whatsapp: "" },
+          checkInTime: "15:00",
+          checkInUntil: "22:00",
+          checkOutFrom: null,
+          checkOutTime: "11:00",
+          timezone: "Europe/Berlin",
+          country: "DE",
+        });
+        // A wrong email or reference looks the same as ever, and says nothing of the hotel.
+        for (const [bookingReference, guestEmail] of [
+          [bookingId, "other@example.test"],
+          ["VAY-000000000000", "jane@example.test"],
+        ])
+          await expect(
+            adapter.lookup(
+              propertyId,
+              { bookingReference, guestEmail },
+              context(`l-${guestEmail}-${bookingReference}`),
+            ),
+          ).rejects.toMatchObject({ statusCode: 404, message: "Booking not found." });
         // With mixed terms the second room type is free until a week before arrival, or
         // non-refundable. A partial refund names its last refunding step, 7 days before (VAY-2428).
         expect(looked.bookedRooms).toEqual(
@@ -1157,6 +1214,7 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
                   : { kind: "partial_refund", days: 7 },
           })),
         );
+        await db.query("ROLLBACK TO SAVEPOINT booked_hotel");
         // VAY-2360: the confirmation page gets the booked terms the cancel route works from, and the
         // exact place, by the booking's id and the guest's email only.
         await db.query(
@@ -1671,6 +1729,7 @@ describe.skipIf(!url)("replacement PMS inventory adoption PostgreSQL", () => {
           "INSERT INTO hotel_catalog.property_slugs(property_id,slug,purpose) VALUES($1,$2,'canonical')",
           [propertyId, propertyId],
         );
+        if (scenario.endsWith("-suspended")) await suspend(db, propertyId);
         await db.query(
           `INSERT INTO booking.booking_guests(guest_booking_id,guest_role,first_name,last_name,email)
            VALUES($1,'booker','Jane','Guest','jane@example.test')`,

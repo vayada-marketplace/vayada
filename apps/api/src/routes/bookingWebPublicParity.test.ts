@@ -1019,6 +1019,51 @@ describe("Booking Web public bootstrap parity", () => {
       await failing.close();
     });
 
+    it("lets an offline hotel's own domain find its slug and its lookups only (VAY-2739)", async () => {
+      const online = createProfileRepository(legacyCustomDomainHotel, {});
+      const slugs: Record<string, string> = {
+        "book.offline.example": "offline-hotel",
+        "book.alpenrose.example": "hotel-alpenrose",
+      };
+      const app = lookupApp({
+        repository: {
+          ...online,
+          findSlugByVerifiedDomain: async (domain) => slugs[domain] ?? null,
+        },
+      });
+      const read = (host: string) => app.inject(`/api/booking-web/hosts/${host}/offline`);
+      const offline = await read("book.offline.example");
+      expect(offline.statusCode).toBe(200);
+      expect(offline.json()).toEqual({ slug: "offline-hotel" });
+      expect(offline.headers["cache-control"]).toBe("no-store");
+      // An online hotel's domain, an unknown one and a vayada address answer alike.
+      for (const host of [
+        "book.alpenrose.example",
+        "book.removed.example",
+        "offline-hotel.booking.vayada.com",
+      ]) {
+        const answer = await read(host);
+        expect(answer.statusCode).toBe(404);
+        expect(answer.json()).toMatchObject({ message: "Booking Web host not found." });
+      }
+
+      const origin = "https://book.offline.example";
+      const allowed = async (url: string) =>
+        (
+          await app.inject({
+            method: "OPTIONS",
+            url,
+            headers: { origin, "access-control-request-method": "POST" },
+          })
+        ).headers["access-control-allow-origin"];
+      const hotels = "/api/booking-web/hotels";
+      expect(await allowed(`${hotels}/offline-hotel/bookings/lookup`)).toBe(origin);
+      expect(await allowed(`${hotels}/hotel-alpenrose/bookings/lookup`)).toBeUndefined();
+      expect(await allowed(`${hotels}/offline-hotel`)).toBeUndefined();
+      expect(await allowed(`${hotels}/offline-hotel/bookings`)).toBeUndefined();
+      await app.close();
+    });
+
     it("lets a hotel's verified custom domain read its own lookups, and nothing else", async () => {
       const otherHotel = { ...legacyHotel, id: "booking_hotel_other", slug: "other-hotel" };
       const repository = createProfileRepository(legacyCustomDomainHotel, {

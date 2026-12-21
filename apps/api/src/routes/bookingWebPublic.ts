@@ -586,6 +586,21 @@ export async function registerBookingWebPublicRoutes(
     return response;
   });
 
+  // VAY-2739: a hotel whose page is offline (suspended) keeps its guests' booking lookup, on its own
+  // domain too. Only the slug, which the lookup's address needs; an online hotel's domain, and one
+  // that isn't (or is no longer) a hotel's, answer as an unknown host does above.
+  app.get<{ Params: BookingWebHostParams }>("/hosts/:host/offline", async (request, reply) => {
+    const slug = await offlineSlugOfDomain(
+      options.profileRepository,
+      normalizeHost(request.params.host),
+    );
+    if (!slug) throw createHttpError(404, "Booking Web host not found.");
+    reply.header("Cache-Control", "no-store");
+    reply.header("X-Robots-Tag", "noindex");
+    reply.header("X-Vayada-RateLimit-Policy", "public-booking-web-host-read");
+    return { slug };
+  });
+
   app.get<{ Params: BookingWebHotelParams }>("/hotels/:slug", async (request, reply) => {
     const profile = await options.profileRepository.findProfileBySlug(request.params.slug);
     if (!profile) {
@@ -1180,8 +1195,19 @@ const AGENCY_STAY_PRICES_LIMIT = 30;
 const PHOTO_SIZES_DEADLINE_MS = 500;
 const AGENCY_STAY_PRICES_BUSY = "AGENCY_STAY_PRICES_BUSY";
 
+/** The slug of an offline hotel by its verified own domain; null for an online hotel's. */
+async function offlineSlugOfDomain(
+  repository: PublicHotelProfileRepository,
+  domain: string,
+): Promise<string | null> {
+  if (!domain || slugFromKnownBookingHost(domain)) return null;
+  const slug = await repository.findSlugByVerifiedDomain?.(domain);
+  if (!slug || (await repository.findProfileByCustomDomain?.(domain))) return null;
+  return slug;
+}
+
 /** A hotel's verified custom domain may read that hotel's lookups and Concierge offers, and no
- * other hotel's. */
+ * other hotel's. An offline hotel's may read its lookups only (VAY-2739). */
 async function isOwnCustomDomainLookup(
   request: FastifyRequest,
   repository: PublicHotelProfileRepository,
@@ -1190,10 +1216,14 @@ async function isOwnCustomDomainLookup(
   const slug = (BOOKING_LOOKUP_PATH.exec(path) ?? CONCIERGE_OFFER_PATH.exec(path))?.[1];
   const origin = request.headers.origin;
   if (!slug || !isHttpsOrigin(origin) || isAllowedBookingWebOrigin(origin)) return false;
-  const profile = await repository.findProfileByCustomDomain?.(
-    normalizeHost(new URL(origin).hostname),
-  );
-  if (!profile) return false;
+  const domain = normalizeHost(new URL(origin).hostname);
+  const profile = await repository.findProfileByCustomDomain?.(domain);
+  if (!profile) {
+    const offline = BOOKING_LOOKUP_PATH.test(path)
+      ? await repository.findSlugByVerifiedDomain?.(domain)
+      : null;
+    return !!offline && encodeURIComponent(offline).toLowerCase() === slug.toLowerCase();
+  }
   if (encodeURIComponent(profile.hotel.slug).toLowerCase() === slug.toLowerCase()) return true;
   // A page loaded before the hotel changed its slug still asks with the old one.
   let requested: string;
@@ -2429,6 +2459,7 @@ export function createTargetBookingWebCheckoutAdapter(
           ...serializeTargetBooking(booking),
           confirmationToken: confirmation.token,
           confirmationTokenExpiresAt: confirmation.expiresAt,
+          hotel: await loadBookedHotel(client, property),
         };
         await recordTargetCheckoutCommand(client, {
           propertyId: property.propertyId,
@@ -3126,6 +3157,55 @@ export async function resolveTargetHistoricalBookingProperty(
     throw createHttpError(404, "Booking Web hotel target not found.");
   }
   return property;
+}
+
+/** VAY-2739: what a guest who found their booking needs of the hotel while its page is offline: its
+ * public contacts, arrival times and zone. Read only after the reference and email matched. */
+async function loadBookedHotel(
+  pool: BookingWebQueryExecutor,
+  property: TargetCheckoutPropertyRow,
+): Promise<Record<string, unknown>> {
+  const result = await pool.query<{
+    timezone: string | null;
+    country: string | null;
+    checkInTime: string | null;
+    checkInUntil: string | null;
+    checkOutFrom: string | null;
+    checkOutTime: string | null;
+    contacts: Record<string, string> | null;
+  }>(
+    `SELECT location.timezone, location.country_code AS country,
+       to_char(policy.check_in_time, 'HH24:MI') AS "checkInTime",
+       to_char(policy.check_in_until, 'HH24:MI') AS "checkInUntil",
+       to_char(policy.check_out_from, 'HH24:MI') AS "checkOutFrom",
+       to_char(policy.check_out_time, 'HH24:MI') AS "checkOutTime",
+       (SELECT jsonb_object_agg(contact.channel_type, contact.value)
+        FROM (SELECT DISTINCT ON (channel_type) channel_type, value
+              FROM hotel_catalog.property_contact_channels
+              WHERE property_id = p.id AND is_public
+                AND channel_type IN ('email', 'phone', 'whatsapp')
+              ORDER BY channel_type, value) contact) AS contacts
+     FROM hotel_catalog.properties p
+     LEFT JOIN hotel_catalog.property_locations location ON location.property_id = p.id
+     LEFT JOIN hotel_catalog.property_policy_summaries policy ON policy.property_id = p.id
+     WHERE p.id = $1::uuid`,
+    [property.propertyId],
+  );
+  const row = result.rows[0];
+  const contacts = row?.contacts ?? {};
+  return {
+    contact: {
+      email: contacts["email"] ?? "",
+      phone: contacts["phone"] ?? "",
+      whatsapp: contacts["whatsapp"] ?? "",
+    },
+    checkInTime: row?.checkInTime ?? "",
+    checkInUntil: row?.checkInUntil ?? null,
+    checkOutFrom: row?.checkOutFrom ?? null,
+    checkOutTime: row?.checkOutTime ?? "",
+    timezone: row?.timezone ?? property.timezone,
+    country: row?.country ?? "",
+  };
 }
 
 export async function loadTargetCheckoutConfig(

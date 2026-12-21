@@ -12,6 +12,7 @@ import {
   configureActiveBookingPublicationGate,
   lockActiveBookingPublication,
 } from "./domains/activeBookingPublicationGate.js";
+import { removePublicExposure } from "./domains/platformPropertyLifecycleCommandRepository.js";
 import {
   serializePublicHotelProfileProjection,
   type PublicHotelProfileReadPool,
@@ -87,6 +88,44 @@ describe.skipIf(!TEST_DATABASE_URL)("active Booking publication reads in Postgre
     await expect(repository.findProfileByCustomDomain?.(hostname)).resolves.toMatchObject({
       hotel: { propertyId: propertyB },
     });
+  });
+
+  it("gives an own domain's slug whether or not the page is online (VAY-2739)", async () => {
+    const slugOf = (domain: string) => repository.findSlugByVerifiedDomain!(domain);
+    const lifecycle = (status: string) =>
+      admin.query("UPDATE hotel_catalog.properties SET lifecycle_status = $2 WHERE id = $1::uuid", [
+        propertyA,
+        status,
+      ]);
+    await lifecycle("active");
+    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
+    // An administrator's Suspend: the status, and the live page goes.
+    await lifecycle("suspended");
+    await removePublicExposure(
+      admin as unknown as Parameters<typeof removePublicExposure>[0],
+      { propertyId: propertyA, reason: "test" } as Parameters<typeof removePublicExposure>[1],
+      new Date(),
+    );
+    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
+    // The page itself is offline, and it sells nothing; the guests' bookings are still found.
+    await expect(repository.findProfileByCustomDomain?.(hostname)).resolves.toBeNull();
+    await expect(resolveTargetCheckoutProperty(pool, "hotel-alpenrose")).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    await expect(
+      resolveTargetHistoricalBookingProperty(pool, "hotel-alpenrose"),
+    ).resolves.toMatchObject({ propertyId: propertyA });
+
+    await expect(slugOf("book.unknown.example")).resolves.toBeNull();
+    await admin.query(
+      `UPDATE hotel_catalog.property_domains
+       SET verification_status = 'pending', verified_at = NULL, canonical_when_verified = FALSE
+       WHERE hostname = $1`,
+      [hostname],
+    );
+    await expect(slugOf(hostname)).resolves.toBeNull();
+    await admin.query("DELETE FROM hotel_catalog.property_domains WHERE hostname = $1", [hostname]);
+    await expect(slugOf(hostname)).resolves.toBeNull();
   });
 
   it("resolves Catalog redirects only through the pointed active revision", async () => {
