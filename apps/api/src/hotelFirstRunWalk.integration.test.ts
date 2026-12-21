@@ -1171,6 +1171,8 @@ describe.skipIf(!url)(
           checked: true,
           ready: false,
           live: false,
+          photosChecked: true,
+          warnings: [{ code: "hotel_photos_missing" }],
         });
 
         await mcp.change("listing_source_set", {
@@ -1227,6 +1229,17 @@ describe.skipIf(!url)(
           }),
         ).rejects.toThrow(/no tool answered the id/);
         await mcp.change("room_amenities_set", { propertyId, roomTypeId, amenities: ["wifi"] });
+        // VAY-2742: the hotel has photos by now, this room type none yet.
+        expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({
+          photosChecked: true,
+          warnings: [
+            {
+              code: "room_photos_missing",
+              message: 'The room type "Pool Villa" has no photos yet.',
+              roomTypeId,
+            },
+          ],
+        });
         await mcp.change("room_photos_import", { propertyId, roomTypeId, urls: [photo("room")] });
         await mcp.change("booking_design_set", {
           propertyId,
@@ -1256,6 +1269,8 @@ describe.skipIf(!url)(
         expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({
           ready: true,
           missing: [],
+          photosChecked: true,
+          warnings: [],
         });
         const published = await mcp.change("booking_page_publish", { propertyId });
         const status = () =>

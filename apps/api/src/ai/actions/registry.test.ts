@@ -229,7 +229,9 @@ describe("the registry", () => {
   it("lets the AI run exactly the routes of registered actions", () => {
     // A read whose URL a change action also posts to (VAY-2724: the publication review and
     // booking_page_publish) lets that POST through for the change, not for the read.
-    const changeUrls = new Set(CHANGE_ACTIONS.map((change) => change.routeUrl));
+    const changeUrls = new Set(
+      CHANGE_ACTIONS.filter((change) => change.method === "POST").map((change) => change.routeUrl),
+    );
     for (const action of [...ROUTE_ACTIONS, ...INTERNAL_ACTIONS]) {
       expect(aiActionRouteGate.allowsRoute("GET", action.routeUrl)).toBe(true);
       expect(aiActionRouteGate.allowsRoute("POST", action.routeUrl)).toBe(

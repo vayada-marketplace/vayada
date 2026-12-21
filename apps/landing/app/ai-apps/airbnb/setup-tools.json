@@ -1,7 +1,7 @@
 [
   {
     "name": "setup_status_get",
-    "description": "Says what one property's setup still needs before its booking page can go live, as the checks behind Publish in vayada see it now: `ready` is true when nothing blocks publishing, `live` is true when a version of the booking page is online. `missing` lists each open step once with the hotel's own wording (`message`), its setup step and a code; `waiting` is true for a step nobody needs to act on (e.g. photos still processing). `checked` is false when vayada couldn't run the checks right now: try again in a minute. Call it after filling in a new hotel to see what is left, and before booking_page_publish."
+    "description": "Says what one property's setup still needs before its booking page can go live, as the checks behind Publish in vayada see it now: `ready` is true when nothing blocks publishing, `live` is true when a version of the booking page is online. `missing` lists each open step once with the hotel's own wording (`message`), its setup step and a code; `waiting` is true for a step nobody needs to act on (e.g. photos still processing). `checked` is false when vayada couldn't run the checks right now: try again in a minute. `warnings` don't block publishing: until the first publish, they name the hotel and each room type without photos. Tell the person and ask for photos. `photosChecked` is false when vayada couldn't check them all. Call it after filling in a new hotel to see what is left, and before booking_page_publish."
   },
   {
     "name": "listing_source_set",
@@ -53,6 +53,6 @@
   },
   {
     "name": "booking_page_publish",
-    "description": "Publishes the property's booking page: its current setup goes online for guests and replaces the version live now, as Publish in vayada does. vayada checks the setup first and refuses when it isn't ready. Publishing then takes up to a minute: change_status says whether it is live yet, or why it failed. Only the account's owner or operator can publish. Calling this tool makes the change at once in vayada, as the person you are connected as: only call it when the person asked for this exact change. The answer says how it went and how to undo it."
+    "description": "Publishes the property's booking page: its current setup goes online for guests and replaces the version live now, as Publish in vayada does. vayada checks the setup first and refuses when it isn't ready. Publishing then takes up to a minute: change_status says whether it is live yet, or why it failed. Only the account's owner or operator can publish. Before a hotel's first publish, call setup_status_get: when its `warnings` name missing photos, tell the person which ones and ask for photos first. They can come from the hotel's own Airbnb listing or be added in Booking Admin. Without photos, publish only when the person still wants to. Calling this tool makes the change at once in vayada, as the person you are connected as: only call it when the person asked for this exact change. The answer says how it went and how to undo it."
   }
 ]

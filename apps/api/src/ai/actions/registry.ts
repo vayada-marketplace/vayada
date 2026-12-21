@@ -64,7 +64,12 @@ import { roomsList } from "./roomsList.js";
 import { roomTypesList } from "./roomTypesList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
-import { bookingPublicationReviewRead, setupStatusGet } from "./setupStatus.js";
+import {
+  bookingPublicationReviewRead,
+  hotelPhotosRead,
+  roomPhotosRead,
+  setupStatusGet,
+} from "./setupStatus.js";
 import { whyNotBookable } from "./whyNotBookable.js";
 
 /** Reads only combined actions use: past the delegation gate, never offered (VAY-2509). */
@@ -72,6 +77,9 @@ export const INTERNAL_ACTIONS: readonly RouteAction[] = assertInternalReads([
   ...INTERNAL_READS,
   // VAY-2724: setup_status_get reads the booking page's publication review.
   bookingPublicationReviewRead,
+  // VAY-2742: and which photos the hotel and its rooms have.
+  hotelPhotosRead,
+  roomPhotosRead,
 ]);
 
 export const AI_ACTIONS: readonly AiAction[] = assertRegistry([

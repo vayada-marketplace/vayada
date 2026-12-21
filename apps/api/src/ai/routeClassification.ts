@@ -361,7 +361,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/hotel-setup/properties/:propertyId/route": later(),
   "PUT /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId": later(),
   "POST /api/hotel-setup/properties/:propertyId/setup-drafts/:stepId/reset": later(),
-  "GET /api/hotel-setup/properties/:propertyId/steps/present-hotel": later(),
   // VAY-2729: the read listing_source_set@1 is read from.
   "GET /api/hotel-setup/properties/:propertyId/listing-source": later(),
   // VAY-2723: the person's "this is my own listing" tick on the AI connect page.
@@ -660,7 +659,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   ),
   "GET /api/pms/properties/:propertyId/room-blocks": later(),
   "PATCH /api/pms/properties/:propertyId/room-blocks/:blockId": later(),
-  "GET /api/pms/properties/:propertyId/room-publication-snapshot": later(),
   "DELETE /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),
   "GET /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),
   "PATCH /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),
