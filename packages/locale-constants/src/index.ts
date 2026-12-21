@@ -120,6 +120,8 @@ export const CURRENCY_OPTIONS: CurrencyOption[] = [
 /**
  * The currency a new hotel starts with, from its country (ISO 3166-1 alpha-2). Only currencies in
  * CURRENCY_OPTIONS; countries without their own supported currency start in EUR and can change it (VAY-2247).
+ * Hungary, Japan, South Korea and Vietnam are such countries: vayada can't price in HUF, JPY, KRW or VND
+ * (PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1), so a hotel that starts in one can't be set up (VAY-2737).
  */
 const COUNTRY_DEFAULT_CURRENCY: Readonly<Record<string, string>> = Object.freeze({
   AE: "AED",
@@ -133,11 +135,8 @@ const COUNTRY_DEFAULT_CURRENCY: Readonly<Record<string, string>> = Object.freeze
   DK: "DKK",
   GB: "GBP",
   HK: "HKD",
-  HU: "HUF",
   ID: "IDR",
   IN: "INR",
-  JP: "JPY",
-  KR: "KRW",
   LK: "LKR",
   MX: "MXN",
   MY: "MYR",
@@ -152,7 +151,6 @@ const COUNTRY_DEFAULT_CURRENCY: Readonly<Record<string, string>> = Object.freeze
   TH: "THB",
   TR: "TRY",
   US: "USD",
-  VN: "VND",
   // Countries that use the US dollar (VAY-2737).
   EC: "USD",
   PA: "USD",

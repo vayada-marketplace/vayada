@@ -1,24 +1,20 @@
-// VAY-2737: an AI app can set a new hotel's first price in every currency a hotel can have.
-import {
-  COUNTRY_OPTIONS,
-  CURRENCY_OPTIONS,
-  defaultCurrencyForCountry,
-} from "@vayada/locale-constants";
+// VAY-2737: an AI app can set a new hotel's first price in every currency vayada can price in, and
+// every country's new hotel starts in one of them.
+import { COUNTRY_OPTIONS, defaultCurrencyForCountry } from "@vayada/locale-constants";
 import { describe, expect, it } from "vitest";
 
 import { pricesSetInitial } from "../ai/actions/pricesSetInitial.js";
 import { AI_FIRST_PRICE_CEILING } from "./aiPriceLimits.js";
+import { PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1 } from "./pmsPricingCurrencyCapabilities.js";
 
 /** One euro in each currency, from the sources AI_FIRST_PRICE_CEILING names. */
 const PER_EURO: Readonly<Record<string, number>> = {
   // European Central Bank reference rates, 2026-12-18.
   EUR: 1,
   USD: 1.0704,
-  JPY: 172.87,
   CZK: 24.5,
   DKK: 7.4756,
   GBP: 0.83648,
-  HUF: 365.7,
   PLN: 4.4383,
   RON: 5.3497,
   SEK: 11.283,
@@ -32,7 +28,6 @@ const PER_EURO: Readonly<Record<string, number>> = {
   HKD: 8.3868,
   IDR: 19717.36,
   INR: 98.813,
-  KRW: 1439.74,
   MXN: 21.3959,
   MYR: 4.4807,
   NZD: 1.9989,
@@ -43,7 +38,6 @@ const PER_EURO: Readonly<Record<string, number>> = {
   AED: 3.9233,
   LKR: 356.15,
   RUB: 88.643,
-  VND: 27837.86,
   // Fixed when the country joined the euro.
   BGN: 1.95583,
   HRK: 7.5345,
@@ -57,7 +51,7 @@ const refusal = (currency: string, pricePerNight: string) =>
   );
 
 describe("an AI app's first price in every hotel currency (VAY-2737)", () => {
-  it.each(CURRENCY_OPTIONS.map(({ code }) => code))(
+  it.each(PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1.map(String))(
     "takes a price in %s up to its limit",
     (code) => {
       const ceiling = AI_FIRST_PRICE_CEILING[code];
@@ -70,15 +64,19 @@ describe("an AI app's first price in every hotel currency (VAY-2737)", () => {
     },
   );
 
-  it("takes a price in the currency each country's new hotel starts with", () => {
+  it("starts every country's new hotel in a currency vayada can price in, with a limit", () => {
+    const supported = new Set(PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1.map(String));
     for (const { code } of COUNTRY_OPTIONS) {
       const currency = defaultCurrencyForCountry(code);
-      expect(refusal(currency, AI_FIRST_PRICE_CEILING[currency] ?? "1"), code).toBeNull();
+      expect(supported.has(currency), `${code}: ${currency}`).toBe(true);
+      expect(refusal(currency, AI_FIRST_PRICE_CEILING[currency]!), code).toBeNull();
     }
   });
 
   it("keeps every limit near 1,000 euros at the rates it was set from", () => {
-    expect(Object.keys(PER_EURO).sort()).toEqual(Object.keys(AI_FIRST_PRICE_CEILING).sort());
+    const limited = Object.keys(AI_FIRST_PRICE_CEILING).sort();
+    expect(limited).toEqual(PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1.map(String).sort());
+    expect(limited).toEqual(Object.keys(PER_EURO).sort());
     for (const [currency, ceiling] of Object.entries(AI_FIRST_PRICE_CEILING)) {
       const euros = Number(ceiling) / PER_EURO[currency]!;
       expect(euros, currency).toBeGreaterThan(880);
