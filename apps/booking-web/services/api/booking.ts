@@ -10,6 +10,19 @@ import { bookingWebDirect, bookingWebPublic } from "./client";
 export interface BookingLookupResponse extends Booking {
   confirmationToken: string;
   confirmationTokenExpiresAt: string;
+  /** VAY-2739: the hotel's public contacts and arrival times, shown while its page is offline.
+   * An older API leaves it out. */
+  hotel?: BookedHotel;
+}
+
+export interface BookedHotel {
+  contact: { email: string; phone: string; whatsapp: string };
+  checkInTime: string;
+  checkInUntil: string | null;
+  checkOutFrom: string | null;
+  checkOutTime: string;
+  timezone: string;
+  country: string;
 }
 
 export interface BankDetails {

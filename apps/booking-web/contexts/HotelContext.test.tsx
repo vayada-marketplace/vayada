@@ -13,6 +13,7 @@ import {
   useAddons,
   useAgencyPage,
   useHotel,
+  useHotelIfOnline,
   useSlug,
   useStayPath,
 } from "./HotelContext";
@@ -454,4 +455,38 @@ it("says a stay gone since the agency's read is not online, without Retry", asyn
   } finally {
     cleanup();
   }
+});
+
+it("opens only My Booking while the hotel's page is offline (VAY-2739)", async () => {
+  getHotel.mockRejectedValue(notFound("Booking Web hotel profile not found."));
+  getAddons.mockResolvedValue([]);
+  function Probe() {
+    const hotel = useHotelIfOnline();
+    const { slug } = useSlug();
+    return createElement("p", null, `${slug}: ${hotel ? "hotel" : "no hotel"}`);
+  }
+  for (const [address, opens] of [
+    ["/my-booking", true],
+    ["/de/my-booking", true],
+    ["/", false],
+    ["/book", false],
+    ["/booking/VAY-1", false],
+    ["/stays/other/my-booking", false],
+  ] as const) {
+    path.current = address;
+    const view = await renderProvider(createElement(Probe), "offline-hotel");
+    expect(view.container.textContent).toContain(
+      opens ? "offline-hotel: no hotel" : "This booking page isn't online right now",
+    );
+    view.cleanup();
+    getHotel.mockRejectedValue(notFound("Booking Web hotel profile not found."));
+    getAgencyPage.mockRejectedValue(notFound("Agency page not found."));
+    getAddons.mockResolvedValue([]);
+  }
+  // An API that fails isn't a hotel that's offline: Retry, as before.
+  getHotel.mockRejectedValue(new ApiError("Down", 503, null));
+  path.current = "/my-booking";
+  const down = await renderProvider(createElement(Probe), "offline-hotel");
+  expect(down.container.textContent).toContain("Unable to Load Hotel");
+  down.cleanup();
 });

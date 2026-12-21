@@ -12,7 +12,10 @@ import {
   configureActiveBookingPublicationGate,
   lockActiveBookingPublication,
 } from "./domains/activeBookingPublicationGate.js";
-import { removePublicExposure } from "./domains/platformPropertyLifecycleCommandRepository.js";
+import {
+  removePublicExposure,
+  retireProperty,
+} from "./domains/platformPropertyLifecycleCommandRepository.js";
 import {
   serializePublicHotelProfileProjection,
   type PublicHotelProfileReadPool,
@@ -112,6 +115,19 @@ describe.skipIf(!TEST_DATABASE_URL)("active Booking publication reads in Postgre
     await expect(resolveTargetCheckoutProperty(pool, "hotel-alpenrose")).rejects.toMatchObject({
       statusCode: 404,
     });
+    await expect(
+      resolveTargetHistoricalBookingProperty(pool, "hotel-alpenrose"),
+    ).resolves.toMatchObject({ propertyId: propertyA });
+
+    // Bookings of a retired hotel stay too (Retire is refused while any is still to come).
+    await retireProperty(
+      admin as unknown as Parameters<typeof retireProperty>[0],
+      { propertyId: propertyA, audit: { actorUserId: userId } } as Parameters<
+        typeof retireProperty
+      >[1],
+      new Date(),
+    );
+    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
     await expect(
       resolveTargetHistoricalBookingProperty(pool, "hotel-alpenrose"),
     ).resolves.toMatchObject({ propertyId: propertyA });
