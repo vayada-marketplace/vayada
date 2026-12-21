@@ -148,12 +148,12 @@ describe("setup_status_get warns about missing photos (VAY-2742)", () => {
       warnings: [
         {
           code: "hotel_photos_missing",
-          message: "The hotel has no photos yet.",
+          message: "The hotel has no photos for guests yet.",
           roomTypeId: null,
         },
         {
           code: "room_photos_missing",
-          message: 'The room type "Garden" has no photos yet.',
+          message: 'The room type "Garden" has no photos for guests yet.',
           roomTypeId: GARDEN,
         },
       ],
@@ -191,7 +191,7 @@ describe("setup_status_get warns about missing photos (VAY-2742)", () => {
     expect(await status({ hotel: hotelWith(null), published: true })).toMatchObject({
       reads: ["booking_publication_review_read"],
       live: true,
-      photosChecked: true,
+      photosChecked: null,
       warnings: [],
     });
   });

@@ -85,8 +85,8 @@ export const bookingPagePublish = defineChangeAction({
     "says whether it is live yet, or why it failed. Only the account's owner or operator can " +
     "publish. Before a hotel's first publish, call setup_status_get: when its `warnings` name " +
     "missing photos, tell the person which ones and ask for photos first. They can come from " +
-    "the hotel's own Airbnb listing or be added in Booking Admin. Without photos, publish only " +
-    "when the person still wants to.",
+    "the hotel's own Airbnb listing or be added in Booking Admin. When `photosChecked` is false, " +
+    "say that vayada couldn't check the photos. Then publish only when the person still wants to.",
   route: "POST /api/hotel-setup/properties/:propertyId/publications/booking",
   body: z.strictObject({
     expectedActiveContentRevisionId: z.uuid().nullable(),

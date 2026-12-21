@@ -1235,7 +1235,7 @@ describe.skipIf(!url)(
           warnings: [
             {
               code: "room_photos_missing",
-              message: 'The room type "Pool Villa" has no photos yet.',
+              message: 'The room type "Pool Villa" has no photos for guests yet.',
               roomTypeId,
             },
           ],

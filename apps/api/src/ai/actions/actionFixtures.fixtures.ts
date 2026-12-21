@@ -773,7 +773,7 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     input: (propertyId) => ({ propertyId }),
   },
   {
-    action: "setup_status_get@1",
+    action: "setup_status_get@2",
     appOptions: () => ({
       ...publicationReview(),
       ...hotelPhotos({ coverMediaObjectId: null, galleryMediaObjectIds: [] }),

@@ -120,7 +120,11 @@ export function hotelPhotoWarnings(answer: z.infer<typeof hotelPhotosRead.output
   const { coverMediaObjectId, galleryMediaObjectIds } = answer.profile.media;
   if (coverMediaObjectId !== null || galleryMediaObjectIds.length > 0) return [];
   return [
-    { code: "hotel_photos_missing", message: "The hotel has no photos yet.", roomTypeId: null },
+    {
+      code: "hotel_photos_missing",
+      message: "The hotel has no photos for guests yet.",
+      roomTypeId: null,
+    },
   ];
 }
 
@@ -140,7 +144,7 @@ export function roomPhotoWarnings(answer: z.infer<typeof roomPhotosRead.output>)
       .filter((room) => room.media.length === 0 && !unread.has(room.roomTypeId))
       .map((room) => ({
         code: "room_photos_missing",
-        message: `The room type "${room.facts.name}" has no photos yet.`,
+        message: `The room type "${room.facts.name}" has no photos for guests yet.`,
         roomTypeId: room.roomTypeId,
       })),
   };
@@ -172,7 +176,8 @@ export function missingSteps(review: Review) {
 
 export const setupStatusGet = defineComposedAction({
   name: "setup_status_get",
-  version: 1,
+  // 2: `photosChecked` and `warnings` (VAY-2742).
+  version: 2,
   description:
     "Says what one property's setup still needs before its booking page can go live, as the " +
     "checks behind Publish in vayada see it now: `ready` is true when nothing blocks publishing, " +
@@ -180,9 +185,9 @@ export const setupStatusGet = defineComposedAction({
     "step once with the hotel's own wording (`message`), its setup step and a code; `waiting` " +
     "is true for a step nobody needs to act on (e.g. photos still processing). `checked` is " +
     "false when vayada couldn't run the checks right now: try again in a minute. `warnings` " +
-    "don't block publishing: until the first publish, they name the hotel and each room type " +
+    "don't block publishing: before the first publish, they name the hotel and each room type " +
     "without photos. Tell the person and ask for photos. `photosChecked` is false when vayada " +
-    "couldn't check them all. Call it after filling in a new hotel to see what is left, and " +
+    "couldn't check all photos (say so), null once published (not checked). Call it after filling in a new hotel to see what is left, and " +
     "before booking_page_publish.",
   input: { propertyId: z.uuid() },
   uses: [bookingPublicationReviewRead, hotelPhotosRead, roomPhotosRead],
@@ -201,7 +206,7 @@ export const setupStatusGet = defineComposedAction({
         waiting: z.boolean(),
       }),
     ),
-    photosChecked: z.boolean(),
+    photosChecked: z.boolean().nullable(),
     warnings: z.array(
       z.object({
         code: z.enum(["hotel_photos_missing", "room_photos_missing"]),
@@ -227,7 +232,7 @@ export const setupStatusGet = defineComposedAction({
     // "error": a check failed on vayada's side, so the list may be incomplete.
     const checked = review.readiness.outcome === "evaluated" && review.readiness.status !== "error";
     // VAY-2742: only before the first publish. A photo read that fails never hides the rest.
-    let photosChecked = true;
+    let photosChecked: boolean | null = null;
     const warnings: SetupWarning[] = [];
     if (review.activeContentRevisionId === null) {
       const hotel = await read(hotelPhotosRead, { propertyId });
