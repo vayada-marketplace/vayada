@@ -2742,12 +2742,15 @@ function createPasswordSignupVerificationState(
   );
 }
 
+/** The password call may take ~7.7 s and the PMS gateway gives up after 10 s (VAY-2604). */
+const UNFINISHED_SIGNUP_LOOKUP_MS = 2_000;
+
 /**
  * VAY-2735: a hotel that left sign-up before entering its email code signs in with the right
  * password (WorkOS asks for the code only after accepting it). Answer with the signed sign-up state
  * again, so the code also creates its hotel account. Only for an account that signed up itself as
  * a hotel, never finished, belongs to no organization and was never invited; anyone else, or a
- * failed lookup, gets the answer as it was. The sign-up's agreements aren't in it: the apps ask an
+ * failed or slow lookup, gets the answer as it was. The sign-up's agreements aren't in it: the apps ask an
  * account with none for them.
  */
 async function withUnfinishedSignup(
@@ -2766,7 +2769,8 @@ async function withUnfinishedSignup(
     !listMembershipOrganizations
   )
     return mapped;
-  try {
+  const pendingAuthenticationToken = mapped.pendingAuthenticationToken;
+  const lookup = async () => {
     const email = loginEmail.trim().toLowerCase();
     const account = await options.authKitClient.findUserByEmail({ email });
     if (
@@ -2792,18 +2796,32 @@ async function withUnfinishedSignup(
     return {
       ...mapped,
       pendingAuthenticationToken: createPasswordSignupVerificationState(options, {
-        pendingAuthenticationToken: mapped.pendingAuthenticationToken,
+        pendingAuthenticationToken,
         workosUserId: account.id,
         email,
         surface,
         intent,
       }),
-      flow: "signup",
+      flow: "signup" as const,
       intent,
     };
+  };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      lookup(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Unfinished sign-up lookup timed out")),
+          UNFINISHED_SIGNUP_LOOKUP_MS,
+        );
+      }),
+    ]);
   } catch (error) {
     request.log.warn(safeErrorLog(error), "Unfinished sign-up could not be checked at sign-in");
     return mapped;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

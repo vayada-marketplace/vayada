@@ -2853,6 +2853,7 @@ describe("AuthKit session routes", () => {
         {},
         { userByProviderUserId: async () => ({ ...localUser, status: "suspended" }) },
       ],
+      ["a lookup that never answers", { findUserByEmail: () => new Promise(() => {}) }, undefined],
       [
         "a failed lookup",
         {
