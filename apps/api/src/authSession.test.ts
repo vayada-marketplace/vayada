@@ -2667,7 +2667,7 @@ describe("AuthKit session routes", () => {
       "answers %s with a sign-up state whose code creates the hotel account",
       async (surface) => {
         let granted = false;
-        const accept = vi.fn(async () => true);
+        const accept = vi.fn(async () => null);
         const authenticateWithEmailVerification = vi.fn(async () => ({
           ...session,
           organizationId: undefined,
