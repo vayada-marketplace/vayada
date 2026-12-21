@@ -166,6 +166,16 @@ describe("Booking Web former hotel addresses (VAY-2295)", () => {
     );
   });
 
+  // VAY-2738: the API's "none" for a bare name must not become the hotel's answer.
+  it("keeps redirecting after someone asked for the hotel's name as a host", async () => {
+    vi.mocked(bookingWebPublicApi.resolveHost).mockResolvedValue(null);
+    const ask = (host: string) =>
+      middleware(new NextRequest(`https://${host}/de/book`, { headers: { host } }));
+    await ask("hotel-alpenrose");
+    resolvesTo("alpenrose-lodge");
+    expect((await ask("hotel-alpenrose.next-booking.vayada.com")).status).toBe(308);
+  });
+
   it("serves the current address in place", async () => {
     resolvesTo("alpenrose-lodge");
     const response = await middleware(

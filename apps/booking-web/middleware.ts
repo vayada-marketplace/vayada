@@ -228,7 +228,8 @@ async function addressShowsStay(slug: string, staySlug: string): Promise<boolean
 async function fetchHostResolution(hostname: string): Promise<BookingWebPublicHostResponse | null> {
   try {
     // One copy per hotel address: a made-up `<hotel>.anything.booking.vayada.com` is the same one.
-    return await publicLookup(`host:${getKnownSubdomainSlug(hostname) ?? hostname}`, (init) =>
+    const known = getKnownSubdomainSlug(hostname);
+    return await publicLookup(known ? `hotel-host:${known}` : `host:${hostname}`, (init) =>
       bookingWebPublicApi.resolveHost(hostname, init),
     );
   } catch {
