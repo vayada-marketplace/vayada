@@ -5,6 +5,7 @@ import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import middleware, { config } from "./middleware";
+import { forgetPublicLookups } from "./lib/server/publicLookup";
 import { bookingWebPublicApi } from "./services/api/bookingWebPublic";
 
 vi.mock("next-intl/middleware", async () => {
@@ -13,8 +14,9 @@ vi.mock("next-intl/middleware", async () => {
 });
 vi.mock("./services/api/bookingWebPublic", () => ({
   bookingWebPublicApi: { resolveHost: vi.fn(), agencyPageStays: vi.fn() },
-  PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS: 60,
 }));
+
+beforeEach(() => forgetPublicLookups());
 
 describe("Booking Web cookies before the privacy choice", () => {
   beforeEach(() => vi.resetAllMocks());
@@ -93,7 +95,8 @@ describe("Booking Web retired booking pages", () => {
     expect(response.status).not.toBe(308);
     expect(response.headers.get("location")).toBeNull();
     expect(bookingWebPublicApi.resolveHost).toHaveBeenCalledWith("attacker.example", {
-      next: { revalidate: 60 },
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -161,6 +164,16 @@ describe("Booking Web former hotel addresses (VAY-2295)", () => {
     expect(response.headers.get("location")).toBe(
       "https://alpenrose-lodge.next-booking.vayada.com/de/book?checkIn=2026-11-12",
     );
+  });
+
+  // VAY-2738: the API's "none" for a bare name must not become the hotel's answer.
+  it("keeps redirecting after someone asked for the hotel's name as a host", async () => {
+    vi.mocked(bookingWebPublicApi.resolveHost).mockResolvedValue(null);
+    const ask = (host: string) =>
+      middleware(new NextRequest(`https://${host}/de/book`, { headers: { host } }));
+    await ask("hotel-alpenrose");
+    resolvesTo("alpenrose-lodge");
+    expect((await ask("hotel-alpenrose.next-booking.vayada.com")).status).toBe(308);
   });
 
   it("serves the current address in place", async () => {

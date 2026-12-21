@@ -9,6 +9,7 @@ import {
   plainNotFoundPage,
 } from "./lib/pageAddress";
 import { agencyStayPathSlug } from "./lib/stayPath";
+import { publicLookup } from "./lib/server/publicLookup";
 import {
   getCanonicalHostRedirectUrl,
   isFallbackBookingHost,
@@ -16,7 +17,6 @@ import {
 } from "./lib/server/publicUrls";
 import {
   bookingWebPublicApi,
-  PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS,
   type BookingWebPublicHostResponse,
 } from "./services/api/bookingWebPublic";
 
@@ -214,26 +214,24 @@ function isPageLoad(request: NextRequest): boolean {
 /** Whether this address shows the stay; null when it can't tell. */
 async function addressShowsStay(slug: string, staySlug: string): Promise<boolean | null> {
   try {
-    const stays = await bookingWebPublicApi.agencyPageStays(slug, {
-      signal: AbortSignal.timeout(3000),
-      next: { revalidate: 30 },
-    });
+    const stays = await publicLookup(
+      `agency-stays:${slug}`,
+      (init) => bookingWebPublicApi.agencyPageStays(slug, init),
+      3_000,
+    );
     return stays !== null && stays.includes(staySlug);
   } catch {
     return null;
   }
 }
 
-async function fetchHostResolution(
-  hostname: string,
-  fresh = false,
-): Promise<BookingWebPublicHostResponse | null> {
+async function fetchHostResolution(hostname: string): Promise<BookingWebPublicHostResponse | null> {
   try {
-    return await bookingWebPublicApi.resolveHost(hostname, {
-      ...(fresh
-        ? { cache: "no-store" }
-        : { next: { revalidate: PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS } }),
-    });
+    // One copy per hotel address: a made-up `<hotel>.anything.booking.vayada.com` is the same one.
+    const known = getKnownSubdomainSlug(hostname);
+    return await publicLookup(known ? `hotel-host:${known}` : `host:${hostname}`, (init) =>
+      bookingWebPublicApi.resolveHost(hostname, init),
+    );
   } catch {
     return null;
   }

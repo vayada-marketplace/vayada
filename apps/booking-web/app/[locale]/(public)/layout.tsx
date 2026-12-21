@@ -5,13 +5,14 @@ import { notFound } from "next/navigation";
 
 import { routing } from "@/i18n/routing";
 import { getRequestHost } from "@/lib/requestHost";
-import { resolveSlugFromHost } from "@/lib/server/resolveSlug";
+import { hostHasNoHotel, resolveSlugFromHost } from "@/lib/server/resolveSlug";
 import type { PublicHotelUrlPolicy } from "@/lib/server/publicUrls";
 import {
   absoluteImages,
   buildPublicHotelMetadata,
   fallbackHotelMetadata,
   fetchPublicHotel,
+  offlineHotelMetadata,
   requestProtocol,
   resolveHotelUrlPolicy,
   type PublicHotelMetadata,
@@ -41,20 +42,23 @@ export async function generateMetadata({
   const headersList = await headers();
   const hostname = getRequestHost(headersList);
   const slug = await resolveSlugFromHost(hostname);
-  if (!slug) return fallbackHotelMetadata;
+  if (!slug)
+    return slug === null && (await hostHasNoHotel(hostname))
+      ? offlineHotelMetadata
+      : fallbackHotelMetadata;
 
   const hotel = await fetchPublicHotel(slug, locale);
   if (!hotel) {
     // VAY-2459: an agency's address: its page title and description.
     const agency = await fetchPublicAgencyPage(slug);
-    return agency
-      ? buildPublicAgencyMetadata({
-          agency,
-          hostname,
-          protocol: requestProtocol(headersList),
-          locale,
-        })
-      : fallbackHotelMetadata;
+    if (agency)
+      return buildPublicAgencyMetadata({
+        agency,
+        hostname,
+        protocol: requestProtocol(headersList),
+        locale,
+      });
+    return hotel === null && agency === null ? offlineHotelMetadata : fallbackHotelMetadata;
   }
   const policy = resolveHotelUrlPolicy(hostname, requestProtocol(headersList), locale, hotel, slug);
   return buildPublicHotelMetadata({ hotel, policy });
@@ -95,7 +99,7 @@ function HotelStructuredData({
   hotel,
   policy,
 }: {
-  hotel: PublicHotelMetadata | null;
+  hotel: PublicHotelMetadata | null | undefined;
   policy: PublicHotelUrlPolicy | null;
 }) {
   if (!hotel || !policy) return null;

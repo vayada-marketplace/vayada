@@ -53,6 +53,18 @@ function errorCode(error: unknown): string {
   return typeof code === "string" && /^[A-Za-z_]{1,40}$/.test(code) ? code : "unknown";
 }
 
+/**
+ * Whether the API itself said "there is none", in these words. A 404 from anything else (a load
+ * balancer, a proxy, an API without the route) says nothing about the hotel (VAY-2738).
+ */
+export function isApiNotFound(error: unknown, message: string): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    (error.detail as { message?: unknown } | null)?.message === message
+  );
+}
+
 class ApiClient {
   constructor(private baseUrl: string) {}
 

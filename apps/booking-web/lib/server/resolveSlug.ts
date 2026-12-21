@@ -1,7 +1,10 @@
 import { cache } from "react";
 
-import { bookingWebPublicApi } from "@/services/api/bookingWebPublic";
-import { PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS } from "@/services/api/bookingWebPublic";
+import { publicLookup } from "@/lib/server/publicLookup";
+import {
+  bookingWebPublicApi,
+  type BookingWebPublicHostResponse,
+} from "@/services/api/bookingWebPublic";
 
 /**
  * Server-side hostname → hotel-slug resolver. Mirrors the client-edge
@@ -25,6 +28,24 @@ function normalizeHost(hostname: string): string {
     return normalized.replace(/^\[([^\]]+)\](?::\d+)?$/, "$1");
   }
   return normalized.replace(/:\d+$/, "");
+}
+
+/** Null when the API says no hotel has this host, undefined when it can't tell. */
+const lookupHost = cache(
+  async (host: string): Promise<BookingWebPublicHostResponse | null | undefined> => {
+    try {
+      return await publicLookup(`host:${host}`, (init) =>
+        bookingWebPublicApi.resolveHost(host, init),
+      );
+    } catch {
+      return undefined;
+    }
+  },
+);
+
+/** Whether the API itself says no live hotel has this host; false when it couldn't be asked. */
+export async function hostHasNoHotel(hostname: string): Promise<boolean> {
+  return (await lookupHost(normalizeHost(hostname))) === null;
 }
 
 export const resolveSlugFromHost = cache(
@@ -59,13 +80,5 @@ async function resolveSlugFromHostUncached(hostname: string): Promise<string | n
     return sub || process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
   }
 
-  try {
-    const data = await bookingWebPublicApi.resolveHost(host, {
-      next: { revalidate: PUBLIC_BOOKING_HOST_REVALIDATE_SECONDS },
-    });
-    if (data?.slug) return data.slug;
-  } catch {
-    // fall through
-  }
-  return process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
+  return (await lookupHost(host))?.slug || process.env.NEXT_PUBLIC_HOTEL_SLUG || null;
 }
