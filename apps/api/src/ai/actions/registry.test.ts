@@ -24,7 +24,7 @@ const base = {
   name: "test_action",
   version: 1,
   description: "A test action that reads something harmless for the tests.",
-  route: "GET /api/pms/properties/:propertyId/room-types",
+  route: "GET /api/pms/properties/:propertyId/linked-inventory-groups",
   output: z.object({ propertyId: z.string() }),
   permission: "pms.room_status.read",
   tier: "R1",
@@ -216,7 +216,7 @@ describe("the registry", () => {
       route: "GET /api/booking/hotels/:hotelId/reservations",
     });
     expect(() => assertRegistry([reservations])).toThrow(/data_deny_list/);
-    // room-types is "later": it has to leave the classification when it becomes an action.
+    // linked-inventory-groups is "later": it has to leave the classification when it becomes an action.
     expect(() => assertRegistry([defineRouteAction(base)])).toThrow(/later/);
   });
 
@@ -242,9 +242,12 @@ describe("the registry", () => {
         "/api/finance/properties/:propertyId/payout-destination",
       ),
     ).toBe(false);
-    expect(aiActionRouteGate.allowsRoute("GET", "/api/pms/properties/:propertyId/room-types")).toBe(
-      false,
-    );
+    expect(
+      aiActionRouteGate.allowsRoute(
+        "GET",
+        "/api/pms/properties/:propertyId/linked-inventory-groups",
+      ),
+    ).toBe(false);
   });
 
   it("offers an action only to users whose route would let them in, on the delegation's surface", () => {

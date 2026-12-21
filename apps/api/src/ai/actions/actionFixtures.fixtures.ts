@@ -118,6 +118,30 @@ const reservation = (propertyId: string) => ({
 });
 
 const pmsOperationsRepository = {
+  async listRoomTypesByPropertyId(propertyId: string) {
+    return {
+      items: [
+        {
+          roomTypeId: `type-${propertyId.slice(-2)}`,
+          version: FORBIDDEN,
+          name: "Pool Villa",
+          description: FORBIDDEN,
+          category: null,
+          occupancyLimits: {},
+          attributes: { note: FORBIDDEN },
+          amenities: [FORBIDDEN],
+          media: [{ url: FORBIDDEN }],
+          baseRate: { amountDecimal: FORBIDDEN, currency: "EUR" },
+          active: true,
+          sortOrder: 0,
+          ratePlans: [],
+          rateRulesSummary: { note: FORBIDDEN },
+          roomCount: 1,
+        },
+      ],
+      sourceFreshness: { roomTypes: FORBIDDEN },
+    };
+  },
   async listRoomsByPropertyId(propertyId: string) {
     return {
       items: [room(propertyId, 1), room(propertyId, 2)],
@@ -499,6 +523,11 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
   },
   {
     action: "rooms_list@1",
+    appOptions: () => ({ pmsOperationsRepository }),
+    input: (propertyId) => ({ propertyId }),
+  },
+  {
+    action: "room_types_list@1",
     appOptions: () => ({ pmsOperationsRepository }),
     input: (propertyId) => ({ propertyId }),
   },

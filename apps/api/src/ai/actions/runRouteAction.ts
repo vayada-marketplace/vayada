@@ -101,7 +101,8 @@ export type RunRouteActionOptions = {
 const OUTCOME: Record<ActionErrorCode, AiActionOutcome> = {
   invalid_input: "invalid",
   not_allowed: "denied",
-  not_found: "failed",
+  // Nothing broke: what was asked for isn't there (e.g. no prices published yet).
+  not_found: "invalid",
   busy: "failed",
   unavailable: "failed",
   // The route answered, but outside the allow-list: we refused to pass it on.

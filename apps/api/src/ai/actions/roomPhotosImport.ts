@@ -39,8 +39,8 @@ export const roomPhotosImport = defineChangeAction({
   name: "room_photos_import",
   version: 1,
   description:
-    "Adds photos to a new hotel's room type from their addresses on the hotel's own Airbnb " +
-    "listing (https://a0.muscache.com/... image addresses only; vayada downloads them). 1 to 5 " +
+    "Adds photos to a new hotel's room type (roomTypeId from room_types_list) from their " +
+    "addresses on the hotel's own Airbnb listing (https://a0.muscache.com/... image addresses only; vayada downloads them). 1 to 5 " +
     "`urls` a call, JPEG, PNG or WebP, at most 10 MB each; call again for more (the hotel's " +
     "plan sets how many a room holds, at most 20). They follow the room's own photos. If any " +
     "address is refused, none is added, and each refused one is named. Undo takes back only " +

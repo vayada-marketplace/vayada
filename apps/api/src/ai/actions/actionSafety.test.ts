@@ -269,7 +269,7 @@ describe("the app's default delegation gate", () => {
       auth: worldAuthorization(["pms.room_status.read", "pms.operations.read"]).auth,
     });
     apps.push(app);
-    const routeUrl = "/api/pms/properties/:propertyId/room-types";
+    const routeUrl = "/api/pms/properties/:propertyId/linked-inventory-groups";
     const response = await injectAsDelegate(app, {
       context: await worldContext(WORLD.OWNER, WORLD.ORG_A, ["pms.room_status.read"]),
       method: "GET",

@@ -652,7 +652,7 @@ describe("the change registry (VAY-2522)", () => {
     // VAY-2728 adds a new hotel's first price and the first-prices read it is read from.
     // VAY-2729 adds a new hotel's Airbnb listing, its Undo's restore and the read of both.
     // VAY-2729 B adds a new hotel's booking page design and the design read it is read from.
-    expect(reachable).toHaveLength(76);
+    expect(reachable).toHaveLength(77);
     expect(reachable).toEqual(
       expect.arrayContaining([
         "GET /api/pms/properties/:propertyId/room-blocks",

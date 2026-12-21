@@ -110,6 +110,13 @@ export const pricingGet = defineComposedAction({
   async run(input, read) {
     const { propertyId, roomTypeId, from, to } = input as Record<string, string>;
     const rules = await read(pricingRulesRead, { propertyId });
+    // The prices route answers 404 only while the property never published a price.
+    if (!rules.ok && rules.error.code === "not_found") {
+      return {
+        ok: false,
+        error: { code: "not_found", message: "This property has no published prices yet." },
+      };
+    }
     if (!rules.ok) return rules;
     const data = rules.data as PricingRules;
     const rooms = data.rooms.filter((room) => !roomTypeId || room.roomTypeId === roomTypeId);

@@ -1042,7 +1042,7 @@ describe("MCP change tools (VAY-2528)", () => {
     expect(await statusWith([undone, redone])).toMatchObject({
       state: "done",
       undo: "redone",
-      message: expect.stringMatching(/undid it in vayada and then made it again/),
+      message: expect.stringMatching(/undone, and then a person made it again in vayada/),
     });
     // An undo that changed nothing: the change stands as done.
     expect(
@@ -1062,8 +1062,8 @@ describe("MCP change tools (VAY-2528)", () => {
       undo: "undone",
       prices: { restored: 10, kept: 2 },
       message:
-        "Done, then undone: vayada made the change, and later a person undid it in vayada. 10 of " +
-        "the 12 prices it set are back to how they were; 2 that a person changed since stay as " +
+        "Done, then undone: vayada made the change, and later it was undone (by a person in vayada or with undo_change). " +
+        "10 of the 12 prices it set are back to how they were; 2 that a person changed since stay as " +
         "they set them. Ask again only if the person still wants it.",
     });
     expect(await statusWith([undone])).not.toHaveProperty("prices");

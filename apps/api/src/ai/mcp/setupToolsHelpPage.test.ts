@@ -18,6 +18,7 @@ const ORDER = [
   "property_presentation_set",
   "property_photos_import",
   "room_type_create",
+  "room_types_list",
   "room_type_update",
   "room_count_set",
   "room_amenities_set",
@@ -27,11 +28,10 @@ const ORDER = [
   "prices_set_initial",
   "booking_page_publish",
 ] as const;
-/** Not setup-only, but part of setting a hotel up: the status read and publishing. */
-const ALSO = ["setup_status_get", "booking_page_publish"];
+/** Not setup-only, but part of setting a hotel up: the reads and publishing. */
+const ALSO = ["setup_status_get", "room_types_list", "booking_page_publish"];
 
-const onMcp = (action: { surfaces?: readonly string[] }) =>
-  (action.surfaces ?? []).includes("mcp");
+const onMcp = (action: { surfaces?: readonly string[] }) => (action.surfaces ?? []).includes("mcp");
 
 /** What tools/list says: a change's description gets the line MCP adds to every change. */
 function expected() {

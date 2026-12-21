@@ -244,6 +244,7 @@ describe("the action log keeps only ids, dates and enum values (VAY-2508)", () =
       "reviews_list@1": { propertyId: "id" },
       "review_get@1": { propertyId: "id", reviewId: "id" },
       "setup_status_get@1": { propertyId: "id" },
+      "room_types_list@1": { propertyId: "id" },
     });
   });
 

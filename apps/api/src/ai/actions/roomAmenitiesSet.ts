@@ -53,8 +53,8 @@ export const roomAmenitiesSet = defineChangeAction({
   name: "room_amenities_set",
   version: 1,
   description:
-    "Sets a new hotel's room type amenities: every one the room has, replacing its list. Only " +
-    "from this list (map the listing's names; leave out what has no match): " +
+    "Sets a new hotel's room type amenities (roomTypeId from room_types_list): every one the " +
+    "room has, replacing its list. Only from this list (map the listing's names; leave out what has no match): " +
     `${ROOM_AMENITY_KEYS.join(", ")}. Only while the booking page isn't live; a live hotel ` +
     "changes its rooms in vayada.",
   route: "PUT /api/pms/properties/:propertyId/room-types/:roomTypeId/amenities",

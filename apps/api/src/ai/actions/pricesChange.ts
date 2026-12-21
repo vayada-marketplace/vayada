@@ -88,7 +88,8 @@ const PROBLEMS: Readonly<Record<PricingBulkChangeProblem, ChangeRefusal>> = {
   },
   unknown_room: {
     code: "not_found",
-    message: "A room type this change names is not there (any more). Check it with rooms_list.",
+    message:
+      "A room type this change names is not there (any more). Check it with room_types_list.",
   },
   nights_passed: { code: "invalid_input", message: "These nights have already passed." },
   nothing_to_change: {
@@ -140,7 +141,7 @@ export const pricesChange = defineChangeAction({
   version: 1,
   description:
     "Changes the published price of every main rate of some room types (roomTypeIds from " +
-    "rooms_list, or leave it out for all) on each night from `from` through `through` " +
+    "room_types_list, or leave it out for all) on each night from `from` through `through` " +
     "(YYYY-MM-DD, both included), optionally only on some weekdays (0 = Monday, 6 = Sunday). " +
     'change is a percentage ({kind: "percent", basisPoints: 1500} is +15%) or an amount ' +
     '({kind: "amount", deltaMinor: "4000"} is +40.00, in minor units as in pricing_get). ' +

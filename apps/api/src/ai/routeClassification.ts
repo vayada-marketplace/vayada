@@ -661,7 +661,6 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "GET /api/pms/properties/:propertyId/room-blocks": later(),
   "PATCH /api/pms/properties/:propertyId/room-blocks/:blockId": later(),
   "GET /api/pms/properties/:propertyId/room-publication-snapshot": later(),
-  "GET /api/pms/properties/:propertyId/room-types": later(),
   "DELETE /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),
   "GET /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),
   "PATCH /api/pms/properties/:propertyId/room-types/:roomTypeId": later(),

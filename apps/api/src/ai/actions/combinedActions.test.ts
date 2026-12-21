@@ -26,7 +26,7 @@ import {
   type PricingOfferRead,
 } from "./internalReads.js";
 import { performanceCompare } from "./performanceCompare.js";
-import { offerInWindow } from "./pricingGet.js";
+import { offerInWindow, pricingGet } from "./pricingGet.js";
 import { runRouteAction } from "./runRouteAction.js";
 import { nightReasons, restrictionsOn, whyNotBookable } from "./whyNotBookable.js";
 
@@ -153,6 +153,19 @@ describe("why_not_bookable's reasons (VAY-2509)", () => {
 });
 
 describe("pricing_get's window (VAY-2509)", () => {
+  it("says so when nothing is published yet, and passes other failures on (VAY-2736)", async () => {
+    const input = { propertyId: P, from: "2026-12-14", to: "2026-12-14" };
+    const answer = async (result: BaseReadResult) =>
+      pricingGet.run(input, reads(new Map([[pricingRulesRead, () => result]])).read);
+    expect(
+      await answer({ ok: false, error: { code: "not_found", message: "Not found." } }),
+    ).toEqual({
+      ok: false,
+      error: { code: "not_found", message: "This property has no published prices yet." },
+    });
+    expect(await answer(busy)).toEqual(busy);
+  });
+
   it("keeps the seasons and dated entries that touch the window, also over the new year", () => {
     const rate = {
       ...offer(

@@ -3,7 +3,7 @@
 // A change tool hands it to VAY-2524's proposer, which checks it as before (the person's rights,
 // the switches, the caps, the record's version, the text and money rules of mcpChangePolicy.ts)
 // and runs it; the tool answers with how it went and how to undo it. `change_status` tells the AI
-// app how a change stands later, and whether a person undid it in vayada since.
+// app how a change stands later, and whether it was undone since (by a person or undo_change).
 import { randomUUID } from "node:crypto";
 
 import type { RequestContext } from "@vayada/backend-auth";
@@ -105,12 +105,12 @@ export const CHANGE_ANSWER = z.object({
   answerBy: z.string().nullable(),
   message: z.string(),
   /**
-   * Done, and a person undid it in vayada since ("undone"), or undid it and made it again
+   * Done, and undone since, by a person or undo_change ("undone"), or undone and made again
    * ("redone"; VAY-2642). Absent otherwise.
    */
   undo: z.enum(["undone", "redone"]).optional(),
   /**
-   * A price change a person undid (VAY-2641): how many of its prices (and minimum stays) are back,
+   * A price change undone since (VAY-2641): how many of its prices (and minimum stays) are back,
    * and how many stay as a person set them since. Absent otherwise.
    */
   prices: z.object({ restored: z.number().int(), kept: z.number().int() }).optional(),
@@ -134,7 +134,7 @@ export const CHANGE_STATUS_INPUT = z.strictObject({
 });
 export const CHANGE_STATUS_DESCRIPTION =
   "How a change this AI app made stands: running, done (and how to undo it), failed or stopped, " +
-  "and whether a person undid it in vayada since. Changes nothing.";
+  "and whether it was undone since (by a person in vayada or with undo_change). Changes nothing.";
 
 /** A tool's input as JSON Schema, as the registry lists a read's (registry.ts toolDefinition). */
 export function jsonInput(schema: z.ZodType): Record<string, unknown> {
@@ -160,12 +160,12 @@ const MESSAGE: Record<PendingActionState, string> = {
     "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
 };
 
-/** A done change a person undid in vayada since, or undid and made again (VAY-2642). */
+/** A done change undone since (in vayada or with undo_change), or made again after (VAY-2642). */
 const UNDO_MESSAGE = {
   undone:
-    "Done, then undone: vayada made the change, and later a person undid it in vayada, so it is back to how it was. Ask again only if the person still wants it.",
+    "Done, then undone: vayada made the change, and later it was undone (by a person in vayada or with undo_change), so it is back to how it was. Ask again only if the person still wants it.",
   redone:
-    "Done: a person undid it in vayada and then made it again, so it stands as asked. It can't be undone again.",
+    "Done: it was undone, and then a person made it again in vayada, so it stands as asked. It can't be undone again.",
 } as const;
 
 /**
@@ -271,7 +271,7 @@ export function changeAnswer(
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
       : prices && prices.kept > 0
-        ? `Done, then undone: vayada made the change, and later a person undid it in vayada. ` +
+        ? `Done, then undone: vayada made the change, and later it was undone (by a person in vayada or with undo_change). ` +
           `${prices.restored} of the ${prices.restored + prices.kept} ${pricesNoun(operation)} it ` +
           `set are back to how they were; ${undoKeptText(prices.kept)}. Ask again only if the person ` +
           `still wants it.`
@@ -530,7 +530,7 @@ export function createMcpChangeCalls(options: {
           error: { code: "not_found", message: "This AI app asked for no change with this id." },
         };
       }
-      // VAY-2642: a done change a person undid since (its newest done undo), or undid and made
+      // VAY-2642: a done change undone since (its newest done undo), or undone and made
       // again (that undo's own done undo, the Redo).
       let undo: "undone" | "redone" | null = null;
       let undonePrices: { restored: number; kept: number } | null = null;
