@@ -42,6 +42,9 @@ describe("defaultCurrencyForCountry (VAY-2247)", () => {
     ["CH", "CHF"],
     ["GB", "GBP"],
     ["US", "USD"],
+    ["EC", "USD"],
+    ["PA", "USD"],
+    ["SV", "USD"],
     ["ID", "IDR"],
     ["LK", "LKR"],
     [" th ", "THB"],
@@ -51,6 +54,9 @@ describe("defaultCurrencyForCountry (VAY-2247)", () => {
 
   it("falls back to EUR for countries without their own supported currency, or no country", () => {
     expect(defaultCurrencyForCountry("KE")).toBe("EUR");
+    for (const country of ["HU", "JP", "KR", "VN"]) {
+      expect(defaultCurrencyForCountry(country), country).toBe("EUR");
+    }
     expect(defaultCurrencyForCountry("")).toBe("EUR");
     expect(defaultCurrencyForCountry(null)).toBe("EUR");
   });

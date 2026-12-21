@@ -62,7 +62,7 @@ describe("prices_set_initial's read (VAY-2728)", () => {
         code: "invalid_input",
       });
     }
-    expect(read.refusal!(basis("none", "BRL"), input())).toMatchObject({
+    expect(read.refusal!(basis("none", "ZAR"), input())).toMatchObject({
       code: "outside_limits",
     });
   });

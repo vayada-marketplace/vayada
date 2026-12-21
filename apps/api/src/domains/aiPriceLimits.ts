@@ -101,8 +101,13 @@ export function aiPriceRefusal(
 
 /**
  * VAY-2728: the most an AI app may set as a new hotel's first price per night, in its currency
- * (about 1,000 euros; pending Flamur's answer to Q1). A currency not listed has no AI first price:
+ * (1,000 euros, scaled per currency: Flamur, 2026-12-20). Every currency vayada can price in is
+ * here (VAY-2737, PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1); one that isn't has no AI first price:
  * the person sets it in Rooms & Rates.
+ *
+ * Rounded amounts, not live rates. Checked against the European Central Bank's reference rates of
+ * 2026-12-18; for AED, LKR and RUB, which it doesn't publish, open.er-api.com's of 2026-12-21;
+ * for BGN and HRK the fixed euro rates. The rates are in aiPriceLimits.test.ts.
  */
 export const AI_FIRST_PRICE_CEILING: Readonly<Record<string, string>> = {
   EUR: "1000",
@@ -116,7 +121,24 @@ export const AI_FIRST_PRICE_CEILING: Readonly<Record<string, string>> = {
   IDR: "18000000",
   THB: "38000",
   MYR: "5000",
-  JPY: "170000",
+  AED: "3900",
+  BGN: "1950",
+  BRL: "6000",
+  CNY: "7200",
+  CZK: "24500",
+  DKK: "7500",
+  HKD: "8400",
+  HRK: "7500",
+  INR: "100000",
+  LKR: "360000",
+  MXN: "21000",
+  NOK: "10500",
+  PHP: "70000",
+  PLN: "4400",
+  RON: "5300",
+  RUB: "90000",
+  SEK: "11000",
+  TRY: "55000",
 };
 
 /** Why an AI may not set this first price per night ("120.50"), or null within the ceiling. */
