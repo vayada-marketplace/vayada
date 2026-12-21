@@ -59,6 +59,8 @@ export type AuthStateResponse = {
   pendingAuthenticationToken?: string;
   email?: string;
   emailVerificationId?: string;
+  /** VAY-2735: "signup" when the code also finishes a hotel's sign-up. */
+  flow?: string;
 };
 
 export class AuthStateError extends Error {
@@ -70,6 +72,7 @@ export class AuthStateError extends Error {
   pendingAuthenticationToken?: string;
   email?: string;
   emailVerificationId?: string;
+  flow?: string;
 
   constructor(status: number, response: AuthStateResponse) {
     super(response.message);
@@ -82,6 +85,7 @@ export class AuthStateError extends Error {
     this.pendingAuthenticationToken = response.pendingAuthenticationToken;
     this.email = response.email;
     this.emailVerificationId = response.emailVerificationId;
+    this.flow = response.flow;
   }
 }
 

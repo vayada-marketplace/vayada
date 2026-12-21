@@ -4,7 +4,12 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import SharedHotelLoginForm from "@vayada/product-onboarding/SharedHotelLoginForm";
 import { handoffReturnToForOrganization } from "@vayada/product-onboarding/returnTo";
-import { AuthStateError, authService, isSignInTemporarilyUnavailable } from "@/services/auth";
+import {
+  AuthStateError,
+  authService,
+  isSignInTemporarilyUnavailable,
+  storePendingEmailVerification,
+} from "@/services/auth";
 import { ApiErrorResponse } from "@/services/api/client";
 import {
   isAuthOrganizationSelectionResponse,
@@ -138,6 +143,16 @@ export function LoginContent({
           setPasswordOrganizations(error.organizations);
           return;
         }
+        // VAY-2735: a hotel that left sign-up before its email code enters the new code now.
+        if (
+          error instanceof AuthStateError &&
+          error.state === "email_verification_required" &&
+          error.flow === "signup" &&
+          storePendingEmailVerification({ ...error, flow: "signup", intent: "hotel", returnTo })
+        ) {
+          router.push("/verify-email");
+          return;
+        }
         const noHotelWorkspace =
           error instanceof AuthStateError && error.state === "hotel_workspace_required";
         if (
@@ -156,7 +171,7 @@ export function LoginContent({
         setIsSubmitting(false);
       }
     },
-    [email, password, redirectAfterLogin, t, workosReturn],
+    [email, password, redirectAfterLogin, returnTo, router, t, workosReturn],
   );
 
   useEffect(() => {

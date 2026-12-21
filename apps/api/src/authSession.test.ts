@@ -2595,6 +2595,298 @@ describe("AuthKit session routes", () => {
     ]);
   });
 
+  describe("a hotel that left sign-up before its email code signs in (VAY-2735)", () => {
+    const email = "unfinished-hotel@example.test";
+    const workosUserId = "user_workos_unfinished";
+    const unfinished = {
+      id: workosUserId,
+      email,
+      emailVerified: false,
+      lastSignInAt: null,
+      externalId: null,
+      signupFlow: "signup",
+      signupIntent: "hotel",
+      createdAt: "2026-12-21T09:24:00.000Z",
+    };
+    const localUser: IdentityUser = {
+      userId: "user_unfinished",
+      email,
+      name: null,
+      status: "active",
+    };
+    const today = {
+      state: "email_verification_required",
+      message: "Verify your email address to continue.",
+      pendingAuthenticationToken: "workos-pending",
+      email,
+      emailVerificationId: "email_verification_1",
+    };
+
+    function unfinishedApp(
+      authKit: Partial<AuthKitClient> = {},
+      identity: Parameters<typeof createIdentityRepository>[0] = {},
+      extra: Partial<Parameters<typeof buildAuthSessionApp>[0]> = {},
+    ) {
+      return buildAuthSessionApp({
+        allowedOrigins: ["https://pms.localhost", "https://admin.booking.localhost"],
+        authKitClient: createAuthKitClient({
+          async authenticateWithPassword() {
+            throw {
+              code: "email_verification_required",
+              pending_authentication_token: "workos-pending",
+              email,
+              email_verification_id: "email_verification_1",
+            };
+          },
+          findUserByEmail: async () => unfinished,
+          ...authKit,
+        }),
+        identityRepository: createIdentityRepository({
+          userByProviderUserId: async () => null,
+          ...identity,
+        }),
+        surfacePolicies: {
+          "pms-web": { requiredOrganizationKind: "hotel_group" },
+          "booking-admin": { requiredOrganizationKind: "hotel_group" },
+        },
+        ...extra,
+      });
+    }
+    const signIn = (surface = "pms-web") =>
+      app!.inject({
+        method: "POST",
+        url: "/auth/password/login",
+        headers: {
+          origin:
+            surface === "pms-web" ? "https://pms.localhost" : "https://admin.booking.localhost",
+        },
+        payload: { email, password: "correct-password", surface },
+      });
+
+    it.each(["pms-web", "booking-admin"])(
+      "answers %s with a sign-up state whose code creates the hotel account",
+      async (surface) => {
+        let granted = false;
+        const accept = vi.fn(async () => true);
+        const authenticateWithEmailVerification = vi.fn(async () => ({
+          ...session,
+          organizationId: undefined,
+          user: { ...session.user, id: workosUserId, email, emailVerified: true },
+        }));
+        app = unfinishedApp(
+          {
+            authenticateWithEmailVerification,
+            async refreshSession(input) {
+              return {
+                ...session,
+                organizationId: input.organizationId,
+                user: { ...session.user, id: workosUserId, email, emailVerified: true },
+              };
+            },
+          },
+          {
+            // The WorkOS webhook made our user already; it has no organization yet.
+            userByProviderUserId: async () => localUser,
+            organizationByWorkosOrgId: async (workosOrgId) => ({
+              organizationId: "org_unfinished",
+              workosOrgId,
+              name: "Unfinished Hotel Group",
+              kind: "hotel_group",
+              status: "active",
+            }),
+            activeMembership: async () =>
+              granted
+                ? {
+                    membershipId: "membership_unfinished",
+                    status: "active",
+                    roleKey: "hotel_owner",
+                    workosMembershipId: "om_signup_hotel_owner",
+                    workosRoleSlugs: ["hotel_owner"],
+                  }
+                : null,
+          },
+          {
+            hotelAccountAgreements: { accept },
+            lifecycleCommandBus: {
+              async execute(command) {
+                granted ||= command.commandType === "identity.access.grant";
+                return {
+                  status: "accepted",
+                  commandId: command.commandId,
+                  idempotencyKey: command.idempotencyKey,
+                  userId: localUser.userId,
+                  organizationId: "org_unfinished",
+                  events: [],
+                };
+              },
+            },
+          },
+        );
+
+        const login = await signIn(surface);
+        expect(login.statusCode).toBe(403);
+        expect(login.headers["set-cookie"]).toBeUndefined();
+        const body = login.json();
+        expect(body).toMatchObject({
+          state: "email_verification_required",
+          flow: "signup",
+          intent: "hotel",
+          emailVerificationId: "email_verification_1",
+        });
+        expect(body.pendingAuthenticationToken).not.toBe("workos-pending");
+        expect(granted).toBe(false);
+
+        const confirm = (payload: Record<string, unknown>) =>
+          app!.inject({
+            method: "POST",
+            url: "/auth/email-verification/confirm",
+            headers: {
+              origin:
+                surface === "pms-web" ? "https://pms.localhost" : "https://admin.booking.localhost",
+            },
+            payload: {
+              pendingAuthenticationToken: body.pendingAuthenticationToken,
+              code: "123456",
+              flow: "signup",
+              intent: "hotel",
+              surface,
+              ...payload,
+            },
+          });
+        const other = surface === "pms-web" ? "booking-admin" : "pms-web";
+        expect((await confirm({ surface: other })).statusCode).toBe(400);
+        expect(authenticateWithEmailVerification).not.toHaveBeenCalled();
+
+        const verified = await confirm({});
+        expect(verified.statusCode).toBe(200);
+        expect(verified.json()).toMatchObject({
+          organizationId: "org_unfinished",
+          user: { id: localUser.userId },
+        });
+        expect(authenticateWithEmailVerification).toHaveBeenCalledWith(
+          expect.objectContaining({
+            pendingAuthenticationToken: "workos-pending",
+            code: "123456",
+          }),
+        );
+        expect(granted).toBe(true);
+        // The sign-up's tick isn't known any more: nothing is recorded, the apps ask again.
+        expect(accept).not.toHaveBeenCalled();
+      },
+    );
+
+    const membership = (status: "active" | "suspended") => async () => [
+      {
+        organizationId: "org_team",
+        workosOrgId: "org_workos_team",
+        name: "Team Hotel Group",
+        kind: "hotel_group" as const,
+        status: "active" as const,
+        membership: {
+          membershipId: "membership_team",
+          status,
+          roleKey: "hotel_admin",
+          workosMembershipId: "om_team",
+          workosRoleSlugs: ["hotel_admin"],
+        },
+      },
+    ];
+    it.each<
+      [string, Partial<AuthKitClient>, Parameters<typeof createIdentityRepository>[0] | undefined]
+    >([
+      ["no WorkOS account found", { findUserByEmail: async () => null }, undefined],
+      [
+        "an account that joined by invitation",
+        { findUserByEmail: async () => ({ ...unfinished, signupFlow: "invitation" }) },
+        undefined,
+      ],
+      [
+        "WorkOS's own placeholder for an invited person",
+        {
+          findUserByEmail: async () => ({ ...unfinished, signupFlow: null, signupIntent: null }),
+        },
+        undefined,
+      ],
+      [
+        "a sign-up that was also invited to a team",
+        { listInvitationCreatedAts: async () => ["2026-12-20T10:00:00.000Z"] },
+        undefined,
+      ],
+      [
+        "a sign-up of another kind",
+        { findUserByEmail: async () => ({ ...unfinished, signupIntent: "admin" }) },
+        undefined,
+      ],
+      [
+        "an account that finished before",
+        { findUserByEmail: async () => ({ ...unfinished, externalId: "user_unfinished" }) },
+        undefined,
+      ],
+      [
+        "an account with a verified email",
+        { findUserByEmail: async () => ({ ...unfinished, emailVerified: true }) },
+        undefined,
+      ],
+      [
+        "another address",
+        { findUserByEmail: async () => ({ ...unfinished, email: "other@example.test" }) },
+        undefined,
+      ],
+      [
+        "a team member",
+        {},
+        {
+          userByProviderUserId: async () => localUser,
+          membershipOrganizations: membership("active"),
+        },
+      ],
+      [
+        "a suspended team member",
+        {},
+        {
+          userByProviderUserId: async () => localUser,
+          membershipOrganizations: membership("suspended"),
+        },
+      ],
+      [
+        "a user we switched off",
+        {},
+        { userByProviderUserId: async () => ({ ...localUser, status: "suspended" }) },
+      ],
+      [
+        "a failed lookup",
+        {
+          findUserByEmail: async () => {
+            throw new Error("WorkOS is down");
+          },
+        },
+        undefined,
+      ],
+    ])("answers exactly as before for %s", async (_name, authKit, identity) => {
+      app = unfinishedApp(authKit, identity);
+      const response = await signIn();
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual(today);
+    });
+
+    it("looks nothing up when the password is wrong", async () => {
+      const findUserByEmail = vi.fn(async () => unfinished);
+      app = unfinishedApp({
+        findUserByEmail,
+        async authenticateWithPassword() {
+          throw { code: "invalid_grant" };
+        },
+      });
+      const response = await signIn();
+      expect(response.statusCode).toBe(401);
+      expect(response.json()).toEqual({
+        state: "invalid_credentials",
+        message: "Email or password is incorrect.",
+      });
+      expect(findUserByEmail).not.toHaveBeenCalled();
+    });
+  });
+
   it("returns a controlled error for invalid WorkOS verification state", async () => {
     app = buildAuthSessionApp({
       allowedOrigins: ["https://admin.booking.localhost"],
@@ -5982,6 +6274,7 @@ function createAuthKitClient(overrides: Partial<AuthKitClient> = {}): AuthKitCli
         lastSignInAt: null,
         externalId: null,
         signupFlow: null,
+        signupIntent: null,
         createdAt: "2026-10-01T08:00:00.000Z",
       };
     },
