@@ -1,13 +1,8 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
-import {
-  CheckIcon,
-  ClockIcon,
-  EnvelopeIcon,
-  InformationCircleIcon,
-} from "@heroicons/react/24/outline";
+import { CheckIcon, ClockIcon, EnvelopeIcon } from "@heroicons/react/24/outline";
 import { Footer, Navigation } from "@/components/layout";
 import { CopyButton } from "@/components/ai-apps/CopyButton";
+import { Code, CodeBlock, Note, Section, Steps, Strong } from "@/components/ai-apps/HelpParts";
 import { ROUTES } from "@/lib/constants/routes";
 
 // VAY-2515: how to connect an AI app to vayada's MCP server (Paper boards approved
@@ -36,80 +31,6 @@ const PROMISES = [
   "It sees only what you can see in vayada, with your own role.",
 ];
 
-function Strong({ children }: { children: ReactNode }) {
-  return <strong className="font-semibold text-ink">{children}</strong>;
-}
-
-function Code({ children }: { children: ReactNode }) {
-  return <code className="font-mono text-[15px] text-ink">{children}</code>;
-}
-
-function Section({
-  id,
-  title,
-  subtitle,
-  children,
-}: {
-  id: string;
-  title: string;
-  subtitle?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section
-      id={id}
-      aria-labelledby={`${id}-title`}
-      className="flex scroll-mt-24 flex-col gap-5 border-t border-border pt-10"
-    >
-      <div className="flex flex-col gap-1.5">
-        <h2
-          id={`${id}-title`}
-          className="text-2xl font-bold leading-8 tracking-[-0.01em] text-primary-800"
-        >
-          {title}
-        </h2>
-        {subtitle ? <p className="text-[15px] leading-[22px] text-gray-500">{subtitle}</p> : null}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function Steps({ steps }: { steps: ReactNode[] }) {
-  return (
-    <ol className="flex flex-col gap-3.5">
-      {steps.map((step, index) => (
-        <li key={index} className="flex items-start gap-4">
-          <span
-            aria-hidden="true"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary-50 text-sm font-semibold text-primary-600"
-          >
-            {index + 1}
-          </span>
-          <p className="text-[17px] leading-7 text-gray-600">{step}</p>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function Note({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex items-start gap-3 rounded-xl bg-gray-50 px-4 py-3.5">
-      <InformationCircleIcon className="mt-0.5 h-5 w-5 shrink-0 text-gray-500" aria-hidden="true" />
-      <p className="text-[15px] leading-6 text-gray-600">{children}</p>
-    </div>
-  );
-}
-
-function CodeBlock({ children }: { children: ReactNode }) {
-  return (
-    <pre className="overflow-x-auto rounded-xl bg-ink px-5 py-[18px] font-mono text-[13px] leading-[22px] text-gray-100 lg:text-[15px] lg:leading-6">
-      <code>{children}</code>
-    </pre>
-  );
-}
-
 export default function AiAppsPage() {
   return (
     <div className="flex min-h-screen flex-col bg-white">
@@ -121,6 +42,12 @@ export default function AiAppsPage() {
               <p className="text-[13px] font-semibold uppercase tracking-[0.08em] text-primary-500">
                 Help · AI apps
               </p>
+              <a
+                href="/ai-apps/airbnb"
+                className="text-base font-medium text-primary-600 underline hover:text-primary-700"
+              >
+                New to vayada? Set up your hotel from your Airbnb listing →
+              </a>
               <h1 className="text-[34px] font-bold leading-10 tracking-[-0.025em] text-primary-800 lg:max-w-[600px] lg:text-5xl lg:leading-[56px]">
                 Ask your own AI app about your hotel
               </h1>
