@@ -29,7 +29,7 @@ const SECTIONS = [
 const PROMISES = [
   "It uses your own AI app, with your vayada login.",
   "It changes your setup at once. You can undo each change in vayada, except prices, opening the calendar and publishing.",
-  "Prices and publishing happen only when you say so, with the amount named back to you.",
+  "Prices and publishing happen only when you say so, and a price is named back to you first.",
 ];
 
 const PROMPT = `Set up my hotel in vayada from my Airbnb listing:
@@ -162,8 +162,9 @@ export default function AiAppsAirbnbPage() {
                 ]}
               />
               <Note>
-                Not on Airbnb? Tell your AI app about your hotel in your own words and send it your
-                photos’ web addresses. It works the same way, without the listing.
+                Not on Airbnb? Tell your AI app about your hotel in your own words: it sets up the
+                rest the same way. Photos can only be copied from an Airbnb listing for now, so add
+                yours in Booking Admin before you publish.
               </Note>
             </Section>
 
@@ -220,7 +221,7 @@ export default function AiAppsAirbnbPage() {
               title="What your AI app is told"
               subtitle="The descriptions vayada gives your AI app for the setup steps, word for word"
             >
-              <details className="group rounded-xl border border-border px-5">
+              <details className="rounded-xl border border-border px-5">
                 <summary className="cursor-pointer py-4 text-base font-semibold text-ink">
                   {SETUP_TOOLS.length} setup tools
                 </summary>
