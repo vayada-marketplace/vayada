@@ -87,6 +87,8 @@ export type AuthKitInvitee = {
   lastSignInAt: string | null;
   externalId: string | null;
   signupFlow: string | null;
+  /** The signup_intent metadata of an account that signed up itself, e.g. "hotel" (VAY-2735). */
+  signupIntent: string | null;
   createdAt: string;
 };
 
@@ -1091,7 +1093,9 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
           error,
           "WorkOS password authentication",
         );
-        return reply.code(statusForPasswordAuthFailure(mapped.state)).send(mapped);
+        return reply
+          .code(statusForPasswordAuthFailure(mapped.state))
+          .send(await withUnfinishedSignup(mapped, parsed.email, parsed.surface, request, options));
       }
     }
 
@@ -2736,6 +2740,89 @@ function createPasswordSignupVerificationState(
     },
     options.oauthStateSecret,
   );
+}
+
+/** The password call may take ~7.7 s and the PMS gateway gives up after 10 s (VAY-2604). */
+const UNFINISHED_SIGNUP_LOOKUP_MS = 2_000;
+
+/**
+ * VAY-2735: a hotel that left sign-up before entering its email code signs in with the right
+ * password (WorkOS asks for the code only after accepting it). Answer with the signed sign-up state
+ * again, so the code also creates its hotel account. Only for an account that signed up itself as
+ * a hotel, never finished, belongs to no organization and was never invited; anyone else, or a
+ * failed or slow lookup, gets the answer as it was. The sign-up's agreements aren't in it: the apps ask an
+ * account with none for them.
+ */
+async function withUnfinishedSignup(
+  mapped: VayadaAuthStateResponse,
+  loginEmail: string,
+  surface: AuthSurface,
+  request: FastifyRequest,
+  options: AuthSessionRouteOptions,
+): Promise<VayadaAuthStateResponse & { flow?: "signup"; intent?: AuthSignupIntent }> {
+  const intent: AuthSignupIntent = "hotel";
+  const { listMembershipOrganizations } = options.identityRepository;
+  if (
+    mapped.state !== "email_verification_required" ||
+    !mapped.pendingAuthenticationToken ||
+    !signupIntentsForSurface(surface).includes(intent) ||
+    !listMembershipOrganizations
+  )
+    return mapped;
+  const pendingAuthenticationToken = mapped.pendingAuthenticationToken;
+  const lookup = async () => {
+    const email = loginEmail.trim().toLowerCase();
+    const account = await options.authKitClient.findUserByEmail({ email });
+    if (
+      !account ||
+      account.email.trim().toLowerCase() !== email ||
+      account.emailVerified ||
+      account.externalId ||
+      account.signupFlow !== "signup" ||
+      account.signupIntent !== intent
+    )
+      return mapped;
+    // The WorkOS webhook may have made our user already; it has no organization until the code.
+    const user = await options.identityRepository.findUserByProviderUserId("workos", account.id);
+    if (user) {
+      if (user.status !== "active" || user.email.trim().toLowerCase() !== email) return mapped;
+      const organizations = await listMembershipOrganizations.call(
+        options.identityRepository,
+        user.userId,
+      );
+      if (organizations.length) return mapped;
+    }
+    if ((await options.authKitClient.listInvitationCreatedAts({ email })).length) return mapped;
+    return {
+      ...mapped,
+      pendingAuthenticationToken: createPasswordSignupVerificationState(options, {
+        pendingAuthenticationToken,
+        workosUserId: account.id,
+        email,
+        surface,
+        intent,
+      }),
+      flow: "signup" as const,
+      intent,
+    };
+  };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      lookup(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Unfinished sign-up lookup timed out")),
+          UNFINISHED_SIGNUP_LOOKUP_MS,
+        );
+      }),
+    ]);
+  } catch (error) {
+    request.log.warn(safeErrorLog(error), "Unfinished sign-up could not be checked at sign-in");
+    return mapped;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function readPasswordSignupVerificationState(

@@ -183,6 +183,7 @@ export function createWorkOSAuthKitClient(config: WorkOSAuthKitClientConfig): Au
             lastSignInAt: user.lastSignInAt,
             externalId: user.externalId,
             signupFlow: user.metadata?.auth_flow ?? null,
+            signupIntent: user.metadata?.signup_intent ?? null,
             createdAt: user.createdAt,
           }
         : null;

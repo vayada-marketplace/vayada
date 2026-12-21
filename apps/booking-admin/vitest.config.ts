@@ -13,6 +13,7 @@ export default defineConfig({
     environment: "node",
     include: [
       "app/**/*.test.ts",
+      "app/**/*.test.tsx",
       "services/**/*.test.ts",
       "lib/**/*.test.ts",
       "components/**/*.test.ts",

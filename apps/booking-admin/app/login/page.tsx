@@ -7,7 +7,12 @@ import {
   handoffReturnToForOrganization,
   safeRelativeReturnTo,
 } from "@vayada/product-onboarding/returnTo";
-import { AuthStateError, authService, isSignInTemporarilyUnavailable } from "@/services/auth";
+import {
+  AuthStateError,
+  authService,
+  isSignInTemporarilyUnavailable,
+  storePendingEmailVerification,
+} from "@/services/auth";
 import {
   isAuthOrganizationSelectionResponse,
   type AuthOrganizationSelectionResponse,
@@ -125,6 +130,16 @@ function LoginContent() {
           setPasswordOrganizations(error.organizations);
           return;
         }
+        // VAY-2735: a hotel that left sign-up before its email code enters the new code now.
+        if (
+          error instanceof AuthStateError &&
+          error.state === "email_verification_required" &&
+          error.flow === "signup" &&
+          storePendingEmailVerification({ ...error, flow: "signup", intent: "hotel" })
+        ) {
+          router.push("/verify-email");
+          return;
+        }
         if (error instanceof AuthStateError && error.state === "hotel_workspace_required") {
           setHotelSetupRequired(true);
           return;
@@ -134,7 +149,7 @@ function LoginContent() {
         setIsSubmitting(false);
       }
     },
-    [email, password, redirectAfterLogin, t],
+    [email, password, redirectAfterLogin, router, t],
   );
 
   useEffect(() => {

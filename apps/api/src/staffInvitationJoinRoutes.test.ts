@@ -44,6 +44,7 @@ const activeAccount = {
   lastSignInAt: "2026-10-01T08:00:00.000Z",
   externalId: "user_maria",
   signupFlow: null,
+  signupIntent: null,
   createdAt: "2026-09-01T08:00:00.000Z",
 };
 
@@ -56,6 +57,7 @@ const placeholderUser = {
   lastSignInAt: null,
   externalId: null,
   signupFlow: null,
+  signupIntent: null,
   createdAt: INVITED_AT,
 };
 
