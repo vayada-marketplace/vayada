@@ -22,7 +22,7 @@ import {
 } from "./aiConnectHotel";
 
 const input =
-  "h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-900 focus:border-primary-600 focus:outline-none";
+  "h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-900 focus:border-primary-600 focus:outline-none disabled:bg-gray-50 disabled:text-gray-500";
 
 /**
  * VAY-2723: an account with no hotel yet names it here, then connects its AI app, which fills in
