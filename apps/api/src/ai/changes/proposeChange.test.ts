@@ -1604,7 +1604,7 @@ describe("an MCP change runs at once (VAY-2663)", () => {
       for (const [amount, currency] of [
         ["1000.01", "EUR"],
         ["18000001", "IDR"],
-        ["100", "BRL"],
+        ["100", "ZAR"],
       ] as const) {
         const { call, started } = mcpSetUp(read(amount, currency));
         const result = await call(setPrice(amount, `${amount} ${currency}`), RATES);

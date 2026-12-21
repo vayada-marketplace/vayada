@@ -153,6 +153,10 @@ const COUNTRY_DEFAULT_CURRENCY: Readonly<Record<string, string>> = Object.freeze
   TR: "TRY",
   US: "USD",
   VN: "VND",
+  // Countries that use the US dollar (VAY-2737).
+  EC: "USD",
+  PA: "USD",
+  SV: "USD",
   // Euro area (Croatia since 2023, Bulgaria since 2026) and the countries that use the euro.
   AT: "EUR",
   BE: "EUR",

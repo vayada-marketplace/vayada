@@ -71,7 +71,7 @@ describe("what an MCP change reaches (VAY-2663)", () => {
     expect(withinFirstPriceCeiling({ amountDecimal: "1000", currency: "EUR" })).toBe(true);
     expect(withinFirstPriceCeiling({ amountDecimal: "1000.01", currency: "EUR" })).toBe(false);
     expect(withinFirstPriceCeiling({ amountDecimal: "1100", currency: "USD" })).toBe(true);
-    expect(withinFirstPriceCeiling({ amountDecimal: "100", currency: "BRL" })).toBe(false);
+    expect(withinFirstPriceCeiling({ amountDecimal: "100", currency: "ZAR" })).toBe(false);
     expect(withinFirstPriceCeiling({ amountDecimal: "-1", currency: "EUR" })).toBe(false);
   });
 });
