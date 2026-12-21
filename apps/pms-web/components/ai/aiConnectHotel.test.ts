@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AI_CONNECT_CURRENCIES,
+  HotelCurrencyNotSaved,
+  aiConnectCurrency,
   aiConnectHotelRequest,
   ownListingConfirmationPath,
   createHotelForAi,
@@ -10,6 +15,7 @@ const draft = {
   propertyType: "villa",
   displayName: "  Romansa Villa ",
   countryCode: "id",
+  currency: "",
   city: " Ubud ",
   streetAddress: " Jl. Raya 1 ",
   email: " Owner@Example.com ",
@@ -39,6 +45,9 @@ function deps() {
       }),
       confirmOwnListing: vi.fn(async (propertyId: string) => {
         calls.push(`own-listing:${propertyId}`);
+      }),
+      saveCurrency: vi.fn(async (propertyId: string, currency: string) => {
+        calls.push(`currency:${propertyId}:${currency}`);
       }),
       storage: { setItem: (k: string, v: string) => void storage.set(k, v) },
     },
@@ -90,6 +99,7 @@ describe("the connect page's new hotel (VAY-2723)", () => {
       "tracks:ai-connect:tracks:k1",
       "create:ai-connect:create:k1",
       "own-listing:property-1",
+      "currency:property-1:IDR",
       "first-run:property-1",
     ]);
     expect(d.value.setup.updateTracks).toHaveBeenCalledWith(
@@ -133,5 +143,43 @@ describe("the connect page's new hotel (VAY-2723)", () => {
     expect(ownListingConfirmationPath("property-1")).toBe(
       "/api/hotel-setup/properties/property-1/own-listing-confirmation",
     );
+  });
+});
+
+describe("the new hotel's currency (VAY-2737)", () => {
+  it("follows the country until the person picks one", () => {
+    expect(aiConnectCurrency({ countryCode: "", currency: "" })).toBe("");
+    expect(aiConnectCurrency({ countryCode: "EC", currency: "" })).toBe("USD");
+    expect(aiConnectCurrency({ countryCode: "JP", currency: "" })).toBe("EUR");
+    expect(aiConnectCurrency({ countryCode: "DE", currency: "USD" })).toBe("USD");
+  });
+
+  it("offers exactly the currencies the API can price in, the common ones first", () => {
+    const api = readFileSync(
+      path.join(__dirname, "../../../api/src/domains/pmsPricingCurrencyCapabilities.ts"),
+      "utf8",
+    );
+    const list = /CODE_STRINGS_V1 = \[([^\]]*)\]/.exec(api)![1]!;
+    const priced = Array.from(list.matchAll(/"([A-Z]{3})"/g), (match) => match[1]);
+    expect(priced).toHaveLength(29);
+    expect([...AI_CONNECT_CURRENCIES].sort()).toEqual(priced);
+    expect(AI_CONNECT_CURRENCIES.slice(0, 3)).toEqual(["USD", "EUR", "GBP"]);
+  });
+
+  it("stops before the first run, which would pick the country's, when it didn't save", async () => {
+    const d = deps();
+    d.value.saveCurrency.mockRejectedValue(new Error("500"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const made = createHotelForAi(
+      { ...draft, currency: "USD" },
+      { selectedTracks: ["hotel_operations"], trackRevision: 1 },
+      "k4",
+      d.value,
+    );
+    await expect(made).rejects.toBeInstanceOf(HotelCurrencyNotSaved);
+    await expect(made).rejects.toMatchObject({ propertyId: "property-1" });
+    expect(d.value.saveCurrency).toHaveBeenCalledWith("property-1", "USD");
+    expect(d.value.runFirstRun).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

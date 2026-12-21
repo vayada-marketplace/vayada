@@ -2,14 +2,18 @@
 
 import { useState, type FormEvent } from "react";
 import { SHARED_PROPERTY_TYPE_OPTIONS, type SetupTrack } from "@vayada/domain-hotels";
-import { COUNTRY_OPTIONS } from "@vayada/locale-constants";
+import { COUNTRY_OPTIONS, defaultCurrencyForCountry } from "@vayada/locale-constants";
 import PhoneNumberInput, { phoneCountryOrEmpty } from "@/components/PhoneNumberInput";
 import { useTranslation } from "@/lib/i18n";
 import { ApiErrorResponse } from "@/services/api/client";
 import { sharedHotelSetupApi, sharedSetupClient } from "@/services/api/sharedHotelSetupClient";
+import { saveNewHotelCurrency } from "@/services/settings/pricingCurrency";
 import { getAuthSessionUser } from "@/services/auth/sessionStore";
 import {
+  AI_CONNECT_CURRENCIES,
   AI_CONNECT_FIRST_RUN_REQUEST,
+  HotelCurrencyNotSaved,
+  aiConnectCurrency,
   createHotelForAi,
   firstRunPath,
   isAiConnectHotelDraftComplete,
@@ -56,6 +60,19 @@ async function firstExistingHotel(): Promise<string | null> {
   return status.propertySelection.availableProperties[0]?.propertyId ?? null;
 }
 
+/** "USD ($) · US Dollar" in the page's language. */
+function currencyLabel(code: string, locale: string): string {
+  const symbol = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: code,
+    currencyDisplay: "narrowSymbol",
+  })
+    .formatToParts(0)
+    .find((part) => part.type === "currency")?.value;
+  const name = new Intl.DisplayNames([locale], { type: "currency" }).of(code) ?? code;
+  return `${code}${symbol && symbol !== code ? ` (${symbol})` : ""} · ${name}`;
+}
+
 export default function CreateHotelForAi({
   organization,
   onCreated,
@@ -64,11 +81,12 @@ export default function CreateHotelForAi({
   /** `firstRunDone` false: the hotel exists, but its defaults (payments, plan…) didn't all save. */
   onCreated: (propertyId: string, firstRunDone: boolean) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [draft, setDraft] = useState<AiConnectHotelDraft>({
     displayName: "",
     propertyType: "",
     countryCode: "",
+    currency: "",
     city: "",
     streetAddress: "",
     email: getAuthSessionUser()?.email ?? "",
@@ -80,7 +98,33 @@ export default function CreateHotelForAi({
   const [error, setError] = useState("");
   // One key per form: a retry of the same Continue never makes a second hotel.
   const [key] = useState(() => globalThis.crypto.randomUUID());
+  // The hotel this form made whose currency didn't save: Try again saves it there.
+  const [unsavedCurrencyFor, setUnsavedCurrencyFor] = useState<string | null>(null);
+  const currency = aiConnectCurrency(draft);
   const ready = ownListing && isAiConnectHotelDraftComplete(draft);
+
+  /** A hotel that already exists: this form's own (a currency that didn't save, a lost answer) gets
+   * the currency chosen here; another tab's keeps the one it has. */
+  async function finish(propertyId: string) {
+    const ours = propertyId === unsavedCurrencyFor;
+    try {
+      await saveNewHotelCurrency(propertyId, currency, key, !ours);
+    } catch (caught) {
+      // A refusal (no right to set it, no PMS there) doesn't stop connecting to another tab's hotel.
+      const refused = caught instanceof ApiErrorResponse && caught.status < 500;
+      if (ours || !refused) {
+        currencyFailed(ours ? propertyId : null);
+        return;
+      }
+    }
+    onCreated(propertyId, await finishExistingHotel(propertyId));
+  }
+
+  function currencyFailed(ownPropertyId: string | null) {
+    if (ownPropertyId) setUnsavedCurrencyFor(ownPropertyId);
+    setError(t("aiConnect.hotel.currencyFailed"));
+    setBusy(false);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -89,25 +133,21 @@ export default function CreateHotelForAi({
     setError("");
     try {
       // Another tab or AI app may have added the hotel meanwhile: one hotel per new account.
-      const existing = await firstExistingHotel();
-      if (existing) {
-        onCreated(existing, await finishExistingHotel(existing));
-        return;
-      }
+      const existing = unsavedCurrencyFor ?? (await firstExistingHotel());
+      if (existing) return await finish(existing);
       const { propertyId, firstRunDone } = await createHotelForAi(draft, organization, key, {
         setup: sharedHotelSetupApi,
         runFirstRun,
         confirmOwnListing,
+        saveCurrency: (id, code) => saveNewHotelCurrency(id, code, key, false),
         storage: typeof window === "undefined" ? null : window.localStorage,
       });
       onCreated(propertyId, firstRunDone);
     } catch (caught) {
+      if (caught instanceof HotelCurrencyNotSaved) return currencyFailed(caught.propertyId);
       // A save that went through before the error (a timeout, a changed retry): use that hotel.
       const existing = await firstExistingHotel().catch(() => null);
-      if (existing) {
-        onCreated(existing, await finishExistingHotel(existing));
-        return;
-      }
+      if (existing) return finish(existing);
       setError(
         caught instanceof ApiErrorResponse && caught.status === 403
           ? t("aiConnect.hotel.ownerOnly")
@@ -117,6 +157,10 @@ export default function CreateHotelForAi({
     }
   }
 
+  const countryName = draft.countryCode
+    ? (new Intl.DisplayNames([locale], { type: "region" }).of(draft.countryCode) ??
+      draft.countryCode)
+    : "";
   const field = (
     name: "displayName" | "propertyType" | "countryCode" | "city" | "streetAddress" | "email",
   ) => ({
@@ -158,6 +202,33 @@ export default function CreateHotelForAi({
           ))}
         </select>
       </label>
+      {currency && (
+        <div className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
+            {t("aiConnect.hotel.currency")}
+            <select
+              className={input}
+              required
+              aria-describedby="ai-connect-currency-note"
+              value={currency}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, currency: event.target.value }))
+              }
+            >
+              {AI_CONNECT_CURRENCIES.map((code) => (
+                <option key={code} value={code}>
+                  {currencyLabel(code, locale)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p id="ai-connect-currency-note" className="text-[11px] text-gray-500">
+            {currency === defaultCurrencyForCountry(draft.countryCode)
+              ? t("aiConnect.hotel.currencyFromCountry", { country: countryName })
+              : t("aiConnect.hotel.currencyChosen")}
+          </p>
+        </div>
+      )}
       <label className="flex flex-col gap-1 text-xs font-medium text-gray-700">
         {t("aiConnect.hotel.city")}
         <input className={input} maxLength={120} required {...field("city")} />
@@ -207,7 +278,11 @@ export default function CreateHotelForAi({
         disabled={!ready || busy}
         className="h-10 rounded-md bg-primary-600 px-4 text-[13px] font-semibold text-white disabled:opacity-60"
       >
-        {busy ? t("aiConnect.hotel.saving") : t("aiConnect.hotel.continue")}
+        {busy
+          ? t("aiConnect.hotel.saving")
+          : unsavedCurrencyFor
+            ? t("aiConnect.hotel.tryAgain")
+            : t("aiConnect.hotel.continue")}
       </button>
       <p className="text-[11px] text-gray-500">{t("aiConnect.hotel.footnote")}</p>
     </form>
