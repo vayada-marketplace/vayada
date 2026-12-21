@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import SharedSignupPage from "@vayada/product-onboarding/SharedSignupPage";
 import { safeRelativeReturnTo } from "@vayada/product-onboarding/returnTo";
 import { useTranslation } from "@/lib/i18n";
-import { resolvePmsSetupGuard } from "@/lib/utils/sharedSetupGuard";
+import { resolvePmsSetupGuard, returnsToAiConnect } from "@/lib/utils/sharedSetupGuard";
 import {
   AuthStateError,
   authService,
@@ -42,6 +42,10 @@ export default function SignupPage() {
     setIsSubmitting(true);
     try {
       await authService.signup(data);
+      if (returnsToAiConnect(returnTo)) {
+        router.push(returnTo);
+        return;
+      }
       const decision = await resolvePmsSetupGuard(returnTo);
       if (decision.action === "redirect_to_setup") {
         window.location.replace(decision.redirectPath);

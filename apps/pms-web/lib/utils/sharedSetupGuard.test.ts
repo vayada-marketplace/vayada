@@ -1,7 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AdaptiveHotelSetupStatus } from "@vayada/product-onboarding";
 
-import { resolvePmsSetupGuard } from "./sharedSetupGuard";
+import { resolvePmsSetupGuard, returnsToAiConnect } from "./sharedSetupGuard";
+
+// VAY-2723: only the exact connect path, with any query, skips the setup guard.
+describe("returnsToAiConnect", () => {
+  it("is the connect page only", () => {
+    expect(returnsToAiConnect("/ai/connect")).toBe(true);
+    expect(returnsToAiConnect("/ai/connect?external_auth_id=ext_1")).toBe(true);
+    for (const other of [
+      "/ai/connected",
+      "/ai/connect/x",
+      "/dashboard",
+      "/ai",
+      "https://evil.example/ai/connect",
+      "//evil.example/ai/connect",
+    ]) {
+      expect(returnsToAiConnect(other)).toBe(false);
+    }
+  });
+});
 
 describe("resolvePmsSetupGuard", () => {
   // VAY-2628: several properties, none chosen; the session's first is a deleted property.
