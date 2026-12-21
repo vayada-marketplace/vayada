@@ -485,6 +485,121 @@ function publicationReview(): Partial<AppOptions> {
   };
 }
 
+const PHOTO = "eeeeeeee-0000-4000-8000-0000000000f1";
+
+/** VAY-2742: the hotel's cover and gallery, in setup's "Present your hotel" step. */
+function hotelPhotos(media: {
+  coverMediaObjectId: string | null;
+  galleryMediaObjectIds: string[];
+}): Partial<AppOptions> {
+  return {
+    hotelCatalogStep1: {
+      repository: {
+        async getState({ propertyId }: { propertyId: string }) {
+          return {
+            readModel: {
+              contractVersion: "hotel-catalog-step1.v1",
+              propertyId,
+              displayName: FORBIDDEN,
+              profileRevision: 2,
+              supportedLocales: ["en"],
+              profile: {
+                locale: "en",
+                shortDescription: `${FORBIDDEN}: a quiet villa above the rice fields, near the beach.`,
+                publicSlug: FORBIDDEN.toLowerCase(),
+                amenities: { reviewed: true, keys: ["wifi"] },
+                media,
+              },
+              baseRevisions: {
+                "hotel_catalog.profile": "profile:2",
+                "hotel_catalog.media": "profile:2",
+                "hotel_catalog.amenities": "profile:2",
+              },
+            },
+            presentationAssignments: [],
+          };
+        },
+        async close() {},
+      },
+      mediaCommands: {},
+    },
+  } as unknown as Partial<AppOptions>;
+}
+
+/** VAY-2742: one room type with a photo, one without, one whose photos can't be read. */
+const roomPhotos = (): Partial<AppOptions> =>
+  ({
+    pmsRoomPublication: {
+      snapshotPort: {
+        async getRoomPublicationSnapshot({ propertyId }: { propertyId: string }) {
+          const room = (n: number, name: string, media: unknown[]) => ({
+            propertyId,
+            roomTypeId: `eeeeeeee-0000-4000-8000-0000000000a${n}`,
+            facts: {
+              name,
+              description: FORBIDDEN,
+              category: "villa",
+              occupancy: { maxGuests: 2, maxAdults: 2, maxChildren: 0 },
+              beds: [{ type: "double", quantity: 1 }],
+              bedrooms: 1,
+              bathrooms: 1,
+              bathroomType: "private",
+              size: null,
+            },
+            activeUnitCount: 1,
+            media,
+            amenities: ["wifi"],
+            sourceRevisions: {
+              roomFactsRevision: 1,
+              roomUnitsRevision: 1,
+              roomMediaRevision: 1,
+              roomAmenitiesRevision: 2,
+            },
+            sourceRevision: `${FORBIDDEN}-${n}`,
+          });
+          const rooms = [
+            room(1, "Pool Villa", [
+              {
+                mediaObjectId: PHOTO,
+                altText: FORBIDDEN,
+                sortOrder: 0,
+                publicVariants: [
+                  {
+                    variantName: "original_safe",
+                    publicUrl: `https://media.vayada.com/${FORBIDDEN}.webp`,
+                  },
+                ],
+              },
+            ]),
+            room(2, "Garden Villa", []),
+            room(3, "Beach Villa", []),
+          ];
+          return {
+            contractVersion: "pms-room-publication.v1",
+            propertyId,
+            status: "blocked",
+            rooms,
+            blockers: [
+              {
+                code: "room_media_unavailable",
+                product: "pms",
+                ownerDomain: "pms",
+                owningStepId: "rooms",
+                affectedEntity: { entityType: "room_type", entityId: rooms[2]!.roomTypeId },
+                message: "Review this room's photos before publishing.",
+                kind: "user_fixable",
+                sourceRevision: rooms[2]!.sourceRevision,
+              },
+            ],
+            sourceRevision: JSON.stringify(rooms.map((r) => [r.roomTypeId, r.sourceRevision])),
+          };
+        },
+      },
+      mediaCommandPort: {},
+      amenitiesCommandPort: {},
+    },
+  }) as unknown as Partial<AppOptions>;
+
 export const ACTION_FIXTURES: readonly ActionFixture[] = [
   {
     action: "properties_list@1",
@@ -643,9 +758,29 @@ export const ACTION_FIXTURES: readonly ActionFixture[] = [
     input: (propertyId) => ({ propertyId }),
   },
   {
-    action: "setup_status_get@1",
-    appOptions: publicationReview,
+    action: "hotel_photos_read@1",
+    appOptions: () =>
+      hotelPhotos({
+        coverMediaObjectId: PHOTO,
+        galleryMediaObjectIds: [PHOTO.replace("f1", "f2")],
+      }),
     input: (propertyId) => ({ propertyId }),
+    alsoNeeds: ["booking.settings.manage"],
+  },
+  {
+    action: "room_photos_read@1",
+    appOptions: roomPhotos,
+    input: (propertyId) => ({ propertyId }),
+  },
+  {
+    action: "setup_status_get@2",
+    appOptions: () => ({
+      ...publicationReview(),
+      ...hotelPhotos({ coverMediaObjectId: null, galleryMediaObjectIds: [] }),
+      ...roomPhotos(),
+    }),
+    input: (propertyId) => ({ propertyId }),
+    alsoNeeds: ["hotel_catalog.setup.manage", "pms.rooms_rates.read"],
   },
   {
     action: "performance_compare@1",
