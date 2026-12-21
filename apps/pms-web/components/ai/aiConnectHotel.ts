@@ -1,6 +1,11 @@
 import type { CreatePropertyProfileRequest, SetupTrack } from "@vayada/domain-hotels";
 import type { SharedHotelSetupApi } from "@vayada/product-onboarding";
 import { SHARED_PROPERTY_TYPE_OPTIONS } from "@vayada/domain-hotels";
+import {
+  CURRENCY_OPTIONS,
+  POPULAR_CURRENCY_CODES,
+  defaultCurrencyForCountry,
+} from "@vayada/locale-constants";
 import { defaultTimezoneForCountry } from "@vayada/product-onboarding/timezones";
 
 import { phoneCountryOrEmpty, phoneToE164 } from "@/components/PhoneNumberInput";
@@ -16,6 +21,8 @@ export type AiConnectHotelDraft = {
   /** A SHARED_PROPERTY_TYPE_OPTIONS value: hotel, villa, guesthouse… */
   propertyType: string;
   countryCode: string;
+  /** The currency the person picked; "" follows the country (VAY-2737). */
+  currency: string;
   city: string;
   streetAddress: string;
   /** The hotel's email and phone: the API needs both to create a hotel, guests see them. */
@@ -27,6 +34,30 @@ export type AiConnectHotelDraft = {
 const PROPERTY_TYPES: ReadonlySet<string> = new Set(
   SHARED_PROPERTY_TYPE_OPTIONS.map((option) => option.value),
 );
+
+/** vayada can't price in these yet (the API's PMS_SUPPORTED_PRICING_CURRENCY_CODES_V1). */
+const NOT_PRICED: ReadonlySet<string> = new Set(["HUF", "JPY", "KRW", "VND"]);
+
+/** The currencies a hotel can start in: the common ones first, then the rest by code. */
+export const AI_CONNECT_CURRENCIES: readonly string[] = (() => {
+  const all = CURRENCY_OPTIONS.map(({ code }) => code).filter((code) => !NOT_PRICED.has(code));
+  const popular = POPULAR_CURRENCY_CODES.filter((code) => all.includes(code));
+  return [...popular, ...all.filter((code) => !popular.includes(code))];
+})();
+
+/** The hotel's currency: the one picked, else its country's (the server's first run uses the same
+ * table); "" until there is a country. */
+export function aiConnectCurrency(draft: Pick<AiConnectHotelDraft, "countryCode" | "currency">) {
+  if (!draft.countryCode) return "";
+  return draft.currency || defaultCurrencyForCountry(draft.countryCode);
+}
+
+/** The hotel exists, but not its currency: the page stays open and asks to try again. */
+export class HotelCurrencyNotSaved extends Error {
+  constructor(readonly propertyId: string) {
+    super("The hotel's currency was not saved.");
+  }
+}
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -81,6 +112,7 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
     PROPERTY_TYPES.has(draft.propertyType) &&
     /^[A-Za-z]{2}$/.test(draft.countryCode.trim()) &&
     defaultTimezoneForCountry(draft.countryCode) !== "" &&
+    AI_CONNECT_CURRENCIES.includes(aiConnectCurrency(draft)) &&
     draft.city.trim().length > 0 &&
     draft.city.trim().length <= 120 &&
     draft.streetAddress.trim().length > 0 &&
@@ -98,7 +130,8 @@ export function isAiConnectHotelDraftComplete(draft: AiConnectHotelDraft): boole
  * the guest rules, and the Commission plan, all changeable later in Settings. `key` is one per
  * form, so a retry of the same Continue never makes a second hotel. The new hotel becomes the
  * selected one. Before the first run it records the person's "this is my own listing" tick
- * (VAY-2723: who and when). A tick or first run that fails doesn't stop the connection (the hotel
+ * (VAY-2723: who and when) and saves the currency shown on the form (VAY-2737): the first run would
+ * pick the country's, so a currency that didn't save stops here (HotelCurrencyNotSaved). A tick or first run that fails doesn't stop the connection (the hotel
  * exists); the page says so, and the setup status the AI app reads says what is still missing.
  */
 export async function createHotelForAi(
@@ -109,6 +142,7 @@ export async function createHotelForAi(
     setup: Pick<SharedHotelSetupApi, "createPropertyProfile" | "updateTracks">;
     runFirstRun: (propertyId: string) => Promise<unknown>;
     confirmOwnListing: (propertyId: string) => Promise<unknown>;
+    saveCurrency: (propertyId: string, currency: string) => Promise<unknown>;
     storage: Pick<Storage, "setItem"> | null;
   },
 ): Promise<{ propertyId: string; firstRunDone: boolean }> {
@@ -134,6 +168,10 @@ export async function createHotelForAi(
       return false;
     },
   );
+  await deps.saveCurrency(profile.propertyId, aiConnectCurrency(draft)).catch((error: unknown) => {
+    console.warn("AI connect: the hotel's currency was not saved", error);
+    throw new HotelCurrencyNotSaved(profile.propertyId);
+  });
   const firstRunDone = await deps.runFirstRun(profile.propertyId).then(
     () => true,
     (error: unknown) => {
