@@ -160,12 +160,12 @@ const MESSAGE: Record<PendingActionState, string> = {
     "vayada tried several times and can't tell whether the change happened. The person should check in vayada.",
 };
 
-/** A done change a person undid in vayada since, or undid and made again (VAY-2642). */
+/** A done change undone since (in vayada or with undo_change), or made again after (VAY-2642). */
 const UNDO_MESSAGE = {
   undone:
-    "Done, then undone: vayada made the change, and later a person undid it in vayada, so it is back to how it was. Ask again only if the person still wants it.",
+    "Done, then undone: vayada made the change, and later it was undone (by a person in vayada or with undo_change), so it is back to how it was. Ask again only if the person still wants it.",
   redone:
-    "Done: a person undid it in vayada and then made it again, so it stands as asked. It can't be undone again.",
+    "Done: it was undone, and then a person made it again in vayada, so it stands as asked. It can't be undone again.",
 } as const;
 
 /**
@@ -271,7 +271,7 @@ export function changeAnswer(
     message: waiting
       ? `${MESSAGE.needs_answer} Link: ${answerUrl(pmsOrigin, operation)}`
       : prices && prices.kept > 0
-        ? `Done, then undone: vayada made the change, and later a person undid it in vayada. ` +
+        ? `Done, then undone: vayada made the change, and later it was undone (by a person in vayada or with undo_change). ` +
           `${prices.restored} of the ${prices.restored + prices.kept} ${pricesNoun(operation)} it ` +
           `set are back to how they were; ${undoKeptText(prices.kept)}. Ask again only if the person ` +
           `still wants it.`

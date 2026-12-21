@@ -79,6 +79,7 @@ import {
   createOrdinaryHotelSetupProfileCommand,
   isHotelLive,
 } from "./platform/hotelSetupProfileWriter.js";
+import { createMcpSetupApp, type McpSetupParts } from "./ai/mcp/mcpSetupApp.fixture.js";
 import type { PlatformMediaServingConfig } from "./platform/mediaServing.js";
 import { installPostgresPoolRuntime } from "./platform/postgresRuntime.js";
 import { createPgProductAuditSink } from "./platform/productAudit.js";
@@ -167,7 +168,7 @@ describe.skipIf(!url)(
   "hotel first run on the real database (VAY-2247)",
   { timeout: 300_000 },
   () => {
-    async function hotel() {
+    async function hotel(place = { countryCode: "LK", city: "Galle", timezone: TIME_ZONE }) {
       const endpoint = new URL(url!);
       if (
         !["127.0.0.1", "localhost"].includes(endpoint.hostname) ||
@@ -241,11 +242,11 @@ describe.skipIf(!url)(
             { channelType: "phone", value: "+94 91 222 3344", purpose: "general", isPublic: true },
           ],
           location: {
-            countryCode: "LK",
-            city: "Galle",
+            countryCode: place.countryCode,
+            city: place.city,
             streetAddress: "Lighthouse Street 12",
             postalCode: "",
-            timezone: TIME_ZONE,
+            timezone: place.timezone,
             latitude: null,
             longitude: null,
             localityPublic: false,
@@ -489,6 +490,23 @@ describe.skipIf(!url)(
         propertyId,
         organizationId,
         actor,
+        /** What the MCP setup walk mounts the API's routes on (VAY-2736). */
+        mcpParts: {
+          admin,
+          connectionString: cs,
+          pool,
+          serving,
+          mediaResolver,
+          roomFacts,
+          roomCommands,
+          units,
+          designRepository,
+          publication,
+          createService,
+          owner,
+          organizationId,
+          propertyId,
+        } satisfies McpSetupParts,
         service: () => createService(context),
         /** The first run's state through the reads POST keeps, which lock. */
         lockingState: () => createHotelFirstRunRuntime(firstRun)(context).read(actor),
@@ -1129,6 +1147,126 @@ describe.skipIf(!url)(
         });
         expect(blockerCodes(await h.readiness())).toEqual([]);
       } finally {
+        await h.close();
+      }
+    });
+
+    // VAY-2736: run 1 with a real AI app stopped because no tool told it the new room type's id. Here
+    // an AI app sets a hotel up over /mcp alone, and may only send ids an earlier tool answered.
+    it("an AI app sets a new hotel up and publishes it with only the ids its tools answer (VAY-2736)", async () => {
+      // AI apps set first prices in the currencies of AI_FIRST_PRICE_CEILING: IDR is one, LKR isn't.
+      const h = await hotel({ countryCode: "ID", city: "Canggu", timezone: "Asia/Makassar" });
+      const mcp = await createMcpSetupApp(h.mcpParts);
+      try {
+        // What the connect page does before the AI app starts.
+        expect(await h.service().run(h.actor, request)).toMatchObject({ ok: true });
+
+        const properties = await mcp.read("properties_list", {});
+        expect(mcp.seen.has(h.propertyId)).toBe(true);
+        expect(JSON.stringify(properties)).toContain("First Run Beach Hotel");
+        const propertyId = h.propertyId;
+        expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({
+          checked: true,
+          ready: false,
+          live: false,
+        });
+
+        await mcp.change("listing_source_set", {
+          propertyId,
+          listingUrl: `https://www.airbnb.com/rooms/${Date.now()}`,
+        });
+        await mcp.change("property_presentation_set", {
+          propertyId,
+          shortDescription:
+            "A small beach hotel in Canggu with garden rooms, slow breakfasts and a quiet pool.",
+          amenities: { reviewed: true, keys: ["wifi", "swimming_pool"] },
+        });
+        const photo = (name: string) => `https://a0.muscache.com/im/pictures/${name}.jpg`;
+        await mcp.change("property_photos_import", {
+          propertyId,
+          urls: [photo("cover"), photo("pool")],
+          coverUrl: photo("cover"),
+        });
+
+        await mcp.change("room_type_create", {
+          propertyId,
+          draftRoomId: "ai-pool-villa",
+          facts: {
+            name: "Pool Villa",
+            description: "A villa with a private terrace and garden views.",
+            category: "villa",
+            occupancy: { maxGuests: 4, maxAdults: 4, maxChildren: 2 },
+            beds: [{ type: "king", quantity: 2 }],
+            bedrooms: 2,
+            bathrooms: 2,
+            bathroomType: "private",
+            size: { value: 90, unit: "sqm" },
+          },
+        });
+        // Right after it was added, before it has a room, a price or a confirmed room name.
+        const roomTypes = await mcp.read("room_types_list", { propertyId });
+        expect(roomTypes).toEqual({
+          propertyId,
+          items: [{ roomTypeId: expect.any(String), name: "Pool Villa", roomCount: 0 }],
+        });
+        const { roomTypeId } = (roomTypes.items as { roomTypeId: string }[])[0]!;
+        await mcp.change("room_count_set", { propertyId, roomTypeId, targetActiveUnitCount: 1 });
+        expect(await mcp.read("room_types_list", { propertyId })).toMatchObject({
+          items: [{ roomTypeId, roomCount: 1 }],
+        });
+        // rooms_list can't stand in for it: the new room's name is not confirmed yet.
+        expect(await mcp.read("rooms_list", { propertyId })).toMatchObject({ items: [] });
+        // The walk itself refuses an id no tool answered.
+        await expect(
+          mcp.call("room_count_set", {
+            propertyId,
+            roomTypeId: randomUUID(),
+            targetActiveUnitCount: 1,
+          }),
+        ).rejects.toThrow(/no tool answered the id/);
+        await mcp.change("room_amenities_set", { propertyId, roomTypeId, amenities: ["wifi"] });
+        await mcp.change("room_photos_import", { propertyId, roomTypeId, urls: [photo("room")] });
+        await mcp.change("booking_design_set", {
+          propertyId,
+          primaryColor: "#2D6A4F",
+          fontPairing: "modern-minimalist",
+        });
+        await mcp.change("calendar_open", { propertyId });
+
+        // No price yet: said in words, and not logged as something that broke.
+        const window = { propertyId, from: "2027-03-01", to: "2027-03-07" };
+        const noPrices = await mcp.call("pricing_get", window);
+        expect(noPrices).toMatchObject({
+          isError: true,
+          content: [{ text: "This property has no published prices yet." }],
+        });
+        expect(mcp.log.rows.at(-1)).toMatchObject({ action: "pricing_get", outcome: "invalid" });
+
+        const price = { propertyId, roomTypeId, pricePerNight: "1500000", freeCancellationDays: 7 };
+        const asked = await mcp.call("prices_set_initial", price);
+        const confirmAmount = /"([^"]+ IDR)"/.exec(
+          JSON.stringify(asked.content).replaceAll("\\", ""),
+        )?.[1];
+        expect(confirmAmount, JSON.stringify(asked)).toBeDefined();
+        await mcp.change("prices_set_initial", { ...price, confirmAmount });
+        expect(await mcp.read("pricing_get", window)).toMatchObject({ rooms: [{ roomTypeId }] });
+
+        expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({
+          ready: true,
+          missing: [],
+        });
+        const published = await mcp.change("booking_page_publish", { propertyId });
+        const status = () =>
+          mcp.read("change_status", { pendingActionId: published.pendingActionId });
+        expect(await status()).toMatchObject({ publication: { state: "publishing" } });
+        // The background worker's next round (the API runs it every few seconds).
+        await h.mcpParts.publication.projector.runRetryBatch({ workerId: "mcp-setup-walk" });
+        expect(await status()).toMatchObject({ publication: { state: "live" } });
+        expect(await mcp.read("setup_status_get", { propertyId })).toMatchObject({ live: true });
+        // Every setup tool an AI app is offered was used, so a new one can't skip this walk.
+        expect(mcp.unusedSetupTools()).toEqual(["room_type_update"]);
+      } finally {
+        await mcp.close();
         await h.close();
       }
     });

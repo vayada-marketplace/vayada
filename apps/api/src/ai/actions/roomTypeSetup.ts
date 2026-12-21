@@ -92,8 +92,8 @@ export const roomTypeCreate = defineChangeAction({
   description:
     "Adds a room type to a new hotel (one kind of room guests book), from its own listing. " +
     "`draftRoomId`: your own id for it, 'ai-' + lowercase letters, digits or '-', new in this " +
-    `hotel. ${FACTS_TEXT} Then room_count_set; get the facts right first: once its rooms ` +
-    "exist, Undo may not remove it. Only while the booking page isn't live.",
+    `hotel. ${FACTS_TEXT} Then room_count_set, with its roomTypeId from room_types_list; get ` +
+    "the facts right first: once its rooms exist, Undo may not remove it. Only while the booking page isn't live.",
   route: "POST /api/pms/setup/properties/:propertyId/room-types",
   body: z.strictObject({
     draftRoomId: z.string().regex(/^ai-[a-z0-9-]{1,40}$/),
@@ -118,7 +118,7 @@ export const roomTypeUpdate = defineChangeAction({
   name: "room_type_update",
   version: 1,
   description:
-    "Changes a new hotel's room type. " +
+    "Changes a new hotel's room type (roomTypeId from room_types_list). " +
     FACTS_TEXT.replace("(all fields)", "(all fields, replaced: send the ones you keep too)") +
     " Only while the booking page isn't live; a live hotel changes its rooms in vayada.",
   route: "PUT /api/pms/setup/properties/:propertyId/room-types/:roomTypeId",
@@ -153,8 +153,8 @@ export const roomCountSet = defineChangeAction({
   name: "room_count_set",
   version: 1,
   description:
-    "Sets how many rooms of a new hotel's room type there are (1 to 500): guests can book as " +
-    "many at once. A whole villa or apartment is 1. Only while the booking page isn't live; a " +
+    "Sets how many rooms of a new hotel's room type (roomTypeId from room_types_list) there are " +
+    "(1 to 500): guests can book as many at once. A whole villa or apartment is 1. Only while the booking page isn't live; a " +
     "live hotel changes its rooms in vayada.",
   route:
     "PUT /api/pms/setup/properties/:propertyId/room-types/:roomTypeId/physical-units/reconcile",

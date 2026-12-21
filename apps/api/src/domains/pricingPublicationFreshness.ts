@@ -89,13 +89,14 @@ export const RESERVED_TEST_CHANNEX_IDS = [
 ] as const;
 
 /** VAY-2718: every hotel of ours that is only for testing: the reserved Channex test hotels above, plus the
- * "TEST ONLY" hotels in production (Live, Agent, and the Channex path test hotel). The monitoring checks leave
- * them out: they sell nothing to guests, and some are closed or broken on purpose. */
+ * "TEST ONLY" hotels in production (Live, Agent, the Channex path test hotel, and boel 2730 from the AI
+ * setup test). The monitoring checks leave them out: they sell nothing to guests, and some are closed or broken on purpose. */
 export const TEST_HOTEL_IDS = [
   ...RESERVED_TEST_CHANNEX_IDS,
   "7f96df25-fd2a-40fd-86ff-090b4c4e4039",
   "103a5fe7-05a4-4bf2-8a75-67a9ceaf9f21",
   "8eb76077-fb8a-44fb-b043-77da0b145787",
+  "ad6ebc7f-9b2d-446b-a7d8-a87adb7e56d4",
 ] as const;
 
 /** The hotels whose price sync reports offers it couldn't send as published (`offer_targets_skipped`), and

@@ -61,6 +61,7 @@ import {
 } from "./roomTypeSetup.js";
 import { roomBlockCreate, roomBlockRelease, roomBlockReleaseMany } from "./roomBlocks.js";
 import { roomsList } from "./roomsList.js";
+import { roomTypesList } from "./roomTypesList.js";
 import { roomStatusSet } from "./roomStatusSet.js";
 import { threadFollowUp, threadMarkDone, threadReopen } from "./threadTriage.js";
 import { bookingPublicationReviewRead, setupStatusGet } from "./setupStatus.js";
@@ -93,6 +94,8 @@ export const AI_ACTIONS: readonly AiAction[] = assertRegistry([
   reviewGet,
   // VAY-2724: what a new hotel's setup still needs (AI onboarding, VAY-2721).
   setupStatusGet,
+  // VAY-2736: the room type ids the setup tools ask for.
+  roomTypesList,
 ]);
 
 /** The registered actions that run one route each (the combined ones call these and the internal reads). */

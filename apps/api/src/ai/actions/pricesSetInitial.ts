@@ -38,7 +38,8 @@ const roomOf = (basis: FirstPricesBasis, roomTypeId: unknown) =>
 
 const NO_ROOM: ChangeRefusal = {
   code: "not_found",
-  message: "This room type is not there (any more), or isn't active. Check it with rooms_list.",
+  message:
+    "This room type is not there (any more), or isn't active. Check it with room_types_list.",
 };
 const NO_CURRENCY: ChangeRefusal = {
   code: "invalid_input",
@@ -77,7 +78,7 @@ export const pricesSetInitial = defineChangeAction({
   name: "prices_set_initial",
   version: 1,
   description:
-    "Sets a new hotel's first price for one room type (roomTypeId from rooms_list): one price a " +
+    "Sets a new hotel's first price for one room type (roomTypeId from room_types_list): one price a " +
     'night for every night (pricePerNight in the hotel\'s currency, e.g. "120" or "120.50"), ' +
     "free cancellation until freeCancellationDays (1, 3, 7 or 14) days before arrival, paid at " +
     "the hotel. At most 1000 EUR a night (or the same in the hotel's currency). The person's " +
