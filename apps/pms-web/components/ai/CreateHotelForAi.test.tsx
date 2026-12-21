@@ -181,13 +181,17 @@ it("stays open when the currency didn't save, and saves it on Try again (VAY-273
   expect(onCreated).not.toHaveBeenCalled();
   expect(shown(view)).toContain("Your hotel is saved, but its currency isn't. Please try again.");
   expect(shown(view)).toContain("Try again");
+  // Only the currency can still change: Try again saves nothing else.
+  const locks = view.root.findAllByType("fieldset").map((node) => node.props.disabled);
+  expect(locks).toEqual([true, true]);
+  expect(selects(view)[2]!.props.disabled).toBe(false);
 
   api.currency.mockRejectedValueOnce(new ApiErrorResponse(503, { code: "unavailable" }));
   await submit(view);
   expect(onCreated).not.toHaveBeenCalled();
 
   await submit(view);
-  // The hotel this form made: its currency is set even if another one got saved meanwhile.
+  // The hotel this form made: not "only if it has none".
   expect(api.currency).toHaveBeenLastCalledWith("property-1", "USD", expect.any(String), false);
   expect(api.create).toHaveBeenCalledOnce();
   expect(api.post).toHaveBeenCalledOnce();
@@ -206,11 +210,43 @@ it("leaves another tab's hotel its currency, and lets someone without the right 
   expect(onCreated).toHaveBeenCalledWith("property-9", true);
   view.unmount();
 
-  // An outage isn't a refusal: that hotel may have no currency yet.
-  api.currency.mockRejectedValueOnce(new ApiErrorResponse(503, { code: "unavailable" }));
-  const down = await render();
-  await tick(down.view);
-  await submit(down.view);
-  expect(down.onCreated).not.toHaveBeenCalled();
-  down.view.unmount();
+  // An outage or a rate limit isn't a refusal: that hotel may have no currency yet.
+  for (const status of [503, 429]) {
+    api.currency.mockRejectedValueOnce(new ApiErrorResponse(status, { code: "later" }));
+    const down = await render();
+    await tick(down.view);
+    await submit(down.view);
+    expect(down.onCreated).not.toHaveBeenCalled();
+    down.view.unmount();
+  }
+});
+
+it("knows its own hotel after the create's answer was lost (VAY-2737)", async () => {
+  api.create.mockRejectedValue(new TypeError("fetch failed"));
+  const named = (displayName: string) => ({
+    propertySelection: { availableProperties: [{ propertyId: "property-1", displayName }] },
+  });
+  for (const [name, onlyIfUnset] of [
+    ["Casa", false],
+    ["Another tab's", true],
+  ] as const) {
+    api.status.mockResolvedValueOnce(statusWith([])).mockResolvedValueOnce(named(name));
+    const { view, onCreated } = await render();
+    await act(async () =>
+      view.root
+        .findAll((node) => node.type === "input" && node.props.maxLength === 200)[0]!
+        .props.onChange({ target: { value: " Casa " } }),
+    );
+    await choose(view, 1, "EC");
+    await tick(view);
+    await submit(view);
+    expect(api.currency).toHaveBeenLastCalledWith(
+      "property-1",
+      "USD",
+      expect.any(String),
+      onlyIfUnset,
+    );
+    expect(onCreated).toHaveBeenCalledWith("property-1", true);
+    view.unmount();
+  }
 });

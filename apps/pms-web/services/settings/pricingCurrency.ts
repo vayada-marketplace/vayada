@@ -45,8 +45,9 @@ export async function saveNewHotelCurrency(
     );
   if (saved && (onlyIfUnset || saved.currency === currency)) return;
   const revision = saved?.pricingCurrencyRevision ?? 0;
+  // The setup route takes a hotel's first currency only; another one is the owner's change.
   await pmsOperationsClient.put(
-    `${endpoint(propertyId)}/currency`,
+    `${endpoint(propertyId)}/${revision === 0 ? "currency" : "currency-change"}`,
     { expectedPricingCurrencyRevision: revision, currency },
     {
       ...pmsOperationsRequestOptions,

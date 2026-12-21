@@ -42,10 +42,10 @@ it("does nothing when it is saved already, or for another tab's hotel that has o
 it("replaces an earlier choice of the same form", async () => {
   saved("EUR", 1);
   await saveNewHotelCurrency("p1", "USD", "k", false);
-  expect(http.put.mock.calls[0]![1]).toEqual({
-    expectedPricingCurrencyRevision: 1,
-    currency: "USD",
-  });
+  const [path, body] = http.put.mock.calls[0]!;
+  // The setup route refuses to replace a currency (its change guard always blocks).
+  expect(path).toBe("/api/pms/properties/p1/pricing-source/currency-change");
+  expect(body).toEqual({ expectedPricingCurrencyRevision: 1, currency: "USD" });
 });
 
 it("fails when it can't tell what is saved", async () => {
