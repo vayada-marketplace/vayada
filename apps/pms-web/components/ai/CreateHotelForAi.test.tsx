@@ -286,3 +286,27 @@ it("knows its own hotel on the next Continue, when even that couldn't be read (V
     view.unmount();
   }
 });
+
+it("connects to the owner's hotel after this person was refused to add it (VAY-2741)", async () => {
+  api.create.mockRejectedValue(new ApiErrorResponse(403, { code: "forbidden" }));
+  const { view, onCreated } = await render();
+  await act(async () =>
+    view.root
+      .findAll((node) => node.type === "input" && node.props.maxLength === 200)[0]!
+      .props.onChange({ target: { value: "Casa" } }),
+  );
+  await choose(view, 1, "EC");
+  await tick(view);
+  await submit(view);
+  expect(onCreated).not.toHaveBeenCalled();
+
+  // The owner adds it, with the same name: its currency isn't this person's to set.
+  api.status.mockResolvedValue({
+    propertySelection: { availableProperties: [{ propertyId: "property-9", displayName: "Casa" }] },
+  });
+  api.currency.mockRejectedValueOnce(new ApiErrorResponse(403, { code: "forbidden" }));
+  await submit(view);
+  expect(api.currency).toHaveBeenLastCalledWith("property-9", "USD", expect.any(String), true);
+  expect(onCreated).toHaveBeenCalledWith("property-9", expect.any(Boolean));
+  view.unmount();
+});
