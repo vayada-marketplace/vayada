@@ -250,3 +250,39 @@ it("knows its own hotel after the create's answer was lost (VAY-2737)", async ()
     view.unmount();
   }
 });
+
+it("knows its own hotel on the next Continue, when even that couldn't be read (VAY-2741)", async () => {
+  api.create.mockRejectedValue(new TypeError("fetch failed"));
+  for (const [name, onlyIfUnset] of [
+    ["Casa", false],
+    ["Another tab's", true],
+  ] as const) {
+    api.status
+      .mockResolvedValueOnce(statusWith([]))
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce({
+        propertySelection: {
+          availableProperties: [{ propertyId: "property-1", displayName: name }],
+        },
+      });
+    const { view, onCreated } = await render();
+    await act(async () =>
+      view.root
+        .findAll((node) => node.type === "input" && node.props.maxLength === 200)[0]!
+        .props.onChange({ target: { value: " Casa " } }),
+    );
+    await choose(view, 1, "EC");
+    await tick(view);
+    await submit(view);
+    expect(onCreated).not.toHaveBeenCalled();
+    await submit(view);
+    expect(api.currency).toHaveBeenLastCalledWith(
+      "property-1",
+      "USD",
+      expect.any(String),
+      onlyIfUnset,
+    );
+    expect(onCreated).toHaveBeenCalledWith("property-1", true);
+    view.unmount();
+  }
+});

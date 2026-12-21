@@ -101,6 +101,8 @@ export default function CreateHotelForAi({
   // The hotel exists, but its currency didn't save: Try again saves only that, so only the
   // currency stays open. `ours`: this form made it, not another tab.
   const [unsaved, setUnsaved] = useState<{ propertyId: string; ours: boolean } | null>(null);
+  // The name of a hotel this form tried to create without learning whether it worked (VAY-2741).
+  const [triedName, setTriedName] = useState<string | null>(null);
   const locked = busy || unsaved !== null;
   const currency = aiConnectCurrency(draft);
   const ready = ownListing && isAiConnectHotelDraftComplete(draft);
@@ -133,7 +135,7 @@ export default function CreateHotelForAi({
       // Another tab or AI app may have added the hotel meanwhile: one hotel per new account.
       if (unsaved) return await finish(unsaved.propertyId, unsaved.ours);
       const existing = await firstExistingHotel();
-      if (existing) return await finish(existing.propertyId, false);
+      if (existing) return await finish(existing.propertyId, existing.displayName === triedName);
       const { propertyId, firstRunDone } = await createHotelForAi(draft, organization, key, {
         setup: sharedHotelSetupApi,
         runFirstRun,
@@ -149,6 +151,7 @@ export default function CreateHotelForAi({
       // There was none just before, so one with this name is the hotel whose answer was lost.
       if (existing)
         return finish(existing.propertyId, existing.displayName === draft.displayName.trim());
+      setTriedName(draft.displayName.trim());
       setError(
         caught instanceof ApiErrorResponse && caught.status === 403
           ? t("aiConnect.hotel.ownerOnly")

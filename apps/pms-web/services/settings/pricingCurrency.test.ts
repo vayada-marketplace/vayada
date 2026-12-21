@@ -96,6 +96,7 @@ it("replaces an earlier choice of the same form", async () => {
   // The setup route refuses to replace a currency (its change guard always blocks).
   expect(path).toBe("/api/pms/properties/p1/pricing-source/currency-change");
   expect(body).toEqual({ expectedPricingCurrencyRevision: 1, currency: "USD" });
+  expect(setup.put.mock.calls[0]![1].defaultCurrency).toBe("USD");
 });
 
 it("fails when it can't tell what is saved", async () => {
