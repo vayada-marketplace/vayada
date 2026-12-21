@@ -1201,7 +1201,7 @@ async function offlineSlugOfDomain(
   domain: string,
 ): Promise<string | null> {
   if (!domain || slugFromKnownBookingHost(domain)) return null;
-  const slug = await repository.findSlugByVerifiedDomain?.(domain);
+  const slug = await repository.findSuspendedSlugByVerifiedDomain?.(domain);
   if (!slug || (await repository.findProfileByCustomDomain?.(domain))) return null;
   return slug;
 }
@@ -1220,7 +1220,7 @@ async function isOwnCustomDomainLookup(
   const profile = await repository.findProfileByCustomDomain?.(domain);
   if (!profile) {
     const offline = BOOKING_LOOKUP_PATH.test(path)
-      ? await repository.findSlugByVerifiedDomain?.(domain)
+      ? await repository.findSuspendedSlugByVerifiedDomain?.(domain)
       : null;
     return !!offline && encodeURIComponent(offline).toLowerCase() === slug.toLowerCase();
   }

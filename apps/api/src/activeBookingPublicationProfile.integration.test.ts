@@ -93,15 +93,15 @@ describe.skipIf(!TEST_DATABASE_URL)("active Booking publication reads in Postgre
     });
   });
 
-  it("gives an own domain's slug whether or not the page is online (VAY-2739)", async () => {
-    const slugOf = (domain: string) => repository.findSlugByVerifiedDomain!(domain);
+  it("gives an own domain's slug only while the hotel is suspended (VAY-2739)", async () => {
+    const slugOf = (domain: string) => repository.findSuspendedSlugByVerifiedDomain!(domain);
     const lifecycle = (status: string) =>
       admin.query("UPDATE hotel_catalog.properties SET lifecycle_status = $2 WHERE id = $1::uuid", [
         propertyA,
         status,
       ]);
     await lifecycle("active");
-    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
+    await expect(slugOf(hostname)).resolves.toBeNull();
     // An administrator's Suspend: the status, and the live page goes.
     await lifecycle("suspended");
     await removePublicExposure(
@@ -119,7 +119,21 @@ describe.skipIf(!TEST_DATABASE_URL)("active Booking publication reads in Postgre
       resolveTargetHistoricalBookingProperty(pool, "hotel-alpenrose"),
     ).resolves.toMatchObject({ propertyId: propertyA });
 
-    // Bookings of a retired hotel stay too (Retire is refused while any is still to come).
+    const verified = (yes: boolean) =>
+      admin.query(
+        `UPDATE hotel_catalog.property_domains
+         SET verification_status = $2, verified_at = CASE WHEN $3 THEN now() END,
+           canonical_when_verified = $3
+         WHERE hostname = $1`,
+        [hostname, yes ? "verified" : "pending", yes],
+      );
+    await verified(false);
+    await expect(slugOf(hostname)).resolves.toBeNull();
+    await verified(true);
+    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
+    await expect(slugOf("book.unknown.example")).resolves.toBeNull();
+
+    // A retired hotel's domain says nothing; on its vayada address its bookings are still found.
     await retireProperty(
       admin as unknown as Parameters<typeof retireProperty>[0],
       { propertyId: propertyA, audit: { actorUserId: userId } } as Parameters<
@@ -127,21 +141,10 @@ describe.skipIf(!TEST_DATABASE_URL)("active Booking publication reads in Postgre
       >[1],
       new Date(),
     );
-    await expect(slugOf(hostname)).resolves.toBe("hotel-alpenrose");
+    await expect(slugOf(hostname)).resolves.toBeNull();
     await expect(
       resolveTargetHistoricalBookingProperty(pool, "hotel-alpenrose"),
     ).resolves.toMatchObject({ propertyId: propertyA });
-
-    await expect(slugOf("book.unknown.example")).resolves.toBeNull();
-    await admin.query(
-      `UPDATE hotel_catalog.property_domains
-       SET verification_status = 'pending', verified_at = NULL, canonical_when_verified = FALSE
-       WHERE hostname = $1`,
-      [hostname],
-    );
-    await expect(slugOf(hostname)).resolves.toBeNull();
-    await admin.query("DELETE FROM hotel_catalog.property_domains WHERE hostname = $1", [hostname]);
-    await expect(slugOf(hostname)).resolves.toBeNull();
   });
 
   it("resolves Catalog redirects only through the pointed active revision", async () => {

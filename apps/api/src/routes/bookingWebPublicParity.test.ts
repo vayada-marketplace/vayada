@@ -1028,7 +1028,7 @@ describe("Booking Web public bootstrap parity", () => {
       const app = lookupApp({
         repository: {
           ...online,
-          findSlugByVerifiedDomain: async (domain) => slugs[domain] ?? null,
+          findSuspendedSlugByVerifiedDomain: async (domain) => slugs[domain] ?? null,
         },
       });
       const read = (host: string) => app.inject(`/api/booking-web/hosts/${host}/offline`);

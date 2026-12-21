@@ -117,7 +117,7 @@ export function createActiveBookingPublicationProfileRepository(config: {
         : null;
     },
 
-    async findSlugByVerifiedDomain(value) {
+    async findSuspendedSlugByVerifiedDomain(value) {
       const domain = normalizedDomain(value);
       if (!domain) return null;
       const result = await pool.query<{ slug: string }>(
@@ -129,7 +129,7 @@ export function createActiveBookingPublicationProfileRepository(config: {
          WHERE domain.hostname = $1
            AND domain.verification_status = 'verified'
            AND domain.canonical_when_verified = TRUE
-           AND property.lifecycle_status <> 'provisioning'
+           AND property.lifecycle_status = 'suspended'
          LIMIT 1`,
         [domain],
       );
