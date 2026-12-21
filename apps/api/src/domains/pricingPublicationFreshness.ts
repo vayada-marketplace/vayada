@@ -98,6 +98,7 @@ export const TEST_HOTEL_IDS = [
   "8eb76077-fb8a-44fb-b043-77da0b145787",
   "ad6ebc7f-9b2d-446b-a7d8-a87adb7e56d4",
   "04f247c2-807f-4b04-8194-865600b2c4de",
+  "22568b1a-d2bc-4760-9825-3d488358165b",
 ] as const;
 
 /** The hotels whose price sync reports offers it couldn't send as published (`offer_targets_skipped`), and
