@@ -251,10 +251,9 @@ test.describe("booking-web sitemap GEO contract", () => {
       const result = validateGeoSitemap(locMatches, []);
       expect(result.forbiddenUrls).toEqual([]);
     } else {
-      // 404 is acceptable during development; log for awareness.
-      // This test will fail once the sitemap is implemented if private
-      // paths are mistakenly included.
-      expect([200, 404]).toContain(status);
+      // The mocks answer the browser, not the server that builds the sitemap. When that server can't
+      // ask the API, it answers an error: an empty sitemap would say the hotel is gone (VAY-2738).
+      expect([404, 500]).toContain(status);
     }
   });
 
