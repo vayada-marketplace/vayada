@@ -13,6 +13,20 @@ function taskTime(value: unknown): string | null {
   return `${match[1]}.${(match[2] ?? "").padEnd(6, "0")}`;
 }
 
+/** Channex stamps a task's times on more than one server, and their clocks drift apart: Tiga's
+ * task 7a4ba565 (2026-12-22) succeeded with received_at about 0.1 s after finished_at, and its
+ * delivery could never settle, so every later price send stopped. A time up to this far after
+ * finished_at is that drift, not a task that never finished. */
+export const CHANNEX_TASK_CLOCK_TOLERANCE_MS = 5_000;
+
+/** True when `time` is later than `finished` by more than the clock tolerance. Both are taskTime()
+ * values (UTC, six fraction digits). */
+function afterFinish(time: string, finished: string) {
+  const micros = (value: string) =>
+    Date.parse(`${value.slice(0, 19)}Z`) * 1_000 + Number(value.slice(20));
+  return micros(time) - micros(finished) > CHANNEX_TASK_CLOCK_TOLERANCE_MS * 1_000;
+}
+
 /** VAY-2622: the task is ours (same id, type and payload) but Channex has not finished it yet.
  * Under load Channex took up to two minutes. Same message as any unproven observation, so every
  * caller still refuses it; the sync worker waits instead of spending the job's tries.
@@ -185,8 +199,8 @@ async function verifyTaskFinish(
     !received ||
     !executed ||
     !finished ||
-    received > finished ||
-    executed > finished
+    afterFinish(received, finished) ||
+    afterFinish(executed, finished)
   )
     throw new Error("ari_task_observation_unavailable");
   return {

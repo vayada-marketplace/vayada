@@ -90,9 +90,10 @@ describe("original ARI task finish observation", () => {
     { finished_at: "pending" },
     { finished_at: "2026-02-30T00:00:00.000000" },
     { finished_at: "2026-09-13T24:00:00.000000" },
-    { finished_at: "2026-09-13T04:25:17.650179" },
-    { received_at: "2026-09-13T04:25:17.675390" },
-    { executed_at: "2026-09-13T04:25:17.675390" },
+    // Beyond the clock tolerance (VAY-2743): 5.000001 s before execution, or after the finish.
+    { finished_at: "2026-09-13T04:25:12.650179" },
+    { received_at: "2026-09-13T04:25:22.675390" },
+    { executed_at: "2026-09-13T04:25:22.675390" },
     { payload: { values: [] } },
   ])("rejects mismatched, failed, pending or invalid task details", async (change) => {
     const body = response();
@@ -220,6 +221,37 @@ describe("original ARI task finish observation", () => {
     });
     expect((await verify(expected(), async () => body)).kind).toBe("task_finish_observed");
   });
+  // Tiga's task 7a4ba565 on 2026-12-22: succeeded, but stamped received after finished.
+  const tigaSkew = {
+    received_at: "2026-12-22T16:01:56.162782",
+    executed_at: "2026-12-22T16:01:56.021346",
+    finished_at: "2026-12-22T16:01:56.057918",
+  };
+  it("accepts a task Channex stamped received just after finished (clock drift)", async () => {
+    const body = response();
+    Object.assign(body.data.attributes, tigaSkew);
+    await expect(verify(expected(), async () => body)).resolves.toMatchObject({
+      kind: "task_finish_observed",
+      receivedAt: tigaSkew.received_at,
+      finishedAt: tigaSkew.finished_at,
+    });
+  });
+  it("accepts received or executed up to exactly the tolerance after finished", async () => {
+    for (const late of ["received_at", "executed_at"] as const) {
+      const body = response();
+      Object.assign(body.data.attributes, tigaSkew, { [late]: "2026-12-22T16:02:01.057918" });
+      expect((await verify(expected(), async () => body)).kind).toBe("task_finish_observed");
+    }
+  });
+  it("still refuses received or executed beyond the tolerance after finished", async () => {
+    for (const late of ["received_at", "executed_at"] as const) {
+      const body = response();
+      Object.assign(body.data.attributes, tigaSkew, { [late]: "2026-12-22T16:02:01.057919" });
+      await expect(verify(expected(), async () => body)).rejects.toThrow(
+        "ari_task_observation_unavailable",
+      );
+    }
+  });
 });
 
 describe("availability task finish observation", () => {
@@ -252,6 +284,25 @@ describe("availability task finish observation", () => {
     await expect(
       verifyChannexAvailabilityTaskFinish(expectedAvailability, async () => body),
     ).rejects.toThrow("ari_task_observation_unavailable");
+  });
+  it("accepts the same clock drift, and refuses beyond the tolerance", async () => {
+    const drift = (received_at: string) => {
+      const body = response();
+      Object.assign(body.data.attributes, {
+        task: "Property.UpdateAvailability",
+        payload: availabilityRequest,
+        received_at,
+        executed_at: "2026-12-22T16:01:56.021346",
+        finished_at: "2026-12-22T16:01:56.057918",
+      });
+      return verifyChannexAvailabilityTaskFinish(expectedAvailability, async () => body);
+    };
+    await expect(drift("2026-12-22T16:01:56.162782")).resolves.toMatchObject({
+      kind: "task_finish_observed",
+    });
+    await expect(drift("2026-12-22T16:02:01.057919")).rejects.toThrow(
+      "ari_task_observation_unavailable",
+    );
   });
 });
 
