@@ -23,6 +23,7 @@ vi.mock("@/lib/settings/PmsAccessContext", () => ({
 vi.mock("@/services/api/pmsPropertyClient", () => ({
   resolveSelectedPmsPropertyId: async () => "26070000-0000-4000-8000-000000000001",
 }));
+vi.mock("@/services/api/client", () => ({ ApiErrorResponse: class extends Error {} }));
 const api = vi.hoisted(() => ({
   getChannelProblems: vi.fn(),
   retryChannelProblemImport: vi.fn(),
@@ -61,7 +62,17 @@ async function render(problems: ChannelManagerProblem[], permissions: string[]) 
 }
 
 // The card reads again every 60 s while the page shows, and Undo leaves after 8 s.
+// A solve tells every place on the page to read its problems again (the bell, the card, the Channel manager).
+const listeners = new Map<string, Set<() => void>>();
 vi.stubGlobal("window", {
+  addEventListener: (type: string, listener: () => void) =>
+    listeners.set(type, (listeners.get(type) ?? new Set()).add(listener)),
+  removeEventListener: (type: string, listener: () => void) =>
+    listeners.get(type)?.delete(listener),
+  dispatchEvent: (event: Event) => {
+    listeners.get(event.type)?.forEach((listener) => listener());
+    return true;
+  },
   setInterval: () => 1,
   clearInterval: () => undefined,
   setTimeout: () => 2,

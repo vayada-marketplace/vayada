@@ -136,6 +136,7 @@ const withProblems: View = {
 /** VAY-2744: "Mark as solved", its question and Undo, as the page's hook hands them over. */
 const solverOf = (state: Partial<ProblemSolver> = {}): ProblemSolver => ({
   asking: null,
+  returned: null,
   solving: null,
   solved: null,
   error: null,
@@ -567,7 +568,7 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("Booking.com cancelled a booking that isn't linked to your PMS");
     expect(problems).toContain(
-      "Booking.com cancelled this booking (reference HMABC123). It was never added to your PMS automatically. If you added it by hand, cancel it in your PMS too, so the room can be sold again. Then mark this as seen.",
+      "Booking.com cancelled this booking (reference HMABC123). It was never added to your PMS automatically. If you added it by hand, cancel it in your PMS too, so the room can be sold again. Then mark it as solved.",
     );
     expect(buttons(root)).toEqual(["Mark as solved"]);
     expect(
@@ -591,7 +592,7 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("Booking.com changed a booking, and it moved to another room");
     expect(problems).toContain(
-      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as seen.",
+      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as solved.",
     );
     expect(buttons(root)).toEqual(["Mark as solved"]);
     expect(

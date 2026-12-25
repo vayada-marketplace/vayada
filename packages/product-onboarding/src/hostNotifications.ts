@@ -194,6 +194,13 @@ function path(propertyId: string, suffix = ""): string {
 
 const CHANNEL_PROBLEMS = "?channelProblems=1";
 
+/** VAY-2744: a channel problem was solved or brought back on this page (bell, dashboard or Channel manager):
+ * the others read theirs again, so it clears in all three at once. */
+export const CHANNEL_PROBLEMS_CHANGED = "vayada:channel-problems-changed";
+export function announceChannelProblemsChanged(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(CHANNEL_PROBLEMS_CHANGED));
+}
+
 function alertPath(propertyId: string, alertId: string, action: "solve" | "unsolve"): string {
   if (!uuid(propertyId) || !uuid(alertId)) throw new Error("This problem can't be changed here.");
   return `/api/pms/properties/${propertyId.toLowerCase()}/channex/alerts/${alertId.toLowerCase()}/${action}`;

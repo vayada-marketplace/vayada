@@ -125,6 +125,13 @@ export default function NotificationsBell({
   const [solved, setSolved] = useState<{ alertId: string } | null>(null);
   const [solveFailed, setSolveFailed] = useState<"solve" | "undo" | null>(null);
 
+  // Another property: nothing to answer or undo there.
+  useEffect(() => {
+    setAsking(null);
+    setSolved(null);
+    setSolveFailed(null);
+  }, [notifications.propertyId]);
+
   useEffect(() => {
     if (!solved) return;
     const timer = window.setTimeout(() => setSolved(null), SOLVED_UNDO_MS);
@@ -500,7 +507,11 @@ export default function NotificationsBell({
                       }}
                       onAnswer={(row, yes) => {
                         if (yes) void solve(row, true);
-                        else setAsking(null);
+                        else {
+                          setAsking(null);
+                          // Its "Mark as solved" comes back; keep the focus in the panel.
+                          panel.current?.focus();
+                        }
                       }}
                     />
                   ))}
@@ -642,6 +653,8 @@ function Row({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                // The question took the focused "Mark as solved"'s place: keyboard users land on it.
+                autoFocus
                 onClick={() => onAnswer(row, true)}
                 disabled={solving}
                 className={`${PRIMARY_BUTTON} disabled:cursor-not-allowed disabled:opacity-50`}

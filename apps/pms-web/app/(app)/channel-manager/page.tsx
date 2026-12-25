@@ -7,7 +7,10 @@ import {
   ChannelManagerView,
   type SyncNowState,
 } from "@/components/channel-manager/ChannelManagerView";
-import { useProblemSolver } from "@/components/channel-manager/ProblemSolving";
+import {
+  useChannelProblemsChanged,
+  useProblemSolver,
+} from "@/components/channel-manager/ProblemSolving";
 import {
   ConnectChannels,
   type ChannelActions,
@@ -228,7 +231,12 @@ export default function ChannelManagerPage() {
   // waits for the next one).
   // VAY-2744: Mark as solved (with its question and Undo), as Retry import: account admins and Rooms & Rates staff.
   const canSolve = canManageOperations || canEditRoomsRates;
-  const solver = useProblemSolver(state.kind === "ready" ? state.propertyId : null, refresh);
+  const solver = useProblemSolver(state.kind === "ready" ? state.propertyId : null);
+  // Solved or brought back here, on the dashboard or in the bell: show the problems as they are now.
+  const shownPropertyId = state.kind === "ready" ? state.propertyId : null;
+  useChannelProblemsChanged(() => {
+    if (shownPropertyId) void refresh(shownPropertyId);
+  });
 
   const importRunning =
     state.kind === "ready" && state.view.problems.some((problem) => problem.recoveryRunning);

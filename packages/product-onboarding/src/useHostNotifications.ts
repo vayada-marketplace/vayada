@@ -3,6 +3,8 @@
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  announceChannelProblemsChanged,
+  CHANNEL_PROBLEMS_CHANGED,
   isNotificationPropertyId,
   type HostNotificationFeed,
   type HostNotificationsClient,
@@ -209,10 +211,14 @@ export function useHostNotifications(hotelId: string | undefined, client: Client
       if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener("focus", refresh);
+    // VAY-2744: solved or brought back elsewhere on this page (dashboard, Channel manager).
+    const onProblems = () => void load(true);
+    window.addEventListener(CHANNEL_PROBLEMS_CHANGED, onProblems);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener(CHANNEL_PROBLEMS_CHANGED, onProblems);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [load]);
@@ -304,6 +310,7 @@ export function useHostNotifications(hotelId: string | undefined, client: Client
       // A read already on its way may still list it.
       request.current += 1;
       setFeed((current) => (current ? withoutItem(current, key) : current));
+      announceChannelProblemsChanged();
     },
     [client, propertyId],
   );
@@ -313,12 +320,15 @@ export function useHostNotifications(hotelId: string | undefined, client: Client
     async (alertId: string) => {
       if (!propertyId) return;
       await client.unsolveChannelProblem(propertyId, alertId);
-      await load(true);
+      // Its own read comes from the announcement, with the dashboard's and the Channel manager's.
+      announceChannelProblemsChanged();
     },
-    [client, load, propertyId],
+    [client, propertyId],
   );
 
   return {
+    /** The property the bell reads (null without one). */
+    propertyId,
     feed,
     status,
     reload: load,

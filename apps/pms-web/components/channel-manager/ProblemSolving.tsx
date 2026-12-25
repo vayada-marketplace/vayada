@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  announceChannelProblemsChanged,
+  CHANNEL_PROBLEMS_CHANGED,
+} from "@vayada/product-onboarding/hostNotifications";
 import { CheckCircleIcon, CheckIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@/lib/i18n";
 import { solveChannelProblem, unsolveChannelProblem } from "@/services/channelManager";
@@ -17,6 +21,8 @@ const LIGHT = `${BUTTON} border border-gray-300 bg-white text-gray-800 hover:bg-
 export type ProblemSolver = Readonly<{
   /** The problem asking its question (a booking that couldn't be added), if any. */
   asking: string | null;
+  /** The problem whose question was just closed with "Not yet": its "Mark as solved" takes the focus back. */
+  returned: string | null;
   /** The problem being solved, if any. */
   solving: string | null;
   /** The problem just solved, while Undo shows. */
@@ -30,26 +36,33 @@ export type ProblemSolver = Readonly<{
 }>;
 
 /**
+ * VAY-2744: reads the problems again when one was solved or brought back anywhere on this page (the bell, the
+ * dashboard's card, the Channel manager), the place it happened included.
+ */
+export function useChannelProblemsChanged(reread: () => void) {
+  const latest = useRef(reread);
+  useEffect(() => {
+    latest.current = reread;
+  });
+  useEffect(() => {
+    const onChange = () => latest.current();
+    window.addEventListener(CHANNEL_PROBLEMS_CHANGED, onChange);
+    return () => window.removeEventListener(CHANNEL_PROBLEMS_CHANGED, onChange);
+  }, []);
+}
+
+/**
  * VAY-2744: "Mark as solved" on the Channel manager page and the dashboard. It only removes the message for
  * the whole hotel (here, on the dashboard and in the bell): never the booking, the calendar or anything on
- * Booking.com or Airbnb. `reread` shows the problems as they are after a solve or an Undo.
+ * Booking.com or Airbnb. After a solve or an Undo every place on the page reads its problems again
+ * (useChannelProblemsChanged).
  */
-export function useProblemSolver(
-  propertyId: string | null,
-  reread: (propertyId: string) => Promise<void> | void,
-): ProblemSolver {
+export function useProblemSolver(propertyId: string | null): ProblemSolver {
   const [asking, setAsking] = useState<string | null>(null);
+  const [returned, setReturned] = useState<string | null>(null);
   const [solving, setSolving] = useState<string | null>(null);
   const [solved, setSolved] = useState<string | null>(null);
   const [error, setError] = useState<"solve" | "undo" | null>(null);
-  const live = useRef(true);
-  useEffect(
-    () => () => {
-      live.current = false;
-    },
-    [],
-  );
-
   useEffect(() => {
     setAsking(null);
     setSolved(null);
@@ -69,22 +82,22 @@ export function useProblemSolver(
       setError(null);
       try {
         await solveChannelProblem(propertyId, alertId, confirmed);
-        if (!live.current) return;
         setAsking(null);
         setSolved(alertId);
-        await reread(propertyId);
+        announceChannelProblemsChanged();
       } catch {
-        if (live.current) setError("solve");
+        setError("solve");
       } finally {
-        if (live.current) setSolving(null);
+        setSolving(null);
       }
     },
-    [propertyId, reread],
+    [propertyId],
   );
 
   const press = useCallback(
     (card: ProblemCard) => {
       if (!card.alertId) return;
+      setReturned(null);
       if (card.ask) setAsking(card.alertId);
       else void solve(card.alertId, false);
     },
@@ -95,7 +108,10 @@ export function useProblemSolver(
     (card: ProblemCard, yes: boolean) => {
       if (!card.alertId) return;
       if (yes) void solve(card.alertId, true);
-      else setAsking(null);
+      else {
+        setAsking(null);
+        setReturned(card.alertId);
+      }
     },
     [solve],
   );
@@ -108,22 +124,28 @@ export function useProblemSolver(
     void (async () => {
       try {
         await unsolveChannelProblem(propertyId, alertId);
-        await reread(propertyId);
+        announceChannelProblemsChanged();
       } catch {
-        if (live.current) setError("undo");
+        setError("undo");
       }
     })();
-  }, [propertyId, reread, solved]);
+  }, [propertyId, solved]);
 
-  return { asking, solving, solved, error, press, answer, undo };
+  return { asking, returned, solving, solved, error, press, answer, undo };
 }
 
 /** A problem's "Mark as solved", or its question in place of its buttons. */
 export function SolveButton({ card, solver }: { card: ProblemCard; solver: ProblemSolver }) {
   const { t } = useTranslation();
+  const button = useRef<HTMLButtonElement>(null);
+  const back = card.alertId !== null && solver.returned === card.alertId;
+  useEffect(() => {
+    if (back) button.current?.focus();
+  }, [back]);
   if (!card.alertId || solver.asking === card.alertId) return null;
   return (
     <button
+      ref={button}
       type="button"
       onClick={() => solver.press(card)}
       disabled={solver.solving !== null}
@@ -154,6 +176,8 @@ export function SolveQuestion({ card, solver }: { card: ProblemCard; solver: Pro
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
+          // It took the focused "Mark as solved"'s place: keyboard users land here.
+          autoFocus
           onClick={() => solver.answer(card, true)}
           disabled={solver.solving !== null}
           className={DARK}

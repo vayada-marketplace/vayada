@@ -4,7 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRightIcon } from "@heroicons/react/24/outline";
 import { ProblemRow } from "@/components/channel-manager/ChannelManagerView";
-import { SolvedMessage, useProblemSolver } from "@/components/channel-manager/ProblemSolving";
+import {
+  SolvedMessage,
+  useChannelProblemsChanged,
+  useProblemSolver,
+} from "@/components/channel-manager/ProblemSolving";
+import { ApiErrorResponse } from "@/services/api/client";
 import { alertProblemCards } from "@/components/channel-manager/channelManagerText";
 import { useTranslation } from "@/lib/i18n";
 import { useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
@@ -17,8 +22,9 @@ import {
 
 /** The card shows this many problems; "View all" opens the Channel manager for the rest. */
 export const DASHBOARD_PROBLEMS = 3;
-/** Read again this often while the page is open (as the bell). */
+/** Read again this often while the page is open (as the bell), and while a Retry import runs (as the page). */
 const READ_MS = 60_000;
+const IMPORT_READ_MS = 10_000;
 
 /**
  * VAY-2744: the open Channel manager problems at the top of the dashboard, closest stay first, for everyone who
@@ -35,6 +41,7 @@ export function ChannelProblemsCard() {
   const [propertyId, setPropertyId] = useState<string | null>(null);
   const [problems, setProblems] = useState<readonly ChannelManagerProblem[]>([]);
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
 
   const read = useCallback(async (id: string) => {
     try {
@@ -64,15 +71,34 @@ export function ChannelProblemsCard() {
     };
   }, [canRead, read]);
 
-  const solver = useProblemSolver(propertyId, read);
+  const solver = useProblemSolver(propertyId);
+  // Solved or brought back here, in the bell or on the Channel manager: show the problems as they are now.
+  useChannelProblemsChanged(() => {
+    if (propertyId) void read(propertyId);
+  });
+  const importRunning = problems.some((problem) => problem.recoveryRunning);
+  useEffect(() => {
+    if (!importRunning || !propertyId) return;
+    const timer = window.setInterval(() => void read(propertyId), IMPORT_READ_MS);
+    return () => window.clearInterval(timer);
+  }, [importRunning, propertyId, read]);
 
   const retryImport = async (alertId: string, round: number) => {
     if (!propertyId) return;
     setRetrying(alertId);
+    setRetryError(null);
     try {
       await retryChannelProblemImport(propertyId, alertId, round);
-    } catch {
-      /* the problem shows as it is now: still there, or used up */
+    } catch (error) {
+      const code =
+        error instanceof ApiErrorResponse
+          ? (error.data as { code?: unknown } | undefined)?.code
+          : undefined;
+      setRetryError(
+        code === "recovery_limit_reached" || code === "invalid_recovery_round"
+          ? "channelManager.problems.retryImportLimit"
+          : "channelManager.problems.retryImportError",
+      );
     }
     await read(propertyId);
     setRetrying(null);
@@ -101,6 +127,11 @@ export function ChannelProblemsCard() {
         )}
       </div>
       <SolvedMessage solver={solver} />
+      {retryError && (
+        <p role="alert" className="text-sm text-red-700">
+          {t(retryError)}
+        </p>
+      )}
       {cards.map((card) => (
         <ProblemRow
           key={card.key}
