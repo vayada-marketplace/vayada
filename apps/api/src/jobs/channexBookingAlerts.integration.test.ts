@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPgPmsChannexManagementCommandPort } from "../domains/pmsChannexManagementCommandStore.js";
 import { createPgPmsChannexManagementReadRepository } from "../domains/pmsChannexManagementReadModel.js";
 import { guestSendTextRefusal } from "../domains/guestSendText.js";
+import { readChannelProblems } from "../domains/pmsChannelManagerView.js";
 import { createHotelSetupOrdinaryLoginFixture } from "../hotelSetupOrdinaryLogin.fixture.js";
 import {
   clearChannexAssignmentFixture,
@@ -174,6 +175,57 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
       reason: "worker_lease_expired",
       alert: "raised",
     });
+  });
+
+  // VAY-2744: "Mark as solved" only hides our message. It never acknowledges the revision at Channex, never
+  // resolves the alert (so Retry import and the drift check's hold stay), and shows the problem again when the
+  // booking is refused again.
+  it("solves a booking that couldn't be added only after the hotel's answer, and Undo brings it back", async () => {
+    const read = createPgPmsChannexManagementReadRepository({ connectionString: URL!, pool: db });
+    const id = await alertId("bk-unmapped");
+    // Before the stay (1–3 Sep 2026), in the hotel's own day.
+    const before = new Date("2026-08-25T12:00:00Z");
+    const open = async () =>
+      (await readChannelProblems(db, P, before)).map((problem) => problem.id);
+    expect(await open()).toContain(id);
+    // The stay is over: it no longer shows.
+    expect(await readChannelProblems(db, P, new Date("2026-09-04T12:00:00Z"))).not.toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    const posts = calls.filter((call) => call.startsWith("POST")).length;
+
+    expect(await read.solveAlert?.(P, id, U, false)).toBe("confirmation_required");
+    expect(await open()).toContain(id);
+    expect(await read.solveAlert?.(P, id, U, true)).toBe("solved");
+    expect(await open()).not.toContain(id);
+    expect((await alerts("bk-unmapped"))[0]).toMatchObject({ resolved: false });
+    expect(await read.solveAlert?.(P, "21084000-0000-4000-8000-0000000000ff", U, true)).toBe(
+      "not_found",
+    );
+
+    expect(await read.unsolveAlert?.(P, id)).toBe(true);
+    expect(await open()).toContain(id);
+    // Nothing left to undo.
+    expect(await read.unsolveAlert?.(P, id)).toBe(false);
+
+    // Solved, then refused again: it shows again.
+    expect(await read.solveAlert?.(P, id, U, true)).toBe("solved");
+    const refused = revisions.get(
+      (await alerts("bk-unmapped"))[0]!.impact["revisionId"] as string,
+    )!;
+    await job(refused, { maxAttempts: 1 });
+    expect(await run()).toEqual({ succeeded: 0, retryScheduled: 0, deadLettered: 1 });
+    expect(await alertId("bk-unmapped")).toBe(id);
+    expect(await open()).toContain(id);
+    // Solved again; the next test's Retry import still imports it.
+    expect(await read.solveAlert?.(P, id, U, true)).toBe("solved");
+    // An Undo long after the solve is refused.
+    await db.query(
+      "UPDATE pms.channel_operational_alerts SET acknowledged_at=acknowledged_at-interval '11 minutes' WHERE id=$1",
+      [id],
+    );
+    expect(await read.unsolveAlert?.(P, id)).toBe(false);
+    expect(calls.filter((call) => call.startsWith("POST"))).toHaveLength(posts);
   });
 
   it("re-ingests the refused booking on Retry import once its rate is mapped", async () => {
@@ -639,12 +691,19 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     expect(await alerts("bk-hand-copy")).toHaveLength(1);
     // Marking it as seen closes it, as for a closed night; a later replay doesn't reopen it.
     const read = createPgPmsChannexManagementReadRepository({ connectionString: URL!, pool: db });
-    expect(await read.acknowledgeAlert?.(P, id, U)).toBe(true);
+    expect(await read.solveAlert?.(P, id, U, false)).toBe("solved");
     await job(cancel);
     expect(await run()).toEqual({ succeeded: 1, retryScheduled: 0, deadLettered: 0 });
     expect(await alerts("bk-hand-copy")).toEqual([
       expect.objectContaining({ type: "booking_cancel_unlinked", resolved: true }),
     ]);
+    // VAY-2744: Undo reopens what solving closed; solving again closes it.
+    expect(await read.unsolveAlert?.(P, id)).toBe(true);
+    expect(await alerts("bk-hand-copy")).toEqual([
+      expect.objectContaining({ type: "booking_cancel_unlinked", resolved: false }),
+    ]);
+    expect(await read.solveAlert?.(P, id, U, false)).toBe("solved");
+    expect((await alerts("bk-hand-copy"))[0]).toMatchObject({ resolved: true });
     // Airbnb sends a cancellation without an amount: it is handled the same way, not refused.
     const bare = revision("bk-hand-copy-bare", { status: "cancelled" });
     Reflect.deleteProperty(bare.attributes, "amount");

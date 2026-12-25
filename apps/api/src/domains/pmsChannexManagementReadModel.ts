@@ -5,6 +5,7 @@ import {
 import { listChannexAlerts, type ChannexAlert } from "./channexOperationalAlerts.js";
 import {
   readChannelManagerView,
+  readChannelProblems,
   type ChannelManagerChannelReader,
 } from "./pmsChannelManagerView.js";
 import {
@@ -16,6 +17,7 @@ import {
   type ChannexManagementOperationType,
   type ChannexManagementSnapshot,
   type ChannexSyncDomainState,
+  type ChannelManagerProblem,
   type ChannelManagerView,
   type ChannelSettingUpOffer,
   type ChannelSoldOffer,
@@ -65,9 +67,28 @@ export type PmsChannexManagementReadRepository = {
   listChannelSoldOffers?(propertyId: string): Promise<ChannelSoldOffer[]>;
   /** VAY-2709: the offers whose rate is still being set up in Channex. */
   listChannelSettingUpOffers?(propertyId: string): Promise<ChannelSettingUpOffer[]>;
-  acknowledgeAlert?(propertyId: string, alertId: string, userId: string): Promise<boolean>;
+  /** VAY-2744: the open problems the Channel manager page, the PMS dashboard and the bells show. */
+  getChannelProblems?(propertyId: string): Promise<ChannelManagerProblem[]>;
+  /**
+   * VAY-2744: "Mark as solved" (was "Mark as seen"): hides the problem for the whole team until it happens again.
+   * Only our own message changes: never the booking, the calendar or anything at Channex. A booking that couldn't be
+   * added is solved only once the person said its guest has been moved or cancelled (`confirmed`).
+   */
+  solveAlert?(
+    propertyId: string,
+    alertId: string,
+    userId: string,
+    confirmed: boolean,
+  ): Promise<"solved" | "not_found" | "confirmation_required">;
+  /** VAY-2744: Undo of a "Mark as solved" made in the last minutes. False when there is none to undo. */
+  unsolveAlert?(propertyId: string, alertId: string): Promise<boolean>;
   close?(): Promise<void>;
 };
+
+/** VAY-2744: the alerts that "Mark as solved" also closes: nothing more happens to them on their own. */
+const SOLVED_CLOSES = "'booking_on_closed_night','booking_cancel_unlinked','booking_room_changed'";
+/** VAY-2744: how long after "Mark as solved" Undo still brings the problem back (the page offers it for ~8 s). */
+export const UNDO_SOLVE_MINUTES = 10;
 
 export function createPgPmsChannexManagementReadRepository(config: {
   connectionString: string;
@@ -93,16 +114,57 @@ export function createPgPmsChannexManagementReadRepository(config: {
     listChannelSettingUpOffers: (propertyId) => listChannelSettingUpOffers(pool, propertyId),
     getAlerts: (propertyId) =>
       listChannexAlerts(pool, propertyId, propertyId === config.stagingAlertPropertyId),
-    async acknowledgeAlert(propertyId, alertId, userId) {
-      const result = await pool.query(
-        // VAY-2108 W1d: a closed-night booking already landed; the hotel's check is what closes it.
-        // VAY-2622: so does an OTA cancellation with no linked PMS booking. VAY-2665: and a booking an
-        // OTA change moved to another room.
-        `UPDATE pms.channel_operational_alerts SET acknowledged_at=COALESCE(acknowledged_at,now()),acknowledged_by=COALESCE(acknowledged_by,$3::uuid),
-           resolved_at=CASE WHEN event_type IN ('booking_on_closed_night','booking_cancel_unlinked','booking_room_changed') THEN COALESCE(resolved_at,now()) ELSE resolved_at END
-         WHERE property_id=$1::uuid AND id=$2::uuid RETURNING id`,
-        [propertyId, alertId, userId],
-      );
+    getChannelProblems: (propertyId) => readChannelProblems(pool, propertyId, config.now?.()),
+    async solveAlert(propertyId, alertId, userId, confirmed) {
+      const row = (
+        await pool.query<{ eventType: string | null; solved: string | null }>(
+          // VAY-2108 W1d: a closed-night booking already landed; the hotel's check is what closes it.
+          // VAY-2622: so does an OTA cancellation with no linked PMS booking. VAY-2665: and a booking an
+          // OTA change moved to another room. Every other alert stays unresolved, so a booking that wasn't
+          // imported keeps Retry import (after Undo) and the drift check keeps holding its nights.
+          `WITH target AS (
+             SELECT id, event_type FROM pms.channel_operational_alerts WHERE property_id = $1::uuid AND id = $2::uuid
+           ), solved AS (
+             UPDATE pms.channel_operational_alerts alert
+             SET acknowledged_at = now(), acknowledged_by = $3::uuid,
+                 resolved_at = CASE WHEN alert.event_type IN (${SOLVED_CLOSES})
+                   THEN COALESCE(alert.resolved_at, now()) ELSE alert.resolved_at END
+             FROM target WHERE alert.id = target.id
+               AND (target.event_type <> 'booking_not_imported' OR $4::boolean)
+             RETURNING alert.id
+           )
+           SELECT (SELECT event_type FROM target) AS "eventType", (SELECT id::text FROM solved) AS solved`,
+          [propertyId, alertId, userId, confirmed],
+        )
+      ).rows[0];
+      if (!row?.eventType) return "not_found";
+      return row.solved ? "solved" : "confirmation_required";
+    },
+    async unsolveAlert(propertyId, alertId) {
+      const result = await pool
+        .query(
+          // Reopens only what solving closed (resolved at the same moment it was solved), and never next to a newer
+          // open copy of the same problem (one open alert per problem).
+          `UPDATE pms.channel_operational_alerts alert
+         SET acknowledged_at = NULL, acknowledged_by = NULL,
+             resolved_at = CASE WHEN alert.event_type IN (${SOLVED_CLOSES})
+               AND alert.resolved_at = alert.acknowledged_at THEN NULL ELSE alert.resolved_at END
+         WHERE alert.property_id = $1::uuid AND alert.id = $2::uuid
+           AND alert.acknowledged_at > now() - make_interval(mins => $3)
+           AND NOT (alert.event_type IN (${SOLVED_CLOSES}) AND alert.resolved_at = alert.acknowledged_at
+             AND EXISTS (SELECT 1 FROM pms.channel_operational_alerts other
+               WHERE other.connection_id = alert.connection_id
+                 AND other.binding_generation = alert.binding_generation
+                 AND other.problem_key = alert.problem_key AND other.resolved_at IS NULL
+                 AND other.id <> alert.id))
+         RETURNING alert.id`,
+          [propertyId, alertId, UNDO_SOLVE_MINUTES],
+        )
+        // A newer open copy raised in the same instant: the one open alert per problem stays, nothing to undo.
+        .catch((error: unknown) => {
+          if ((error as { code?: unknown })?.code === "23505") return { rows: [] };
+          throw error;
+        });
       return result.rows.length === 1;
     },
     async getSnapshot(propertyId, capabilityModes) {

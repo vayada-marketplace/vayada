@@ -757,9 +757,14 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       false,
     );
     await insert("sync_error", { channel: "BookingCom" }, true);
-    // Seen, and quiet for more than a week: off the page. Seen yesterday: still listed.
+    // VAY-2744: marked as solved (or seen, before): off the page, however recent. A stay that is over: off too.
     await insert("sync_warning", { channel: "BookingCom" }, false, 8);
     await insert("rate_error", { channel: "AirBNB" }, false, 1);
+    await insert(
+      "rate_error",
+      { channel: "BookingCom", dateFrom: "2026-01-01", dateTo: "2026-01-03" },
+      false,
+    );
 
     const { problems } = await readChannelManagerView(db, P);
     expect(problems).toEqual([
@@ -777,11 +782,6 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
         recoveryRound: 0,
         recoveryRunning: false,
       },
-      expect.objectContaining({
-        eventType: "rate_error",
-        channel: "AirBNB",
-        acknowledgedAt: expect.any(String),
-      }),
     ]);
   });
 

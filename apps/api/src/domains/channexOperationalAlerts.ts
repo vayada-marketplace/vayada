@@ -87,6 +87,7 @@ export async function recordChannexAlert(
       [binding.id, binding.generation, problemKey, occurredAt],
     )
   ).rows[0];
+  // VAY-2744: a new delivery of an open problem undoes "Mark as solved", as in the two raises below: it happened again.
   const alert =
     resolved ??
     (
@@ -95,7 +96,8 @@ export async function recordChannexAlert(
      VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,$7,$7)
      ON CONFLICT(connection_id,binding_generation,problem_key) WHERE resolved_at IS NULL DO UPDATE
      SET first_occurred_at=LEAST(pms.channel_operational_alerts.first_occurred_at,EXCLUDED.first_occurred_at),
-         last_occurred_at=GREATEST(pms.channel_operational_alerts.last_occurred_at,EXCLUDED.last_occurred_at)
+         last_occurred_at=GREATEST(pms.channel_operational_alerts.last_occurred_at,EXCLUDED.last_occurred_at),
+         acknowledged_at=NULL,acknowledged_by=NULL
      RETURNING id::text`,
         [
           preview.propertyId,
@@ -201,7 +203,7 @@ export async function raiseChannexBookingAlert(
      VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,now(),now())
      ON CONFLICT(connection_id,binding_generation,problem_key) WHERE resolved_at IS NULL DO UPDATE
      SET impact=pms.channel_operational_alerts.impact||jsonb_strip_nulls(EXCLUDED.impact),
-         last_occurred_at=EXCLUDED.last_occurred_at`,
+         last_occurred_at=EXCLUDED.last_occurred_at,acknowledged_at=NULL,acknowledged_by=NULL`,
     [
       input.propertyId,
       binding.id,
@@ -279,7 +281,7 @@ export async function raiseChannexAvailabilityDriftAlert(
     `INSERT INTO pms.channel_operational_alerts(property_id,connection_id,binding_generation,problem_key,event_type,impact,first_occurred_at,last_occurred_at)
      VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5,$6::jsonb,now(),now())
      ON CONFLICT(connection_id,binding_generation,problem_key) WHERE resolved_at IS NULL DO UPDATE
-     SET impact=EXCLUDED.impact,last_occurred_at=EXCLUDED.last_occurred_at`,
+     SET impact=EXCLUDED.impact,last_occurred_at=EXCLUDED.last_occurred_at,acknowledged_at=NULL,acknowledged_by=NULL`,
     [
       input.propertyId,
       input.connectionId,
@@ -391,6 +393,37 @@ export async function listChannexAlerts(
     ) recovery_resolution ON true
     WHERE alert.property_id=$1::uuid ORDER BY COALESCE(alert.resolved_at,recovery_resolution.resolved_at) NULLS FIRST,alert.last_occurred_at DESC LIMIT 100`,
     [propertyId, staging],
+  );
+  return result.rows;
+}
+
+/**
+ * VAY-2744: the property's open alerts on its current binding, for the Channel manager page, the PMS dashboard and
+ * the bells: not resolved (nor by a verified recovery), not marked as solved (an alert that happens again loses the
+ * mark), and not about a stay that is over (`dateTo` before the hotel's `today`). Closest stay first, at most 100.
+ * Lighter than listChannexAlerts: no occurrence counts, no staging recovery, and solved rows never take the room.
+ */
+export async function listOpenChannexAlerts(
+  client: Pick<pg.Pool, "query">,
+  propertyId: string,
+  today: string,
+): Promise<ChannexAlert[]> {
+  const result = await client.query<ChannexAlert>(
+    `SELECT alert.id::text, alert.event_type AS "eventType", alert.impact,
+    alert.first_occurred_at AS "firstOccurredAt", alert.last_occurred_at AS "lastOccurredAt",
+    alert.acknowledged_at AS "acknowledgedAt", NULL::timestamptz AS "resolvedAt", alert.recovery_round AS "recoveryRound",
+    0 AS occurrences,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('status',job.status,'verified',COALESCE(job.job_metadata->'alertRecoveryVerified','false'::jsonb),'attemptsMade',job.attempts_count,'maxAttempts',job.max_attempts,'retryAfter',CASE WHEN job.status='pending' THEN job.run_after END)) FROM platform.jobs job WHERE job.id=ANY(alert.recovery_jobs)), '[]'::jsonb) AS recovery
+    FROM pms.channel_operational_alerts alert JOIN pms.channel_connections connection ON connection.id=alert.connection_id AND connection.binding_generation=alert.binding_generation
+    WHERE alert.property_id=$1::uuid AND alert.resolved_at IS NULL AND alert.acknowledged_at IS NULL
+      AND (alert.impact->>'dateTo' IS NULL OR alert.impact->>'dateTo' >= $2)
+      AND NOT (cardinality(alert.recovery_jobs)>0 AND alert.last_occurred_at<=alert.recovery_started_at
+        AND NOT EXISTS(SELECT 1 FROM unnest(alert.recovery_jobs) AS candidate(job_id)
+          LEFT JOIN platform.jobs pending ON pending.id=candidate.job_id
+          WHERE pending.id IS NULL OR pending.status<>'succeeded'
+            OR pending.job_metadata->>'alertRecoveryVerified' IS DISTINCT FROM 'true'))
+    ORDER BY alert.impact->>'dateFrom' NULLS LAST, alert.first_occurred_at, alert.id LIMIT 100`,
+    [propertyId, today],
   );
   return result.rows;
 }

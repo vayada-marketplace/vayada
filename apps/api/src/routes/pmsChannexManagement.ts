@@ -240,6 +240,32 @@ export async function registerPmsChannexManagementRoutes(
     },
   );
 
+  // VAY-2744: the open channel problems alone, for the PMS dashboard's card: no Channex call, so it stays cheap.
+  // The same people as the Channel manager page read it.
+  app.get<{ Params: { propertyId: string } }>(
+    "/properties/:propertyId/channel-manager/problems",
+    async (request, reply) => {
+      const { propertyId } = request.params;
+      if (!z.uuid().safeParse(propertyId).success)
+        return reply.code(400).send({ code: "invalid_property" });
+      if (!options.propertyAccessRepository)
+        return reply.code(503).send({ code: "authorization_unavailable" });
+      await enforcePmsPropertyRoutePolicy(
+        request,
+        {
+          propertyId,
+          permission: "pms.channel_manager.read",
+          allowedRelationships: ["owner", "operator", "front_desk"],
+        },
+        options.propertyAccessRepository,
+      );
+      reply.header("Cache-Control", "private, no-store");
+      if (!options.repository.getChannelProblems)
+        return reply.code(503).send({ code: "channel_manager_unavailable" });
+      return { problems: await options.repository.getChannelProblems(propertyId) };
+    },
+  );
+
   // VAY-2656 (self-serve part 2, screen 1): the ready check for connecting Booking.com and Airbnb.
   // Everyone who reads the Channel manager page sees it; only the account owner may start. During the
   // pilot only pilot hotels are checked (the price check takes the publication's row locks briefly);
@@ -608,94 +634,109 @@ export async function registerPmsChannexManagementRoutes(
       );
     },
   );
-  app.post<{ Params: { propertyId: string; alertId: string }; Body: { round?: unknown } }>(
-    "/properties/:propertyId/channex/alerts/:alertId/:action",
-    async (request, reply) => {
-      const { propertyId, alertId, action } = request.params as {
-        propertyId: string;
-        alertId: string;
-        action: string;
-      };
-      // VAY-2622: re-importing a refused OTA booking is Rooms & Rates work, so Hotel Admin
-      // (pms.rooms_rates.manage) may Retry import; every other alert action keeps the owner key.
-      const context = enforcePmsChannexPolicy(
-        request,
+  app.post<{
+    Params: { propertyId: string; alertId: string };
+    Body: { round?: unknown; confirmed?: unknown };
+  }>("/properties/:propertyId/channex/alerts/:alertId/:action", async (request, reply) => {
+    const { propertyId, alertId, action } = request.params as {
+      propertyId: string;
+      alertId: string;
+      action: string;
+    };
+    // VAY-2622: re-importing a refused OTA booking is Rooms & Rates work, so Hotel Admin
+    // (pms.rooms_rates.manage) may Retry import. VAY-2744: whoever may Retry import may also mark a problem
+    // as solved and undo that; every other alert action keeps the owner key.
+    const solving = action === "solve" || action === "acknowledge" || action === "unsolve";
+    const context = enforcePmsChannexPolicy(
+      request,
+      propertyId,
+      action === "recover" || solving
+        ? (firstHeldPermission(request, ["pms.operations.manage", "pms.rooms_rates.manage"]) as
+            | "pms.operations.manage"
+            | "pms.rooms_rates.manage")
+        : "pms.operations.manage",
+    );
+    if (!/^[0-9a-f-]{36}$/i.test(alertId)) return reply.code(400).send({ code: "invalid_alert" });
+    // VAY-2744: "acknowledge" is the Channel manager page's "Mark as seen" from before "Mark as solved", which never
+    // asked; it keeps working for that page until the new one is live. Remove it once it is.
+    if (action === "solve" || action === "acknowledge") {
+      if (!options.repository.solveAlert)
+        return reply.code(503).send({ code: "alerts_unavailable" });
+      const result = await options.repository.solveAlert(
         propertyId,
-        action === "recover"
-          ? (firstHeldPermission(request, ["pms.operations.manage", "pms.rooms_rates.manage"]) as
-              | "pms.operations.manage"
-              | "pms.rooms_rates.manage")
-          : "pms.operations.manage",
+        alertId,
+        context.actor.internalUserId,
+        action === "acknowledge" || request.body?.confirmed === true,
       );
-      if (!/^[0-9a-f-]{36}$/i.test(alertId)) return reply.code(400).send({ code: "invalid_alert" });
-      if (action === "acknowledge") {
-        const found = await options.repository.acknowledgeAlert?.(
-          propertyId,
-          alertId,
-          context.actor.internalUserId,
-        );
-        return found ? { ok: true } : reply.code(404).send({ code: "alert_not_found" });
-      }
-      if (action !== "recover") return reply.code(404).send({ code: "action_not_found" });
-      const alerts = await options.repository.getAlerts?.(propertyId);
-      const alert = alerts?.find((item) => item.id === alertId);
-      if (!alert) return reply.code(404).send({ code: "alert_not_found" });
-      // The Rooms & Rates key re-imports a refused booking only; everything else stays owner-only.
-      if (alert.eventType !== "booking_not_imported")
-        enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
-      // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import; VAY-2622:
-      // nor has a cancellation of a booking the PMS has no link to. VAY-2623: the drift check
-      // itself resends and closes an availability drift alert.
-      if (
-        alert.eventType === "booking_on_closed_night" ||
-        alert.eventType === "booking_cancel_unlinked" ||
-        alert.eventType === "booking_room_changed" ||
-        alert.eventType === "availability_drift"
-      )
-        return reply.code(409).send({ code: "alert_not_recoverable" });
-      const booking = [
-        "booking_unmapped_room",
-        "booking_unmapped_rate",
-        "non_acked_booking",
-        "booking_not_imported",
-        "disconnected_channel",
-      ].includes(alert.eventType);
-      const ari = ["rate_error", "sync_error", "sync_warning", "disconnected_channel"].includes(
-        alert.eventType,
-      );
-      // VAY-2622: our own refused import, for an owned hotel the claimed booking worker serves.
-      const claimedRecovery =
-        alert.eventType === "booking_not_imported" &&
-        Boolean(channexOwnedIds(options.claimedBookingRecoveryPropertyIds)?.includes(propertyId));
-      const scoped =
-        !claimedRecovery &&
-        booking &&
-        !ari &&
-        options.capabilityModes.bookingSync === "observe_only"
-          ? options.commandPort?.recoverStagingAlert
-          : undefined;
-      // VAY-2108 D7: the claimed worker never claims recovery jobs (0519 excludes them), so an
-      // ARI alert recovery under the claimed scope would queue forever.
-      if (
-        (booking &&
-          options.capabilityModes.bookingSync !== "mutating" &&
-          !scoped &&
-          !claimedRecovery) ||
-        (ari && (options.capabilityModes.ariSync !== "mutating" || options.claimedOwnedPropertyIds))
-      )
-        return reply.code(409).send({ code: "channex_capability_not_mutating" });
-      if (
-        !Number.isInteger(request.body?.round) ||
-        Number(request.body.round) < 0 ||
-        Number(request.body.round) >= 3
-      )
-        return reply.code(400).send({ code: "invalid_recovery_round" });
-      const recover = scoped ?? options.commandPort?.recoverAlert;
-      if (!recover) return reply.code(503).send({ code: "recovery_unavailable" });
-      const result = await recover(context, propertyId, alertId, Number(request.body.round));
-      return reply.code(result.ok ? 202 : 409).send(result);
-    },
-  );
+      if (result === "not_found") return reply.code(404).send({ code: "alert_not_found" });
+      // A booking that couldn't be added: its guest isn't in the PMS, so the hotel answers first.
+      if (result === "confirmation_required")
+        return reply.code(409).send({ code: "confirmation_required" });
+      return { ok: true };
+    }
+    if (action === "unsolve") {
+      if (!options.repository.unsolveAlert)
+        return reply.code(503).send({ code: "alerts_unavailable" });
+      return (await options.repository.unsolveAlert(propertyId, alertId))
+        ? { ok: true }
+        : reply.code(409).send({ code: "undo_unavailable" });
+    }
+    if (action !== "recover") return reply.code(404).send({ code: "action_not_found" });
+    const alerts = await options.repository.getAlerts?.(propertyId);
+    const alert = alerts?.find((item) => item.id === alertId);
+    if (!alert) return reply.code(404).send({ code: "alert_not_found" });
+    // The Rooms & Rates key re-imports a refused booking only; everything else stays owner-only.
+    if (alert.eventType !== "booking_not_imported")
+      enforcePmsChannexPolicy(request, propertyId, "pms.operations.manage");
+    // VAY-2108 W1d: a booking that landed on a closed night has nothing to re-import; VAY-2622:
+    // nor has a cancellation of a booking the PMS has no link to. VAY-2623: the drift check
+    // itself resends and closes an availability drift alert.
+    if (
+      alert.eventType === "booking_on_closed_night" ||
+      alert.eventType === "booking_cancel_unlinked" ||
+      alert.eventType === "booking_room_changed" ||
+      alert.eventType === "availability_drift"
+    )
+      return reply.code(409).send({ code: "alert_not_recoverable" });
+    const booking = [
+      "booking_unmapped_room",
+      "booking_unmapped_rate",
+      "non_acked_booking",
+      "booking_not_imported",
+      "disconnected_channel",
+    ].includes(alert.eventType);
+    const ari = ["rate_error", "sync_error", "sync_warning", "disconnected_channel"].includes(
+      alert.eventType,
+    );
+    // VAY-2622: our own refused import, for an owned hotel the claimed booking worker serves.
+    const claimedRecovery =
+      alert.eventType === "booking_not_imported" &&
+      Boolean(channexOwnedIds(options.claimedBookingRecoveryPropertyIds)?.includes(propertyId));
+    const scoped =
+      !claimedRecovery && booking && !ari && options.capabilityModes.bookingSync === "observe_only"
+        ? options.commandPort?.recoverStagingAlert
+        : undefined;
+    // VAY-2108 D7: the claimed worker never claims recovery jobs (0519 excludes them), so an
+    // ARI alert recovery under the claimed scope would queue forever.
+    if (
+      (booking &&
+        options.capabilityModes.bookingSync !== "mutating" &&
+        !scoped &&
+        !claimedRecovery) ||
+      (ari && (options.capabilityModes.ariSync !== "mutating" || options.claimedOwnedPropertyIds))
+    )
+      return reply.code(409).send({ code: "channex_capability_not_mutating" });
+    if (
+      !Number.isInteger(request.body?.round) ||
+      Number(request.body.round) < 0 ||
+      Number(request.body.round) >= 3
+    )
+      return reply.code(400).send({ code: "invalid_recovery_round" });
+    const recover = scoped ?? options.commandPort?.recoverAlert;
+    if (!recover) return reply.code(503).send({ code: "recovery_unavailable" });
+    const result = await recover(context, propertyId, alertId, Number(request.body.round));
+    return reply.code(result.ok ? 202 : 409).send(result);
+  });
 
   app.get<{ Params: { propertyId: string; operationId: string } }>(
     "/properties/:propertyId/channex/operations/:operationId",
