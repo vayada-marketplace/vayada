@@ -1,4 +1,8 @@
-import type { HostNotification, HostNotificationFeed } from "./hostNotifications";
+import type {
+  HostNotification,
+  HostNotificationChannelProblem,
+  HostNotificationFeed,
+} from "./hostNotifications";
 
 export type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -16,7 +20,9 @@ export type NotificationAction =
   /** Booking Admin's Concierge page, where Instagram is reconnected. */
   | { kind: "open_concierge"; label: "reconnectInstagram" | "reconnect" }
   /** PMS → Channel manager (VAY-2697). */
-  | { kind: "open_channel_manager" };
+  | { kind: "open_channel_manager" }
+  /** PMS → Calendar (VAY-2744: where a channel problem's nights are). */
+  | { kind: "open_calendar" };
 
 export type NotificationRow = {
   key: string;
@@ -31,13 +37,17 @@ export type NotificationRow = {
     | "concierge"
     | "connection"
     | "reconnect"
-    | "rateClosed";
+    | "rateClosed"
+    | "channelProblem";
   title: string;
   amount: string | null;
   amountTone: "green" | "red" | "grey" | "default";
   detail: string;
   meta: string;
   action: NotificationAction | null;
+  /** VAY-2744: a channel problem the person may mark as solved; `ask` when the hotel answers first (a
+   * booking that couldn't be added: that guest isn't in the PMS). */
+  solve?: { alertId: string; ask: "doubleBooking" | "notAdded" | null } | null;
 };
 
 /** Counts above 9 show "9+". */
@@ -170,6 +180,8 @@ export function notificationActionLabel(action: NotificationAction, t: Translate
       return t("notifications.action.openInstagram");
     case "open_channel_manager":
       return t("notifications.sync.viewDetails");
+    case "open_calendar":
+      return t("notifications.channelProblem.openCalendar");
     case "open_concierge":
       return action.label === "reconnect"
         ? t("notifications.action.reconnect")
@@ -329,6 +341,7 @@ export function notificationRow(
   const when = relativeTime(item.occurredAt, timeZone, now, t, locale);
   const base = { key: item.key, read: item.read };
   if (item.concierge) return conciergeRow(item, base, when, context);
+  if (item.channelProblem) return channelProblemRow(item.channelProblem, base, when, locale, t);
   if (item.closedRates) {
     // VAY-2697: one reason has its own words; several share one line.
     const { reasons, canViewDetails } = item.closedRates;
@@ -543,4 +556,94 @@ export function syncAlertText(
       time: when,
     },
   );
+}
+
+/** VAY-2744: what each kind of channel problem is called in the bell (PMS → Channel manager says more). */
+function channelProblemKind(problem: HostNotificationChannelProblem): string {
+  switch (problem.eventType) {
+    case "booking_not_imported":
+      return "notAdded";
+    case "booking_on_closed_night":
+      return "closedNights";
+    case "booking_room_changed":
+      return "roomChanged";
+    case "booking_cancel_unlinked":
+      return "cancelledUnlinked";
+    case "availability_drift":
+      return "availability";
+    case "booking_unmapped_room":
+    case "booking_unmapped_rate":
+      return "unmatched";
+    case "non_acked_booking":
+      return "confirming";
+    case "rate_error":
+    case "sync_error":
+    case "sync_warning":
+      return "updateRefused";
+    case "disconnected_channel":
+      return "disconnected";
+    default:
+      return "other";
+  }
+}
+
+/** Problems about nights in the calendar: Open calendar (as on the Channel manager page); else View details. */
+const CALENDAR_PROBLEMS = new Set([
+  "booking_on_closed_night",
+  "booking_room_changed",
+  "booking_cancel_unlinked",
+  "availability_drift",
+]);
+const CALENDAR_NOT_ADDED = new Set(["operational_inventory_unavailable", "inventory_not_open"]);
+
+function otaName(code: string | null, t: Translate): string {
+  const alias = (code ?? "").toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+  if (alias === "bookingcom") return "Booking.com";
+  if (alias === "airbnb") return "Airbnb";
+  if (alias === "expedia") return "Expedia";
+  return t("notifications.channelProblem.theChannel");
+}
+
+function channelProblemRow(
+  problem: HostNotificationChannelProblem,
+  base: Pick<NotificationRow, "key" | "read">,
+  when: string,
+  locale: string,
+  t: Translate,
+): NotificationRow {
+  const notAdded = problem.eventType === "booking_not_imported";
+  const calendar =
+    CALENDAR_PROBLEMS.has(problem.eventType) ||
+    (notAdded && CALENDAR_NOT_ADDED.has(problem.errorType ?? ""));
+  const stay =
+    problem.dateFrom && problem.dateTo ? stayDates(problem.dateFrom, problem.dateTo, locale) : null;
+  const detail = [
+    problem.roomTypeName,
+    stay,
+    problem.reference
+      ? t("notifications.channelProblem.reference", { reference: problem.reference })
+      : null,
+  ].filter(Boolean);
+  return {
+    ...base,
+    tone: "channelProblem",
+    title: t(`notifications.channelProblem.${channelProblemKind(problem)}`, {
+      channel: otaName(problem.channel, t),
+    }),
+    amount: null,
+    amountTone: "default",
+    detail: detail.length ? detail.join(" · ") : t("notifications.channelProblem.noDetails"),
+    meta: when,
+    action: calendar ? { kind: "open_calendar" } : { kind: "open_channel_manager" },
+    solve: problem.canSolve
+      ? {
+          alertId: problem.id,
+          ask: !notAdded
+            ? null
+            : problem.errorType === "operational_inventory_unavailable"
+              ? "doubleBooking"
+              : "notAdded",
+        }
+      : null,
+  };
 }

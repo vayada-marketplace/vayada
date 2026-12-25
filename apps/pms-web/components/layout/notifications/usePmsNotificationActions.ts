@@ -50,6 +50,12 @@ export function usePmsNotificationActions(
         go("/channel-manager");
         return;
       }
+      if (action.kind === "open_calendar") {
+        // VAY-2744: a channel problem's nights.
+        if (!read) void markRead([key]);
+        go("/calendar");
+        return;
+      }
       if (action.kind === "open_instagram") {
         // The guest's chat in the hotel's Instagram (VAY-2552), beside PMS.
         if (!read) void markRead([key]);

@@ -12,12 +12,12 @@ import { mockSetupExitHandoff } from "../support/setupExitHandoff";
 
 // VAY-2349: Booking Admin's notifications bell, its panel and the links out of it (Paper "VAY-2349
 // Notifications bell", approved 2026-10-25). The feed is mocked; the API is covered by its own suites.
-const FEED_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications$/;
-const READ_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/read$/;
-const READ_ALL_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/read-all$/;
+const FEED_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications(\?[^/]*)?$/;
+const READ_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/read(\?[^/]*)?$/;
+const READ_ALL_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/read-all(\?[^/]*)?$/;
 // VAY-2591: "Mark as unread" and "Mark as done".
-const UNREAD_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/unread$/;
-const DONE_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/done$/;
+const UNREAD_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/unread(\?[^/]*)?$/;
+const DONE_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/done(\?[^/]*)?$/;
 // Today, 12:00 UTC (14:00 in Berlin): "12 min ago" and the day groups stay the same on every run.
 const NOW = new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000 + 12 * 3_600_000);
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();

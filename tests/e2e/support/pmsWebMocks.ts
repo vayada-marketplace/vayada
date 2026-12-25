@@ -400,7 +400,7 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
   await page
     .context()
     .route(
-      /\/api\/booking\/properties\/[^/]+\/notifications(\/(read|read-all|unread|done))?$/,
+      /\/api\/booking\/properties\/[^/]+\/notifications(\/(read|read-all|unread|done))?(\?[^/]*)?$/,
       (route) =>
         route.request().method() === "GET"
           ? route.fulfill({
@@ -957,6 +957,11 @@ export async function mockPmsWebTargetRoutes(page: Page): Promise<void> {
   await page.route(
     `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/self-serve`,
     (route) => route.fulfill({ json: { available: false, owner: true, canStart: false } }),
+  );
+  // VAY-2744: no open channel problem, so the dashboard shows no Channel problems card.
+  await page.route(
+    `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager/problems`,
+    (route) => route.fulfill({ json: { problems: [] } }),
   );
   // VAY-2694: nothing is on sale on Booking.com or Airbnb, so no save asks before closing an offer there.
   await page.route(

@@ -10,7 +10,7 @@ export type Translate = (key: string, params?: Record<string, string | number>) 
 /** A problem as the page shows it: alerts from Channex, plus prices that don't go out. */
 export type ProblemCard = Readonly<{
   key: string;
-  /** The alert to mark as seen; null for the price sync, which clears by itself. */
+  /** The alert to mark as solved; null for the price sync, which clears by itself. */
   alertId: string | null;
   title: string;
   body: string;
@@ -18,7 +18,8 @@ export type ProblemCard = Readonly<{
   /** Retried by us: nothing for the hotel to do. */
   retrying: boolean;
   openCalendar: boolean;
-  seen: boolean;
+  /** VAY-2744: "Mark as solved" asks first (a booking that couldn't be added: that guest isn't in the PMS). */
+  ask: "doubleBooking" | "notAdded" | null;
   /** VAY-2622: a refused OTA booking the hotel can import again (3 rounds), or null. */
   importRetry?: Readonly<{ round: number; running: boolean; usedUp: boolean }> | null;
   /** VAY-2625: prices that don't go out: offer Sync now here too. */
@@ -118,7 +119,7 @@ export function problemCards(
       alertId: null,
       retrying,
       openCalendar: false,
-      seen: false,
+      ask: null,
       title: t(
         retrying
           ? "channelManager.problems.pricesRetryingTitle"
@@ -149,7 +150,7 @@ export function problemCards(
       alertId: null,
       retrying: false,
       openCalendar: false,
-      seen: false,
+      ask: null,
       title: t("channelManager.problems.pricesPartialTitle"),
       body: t("channelManager.problems.pricesPartialBody"),
       meta: prices.lastSuccessAt
@@ -165,7 +166,7 @@ export function problemCards(
       alertId: null,
       retrying: false,
       openCalendar: false,
-      seen: false,
+      ask: null,
       title: t("channelManager.problems.bookingsFailedTitle"),
       body: bookings.lastCheckedAt
         ? t("channelManager.problems.bookingsFailedBody", {
@@ -179,6 +180,16 @@ export function problemCards(
         : t("channelManager.sync.notCheckedYet"),
     });
   return cards;
+}
+
+/** VAY-2744: the open problems from Channex as cards (the dashboard's card shows these). */
+export function alertProblemCards(
+  problems: readonly ChannelManagerProblem[],
+  locale: string,
+  t: Translate,
+  now = new Date(),
+): ProblemCard[] {
+  return problems.map((problem) => alertCard(problem, locale, t, now));
 }
 
 function alertCard(
@@ -217,7 +228,12 @@ function alertCard(
       .join(" · "),
     retrying: extra.retrying ?? false,
     openCalendar: extra.openCalendar ?? false,
-    seen: problem.acknowledgedAt !== null,
+    ask:
+      problem.eventType !== "booking_not_imported"
+        ? null
+        : problem.errorType === "operational_inventory_unavailable"
+          ? "doubleBooking"
+          : "notAdded",
     importRetry: extra.importRetry ?? null,
   });
 
@@ -316,12 +332,12 @@ function alertCard(
   }
 }
 
-/** Connected, Needs attention (a problem not yet seen, or a sync not working) or Not connected. */
+/** Connected, Needs attention (an open problem, or a sync not working) or Not connected. */
 export function overallStatus(
   view: ChannelManagerView,
   problems: readonly ProblemCard[],
 ): "connected" | "attention" | "notConnected" {
   if (view.connection.status !== "connected" && view.connection.status !== "degraded")
     return "notConnected";
-  return problems.some((problem) => !problem.seen) ? "attention" : "connected";
+  return problems.length > 0 ? "attention" : "connected";
 }

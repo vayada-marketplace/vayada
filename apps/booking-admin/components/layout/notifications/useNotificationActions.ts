@@ -53,12 +53,12 @@ export function useNotificationActions(
     [hotelId],
   );
 
-  // PMS → Channel manager, for the sync card and the closed rate's row (VAY-2697).
+  // PMS → Channel manager, for the sync card and the closed rate's row (VAY-2697); PMS → Calendar for a
+  // channel problem's nights (VAY-2744).
   const openPmsChannelManager = useCallback(
-    async (key: string, read: boolean) => {
+    async (key: string, read: boolean, targetPath = "/channel-manager") => {
       // A full page change follows: let the mark go out first.
       if (!read) await markRead([key]);
-      const targetPath = "/channel-manager";
       const url = await pmsHandoff(targetPath);
       if (url) {
         window.location.href = url;
@@ -78,6 +78,10 @@ export function useNotificationActions(
     (key: string, read: boolean, action: NotificationAction) => {
       if (action.kind === "open_channel_manager") {
         void openPmsChannelManager(key, read);
+        return;
+      }
+      if (action.kind === "open_calendar") {
+        void openPmsChannelManager(key, read, "/calendar");
         return;
       }
       const openReservations = (reference: string) =>

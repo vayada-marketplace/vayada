@@ -14,7 +14,7 @@ import {
   relativeTime,
   syncAlertText,
 } from "@vayada/product-onboarding/notificationRows";
-import { withMarks } from "@vayada/product-onboarding/useHostNotifications";
+import { withMarks, withoutItem } from "@vayada/product-onboarding/useHostNotifications";
 
 // VAY-2349: what the bell's rows say, with the English catalog.
 const messages = en as Record<string, string>;
@@ -633,5 +633,135 @@ describe("notification rows (VAY-2349)", () => {
       ],
     });
     expect(parsed?.items.map((entry) => entry.key)).toEqual(["rate-closed:c1:meals"]);
+  });
+
+  describe("channel problems (VAY-2744)", () => {
+    const problem = (
+      overrides: Partial<NonNullable<HostNotification["channelProblem"]>> = {},
+      read = false,
+    ) =>
+      item({
+        key: "channel-problem:a0000000-0000-4000-8000-000000000001",
+        kind: "channel_problem",
+        category: "needs_action",
+        occurredAt: "2026-10-25T11:00:00Z",
+        read,
+        booking: undefined,
+        channelProblem: {
+          id: "a0000000-0000-4000-8000-000000000001",
+          eventType: "booking_not_imported",
+          channel: "BookingCom",
+          roomTypeName: "3BR Villa",
+          dateFrom: "2026-12-31",
+          dateTo: "2027-01-01",
+          reference: "6202996231",
+          errorType: "operational_inventory_unavailable",
+          firstOccurredAt: "2026-10-25T11:00:00Z",
+          canSolve: true,
+          ...overrides,
+        },
+      });
+
+    it("words an open problem with Open calendar and Mark as solved, asking first when a booking wasn't added", () => {
+      expect(plain(notificationRow(problem(), context))).toEqual({
+        key: "channel-problem:a0000000-0000-4000-8000-000000000001",
+        read: false,
+        tone: "channelProblem",
+        title: "A booking from Booking.com couldn't be added",
+        amount: null,
+        amountTone: "default",
+        detail: "3BR Villa · Dec 31, 2026 – Jan 1, 2027 · reference 6202996231",
+        meta: "1 h ago",
+        action: { kind: "open_calendar" },
+        solve: { alertId: "a0000000-0000-4000-8000-000000000001", ask: "doubleBooking" },
+      });
+      expect(notificationActionLabel({ kind: "open_calendar" }, t)).toBe("Open calendar");
+      // Not a double booking: a plainer question, and nothing on the calendar to look at.
+      expect(
+        notificationRow(problem({ errorType: "operational_mapping_unavailable" }), context),
+      ).toMatchObject({
+        action: { kind: "open_channel_manager" },
+        solve: { ask: "notAdded" },
+      });
+      // Other problems are solved in one click; staff without Retry import see no button.
+      expect(
+        notificationRow(
+          problem({ eventType: "booking_room_changed", channel: null, errorType: null }),
+          context,
+        ),
+      ).toMatchObject({
+        title: "Booking.com or Airbnb changed a booking, and it moved to another room",
+        action: { kind: "open_calendar" },
+        solve: { ask: null },
+      });
+      expect(
+        notificationRow(
+          problem({
+            eventType: "sync_error",
+            channel: "AirBNB",
+            roomTypeName: null,
+            dateFrom: null,
+            dateTo: null,
+            reference: null,
+            canSolve: false,
+          }),
+          context,
+        ),
+      ).toMatchObject({
+        title: "Airbnb didn't accept an update",
+        detail: "See the Channel manager for details.",
+        action: { kind: "open_channel_manager" },
+        solve: null,
+      });
+      for (const key of [
+        "ask.doubleBooking",
+        "ask.notAdded",
+        "yesSolved",
+        "notYet",
+        "markSolved",
+        "solved",
+        "undo",
+      ])
+        expect(messages[`notifications.channelProblem.${key}`]).toBeTruthy();
+    });
+
+    it("keeps the feed's problems only with their details", () => {
+      const parsed = parseHostNotificationFeed({
+        ...feed(),
+        items: [
+          problem(),
+          { ...problem(), key: "a", channelProblem: undefined },
+          { ...problem(), key: "b", channelProblem: { ...problem().channelProblem!, id: "x" } },
+          {
+            ...problem(),
+            key: "c",
+            channelProblem: { ...problem().channelProblem!, dateFrom: "2027-02-30" },
+          },
+        ],
+      });
+      expect(parsed?.items.map((entry) => entry.key)).toEqual([
+        "channel-problem:a0000000-0000-4000-8000-000000000001",
+      ]);
+    });
+
+    it("counts an open problem red until it is solved, read or not", () => {
+      const open = feed({
+        items: [problem(), item({ key: "m", read: false })],
+        unread: { all: 2, bookings: 1, needsAction: 1, updates: 0 },
+        badge: "red",
+      });
+      const read = withMarks(open, new Map([[open.items[0]!.key, "read"]]));
+      expect(read.items[0]!.read).toBe(true);
+      expect(read).toMatchObject({ unread: { all: 2, needsAction: 1 }, badge: "red" });
+      const all = withMarks(open, { readBefore: open.generatedAt });
+      expect(all).toMatchObject({ unread: { all: 1, bookings: 0, needsAction: 1 }, badge: "red" });
+      const solved = withoutItem(all, open.items[0]!.key);
+      expect(solved.items.map((entry) => entry.key)).toEqual(["m"]);
+      expect(solved).toMatchObject({ unread: { all: 0, needsAction: 0 }, badge: "none" });
+      expect(withoutItem(read, open.items[0]!.key)).toMatchObject({
+        unread: { all: 1, bookings: 1, needsAction: 0 },
+        badge: "blue",
+      });
+    });
   });
 });

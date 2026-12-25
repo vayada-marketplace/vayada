@@ -27,6 +27,7 @@ vi.mock("next/link", () => ({
 import type { ChannelManagerView as View } from "@/services/channelManager";
 
 import { ChannelManagerView, type SyncNowState } from "./ChannelManagerView";
+import type { ProblemSolver } from "./ProblemSolving";
 import { markupText } from "./channelManagerText";
 
 // Local times, so the page's "today, 14:02" holds in any time zone the tests run in.
@@ -132,18 +133,24 @@ const withProblems: View = {
   ],
 };
 
-function render(view: View, canMarkSeen = true, onMarkSeen = vi.fn()) {
+/** VAY-2744: "Mark as solved", its question and Undo, as the page's hook hands them over. */
+const solverOf = (state: Partial<ProblemSolver> = {}): ProblemSolver => ({
+  asking: null,
+  returned: null,
+  solving: null,
+  solved: null,
+  error: null,
+  press: vi.fn(),
+  answer: vi.fn(),
+  undo: vi.fn(),
+  ...state,
+});
+
+function render(view: View, canSolve = true, solver = solverOf()) {
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(
-      <ChannelManagerView
-        view={view}
-        canMarkSeen={canMarkSeen}
-        markingSeen={null}
-        markSeenFailed={false}
-        onMarkSeen={onMarkSeen}
-        now={now}
-      />,
+      <ChannelManagerView view={view} canSolve={canSolve} solver={solver} now={now} />,
     );
   });
   return renderer.root;
@@ -271,9 +278,9 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     expect(plain).not.toContain("closed on Booking.com and Airbnb");
   });
 
-  it("words problems plainly and lets an account admin mark one as seen", () => {
-    const onMarkSeen = vi.fn();
-    const root = render(withProblems, true, onMarkSeen);
+  it("words problems plainly and lets an account admin mark one as solved", () => {
+    const solver = solverOf();
+    const root = render(withProblems, true, solver);
     expect(text(root)).toContain("Needs attention");
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("2 open");
@@ -288,19 +295,59 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     expect(text(section(root, "Sync"))).toContain(
       "Trying again by itself · last sent today, 13:40",
     );
-    // Only the booking problem can be seen; the prices clear by themselves.
-    expect(buttons(root)).toEqual(["Mark as seen"]);
+    // Only the booking problem can be solved; the prices clear by themselves.
+    expect(buttons(root)).toEqual(["Mark as solved"]);
     expect(
       root.findAll((node) => node.type === "a" && node.props.href === "/calendar").map(text),
     ).toEqual(["Open calendar"]);
     act(() => root.findByType("button").props.onClick());
-    expect(onMarkSeen).toHaveBeenCalledWith("alert-1");
+    expect(solver.press).toHaveBeenCalledWith(
+      expect.objectContaining({ alertId: "alert-1", ask: "doubleBooking" }),
+    );
   });
 
-  it("shows staff the same problems without Mark as seen", () => {
+  // VAY-2744: the guest of a booking that couldn't be added isn't in the PMS: the hotel answers first.
+  it("asks inside the card before a double booking is solved, then offers Undo", () => {
+    const solver = solverOf({ asking: "alert-1" });
+    const root = render(withProblems, true, solver);
+    const problems = text(section(root, "Problems"));
+    expect(problems).toContain("Has one of the two guests been moved or cancelled?");
+    // The question takes the place of the card's buttons.
+    expect(buttons(root)).toEqual(["Yes, it's solved", "Not yet"]);
+    act(() => root.findAllByType("button")[0]!.props.onClick());
+    expect(solver.answer).toHaveBeenCalledWith(
+      expect.objectContaining({ alertId: "alert-1" }),
+      true,
+    );
+    act(() => root.findAllByType("button")[1]!.props.onClick());
+    expect(solver.answer).toHaveBeenCalledWith(
+      expect.objectContaining({ alertId: "alert-1" }),
+      false,
+    );
+
+    const solved = solverOf({ solved: "alert-1" });
+    const after = render({ ...withProblems, problems: [] }, true, solved);
+    const status = after.find((node) => node.props.role === "status" && node.type === "div");
+    expect(text(status)).toBe("Marked as solvedUndo");
+    act(() => after.findByType("button").props.onClick());
+    expect(solved.undo).toHaveBeenCalled();
+  });
+
+  it("asks a plainer question when a booking couldn't be added for another reason", () => {
+    const other: View = {
+      ...withProblems,
+      problems: [{ ...withProblems.problems[0]!, errorType: "operational_mapping_unavailable" }],
+    };
+    const root = render(other, true, solverOf({ asking: "alert-1" }));
+    expect(text(section(root, "Problems"))).toContain(
+      "Is the guest in your PMS now, or was the booking cancelled?",
+    );
+  });
+
+  it("shows staff the same problems without Mark as solved", () => {
     const root = render(withProblems, false);
     expect(text(section(root, "Problems"))).toContain(
-      "2 open · only account admins can mark them as seen",
+      "2 open · only account admins and Rooms & Rates staff can mark them as solved",
     );
     expect(buttons(root)).toEqual([]);
     expect(
@@ -316,7 +363,7 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     });
     const renderRetry = (
       view: View,
-      options: { canRetryImport?: boolean; canMarkSeen?: boolean; error?: string } = {},
+      options: { canRetryImport?: boolean; canSolve?: boolean; error?: string } = {},
     ) => {
       const onRetryImport = vi.fn();
       let renderer!: ReactTestRenderer;
@@ -324,10 +371,8 @@ describe("Channel manager page (VAY-2606, view only)", () => {
         renderer = create(
           <ChannelManagerView
             view={view}
-            canMarkSeen={options.canMarkSeen ?? false}
-            markingSeen={null}
-            markSeenFailed={false}
-            onMarkSeen={vi.fn()}
+            canSolve={options.canSolve ?? false}
+            solver={solverOf()}
             canRetryImport={options.canRetryImport ?? true}
             retryingImport={null}
             retryImportError={options.error ?? null}
@@ -395,10 +440,8 @@ describe("Channel manager page (VAY-2606, view only)", () => {
         renderer = create(
           <ChannelManagerView
             view={view}
-            canMarkSeen={false}
-            markingSeen={null}
-            markSeenFailed={false}
-            onMarkSeen={vi.fn()}
+            canSolve={false}
+            solver={solverOf()}
             canSyncNow={options.canSyncNow ?? true}
             syncNow={options.syncNow ?? "idle"}
             onSyncNow={onSyncNow}
@@ -525,9 +568,9 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("Booking.com cancelled a booking that isn't linked to your PMS");
     expect(problems).toContain(
-      "Booking.com cancelled this booking (reference HMABC123). It was never added to your PMS automatically. If you added it by hand, cancel it in your PMS too, so the room can be sold again. Then mark this as seen.",
+      "Booking.com cancelled this booking (reference HMABC123). It was never added to your PMS automatically. If you added it by hand, cancel it in your PMS too, so the room can be sold again. Then mark it as solved.",
     );
-    expect(buttons(root)).toEqual(["Mark as seen"]);
+    expect(buttons(root)).toEqual(["Mark as solved"]);
     expect(
       root.findAll((node) => node.type === "a" && node.props.href === "/calendar").map(text),
     ).toEqual(["Open calendar"]);
@@ -549,9 +592,9 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     const problems = text(section(root, "Problems"));
     expect(problems).toContain("Booking.com changed a booking, and it moved to another room");
     expect(problems).toContain(
-      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as seen.",
+      "Booking.com changed this booking (reference HMABC123). The room you had chosen isn't free for the new nights, so the booking now has another free room. Check the room in the calendar, then mark it as solved.",
     );
-    expect(buttons(root)).toEqual(["Mark as seen"]);
+    expect(buttons(root)).toEqual(["Mark as solved"]);
     expect(
       root.findAll((node) => node.type === "a" && node.props.href === "/calendar").map(text),
     ).toEqual(["Open calendar"]);
@@ -588,20 +631,9 @@ describe("Channel manager page (VAY-2606, view only)", () => {
       expect(problems).toContain(title);
       expect(problems).toContain(body);
       expect(problems).toContain("This closes by itself once Channex matches your PMS.");
-      expect(buttons(root)).toEqual(["Mark as seen"]);
+      expect(buttons(root)).toEqual(["Mark as solved"]);
     },
   );
-
-  it("keeps a seen problem listed, without the badge asking for attention", () => {
-    const seen: View = {
-      ...connected,
-      problems: [{ ...withProblems.problems[0]!, acknowledgedAt: at(10, 0) }],
-    };
-    const root = render(seen);
-    expect(text(root)).toContain("Connected");
-    expect(text(section(root, "Problems"))).toContain("Seen");
-    expect(buttons(root)).toEqual([]);
-  });
 
   it("says when only some rooms went out or new bookings aren't checked, without claiming retries", () => {
     const root = render({
@@ -661,15 +693,7 @@ describe("Channel manager page (VAY-2606, view only)", () => {
       let renderer!: ReactTestRenderer;
       act(() => {
         renderer = create(
-          <ChannelManagerView
-            view={connected}
-            canMarkSeen
-            markingSeen={null}
-            markSeenFailed={false}
-            onMarkSeen={() => undefined}
-            now={now}
-            {...props}
-          />,
+          <ChannelManagerView view={connected} canSolve solver={solverOf()} now={now} {...props} />,
         );
       });
       return renderer.root;
@@ -716,7 +740,9 @@ describe("Channel manager page (VAY-2606, view only)", () => {
     try {
       const root = render(withProblems, false);
       expect(text(root)).toContain("Braucht Aufmerksamkeit");
-      expect(text(root)).toContain("nur Konto-Admins können sie als gesehen markieren");
+      expect(text(root)).toContain(
+        "nur Konto-Admins und Mitarbeitende mit Zimmer & Preise können sie als gelöst markieren",
+      );
       expect(text(root)).toContain("Eine Buchung von Airbnb konnte nicht angelegt werden");
     } finally {
       i18n.lang = "en";
