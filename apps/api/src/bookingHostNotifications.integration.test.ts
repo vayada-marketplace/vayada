@@ -821,6 +821,69 @@ describe.skipIf(!TEST_DATABASE_URL)("Booking Admin notifications (runtime login)
     );
     expect(await closed()).toEqual([]);
   });
+
+  // VAY-2744: the Channel manager page's open problems, read by the same login, whatever their age.
+  it("lists every open Channel manager problem in the bell, red until it is solved", async () => {
+    const hotel = otherPropertyId;
+    const connection = (
+      await admin.query<{ id: string; generation: string }>(
+        "SELECT id::text, binding_generation::text AS generation FROM pms.channel_connections WHERE property_id=$1",
+        [hotel],
+      )
+    ).rows[0]!;
+    const alertId = (
+      await admin.query<{ id: string }>(
+        `INSERT INTO pms.channel_operational_alerts(property_id,connection_id,binding_generation,problem_key,event_type,
+           impact,first_occurred_at,last_occurred_at)
+         VALUES($1,$2,$3,'vay-2744','booking_not_imported',$4::jsonb,now() - interval '60 days',now() - interval '60 days')
+         RETURNING id::text`,
+        [
+          hotel,
+          connection.id,
+          connection.generation,
+          JSON.stringify({ channel: "BookingCom", dateFrom: "2099-12-31", dateTo: "2100-01-01" }),
+        ],
+      )
+    ).rows[0]!.id;
+    const asking = { ...viewer, channelProblems: true };
+    const problems = async (who: HostNotificationViewer = asking) =>
+      (await repository.read(hotel, who))!;
+
+    const feed = await problems({ ...asking, canSolveChannelProblems: true });
+    expect(feed.items.filter((item) => item.kind === "channel_problem")).toEqual([
+      expect.objectContaining({
+        key: `channel-problem:${alertId}`,
+        category: "needs_action",
+        channelProblem: expect.objectContaining({
+          id: alertId,
+          eventType: "booking_not_imported",
+          dateFrom: "2099-12-31",
+          canSolve: true,
+        }),
+      }),
+    ]);
+    expect(feed.badge).toBe("red");
+    // Read, it still counts; Mark as done can't take it away.
+    await repository.markRead(hotel, viewerId, [`channel-problem:${alertId}`]);
+    expect((await problems()).badge).toBe("red");
+    expect(await repository.markDone(hotel, asking, [`channel-problem:${alertId}`])).toEqual([]);
+    // Not for a bell from before VAY-2744 (it doesn't ask), nor for those who may not open the page.
+    expect((await problems(viewer)).items.some((item) => item.kind === "channel_problem")).toBe(
+      false,
+    );
+    expect(
+      (await problems({ ...asking, canOpenChannelManager: false })).items.some(
+        (item) => item.kind === "channel_problem",
+      ),
+    ).toBe(false);
+
+    // Marked as solved (on any of the three places): gone from the bell.
+    await admin.query(
+      "UPDATE pms.channel_operational_alerts SET acknowledged_at=now() WHERE id=$1",
+      [alertId],
+    );
+    expect((await problems()).items.some((item) => item.kind === "channel_problem")).toBe(false);
+  });
 });
 
 async function cleanup(pool: pg.Pool): Promise<void> {
@@ -860,6 +923,7 @@ async function cleanup(pool: pg.Pool): Promise<void> {
       "booking.guest_bookings",
       "booking.promo_definitions",
       "pms.channel_sync_status",
+      "pms.channel_operational_alerts",
       "pms.channel_connections",
       "pms.channel_binding_claims",
       "hotel_catalog.property_locations",

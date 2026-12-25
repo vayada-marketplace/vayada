@@ -314,7 +314,7 @@ describe("PMS Channex management command routes", () => {
   });
 
   // VAY-2622: Retry import is Rooms & Rates work (Hotel Admin); other alert actions stay owner-only.
-  it("lets Rooms & Rates staff retry a refused booking import, never a sync alert or Mark as seen", async () => {
+  it("lets Rooms & Rates staff retry a refused booking import, never a sync alert, and mark problems as solved (VAY-2744)", async () => {
     const staff: Access = { permissions: ["pms.rooms_rates.manage", "pms.operations.read"] };
     const post = (target: NonNullable<typeof app>, action: string) =>
       target.inject({
@@ -345,7 +345,8 @@ describe("PMS Channex management command routes", () => {
       operationId,
       0,
     );
-    expect((await post(app, "acknowledge")).statusCode).toBe(403);
+    // VAY-2744: whoever may Retry import may mark a problem as solved (unwired here, so not refused: 503).
+    expect((await post(app, "acknowledge")).statusCode).toBe(503);
     await app.close();
     for (const eventType of ["booking_unmapped_room", "sync_error", "disconnected_channel"]) {
       const owned = await harness(eventType);

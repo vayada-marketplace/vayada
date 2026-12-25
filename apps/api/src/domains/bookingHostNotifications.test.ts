@@ -780,3 +780,84 @@ describe("Booking Admin notifications feed (VAY-2349)", () => {
     });
   });
 });
+
+// VAY-2744: the Channel manager page's open problems, in both bells, for those who may open the page.
+describe("channel problems in the bell", () => {
+  const problem = {
+    id: "a0000000-0000-4000-8000-000000000001",
+    eventType: "booking_not_imported",
+    channel: "BookingCom",
+    roomTypeName: "3BR Villa",
+    dateFrom: "2026-12-31",
+    dateTo: "2027-01-01",
+    reference: "BDC-1",
+    errorType: "operational_inventory_unavailable",
+    // Older than the bell's 30 days: an open problem still shows.
+    firstOccurredAt: "2026-09-30T10:00:00.000Z",
+    acknowledgedAt: null,
+    recoveryRound: 0,
+    recoveryRunning: false,
+  };
+  const key = `channel-problem:${problem.id}`;
+  const asking = { ...viewer, channelProblems: true };
+
+  it("lists every open problem under Needs action, red and counted until it is solved, read or not", () => {
+    const feed = buildHostNotificationFeed(sources({ channelProblems: [problem] }), {
+      ...viewer,
+      canSolveChannelProblems: true,
+      channelProblems: true,
+    });
+    expect(feed.items).toEqual([
+      {
+        key,
+        kind: "channel_problem",
+        category: "needs_action",
+        occurredAt: problem.firstOccurredAt,
+        read: false,
+        done: false,
+        channelProblem: { ...problem, canSolve: true },
+      },
+    ]);
+    expect(isHostNotificationKey(key)).toBe(true);
+    expect(feed.unread).toEqual({ all: 1, bookings: 0, needsAction: 1, updates: 0 });
+    expect(feed.badge).toBe("red");
+    const read = buildHostNotificationFeed(
+      sources({ channelProblems: [problem], readKeys: new Set([key]) }),
+      asking,
+    );
+    expect(read.items[0]).toMatchObject({ read: true, channelProblem: { canSolve: false } });
+    expect(read.unread.all).toBe(1);
+    expect(read.badge).toBe("red");
+    // Solved (no longer among the open problems): no item and no badge from it.
+    expect(buildHostNotificationFeed(sources({ channelProblems: [] }), asking).badge).toBe("none");
+    // A bell from before VAY-2744 doesn't ask: it couldn't show them, so no red badge either.
+    expect(
+      buildHostNotificationFeed(sources({ channelProblems: [problem] }), viewer),
+    ).toMatchObject({
+      items: [],
+      badge: "none",
+    });
+  });
+
+  it("shows nothing to those who may not open the Channel manager", () => {
+    const feed = buildHostNotificationFeed(sources({ channelProblems: [problem] }), {
+      ...viewer,
+      canOpenChannelManager: false,
+      canSolveChannelProblems: true,
+      channelProblems: true,
+    });
+    expect(feed.items).toEqual([]);
+    expect(feed.badge).toBe("none");
+  });
+
+  it("is never Mark as done, and has its own list room, counting every open problem", () => {
+    expect(doneableKeys(sources({ channelProblems: [problem] }), asking, [key])).toEqual([]);
+    const many = Array.from({ length: 60 }, (_, index) => ({
+      ...problem,
+      id: `a0000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    }));
+    const feed = buildHostNotificationFeed(sources({ channelProblems: many }), asking);
+    expect(feed.items.filter((item) => item.kind === "channel_problem")).toHaveLength(50);
+    expect(feed.unread.needsAction).toBe(60);
+  });
+});

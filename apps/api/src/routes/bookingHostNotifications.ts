@@ -67,8 +67,12 @@ export async function registerBookingHostNotificationRoutes(
 
   app.get("/properties/:propertyId/notifications", { onRequest }, async (request, reply) => {
     const { propertyId, viewer } = scopeOf(request);
+    // VAY-2744: only a bell that knows channel problems asks for them; an older one would show their red badge
+    // with nothing under it.
+    const channelProblems =
+      (request.query as { channelProblems?: unknown }).channelProblems === "1";
     try {
-      const feed = await repository.read(propertyId, viewer);
+      const feed = await repository.read(propertyId, { ...viewer, channelProblems });
       if (!feed) return reply.status(404).send({ code: "property_not_found" });
       return reply.header("Cache-Control", "private, no-store").send(feed);
     } catch (error) {
@@ -142,10 +146,17 @@ export async function registerBookingHostNotificationRoutes(
       )
         return reply.status(400).send({ code: "invalid_read_all" });
       try {
-        await repository.markAllRead(propertyId, viewer, {
-          before,
-          syncAlertKey: typeof body.syncAlertKey === "string" ? body.syncAlertKey : null,
-        });
+        // VAY-2744: a bell that shows channel problems marks them read too.
+        const channelProblems =
+          (request.query as { channelProblems?: unknown }).channelProblems === "1";
+        await repository.markAllRead(
+          propertyId,
+          { ...viewer, channelProblems },
+          {
+            before,
+            syncAlertKey: typeof body.syncAlertKey === "string" ? body.syncAlertKey : null,
+          },
+        );
         return reply.header("Cache-Control", "no-store").status(204).send();
       } catch (error) {
         request.log.error({ err: error, propertyId }, "Notifications mark all read failed");
@@ -231,6 +242,10 @@ async function authorize(
         canOpenChannelManager:
           canUsePms(request, propertyId, "pms.operations.read") ||
           canUsePms(request, propertyId, "pms.channel_manager.read"),
+        // VAY-2744: whoever may Retry import may mark a channel problem as solved.
+        canSolveChannelProblems:
+          canUsePms(request, propertyId, "pms.operations.manage") ||
+          canUsePms(request, propertyId, "pms.rooms_rates.manage"),
         canOpenPmsBookings: canUsePms(request, propertyId, "pms.reservation.read"),
         // VAY-2552: Concierge's chats are in the PMS Inbox; its connection is managed on the Concierge page,
         // which needs both permissions below.

@@ -1,3 +1,4 @@
+import type { ChannelManagerProblem } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 import type { QueryResultRow } from "pg";
 
@@ -6,6 +7,7 @@ import {
   propertyCanAccessGuestContact,
 } from "./bookingGuestContactAccess.js";
 import { askedAbout, type AskedAbout } from "../concierge/askedAbout.js";
+import { readChannelProblems } from "./pmsChannelManagerView.js";
 import { readPropertyPlan } from "./propertyPlanReadModel.js";
 
 /** Booking Admin's notifications bell (VAY-2349): the selected property's last 30 days, built on each read
@@ -38,7 +40,8 @@ export type HostNotificationKind =
   | "concierge_handover"
   | "concierge_connection_lost"
   | "concierge_reconnect"
-  | "channel_rate_closed";
+  | "channel_rate_closed"
+  | "channel_problem";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -101,6 +104,12 @@ export type HostNotificationClosedRates = {
   canViewDetails: boolean;
 };
 
+/** VAY-2744: an open problem from the PMS Channel manager page, with what this person may do about it. */
+export type HostNotificationChannelProblem = ChannelManagerProblem & {
+  /** "Mark as solved" (and Retry import where it applies): whoever may Retry import. */
+  canSolve: boolean;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -116,6 +125,7 @@ export type HostNotification = {
   member?: { name: string | null; role: string };
   concierge?: HostNotificationConcierge;
   closedRates?: HostNotificationClosedRates;
+  channelProblem?: HostNotificationChannelProblem;
 };
 
 export type HostSyncDomain = "ari" | "booking";
@@ -161,8 +171,12 @@ export type HostNotificationViewer = {
   canReadGuestContact: boolean;
   /** The syncs this person can rerun from the bell: they may, and that sync command is switched on. */
   retrySyncDomains: readonly HostSyncDomain[];
-  /** Whether the person may open PMS → Channel manager. */
+  /** Whether the person may open PMS → Channel manager. VAY-2744: only they see its problems in the bell. */
   canOpenChannelManager: boolean;
+  /** VAY-2744: whether the person may mark a channel problem as solved (whoever may Retry import). */
+  canSolveChannelProblems?: boolean;
+  /** VAY-2744: the bell asked for channel problems (a bell from before them can't show them). */
+  channelProblems?: boolean;
   /** Whether the person may open this property's bookings in PMS. */
   canOpenPmsBookings: boolean;
   /** Concierge's alerts, only on a hotel that uses Concierge (VAY-2552): chats handed to the team for those
@@ -296,6 +310,8 @@ export type HostNotificationSources = {
   conciergeHandovers?: ConciergeHandoverRow[];
   conciergeConnections?: ConciergeConnectionRow[];
   closedRates?: ClosedRateRow[];
+  /** VAY-2744: the Channel manager page's open problems, whatever their age; read only for viewers who see them. */
+  channelProblems?: ChannelManagerProblem[];
   readKeys: ReadonlySet<string>;
   /** The property's done marks, the whole team's. */
   doneKeys: ReadonlySet<string>;
@@ -644,6 +660,29 @@ function closedRateNotifications(
   });
 }
 
+/**
+ * VAY-2744: every open Channel manager problem, however old (not only the last 30 days), for those who may open
+ * the Channel manager. Never "done": it leaves when someone marks it as solved, its stay is over or it resolves.
+ */
+function channelProblemNotifications(
+  sources: HostNotificationSources,
+  viewer: HostNotificationViewer,
+): HostNotification[] {
+  if (!viewer.canOpenChannelManager || !viewer.channelProblems) return [];
+  return (sources.channelProblems ?? []).map((problem): HostNotification => {
+    const key = `channel-problem:${problem.id}`;
+    return {
+      key,
+      kind: "channel_problem",
+      category: "needs_action",
+      occurredAt: problem.firstOccurredAt,
+      read: sources.readKeys.has(key),
+      done: false,
+      channelProblem: { ...problem, canSolve: viewer.canSolveChannelProblems === true },
+    };
+  });
+}
+
 function allNotifications(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -653,6 +692,7 @@ function allNotifications(
     ...(viewer.canReadPromos ? promoNotifications(sources.promos, sources) : []),
     ...conciergeNotifications(sources, viewer),
     ...closedRateNotifications(sources, viewer),
+    ...channelProblemNotifications(sources, viewer),
     ...sources.members.map((row): HostNotification => {
       const key = `team-joined:${row.membershipId}`;
       return {
@@ -686,32 +726,37 @@ export function buildHostNotificationFeed(
     unread.all += 1;
     unread.needsAction += 1;
   }
-  const shown: Record<HostNotificationCategory | "done" | "handovers", number> = {
+  const shown: Record<HostNotificationCategory | "done" | "handovers" | "channel", number> = {
     bookings: 0,
     needs_action: 0,
     updates: 0,
     done: 0,
     handovers: 0,
+    channel: 0,
   };
   const listed: HostNotification[] = [];
   for (const item of items) {
     // Concierge's handovers (one per new Instagram chat for now) are counted apart too, so they never push
     // a missed payment out of Needs action (VAY-2552).
+    // VAY-2744: channel problems too, so old ones never drop out of Needs action.
     const bucket = item.done
       ? "done"
       : item.kind === "concierge_handover"
         ? "handovers"
-        : item.category;
+        : item.kind === "channel_problem"
+          ? "channel"
+          : item.category;
     if (shown[bucket] < HOST_NOTIFICATION_LIST_LIMIT) {
       shown[bucket] += 1;
       listed.push(item);
     }
-    if (item.read) continue;
+    // VAY-2744: an open channel problem keeps the badge red and counted until it is solved, not just until read.
+    if (item.read && item.kind !== "channel_problem") continue;
     unread.all += 1;
     if (item.category === "bookings") unread.bookings += 1;
     else if (item.category === "needs_action") unread.needsAction += 1;
     else unread.updates += 1;
-    if (URGENT.has(item.kind)) urgent = true;
+    if (URGENT.has(item.kind) || item.kind === "channel_problem") urgent = true;
   }
   return {
     generatedAt: now.toISOString(),
@@ -741,7 +786,8 @@ export function readAllKeys(
 }
 
 /** The given keys that "Mark as done" may mark: needs-action items in the person's feed now. The failing
- * sync card is never one: it clears itself once the sync works again. */
+ * sync card is never one: it clears itself once the sync works again. Nor is a channel problem (VAY-2744): it has
+ * "Mark as solved", which clears it on the Channel manager page and the dashboard too. */
 export function doneableKeys(
   sources: HostNotificationSources,
   viewer: HostNotificationViewer,
@@ -749,7 +795,10 @@ export function doneableKeys(
 ): string[] {
   const wanted = new Set(keys);
   return allNotifications(sources, viewer)
-    .filter((item) => item.category === "needs_action" && wanted.has(item.key))
+    .filter(
+      (item) =>
+        item.category === "needs_action" && item.kind !== "channel_problem" && wanted.has(item.key),
+    )
     .map((item) => item.key);
 }
 
@@ -1049,6 +1098,10 @@ export function createPgBookingHostNotificationsRepository(
           HOST_NOTIFICATION_WINDOW_DAYS,
         ])
       : [];
+    const channelProblems =
+      viewer.canOpenChannelManager && viewer.channelProblems
+        ? await readChannelProblems(client, propertyId)
+        : [];
     const readRows = await rows<{ key: string }>(client, READ_KEYS_SQL, [
       viewer.userId,
       propertyId,
@@ -1071,6 +1124,7 @@ export function createPgBookingHostNotificationsRepository(
       conciergeHandovers,
       conciergeConnections,
       closedRates,
+      channelProblems,
       readKeys: new Set(readRows.map((row) => row.key)),
       doneKeys: new Set(doneRows.map((row) => row.key)),
       guestContactAlways: plan ? propertyCanAccessGuestContact(plan, false) : false,

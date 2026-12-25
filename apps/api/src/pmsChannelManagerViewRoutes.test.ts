@@ -7,6 +7,7 @@ import {
 import type { PropertyAccessRepository } from "@vayada/backend-authorization";
 import {
   CHANNEL_MANAGER_VIEW_CONTRACT_VERSION,
+  type ChannelManagerProblem,
   type ChannelManagerView,
   type ChannelSoldOffer,
 } from "@vayada/domain-pms-channex";
@@ -50,6 +51,21 @@ const SOLD: ChannelSoldOffer = {
   meals: "breakfast",
   currency: "EUR",
   maxAdults: 2,
+};
+
+const PROBLEM: ChannelManagerProblem = {
+  id: alertId,
+  eventType: "booking_not_imported",
+  channel: "BookingCom",
+  roomTypeName: "Villa",
+  dateFrom: "2026-12-31",
+  dateTo: "2027-01-01",
+  reference: "BDC-1",
+  errorType: "operational_inventory_unavailable",
+  firstOccurredAt: "2026-11-30T10:00:00.000Z",
+  acknowledgedAt: null,
+  recoveryRound: 0,
+  recoveryRunning: false,
 };
 
 type Access = {
@@ -173,7 +189,7 @@ describe("Channel manager view route (VAY-2606)", () => {
     expect(harness.getChannelManagerView).not.toHaveBeenCalled();
   });
 
-  it("keeps marking a problem as seen and the old Channex routes for account admins", async () => {
+  it("keeps marking a problem as solved and the old Channex routes for those who may Retry import", async () => {
     const harness = await testApp({
       roleKey: "hotel_manager",
       permissions: AGENCY_MANAGER,
@@ -192,7 +208,7 @@ describe("Channel manager view route (VAY-2606)", () => {
       });
       expect(response.statusCode, path).toBe(403);
     }
-    expect(harness.acknowledgeAlert).not.toHaveBeenCalled();
+    expect(harness.solveAlert).not.toHaveBeenCalled();
     // VAY-2614: the calendar's channel legend reads the connected channels, and nothing else.
     const connection = await app.inject({
       method: "GET",
@@ -261,6 +277,138 @@ describe("Channel manager view route (VAY-2606)", () => {
     });
   });
 
+  // VAY-2744: the same problems on the dashboard and in the bells; whoever may Retry import marks them as solved.
+  describe("channel problems", () => {
+    const problemsUrl = `${url}/problems`;
+    const alertUrl = (action: string) =>
+      `/api/pms/properties/${propertyId}/channex/alerts/${alertId}/${action}`;
+    const ROOMS_RATES: PermissionKey[] = ["pms.rooms_rates.read", "pms.rooms_rates.manage"];
+
+    it("gives whoever reads the Channel manager the open problems alone, uncached", async () => {
+      const harness = await testApp({
+        roleKey: "hotel_manager",
+        permissions: AGENCY_MANAGER,
+        scope: { mode: "assigned", propertyIds: [propertyId] },
+      });
+      app = harness.app;
+      const response = await app.inject({ method: "GET", url: problemsUrl, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.json()).toEqual({ problems: [PROBLEM] });
+      expect(harness.getChannelProblems).toHaveBeenCalledWith(propertyId);
+      // Not the whole page, which asks Channex for the channels.
+      expect(harness.getChannelManagerView).not.toHaveBeenCalled();
+    });
+
+    it("refuses the problems to front desk staff and answers 503 when they aren't wired", async () => {
+      let harness = await testApp({ roleKey: "hotel_manager", permissions: FRONT_DESK });
+      app = harness.app;
+      expect((await app.inject({ method: "GET", url: problemsUrl, headers })).statusCode).toBe(403);
+      expect(harness.getChannelProblems).not.toHaveBeenCalled();
+      await app.close();
+      harness = await testApp({ permissions: ACCOUNT_ADMIN }, false);
+      app = harness.app;
+      expect((await app.inject({ method: "GET", url: problemsUrl, headers })).statusCode).toBe(503);
+    });
+
+    it("lets account admins and Rooms & Rates staff mark a problem as solved and undo it", async () => {
+      for (const access of [
+        { roleKey: "hotel_owner", permissions: ACCOUNT_ADMIN },
+        { roleKey: "hotel_manager", permissions: ROOMS_RATES },
+      ] satisfies Access[]) {
+        const harness = await testApp(access);
+        app = harness.app;
+        for (const action of ["solve", "acknowledge"]) {
+          const response = await app.inject({
+            method: "POST",
+            url: alertUrl(action),
+            headers,
+            payload: {},
+          });
+          expect(response.statusCode, `${access.roleKey} ${action}`).toBe(200);
+        }
+        expect(harness.solveAlert).toHaveBeenNthCalledWith(
+          1,
+          propertyId,
+          alertId,
+          "26060000-0000-4000-8000-0000000000a1",
+          false,
+        );
+        // The Channel manager page from before "Mark as solved" ("Mark as seen") never asked: it keeps working.
+        expect(harness.solveAlert).toHaveBeenNthCalledWith(
+          2,
+          propertyId,
+          alertId,
+          "26060000-0000-4000-8000-0000000000a1",
+          true,
+        );
+        const undo = await app.inject({ method: "POST", url: alertUrl("unsolve"), headers });
+        expect(undo.statusCode, access.roleKey).toBe(200);
+        expect(harness.unsolveAlert).toHaveBeenCalledWith(propertyId, alertId);
+        await app.close();
+        app = null;
+      }
+    });
+
+    it("passes the hotel's answer on, and says when a booking that couldn't be added needs it", async () => {
+      const harness = await testApp({ permissions: ACCOUNT_ADMIN });
+      app = harness.app;
+      harness.solveAlert.mockResolvedValueOnce("confirmation_required");
+      const asked = await app.inject({
+        method: "POST",
+        url: alertUrl("solve"),
+        headers,
+        payload: {},
+      });
+      expect(asked.statusCode).toBe(409);
+      expect(asked.json()).toEqual({ code: "confirmation_required" });
+      // Only a real true counts as the answer.
+      await app.inject({
+        method: "POST",
+        url: alertUrl("solve"),
+        headers,
+        payload: { confirmed: "yes" },
+      });
+      expect(harness.solveAlert).toHaveBeenLastCalledWith(
+        propertyId,
+        alertId,
+        expect.any(String),
+        false,
+      );
+      await app.inject({
+        method: "POST",
+        url: alertUrl("solve"),
+        headers,
+        payload: { confirmed: true },
+      });
+      expect(harness.solveAlert).toHaveBeenLastCalledWith(
+        propertyId,
+        alertId,
+        expect.any(String),
+        true,
+      );
+      harness.solveAlert.mockResolvedValueOnce("not_found");
+      expect(
+        (await app.inject({ method: "POST", url: alertUrl("solve"), headers })).statusCode,
+      ).toBe(404);
+      harness.unsolveAlert.mockResolvedValueOnce(false);
+      const late = await app.inject({ method: "POST", url: alertUrl("unsolve"), headers });
+      expect(late.statusCode).toBe(409);
+      expect(late.json()).toEqual({ code: "undo_unavailable" });
+    });
+
+    it("refuses solving to staff who only read the Channel manager", async () => {
+      const harness = await testApp({ roleKey: "hotel_manager", permissions: AGENCY_MANAGER });
+      app = harness.app;
+      for (const action of ["solve", "unsolve"]) {
+        const response = await app.inject({ method: "POST", url: alertUrl(action), headers });
+        expect(response.statusCode, action).toBe(403);
+      }
+      expect(harness.solveAlert).not.toHaveBeenCalled();
+      expect(harness.unsolveAlert).not.toHaveBeenCalled();
+    });
+  });
+
   it("answers 503 when the view isn't wired", async () => {
     const harness = await testApp({ permissions: ACCOUNT_ADMIN }, false);
     app = harness.app;
@@ -293,13 +441,23 @@ async function testApp(
   const getChannelManagerView = vi.fn().mockResolvedValue(view);
   const listChannelSoldOffers = vi.fn().mockResolvedValue([SOLD]);
   const listChannelSettingUpOffers = vi.fn().mockResolvedValue([SETTING_UP]);
-  const acknowledgeAlert = vi.fn().mockResolvedValue(true);
+  const solveAlert = vi.fn().mockResolvedValue("solved");
+  const unsolveAlert = vi.fn().mockResolvedValue(true);
+  const getChannelProblems = vi.fn().mockResolvedValue([PROBLEM]);
   const repository: PmsChannexManagementReadRepository = {
     getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
     getAlerts: vi.fn().mockResolvedValue([]),
-    acknowledgeAlert,
-    ...(wired ? { getChannelManagerView, listChannelSoldOffers, listChannelSettingUpOffers } : {}),
+    solveAlert,
+    unsolveAlert,
+    ...(wired
+      ? {
+          getChannelManagerView,
+          listChannelSoldOffers,
+          listChannelSettingUpOffers,
+          getChannelProblems,
+        }
+      : {}),
   };
   const identityRepository: IdentityRepository = {
     async findUserByProviderUserId() {
@@ -398,5 +556,12 @@ async function testApp(
       },
     },
   });
-  return { app, getChannelManagerView, listChannelSoldOffers, acknowledgeAlert };
+  return {
+    app,
+    getChannelManagerView,
+    listChannelSoldOffers,
+    solveAlert,
+    unsolveAlert,
+    getChannelProblems,
+  };
 }

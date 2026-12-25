@@ -580,7 +580,7 @@ async function testApp(
     getSnapshot: vi.fn().mockResolvedValue({ propertyId, channels: [], activeOperation: null }),
     getOperation: vi.fn().mockResolvedValue(null),
     getAlerts: vi.fn().mockResolvedValue([]),
-    acknowledgeAlert: vi.fn().mockResolvedValue(true),
+    solveAlert: vi.fn().mockResolvedValue("solved"),
   };
   const identityRepository: IdentityRepository = {
     async findUserByProviderUserId() {

@@ -162,6 +162,26 @@ describe.skipIf(!url)("operational alert receipt and canonical recovery", () => 
         ])
       ).rows[0].n,
     ).toBe(0);
+    // VAY-2744: a new delivery of a problem marked as solved shows it again, even one dated before the mark.
+    const syncError = alerts.find((a) => a.eventType === "sync_error")!;
+    await db.query(
+      "UPDATE pms.channel_operational_alerts SET acknowledged_at=now(),acknowledged_by=NULL WHERE id=$1",
+      [syncError.id],
+    );
+    await deliver(
+      "sync_error",
+      {
+        booking_id: "booking-sync_error",
+        booking_revision_id: "rev-sync_error",
+        channel_id: "channel-846",
+      },
+      "2026-09-04T00:00:00Z",
+    );
+    expect((await listChannexAlerts(db, P)).find((a) => a.id === syncError.id)).toMatchObject({
+      acknowledgedAt: null,
+      resolvedAt: null,
+      occurrences: 3,
+    });
   });
   it("checks durable persistence before acknowledgement and never duplicates a reservation", async () => {
     const alert = (await listChannexAlerts(db, P)).find(

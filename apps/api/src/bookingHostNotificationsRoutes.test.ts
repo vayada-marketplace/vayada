@@ -61,10 +61,19 @@ describe("Booking Admin notification routes", () => {
       canReadGuestContact: false,
       retrySyncDomains: ["ari"],
       canOpenChannelManager: true,
+      // VAY-2744: Retry import's people (here the price sync's) mark channel problems as solved.
+      canSolveChannelProblems: true,
       canOpenPmsBookings: true,
       conciergeHandovers: false,
       conciergeConnection: false,
+      channelProblems: false,
     });
+    // VAY-2744: a bell that shows channel problems asks for them.
+    await app.inject({ method: "GET", url: `${url}?channelProblems=1`, headers });
+    expect(repository.read).toHaveBeenLastCalledWith(
+      propertyId,
+      expect.objectContaining({ channelProblems: true, canSolveChannelProblems: true }),
+    );
     await app.close();
 
     // Retry sync and opening bookings in PMS need the PMS permission and the PMS product for this property.
@@ -85,9 +94,11 @@ describe("Booking Admin notification routes", () => {
       canReadGuestContact: true,
       retrySyncDomains: [],
       canOpenChannelManager: false,
+      canSolveChannelProblems: false,
       canOpenPmsBookings: false,
       conciergeHandovers: false,
       conciergeConnection: false,
+      channelProblems: false,
     });
     await app.close();
 
@@ -160,9 +171,11 @@ describe("Booking Admin notification routes", () => {
       canReadGuestContact: true,
       retrySyncDomains: [],
       canOpenChannelManager: false,
+      canSolveChannelProblems: false,
       canOpenPmsBookings: true,
       conciergeHandovers: false,
       conciergeConnection: false,
+      channelProblems: false,
     });
     expect(
       (

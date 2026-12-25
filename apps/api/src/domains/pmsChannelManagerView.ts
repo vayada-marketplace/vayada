@@ -8,7 +8,7 @@ import {
 } from "@vayada/domain-pms-channex";
 import type pg from "pg";
 
-import { listChannexAlerts } from "./channexOperationalAlerts.js";
+import { type ChannexAlert, listOpenChannexAlerts } from "./channexOperationalAlerts.js";
 import { CHANNEX_PRICE_SYNC_IN_FLIGHT_SQL } from "./channexPriceSyncInFlight.js";
 import { CHANNEX_ARI_MAPPING_MISSING_SQL } from "./pmsChannexAriMapping.js";
 
@@ -25,8 +25,6 @@ export type ChannelManagerChannelReader = (
 const CONNECTED = new Set(["connected", "degraded"]);
 /** The booking pull runs every five minutes; half an hour without a good run means it isn't working. */
 const PULL_STALE_MS = 30 * 60_000;
-/** A problem marked as seen that hasn't happened again for a week leaves the page. */
-const SEEN_QUIET_MS = 7 * 24 * 60 * 60_000;
 const UNAVAILABLE: ChannelManagerChannels = { status: "unavailable" };
 
 /**
@@ -50,9 +48,11 @@ export async function readChannelManagerView(
       status: ChannelManagerView["connection"]["status"];
       externalPropertyId: string | null;
       ariMappingMissing: boolean;
+      today: string;
     }>(
       `SELECT connection.connection_status AS status,
               connection.external_property_id AS "externalPropertyId",
+              ${hotelTodaySql("$2")} AS today,
               EXISTS (
                 SELECT 1 FROM pms.inventory_days inventory
                 WHERE inventory.property_id = connection.property_id
@@ -126,20 +126,8 @@ export async function readChannelManagerView(
        ORDER BY booking.created_at DESC, booking.id DESC LIMIT 1`,
       [propertyId],
     ),
-    listChannexAlerts(pool, propertyId),
-    // Webhook alerts name Channex's room type; the hotel knows its own room.
-    pool.query<{ externalRoomTypeId: string; name: string }>(
-      `SELECT DISTINCT ON (mapping.external_room_type_id)
-              mapping.external_room_type_id AS "externalRoomTypeId", room.name
-       FROM pms.channel_room_type_mappings mapping
-       JOIN pms.channel_connections connection
-         ON connection.id = mapping.connection_id AND connection.property_id = mapping.property_id
-        AND connection.provider = 'channex'
-       JOIN pms.room_types room ON room.id = mapping.room_type_id AND room.property_id = mapping.property_id
-       WHERE mapping.property_id = $1::uuid
-       ORDER BY mapping.external_room_type_id, (mapping.status = 'active') DESC`,
-      [propertyId],
-    ),
+    listOpenChannexAlerts(pool, propertyId, connection.today),
+    readRoomNames(pool, propertyId),
     connection.externalPropertyId && options.readChannels
       ? options
           .readChannels({ externalPropertyId: connection.externalPropertyId })
@@ -159,7 +147,6 @@ export async function readChannelManagerView(
     ),
   ]);
 
-  const names = new Map(roomNames.rows.map((row) => [row.externalRoomTypeId, row.name]));
   const run = priceRun.rows[0];
   return {
     ...empty,
@@ -177,38 +164,108 @@ export async function readChannelManagerView(
       },
       bookings: bookingSync(pulls.rows[0], latest.rows[0] ?? null, now),
     },
-    problems: alerts
-      .filter(
-        (alert) =>
-          !alert.resolvedAt &&
-          !(
-            alert.acknowledgedAt &&
-            Date.parse(iso(alert.lastOccurredAt)!) < Date.parse(now) - SEEN_QUIET_MS
-          ),
-      )
-      .map((alert): ChannelManagerProblem => {
-        const impact = alert.impact;
-        return {
-          id: alert.id,
-          eventType: alert.eventType,
-          channel: impact.channel ?? null,
-          roomTypeName:
-            impact.roomTypeNames ??
-            (impact.roomTypeId ? (names.get(impact.roomTypeId) ?? null) : null),
-          dateFrom: impact.dateFrom ?? null,
-          dateTo: impact.dateTo ?? null,
-          reference: impact.reference ?? null,
-          errorType: impact.errorType ?? null,
-          firstOccurredAt: iso(alert.firstOccurredAt)!,
-          acknowledgedAt: iso(alert.acknowledgedAt),
-          // VAY-2622: what the Retry import button needs.
-          recoveryRound: alert.recoveryRound,
-          recoveryRunning: alert.recovery.some(
-            (job) => job.status === "pending" || job.status === "running",
-          ),
-        };
-      }),
+    problems: openChannelProblems(alerts, roomNames, connection.today),
   };
+}
+
+/** The hotel's today at `at` (a timestamptz placeholder), in its own time zone. Needs the alias `location`
+ * (property_locations) in scope. */
+const hotelTodaySql = (at: string) =>
+  `(${at}::timestamptz AT TIME ZONE COALESCE(NULLIF(location.timezone, ''), 'UTC'))::date::text`;
+
+/**
+ * VAY-2744: the hotel's open channel problems, the same list on the Channel manager page, the PMS dashboard and
+ * the bells. Empty unless Channex is connected. Problems with the closest stay come first.
+ */
+export async function readChannelProblems(
+  pool: Pool,
+  propertyId: string,
+  now: Date = new Date(),
+): Promise<ChannelManagerProblem[]> {
+  const connection = (
+    await pool.query<{ status: string; today: string }>(
+      `SELECT connection.connection_status AS status, ${hotelTodaySql("$2")} AS today
+       FROM pms.channel_connections connection
+       LEFT JOIN hotel_catalog.property_locations location ON location.property_id = connection.property_id
+       WHERE connection.property_id = $1::uuid AND connection.provider = 'channex'`,
+      [propertyId, now.toISOString()],
+    )
+  ).rows[0];
+  if (!connection || !CONNECTED.has(connection.status)) return [];
+  // One after the other: the bell passes its own connection, which runs one query at a time.
+  const alerts = await listOpenChannexAlerts(pool, propertyId, connection.today);
+  if (alerts.length === 0) return [];
+  const roomNames = await readRoomNames(pool, propertyId);
+  return openChannelProblems(alerts, roomNames, connection.today);
+}
+
+/** Webhook alerts name Channex's room type; the hotel knows its own room. */
+async function readRoomNames(pool: Pool, propertyId: string): Promise<Map<string, string>> {
+  const result = await pool.query<{ externalRoomTypeId: string; name: string }>(
+    `SELECT DISTINCT ON (mapping.external_room_type_id)
+            mapping.external_room_type_id AS "externalRoomTypeId", room.name
+     FROM pms.channel_room_type_mappings mapping
+     JOIN pms.channel_connections connection
+       ON connection.id = mapping.connection_id AND connection.property_id = mapping.property_id
+      AND connection.provider = 'channex'
+     JOIN pms.room_types room ON room.id = mapping.room_type_id AND room.property_id = mapping.property_id
+     WHERE mapping.property_id = $1::uuid
+     ORDER BY mapping.external_room_type_id, (mapping.status = 'active') DESC`,
+    [propertyId],
+  );
+  return new Map(result.rows.map((row) => [row.externalRoomTypeId, row.name]));
+}
+
+/**
+ * VAY-2744: a problem is open until it resolves, someone marks it as solved (an alert that happens again loses the
+ * mark, see channexOperationalAlerts.ts), or its stay is over (the last day before the hotel's today). Closest stay
+ * first; problems without dates last, oldest first. listOpenChannexAlerts already reads only these; this keeps the
+ * rule and the order in one tested place.
+ */
+export function openChannelProblems(
+  alerts: readonly ChannexAlert[],
+  roomNames: ReadonlyMap<string, string>,
+  today: string,
+): ChannelManagerProblem[] {
+  return alerts
+    .filter(
+      (alert) =>
+        !alert.resolvedAt &&
+        !isSolved(alert) &&
+        !(alert.impact.dateTo && alert.impact.dateTo < today),
+    )
+    .map((alert): ChannelManagerProblem => {
+      const impact = alert.impact;
+      return {
+        id: alert.id,
+        eventType: alert.eventType,
+        channel: impact.channel ?? null,
+        roomTypeName:
+          impact.roomTypeNames ??
+          (impact.roomTypeId ? (roomNames.get(impact.roomTypeId) ?? null) : null),
+        dateFrom: impact.dateFrom ?? null,
+        dateTo: impact.dateTo ?? null,
+        reference: impact.reference ?? null,
+        errorType: impact.errorType ?? null,
+        firstOccurredAt: iso(alert.firstOccurredAt)!,
+        acknowledgedAt: iso(alert.acknowledgedAt),
+        // VAY-2622: what the Retry import button needs.
+        recoveryRound: alert.recoveryRound,
+        recoveryRunning: alert.recovery.some(
+          (job) => job.status === "pending" || job.status === "running",
+        ),
+      };
+    })
+    .sort(
+      (a, b) =>
+        (a.dateFrom ?? "9999").localeCompare(b.dateFrom ?? "9999") ||
+        a.firstOccurredAt.localeCompare(b.firstOccurredAt) ||
+        a.id.localeCompare(b.id),
+    );
+}
+
+function isSolved(alert: Pick<ChannexAlert, "acknowledgedAt">): boolean {
+  return alert.acknowledgedAt !== null;
 }
 
 /**

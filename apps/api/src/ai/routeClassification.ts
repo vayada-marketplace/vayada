@@ -396,6 +396,9 @@ export const ROUTE_CLASSES: Partial<Record<RouteKey, RouteClass>> = {
   "PATCH /api/pms/properties/:propertyId/calendar-settings": later(),
   "GET /api/pms/properties/:propertyId/calendar-shuffles": later(),
   "GET /api/pms/properties/:propertyId/channex": later(),
+  "GET /api/pms/properties/:propertyId/channel-manager/problems": later(
+    "the PMS dashboard's channel problems card (VAY-2744)",
+  ),
   "GET /api/pms/properties/:propertyId/channel-manager/sold-offers": notForAi(
     "plumbing",
     "the Rooms & Rates question before a save closes an offer (VAY-2694)",
