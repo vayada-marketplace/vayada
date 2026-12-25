@@ -123,11 +123,12 @@ export function heldRouteReason(
 
 /**
  * VAY-2650: the Intl locale for the PMS language, so dates follow the PMS and not the browser.
- * English reads "Sat, 5 Dec", as on the PMS's other screens.
+ * VAY-2745: English reads month first, "Sat, Dec 5" and stays "Dec 5 – 12", as Channel Manager,
+ * Calendar and Reservations show them.
  */
 export function inboxDateLocale(language?: string): string | undefined {
   if (!language) return undefined;
-  return language === "en" ? "en-GB" : language;
+  return language === "en" ? "en-US" : language;
 }
 
 export function formatInboxTime(value: string, now = new Date(), language?: string): string {
@@ -157,7 +158,7 @@ export function inboxWait(
     : { count: Math.floor(hours / 24), unit: "days" };
 }
 
-/** "Sat 12 Dec"; in `timeZone` when given (the hotel's), else in the browser's. */
+/** "Sat, Dec 12"; in `timeZone` when given (the hotel's), else in the browser's. */
 export function formatInboxDate(value: string, language?: string, timeZone?: string): string {
   return new Date(value).toLocaleDateString(inboxDateLocale(language), {
     weekday: "short",
@@ -173,10 +174,12 @@ export function formatInboxDateTime(value: string, language?: string): string {
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    // The 24-hour clock, as the rest of the hotel's day, also in month-first English.
+    hourCycle: "h23",
   });
 }
 
-/** "11 Dec": the day Concierge may answer an Instagram chat again. */
+/** "Dec 11": the day Concierge may answer an Instagram chat again. */
 export function formatInboxDay(value: string, language?: string): string {
   return new Date(value).toLocaleDateString(inboxDateLocale(language), {
     month: "short",
@@ -184,7 +187,7 @@ export function formatInboxDay(value: string, language?: string): string {
   });
 }
 
-/** A stay's dates, which are calendar days: "6–9 Dec", or with weekdays "Sun, 6 Dec – Wed, 9 Dec". */
+/** A stay's dates, which are calendar days: "Dec 6 – 9", or with weekdays "Sun, Dec 6 – Wed, Dec 9". */
 export function formatInboxStayDates(
   checkIn: string,
   checkOut: string,
@@ -207,7 +210,7 @@ export function formatInboxStayDates(
     : `${format.format(start)}\u2009–\u2009${format.format(end)}`;
 }
 
-/** One calendar day of a stay ("2026-12-09"), whatever the browser's zone: "Wed 9 Dec". */
+/** One calendar day of a stay ("2026-12-09"), whatever the browser's zone: "Wed, Dec 9". */
 export function formatInboxCalendarDay(day: string, language?: string, withWeekday = true): string {
   const date = new Date(`${day}T00:00:00Z`);
   if (!Number.isFinite(date.getTime())) return day;
@@ -434,4 +437,24 @@ function pad(value: number, length = 2): string {
 
 function providerLabel(providerChannel: string | null): string {
   return inboxSourceLabel({ channel: "ota", providerChannel });
+}
+
+/**
+ * VAY-2745: the Inbox's line under the title, "7 need a reply · 2 unread". `unread` counts unread
+ * conversations (the menu's Inbox badge); that part is left out at 0.
+ */
+export function inboxSubtitle(
+  needsReply: number,
+  unread: number | null,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const parts = [
+    needsReply === 0
+      ? t("inbox.subtitleNoneNeedsReply")
+      : t(needsReply === 1 ? "inbox.subtitleNeedsReply" : "inbox.subtitleNeedsReplyPlural", {
+          count: needsReply,
+        }),
+  ];
+  if (unread) parts.push(t("inbox.subtitleUnread", { count: unread }));
+  return parts.join(" · ");
 }
