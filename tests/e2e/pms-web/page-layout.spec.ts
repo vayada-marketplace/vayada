@@ -11,13 +11,15 @@ import { checkinSettingsResponse } from "../support/checkinSettingsMocks";
 // VAY-2204: every PMS page puts its title in the same place: 24px in from <main>'s left and top
 // edges (16px on phones), at every screen width, so the title never jumps between pages. Pages
 // with a narrower reading column keep their width but start at that same left edge.
-// Calendar and Inbox are full-height app views with their own toolbars and are not listed.
+// Calendar is a full-height app view with its own toolbar and is not listed. VAY-2745: the Inbox
+// takes the same page header as the others.
 const TOP_LEVEL = [
   "/dashboard",
   "/bookings",
   "/guests",
   "/rooms",
   "/channel-manager",
+  "/inbox",
   "/financials",
   "/reviews",
   "/settings",
@@ -36,7 +38,7 @@ const SUB_PAGES = [
 ];
 // VAY-2413: these pages and every Settings sub-page share one title style with the Dashboard.
 // Calendar shows its title from md up only.
-const SAME_TITLE = ["/dashboard", "/bookings", "/guests", "/rooms", "/settings"];
+const SAME_TITLE = ["/dashboard", "/bookings", "/guests", "/rooms", "/inbox", "/settings"];
 // VAY-2423: the first section starts the same distance under the header on these pages, so
 // switching between them doesn't move it. Calendar shows its header from md up only.
 const SAME_GAP = ["/dashboard", "/bookings", "/guests", "/rooms"];

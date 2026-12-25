@@ -245,30 +245,40 @@ for (const viewport of [
     await openInbox(page);
 
     const tabs = page.getByRole("navigation", { name: "Inbox attention" });
-    await expect(tabs.getByRole("button", { name: /^Needs reply/ })).toHaveText("Needs reply4");
-    await expect(tabs.getByRole("button", { name: /^Snoozed/ })).toHaveText("Snoozed1");
+    await expect(tabs.getByRole("button", { name: /^Needs reply/ })).toHaveText("Needs reply(4)");
+    // VAY-2745: the counts under the title; New message top right, as other pages' main button.
+    await expect(page.getByText("4 need a reply · 1 unread", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New message" })).toBeInViewport({ ratio: 1 });
+    await expect(tabs.getByRole("button", { name: /^Snoozed/ })).toHaveText("Snoozed(1)");
     await expect(tabs.getByRole("button", { name: "Done", exact: true })).toBeVisible();
 
     // One chip per row; the stay instead of the booking number.
     await expect(row(page, "Kenji Watanabe")).toContainText("Unanswered 20m");
     await expect(row(page, "Aisha Rahman")).toContainText("AI draft ready");
     await expect(row(page, "Lena Hoffmann")).toContainText("No reply needed");
-    await expect(row(page, "Lena Hoffmann")).toContainText(/6\s–\s9 Dec · Studio 1/);
+    await expect(row(page, "Lena Hoffmann")).toContainText(/Dec 6\s–\s9 · Studio 1/);
     await expect(row(page, "Tom Becker")).toContainText("Waiting on guest");
+    // VAY-2745: the chip sits beside the preview, so it never cuts off the stay's dates.
+    if (viewport.width >= 1280) {
+      const stay = row(page, "Tom Becker").getByText(/·/).first();
+      expect(await stay.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+    }
     await expect(row(page, "Kenji Watanabe")).not.toContainText("BK-");
     await expect.poll(() => noSidewaysScroll(page)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("list.png") });
 
     await tabs.getByRole("button", { name: /^Snoozed/ }).click();
-    await expect(row(page, "Priya Nair")).toContainText("Until Sat 12 Dec");
-    await expect(row(page, "Priya Nair")).toContainText(/28 Dec\s–\s2 Jan · Garden Villa/);
+    await expect(row(page, "Priya Nair")).toContainText("Until Sat, Dec 12");
+    await expect(row(page, "Priya Nair")).toContainText(/Dec 28\s–\sJan 2 · Garden Villa/);
     await tabs.getByRole("button", { name: /^Needs reply/ }).click();
 
     await row(page, "Kenji Watanabe").click();
     await expect(page.getByRole("heading", { level: 2, name: "Kenji Watanabe" })).toBeVisible();
     const header = page.locator("main section header");
     await expect(header.getByText("In house", { exact: true })).toBeVisible();
-    await expect(header).toContainText(/Tue 8 Dec\s–\sSat 12 Dec/);
+    await expect(header).toContainText(/Tue, Dec 8\s–\sSat, Dec 12/);
     for (const control of [
       header.getByRole("combobox", { name: "Assign conversation" }),
       header.getByRole("button", { name: "Snooze", exact: true }),
@@ -330,7 +340,7 @@ test("E marks the open conversation done, but not while typing", async ({ page }
     page.getByRole("navigation", { name: "Inbox attention" }).getByRole("button", {
       name: /^Needs reply/,
     }),
-  ).toHaveText("Needs reply3");
+  ).toHaveText("Needs reply(3)");
 
   await assertHealthy();
 });
@@ -343,10 +353,12 @@ test("Snooze offers set times in the hotel's time zone", async ({ page }, testIn
   await page.getByRole("button", { name: "Snooze", exact: true }).click();
   // 11:00 at the hotel: later today (18:00), tomorrow and next Monday at 09:00.
   await expect(page.getByRole("button", { name: /^Later today/ })).toContainText(
-    "Fri 11 Dec, 18:00",
+    "Fri, Dec 11, 18:00",
   );
-  await expect(page.getByRole("button", { name: /^Tomorrow/ })).toContainText("Sat 12 Dec, 09:00");
-  await expect(page.getByRole("button", { name: /^Next week/ })).toContainText("Mon 14 Dec, 09:00");
+  await expect(page.getByRole("button", { name: /^Tomorrow/ })).toContainText("Sat, Dec 12, 09:00");
+  await expect(page.getByRole("button", { name: /^Next week/ })).toContainText(
+    "Mon, Dec 14, 09:00",
+  );
   await page.screenshot({ path: testInfo.outputPath("snooze-menu.png") });
   await page.getByRole("button", { name: /^Tomorrow/ }).click();
   await expect.poll(() => commands.length).toBe(1);
@@ -360,7 +372,7 @@ test("Snooze offers set times in the hotel's time zone", async ({ page }, testIn
     page.getByRole("navigation", { name: "Inbox attention" }).getByRole("button", {
       name: /^Snoozed/,
     }),
-  ).toHaveText("Snoozed2");
+  ).toHaveText("Snoozed(2)");
 
   await assertHealthy();
 });
@@ -372,13 +384,9 @@ test("dates and tabs follow the PMS language, not the browser's", async ({ page 
   await openInbox(page);
   const tabs = page.getByRole("navigation", { name: "Posteingangsstatus" });
   await expect(tabs.getByRole("button", { name: /^Antwort nötig/ })).toBeVisible();
-  // The German tab names fit beside their counts, in the 320px list and the 280px one.
-  const fits = async () => {
-    for (const label of await tabs.locator("button > span.truncate").all())
-      expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
-        true,
-      );
-  };
+  // The German tab names and counts fit in the card's tab row, wide and narrow.
+  const fits = async () =>
+    expect(await tabs.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(tabs.getByRole("button", { name: /^Pausiert/ })).toBeVisible();
   await fits();
   await page.setViewportSize({ width: 1024, height: 800 });
@@ -388,6 +396,7 @@ test("dates and tabs follow the PMS language, not the browser's", async ({ page 
   await expect(row(page, "Kenji Watanabe")).toContainText("Unbeantwortet 20 Min.");
   await expect(row(page, "Lena Hoffmann")).toContainText("6.–9. Dez. · Studio 1");
   await expect(row(page, "Lena Hoffmann")).toContainText("Keine Antwort nötig");
+  await expect(page.getByText("4 warten auf Antwort · 1 ungelesen", { exact: true })).toBeVisible();
 
   await assertHealthy();
 });

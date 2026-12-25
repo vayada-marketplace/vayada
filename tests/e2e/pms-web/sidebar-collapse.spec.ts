@@ -243,11 +243,12 @@ test("fits the Inbox's four columns beside the open sidebar at 1280px", async ({
   await page.getByRole("button", { name: /Ada Lovelace, Booking.com/ }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Ada Lovelace" })).toBeVisible();
   const inbox = page.getByRole("region", { name: "Guest inbox" });
-  const columns = inbox.locator(":scope > div");
+  // VAY-2745: the columns sit in the page's white card, under the page header.
+  const columns = inbox.locator("aside").locator("..");
   expect(await columns.evaluate((grid) => grid.scrollWidth - grid.clientWidth)).toBeLessThanOrEqual(
     0,
   );
-  const guestPanel = (await inbox.locator(":scope > div > aside").boundingBox())!;
+  const guestPanel = (await inbox.locator("aside").boundingBox())!;
   const inboxBox = (await inbox.boundingBox())!;
   expect(guestPanel.width).toBeGreaterThan(0);
   expect(guestPanel.x + guestPanel.width).toBeLessThanOrEqual(inboxBox.x + inboxBox.width);

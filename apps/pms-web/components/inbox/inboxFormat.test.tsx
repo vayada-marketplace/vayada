@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { InboxChannel, InboxThread } from "@/services/messaging";
+import deMessages from "../../messages/de.json";
+import enMessages from "../../messages/en.json";
 
 import {
   formatInboxCalendarDay,
@@ -17,6 +19,7 @@ import {
   inboxRowStatus,
   inboxWait,
   inboxStayLabel,
+  inboxSubtitle,
   inboxStayStatus,
   inboxChannelFilterValue,
   inboxSourceBadge,
@@ -261,18 +264,18 @@ describe("Inbox presentation helpers", () => {
       ).toMatchObject({ kind: "unanswered" });
     });
 
-    it("names the stay instead of the booking number, in the PMS language", () => {
+    it("names the stay instead of the booking number, month first in English (VAY-2745)", () => {
       expect(inboxStayLabel({ conversationContext: stay("2026-12-06", "2026-12-09") }, "en")).toBe(
-        "6\u2009–\u20099 Dec · Studio 1",
+        "Dec 6\u2009–\u20099 · Studio 1",
       );
       expect(inboxStayLabel({ conversationContext: stay("2026-12-06", "2026-12-09") }, "de")).toBe(
         "6.–9. Dez. · Studio 1",
       );
       expect(formatInboxStayDates("2026-12-28", "2027-01-02", "en")).toBe(
-        "28 Dec\u2009–\u20092 Jan",
+        "Dec 28\u2009–\u2009Jan 2",
       );
       expect(formatInboxStayDates("2026-12-06", "2026-12-09", "en", true)).toBe(
-        "Sun 6 Dec\u2009–\u2009Wed 9 Dec",
+        "Sun, Dec 6\u2009–\u2009Wed, Dec 9",
       );
       expect(
         inboxStayLabel(
@@ -289,13 +292,20 @@ describe("Inbox presentation helpers", () => {
           },
           "en",
         ),
-      ).toBe("Inquiry · 2\u2009–\u20095 Jan");
+      ).toBe("Inquiry · Jan 2\u2009–\u20095");
       expect(
         inboxStayLabel(
           { conversationContext: { state: "unlinked", bookingId: null, sourceReference: "X-1" } },
           "en",
         ),
       ).toBe("Unlinked · X-1");
+    });
+
+    it('reads a September stay as Channel Manager does, not "5 – 12 Sept" (VAY-2745)', () => {
+      expect(formatInboxStayDates("2026-09-05", "2026-09-12", "en")).toBe("Sep 5\u2009–\u200912");
+      expect(formatInboxStayDates("2026-11-28", "2026-12-02", "en")).toBe(
+        "Nov 28\u2009–\u2009Dec 2",
+      );
     });
 
     it("tells where the stay is in the header", () => {
@@ -326,7 +336,7 @@ describe("Inbox presentation helpers", () => {
         "2026-12-11",
       );
       expect(nextDay("2026-12-31")).toBe("2027-01-01");
-      expect(formatInboxTime("2026-11-20T10:00:00.000Z", now, "en")).toBe("20 Nov");
+      expect(formatInboxTime("2026-11-20T10:00:00.000Z", now, "en")).toBe("Nov 20");
     });
   });
 
@@ -376,10 +386,36 @@ describe("Inbox presentation helpers", () => {
     });
 
     it("names a stay's calendar day the same in every browser zone", () => {
-      expect(formatInboxCalendarDay("2026-12-09", "en")).toBe("Wed 9 Dec");
-      expect(formatInboxCalendarDay("2026-12-09", "en", false)).toBe("9 Dec");
+      expect(formatInboxCalendarDay("2026-12-09", "en")).toBe("Wed, Dec 9");
+      expect(formatInboxCalendarDay("2026-12-09", "en", false)).toBe("Dec 9");
       expect(formatInboxCalendarDay("2026-12-09", "de")).toBe("Mi., 9. Dez.");
       expect(formatInboxCalendarDay("not a day", "en")).toBe("not a day");
+    });
+  });
+
+  describe("inboxSubtitle (VAY-2745)", () => {
+    const translator =
+      (messages: Record<string, string>) =>
+      (key: string, params: Record<string, string | number> = {}) =>
+        Object.entries(params).reduce(
+          (text, [name, value]) => text.split(`{${name}}`).join(String(value)),
+          messages[key] ?? key,
+        );
+    const en = translator(enMessages as Record<string, string>);
+    const de = translator(deMessages as Record<string, string>);
+
+    it("counts what needs a reply and the unread conversations", () => {
+      expect(inboxSubtitle(7, 2, en)).toBe("7 need a reply · 2 unread");
+      expect(inboxSubtitle(1, 1, en)).toBe("1 needs a reply · 1 unread");
+      expect(inboxSubtitle(7, 2, de)).toBe("7 warten auf Antwort · 2 ungelesen");
+      expect(inboxSubtitle(1, 0, de)).toBe("1 wartet auf Antwort");
+    });
+
+    it("leaves out 0 unread and says when nothing needs a reply", () => {
+      expect(inboxSubtitle(3, 0, en)).toBe("3 need a reply");
+      expect(inboxSubtitle(3, null, en)).toBe("3 need a reply");
+      expect(inboxSubtitle(0, 0, en)).toBe("Nothing needs a reply");
+      expect(inboxSubtitle(0, 4, en)).toBe("Nothing needs a reply · 4 unread");
     });
   });
 });

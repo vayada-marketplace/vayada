@@ -40,6 +40,7 @@ import {
 } from "react";
 
 import Modal from "@/components/Modal";
+import { PageHeader } from "@/components/layout/PageHeader";
 import { cn } from "@/lib/utils";
 import { useCanReadPropertyProfile, useHasPmsPermission } from "@/lib/settings/PmsAccessContext";
 import { bookingSettlementLabel } from "@/components/bookings/BookingStaySummary";
@@ -90,6 +91,7 @@ import {
   inboxSourceBadge,
   inboxSourceLabel,
   inboxStayLabel,
+  inboxSubtitle,
   inboxStayStatus,
   inboxWait,
   inboxChannelFilterValue,
@@ -219,6 +221,8 @@ export default function InboxWorkspace() {
   const [notice, setNotice] = useState<string | null>(null);
   // VAY-2650: the Needs reply and Snoozed tabs' counts; null until an API sends them.
   const [attentionCounts, setAttentionCounts] = useState<AttentionCounts | null>(null);
+  // VAY-2745: the page subtitle's unread conversations, the same number as the menu's Inbox badge.
+  const [unreadConversations, setUnreadConversations] = useState<number | null>(null);
   const [countsReload, setCountsReload] = useState(0);
 
   const queueRef = useRef<HTMLDivElement>(null);
@@ -363,6 +367,7 @@ export default function InboxWorkspace() {
     setToast(null);
     setNotice(null);
     setAttentionCounts(null);
+    setUnreadConversations(null);
     setCurrentUserEmail("");
     markedReadBoundary.current = null;
     updateUrl({ thread: null, booking: null });
@@ -523,7 +528,9 @@ export default function InboxWorkspace() {
     messagingService
       .unreadCount(propertyId)
       .then((count) => {
-        if (!cancelled) setAttentionCounts(count.attentionCounts ?? null);
+        if (cancelled) return;
+        setAttentionCounts(count.attentionCounts ?? null);
+        setUnreadConversations(count.threadCount);
       })
       .catch(() => undefined);
     return () => {
@@ -1524,272 +1531,308 @@ export default function InboxWorkspace() {
     );
   }
 
+  // VAY-2745: the guest panel's column shows only with a conversation picked, so it doesn't jump
+  // while the next conversation loads.
+  const showGuestPanel = Boolean(selectedThreadId);
   return (
     <section
-      className="relative h-[calc(100dvh-3rem)] min-h-0 overflow-hidden bg-white md:min-h-[480px]"
+      className="relative flex h-[calc(100dvh-3rem)] min-h-0 flex-col overflow-hidden bg-white md:min-h-[480px] md:bg-transparent md:p-6"
       aria-label={t("inbox.guestInbox")}
     >
-      {/* One row as high as the screen (VAY-2648): the list, the conversation and the guest panel
-          each scroll on their own instead of growing the row past the bottom. VAY-2650: the tabs sit
-          on top of the list, so at 1280px the three columns (976px at least) fit beside the PMS
-          menu (240px, VAY-2649). */}
-      <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)] min-[1280px]:grid-cols-[320px_minmax(384px,1fr)_272px]">
+      {/* VAY-2745: the page header of the PMS's other pages: the title in the same place, the
+          counts under it and New message top right. On a phone an open conversation takes the
+          whole screen, as before. */}
+      <PageHeader
+        title={t("inbox.title")}
+        subtitle={<InboxSubtitle counts={attentionCounts} unread={unreadConversations} />}
+        actions={
+          canReply === true ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDirectError(null);
+                setDirectOpen(true);
+                void loadDirectBookings();
+              }}
+              className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary-600 px-3 text-sm font-semibold text-white transition-colors hover:bg-primary-700 md:px-4"
+            >
+              <PlusIcon className="h-4 w-4" aria-hidden="true" />
+              {t("inbox.newMessage")}
+            </button>
+          ) : undefined
+        }
+        className={cn(
+          "shrink-0 px-4 pb-3 pt-4 md:mb-5 md:p-0",
+          selectedThreadId && "hidden md:grid",
+        )}
+      />
+      {/* One white card, as high as what's left of the screen (VAY-2648): the list, the
+          conversation and the guest panel each scroll on their own inside it. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-gray-200">
+        <InboxToolbar
+          className={cn(selectedThreadId && "hidden md:block")}
+          search={search}
+          onSearch={setSearch}
+          unreadOnly={unreadOnly}
+          channel={channel}
+          assignee={assignee}
+          staff={eligibleStaff}
+          onFilter={(key, value) => updateUrl({ [key]: value || null, thread: null })}
+          attentionState={attentionState}
+          counts={attentionCounts}
+          onAttention={(value) => updateUrl({ attentionState: value, thread: null }, true)}
+        />
+        {/* VAY-2650: at 1280px the three columns (976px at least) fit beside the PMS menu (240px,
+            VAY-2649). VAY-2745: with no conversation open, the empty guest panel is left out. */}
         <div
           className={cn(
-            "flex h-full min-w-0 flex-col border-r border-gray-200 bg-white",
-            selectedThreadId && "hidden md:flex",
+            "grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)]",
+            showGuestPanel
+              ? "min-[1280px]:grid-cols-[320px_minmax(384px,1fr)_272px]"
+              : "min-[1280px]:grid-cols-[320px_minmax(384px,1fr)]",
           )}
         >
-          <QueueHeader
-            search={search}
-            onSearch={setSearch}
-            unreadOnly={unreadOnly}
-            channel={channel}
-            assignee={assignee}
-            staff={eligibleStaff}
-            canReply={canReply === true}
-            onFilter={(key, value) => updateUrl({ [key]: value || null, thread: null })}
-            onNewMessage={() => {
-              setDirectError(null);
-              setDirectOpen(true);
-              void loadDirectBookings();
-            }}
-            attentionState={attentionState}
-            counts={attentionCounts}
-            onAttention={(value) => updateUrl({ attentionState: value, thread: null }, true)}
-          />
-          <ForwardedThreadQueue
-            ref={queueRef}
-            threads={threads}
-            selectedThreadId={selectedThreadId}
-            loading={listLoading}
-            appending={listAppending}
-            error={listError}
-            nextCursor={nextCursor}
-            attentionState={attentionState}
-            today={propertyToday(propertyTimezone)}
-            timezone={propertyTimezone}
-            onOpen={openThread}
-            onRetry={() => void loadThreads()}
-            onLoadMore={() => nextCursor && void loadThreads(nextCursor)}
-          />
-        </div>
-
-        <div className={cn("min-w-0 bg-[#F9FAFB]", !selectedThreadId && "hidden md:block")}>
-          {!selectedThreadId ? (
-            <NoSelection />
-          ) : detailLoading && !activeDetail ? (
-            <ConversationSkeleton />
-          ) : detailError && !activeDetail ? (
-            <PaneError error={detailError} onRetry={() => void loadDetail()} />
-          ) : activeDetail ? (
-            <div className="flex h-full min-w-0 flex-col">
-              <ForwardedConversationHeader
-                ref={headingRef}
-                thread={activeDetail.thread}
-                canReply={canReply === true}
-                staff={eligibleStaff}
-                selfMembershipId={selfMembershipId}
-                mutationBusy={mutationBusy}
-                providerActionAvailable={activeDetail.availableProviderActions.includes(
-                  "booking_com_no_reply_needed",
-                )}
-                providerActionPending={
-                  providerActionPending ||
-                  (activeDetail.providerActions ?? []).some((action) =>
-                    ["pending", "retrying"].includes(action.state),
-                  )
-                }
-                providerCloseAvailable={activeDetail.availableProviderActions.includes(
-                  "channex_close",
-                )}
-                onProviderClose={() => void noReplyNeeded("close")}
-                onBack={closeThread}
-                onContext={() => setContextOpen(true)}
-                onDone={() => void markDone()}
-                timezone={propertyTimezone}
-                today={propertyToday(propertyTimezone)}
-                onSnooze={(value) => {
-                  setComposerError(null);
-                  void submitFollowUp(value);
-                }}
-                onSnoozePick={() => {
-                  setComposerError(null);
-                  setFollowUpOpen(true);
-                }}
-                onReopen={() => void reopenThread()}
-                onAssign={(id) => void assignThread(id)}
-                onNoReplyNeeded={() => void noReplyNeeded()}
-                onCopyLink={() => void copyConversationLink()}
-              />
-              {canReply === true &&
-                activeDetail.inquiryPreapproval &&
-                activeDetail.availableProviderActions.includes("airbnb_preapprove") && (
-                  <div className="border-b border-gray-100 px-4 py-3">
-                    <button
-                      type="button"
-                      disabled={providerActionPending || !!mutationBusy}
-                      onClick={() => setPreapprovalReview(activeDetail)}
-                      className="rounded-md bg-gray-950 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
-                    >
-                      {t("inbox.preapproveInquiry")}
-                    </button>
-                  </div>
-                )}
-              {(activeDetail.providerActions ?? []).map((outcome) => (
-                <p
-                  key={outcome.action}
-                  role="status"
-                  className="border-b border-gray-100 bg-gray-50 px-4 py-2 text-xs text-gray-700"
-                >
-                  {outcome.action === "airbnb_preapprove"
-                    ? t("inbox.preapproval")
-                    : outcome.action === "channex_close"
-                      ? t("inbox.providerClosure")
-                      : t("inbox.providerNoReply")}
-                  :{" "}
-                  {outcome.state === "confirmed"
-                    ? t("inbox.providerConfirmed")
-                    : outcome.state === "pending"
-                      ? t("inbox.providerPending")
-                      : outcome.state === "retrying"
-                        ? t("inbox.providerRetrying")
-                        : outcome.reason === "ambiguous_provider_outcome"
-                          ? t("inbox.providerUncertain")
-                          : t("inbox.providerFailed")}
-                  {outcome.threadVersion !== activeDetail.thread.version &&
-                    t("inbox.providerChanged")}{" "}
-                  {t(
-                    outcome.action === "airbnb_preapprove"
-                      ? "inbox.preapprovalNotBooked"
-                      : "inbox.providerLocalOnly",
-                  )}
-                </p>
-              ))}
-              <ForwardedConversationTimeline
-                ref={timelineRef}
-                timeline={activeDetail.timeline}
-                previousCursor={activeDetail.previousCursor}
-                earlierLoading={earlierLoading}
-                summary={summary}
-                latestInboundId={latestInbound?.id ?? null}
-                translations={translations}
-                assistBusy={assistBusy}
-                canAssist={INBOX_AI_ASSISTANCE && canReply === true}
-                sourceThread={activeDetail.thread}
-                onLoadEarlier={() => void loadEarlier()}
-                onDismissSummary={() => setSummary(null)}
-                onDismissTranslation={(id) =>
-                  setTranslations((current) => {
-                    const next = { ...current };
-                    delete next[id];
-                    return next;
-                  })
-                }
-                onTranslate={(message) => void assist("translate_message", message)}
-                onCopyToDraft={(text) => updateDraft({ reply: text })}
-                guestName={
-                  activeDetail.thread.concierge ? inboxGuestName(activeDetail.thread) : undefined
-                }
-              />
-              {activeDetail.thread.concierge ? (
-                // Instagram (decision 257): no reply box; the team answers in the Instagram app.
-                <ConciergeBar
-                  concierge={activeDetail.thread.concierge}
-                  done={activeDetail.thread.attentionState === "done"}
-                  canTakeOver={canReply === true}
-                  busy={mutationBusy === "take-over"}
-                  error={composerError}
-                  onTakeOver={() => void takeOver()}
-                />
-              ) : canReply === false ? (
-                <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3 text-sm text-gray-600">
-                  <LockClosedIcon className="mr-2 inline h-4 w-4" />
-                  {t("inbox.replyAccessRequired")}
-                </div>
-              ) : canReply === null ? (
-                <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-4 text-sm text-gray-500">
-                  {t("inbox.checkingReplyAccess")}
-                </div>
-              ) : (
-                <>
-                  <ConversationHint
-                    mode={composerMode}
-                    draft={draft}
-                    waitingAiDraft={waitingAiDraft}
-                    latestInboundId={latestInbound?.id ?? null}
-                    busy={composerBusy}
-                    noReplyNeededSince={
-                      activeDetail.thread.conversationContext.state === "linked" &&
-                      inboxRowStatus(activeDetail.thread, propertyToday(propertyTimezone))?.kind ===
-                        "no_reply_needed"
-                        ? activeDetail.thread.conversationContext.stay.checkOut
-                        : null
-                    }
-                    doneBusy={mutationBusy !== null}
-                    onUseAiDraft={() =>
-                      waitingAiDraft &&
-                      updateDraft({
-                        reply: waitingAiDraft.text,
-                        aiDraft: waitingAiDraft,
-                        assisted: null,
-                      })
-                    }
-                    onDiscardAiDraft={() => void discardAiDraft()}
-                    onMarkDone={() => void markDone()}
-                  />
-                  <Composer
-                    mode={composerMode}
-                    draft={draft}
-                    thread={activeDetail.thread}
-                    route={activeDetail.thread.replyRoute}
-                    quickReplies={quickReplies}
-                    busy={composerBusy}
-                    uploadName={uploadingName}
-                    assistBusy={assistBusy}
-                    assistLanguage={assistLanguage}
-                    error={composerError}
-                    latestInboundId={latestInbound?.id ?? null}
-                    onMode={setComposerMode}
-                    onReply={(reply) =>
-                      // VAY-2527: emptying the box of the AI's draft ends its mark; what the
-                      // person types next is theirs.
-                      updateDraft(
-                        !reply.trim() && draft.aiDraft
-                          ? { reply, aiDraft: null, dismissedAiDraftId: draft.aiDraft.id }
-                          : { reply },
-                      )
-                    }
-                    onNote={(note) => updateDraft({ note })}
-                    onRemoveAttachment={(mediaId) =>
-                      updateDraft({
-                        attachments: draft.attachments.filter((item) => item.mediaId !== mediaId),
-                      })
-                    }
-                    onAttachment={prepareAttachment}
-                    onQuickReply={(id) => void insertQuickReply(id)}
-                    onManageQuickReplies={() => setQuickManagerOpen(true)}
-                    onAssist={(kind) => void assist(kind)}
-                    onAssistLanguage={setAssistLanguage}
-                    onSubmit={() => void submitComposer()}
-                    onKeyDown={handleComposerKeyDown}
-                  />
-                </>
-              )}
-            </div>
-          ) : null}
-        </div>
-
-        <aside className="hidden min-w-0 border-l border-gray-200 bg-white min-[1280px]:block">
-          {activeDetail ? (
-            <ConversationContext
-              key={activeDetail.thread.id}
-              thread={activeDetail.thread}
+          <div
+            className={cn(
+              "flex h-full min-w-0 flex-col border-r border-gray-200 bg-white",
+              selectedThreadId && "hidden md:flex",
+            )}
+          >
+            <ForwardedThreadQueue
+              ref={queueRef}
+              threads={threads}
+              selectedThreadId={selectedThreadId}
+              loading={listLoading}
+              appending={listAppending}
+              error={listError}
+              nextCursor={nextCursor}
+              attentionState={attentionState}
               today={propertyToday(propertyTimezone)}
-              data={guestPanelData}
+              timezone={propertyTimezone}
+              onOpen={openThread}
+              onRetry={() => void loadThreads()}
+              onLoadMore={() => nextCursor && void loadThreads(nextCursor)}
             />
-          ) : null}
-        </aside>
+          </div>
+
+          <div className={cn("min-w-0 bg-white", !selectedThreadId && "hidden md:block")}>
+            {!selectedThreadId ? (
+              <NoSelection />
+            ) : detailLoading && !activeDetail ? (
+              <ConversationSkeleton />
+            ) : detailError && !activeDetail ? (
+              <PaneError error={detailError} onRetry={() => void loadDetail()} />
+            ) : activeDetail ? (
+              <div className="flex h-full min-w-0 flex-col">
+                <ForwardedConversationHeader
+                  ref={headingRef}
+                  thread={activeDetail.thread}
+                  canReply={canReply === true}
+                  staff={eligibleStaff}
+                  selfMembershipId={selfMembershipId}
+                  mutationBusy={mutationBusy}
+                  providerActionAvailable={activeDetail.availableProviderActions.includes(
+                    "booking_com_no_reply_needed",
+                  )}
+                  providerActionPending={
+                    providerActionPending ||
+                    (activeDetail.providerActions ?? []).some((action) =>
+                      ["pending", "retrying"].includes(action.state),
+                    )
+                  }
+                  providerCloseAvailable={activeDetail.availableProviderActions.includes(
+                    "channex_close",
+                  )}
+                  onProviderClose={() => void noReplyNeeded("close")}
+                  onBack={closeThread}
+                  onContext={() => setContextOpen(true)}
+                  onDone={() => void markDone()}
+                  timezone={propertyTimezone}
+                  today={propertyToday(propertyTimezone)}
+                  onSnooze={(value) => {
+                    setComposerError(null);
+                    void submitFollowUp(value);
+                  }}
+                  onSnoozePick={() => {
+                    setComposerError(null);
+                    setFollowUpOpen(true);
+                  }}
+                  onReopen={() => void reopenThread()}
+                  onAssign={(id) => void assignThread(id)}
+                  onNoReplyNeeded={() => void noReplyNeeded()}
+                  onCopyLink={() => void copyConversationLink()}
+                />
+                {canReply === true &&
+                  activeDetail.inquiryPreapproval &&
+                  activeDetail.availableProviderActions.includes("airbnb_preapprove") && (
+                    <div className="border-b border-gray-100 px-4 py-3">
+                      <button
+                        type="button"
+                        disabled={providerActionPending || !!mutationBusy}
+                        onClick={() => setPreapprovalReview(activeDetail)}
+                        className="rounded-md bg-gray-950 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+                      >
+                        {t("inbox.preapproveInquiry")}
+                      </button>
+                    </div>
+                  )}
+                {(activeDetail.providerActions ?? []).map((outcome) => (
+                  <p
+                    key={outcome.action}
+                    role="status"
+                    className="border-b border-gray-100 bg-gray-50 px-4 py-2 text-xs text-gray-700"
+                  >
+                    {outcome.action === "airbnb_preapprove"
+                      ? t("inbox.preapproval")
+                      : outcome.action === "channex_close"
+                        ? t("inbox.providerClosure")
+                        : t("inbox.providerNoReply")}
+                    :{" "}
+                    {outcome.state === "confirmed"
+                      ? t("inbox.providerConfirmed")
+                      : outcome.state === "pending"
+                        ? t("inbox.providerPending")
+                        : outcome.state === "retrying"
+                          ? t("inbox.providerRetrying")
+                          : outcome.reason === "ambiguous_provider_outcome"
+                            ? t("inbox.providerUncertain")
+                            : t("inbox.providerFailed")}
+                    {outcome.threadVersion !== activeDetail.thread.version &&
+                      t("inbox.providerChanged")}{" "}
+                    {t(
+                      outcome.action === "airbnb_preapprove"
+                        ? "inbox.preapprovalNotBooked"
+                        : "inbox.providerLocalOnly",
+                    )}
+                  </p>
+                ))}
+                <ForwardedConversationTimeline
+                  ref={timelineRef}
+                  timeline={activeDetail.timeline}
+                  previousCursor={activeDetail.previousCursor}
+                  earlierLoading={earlierLoading}
+                  summary={summary}
+                  latestInboundId={latestInbound?.id ?? null}
+                  translations={translations}
+                  assistBusy={assistBusy}
+                  canAssist={INBOX_AI_ASSISTANCE && canReply === true}
+                  sourceThread={activeDetail.thread}
+                  onLoadEarlier={() => void loadEarlier()}
+                  onDismissSummary={() => setSummary(null)}
+                  onDismissTranslation={(id) =>
+                    setTranslations((current) => {
+                      const next = { ...current };
+                      delete next[id];
+                      return next;
+                    })
+                  }
+                  onTranslate={(message) => void assist("translate_message", message)}
+                  onCopyToDraft={(text) => updateDraft({ reply: text })}
+                  guestName={
+                    activeDetail.thread.concierge ? inboxGuestName(activeDetail.thread) : undefined
+                  }
+                />
+                {activeDetail.thread.concierge ? (
+                  // Instagram (decision 257): no reply box; the team answers in the Instagram app.
+                  <ConciergeBar
+                    concierge={activeDetail.thread.concierge}
+                    done={activeDetail.thread.attentionState === "done"}
+                    canTakeOver={canReply === true}
+                    busy={mutationBusy === "take-over"}
+                    error={composerError}
+                    onTakeOver={() => void takeOver()}
+                  />
+                ) : canReply === false ? (
+                  <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-3 text-sm text-gray-600">
+                    <LockClosedIcon className="mr-2 inline h-4 w-4" />
+                    {t("inbox.replyAccessRequired")}
+                  </div>
+                ) : canReply === null ? (
+                  <div className="shrink-0 border-t border-gray-200 bg-white px-4 py-4 text-sm text-gray-500">
+                    {t("inbox.checkingReplyAccess")}
+                  </div>
+                ) : (
+                  <>
+                    <ConversationHint
+                      mode={composerMode}
+                      draft={draft}
+                      waitingAiDraft={waitingAiDraft}
+                      latestInboundId={latestInbound?.id ?? null}
+                      busy={composerBusy}
+                      noReplyNeededSince={
+                        activeDetail.thread.conversationContext.state === "linked" &&
+                        inboxRowStatus(activeDetail.thread, propertyToday(propertyTimezone))
+                          ?.kind === "no_reply_needed"
+                          ? activeDetail.thread.conversationContext.stay.checkOut
+                          : null
+                      }
+                      doneBusy={mutationBusy !== null}
+                      onUseAiDraft={() =>
+                        waitingAiDraft &&
+                        updateDraft({
+                          reply: waitingAiDraft.text,
+                          aiDraft: waitingAiDraft,
+                          assisted: null,
+                        })
+                      }
+                      onDiscardAiDraft={() => void discardAiDraft()}
+                      onMarkDone={() => void markDone()}
+                    />
+                    <Composer
+                      mode={composerMode}
+                      draft={draft}
+                      thread={activeDetail.thread}
+                      route={activeDetail.thread.replyRoute}
+                      quickReplies={quickReplies}
+                      busy={composerBusy}
+                      uploadName={uploadingName}
+                      assistBusy={assistBusy}
+                      assistLanguage={assistLanguage}
+                      error={composerError}
+                      latestInboundId={latestInbound?.id ?? null}
+                      onMode={setComposerMode}
+                      onReply={(reply) =>
+                        // VAY-2527: emptying the box of the AI's draft ends its mark; what the
+                        // person types next is theirs.
+                        updateDraft(
+                          !reply.trim() && draft.aiDraft
+                            ? { reply, aiDraft: null, dismissedAiDraftId: draft.aiDraft.id }
+                            : { reply },
+                        )
+                      }
+                      onNote={(note) => updateDraft({ note })}
+                      onRemoveAttachment={(mediaId) =>
+                        updateDraft({
+                          attachments: draft.attachments.filter((item) => item.mediaId !== mediaId),
+                        })
+                      }
+                      onAttachment={prepareAttachment}
+                      onQuickReply={(id) => void insertQuickReply(id)}
+                      onManageQuickReplies={() => setQuickManagerOpen(true)}
+                      onAssist={(kind) => void assist(kind)}
+                      onAssistLanguage={setAssistLanguage}
+                      onSubmit={() => void submitComposer()}
+                      onKeyDown={handleComposerKeyDown}
+                    />
+                  </>
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {showGuestPanel && (
+            <aside className="hidden min-w-0 border-l border-gray-200 bg-white min-[1280px]:block">
+              {activeDetail ? (
+                <ConversationContext
+                  key={activeDetail.thread.id}
+                  thread={activeDetail.thread}
+                  today={propertyToday(propertyTimezone)}
+                  data={guestPanelData}
+                />
+              ) : null}
+            </aside>
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -1925,42 +1968,53 @@ export default function InboxWorkspace() {
   );
 }
 
-function QueueHeader(props: {
+/**
+ * VAY-2745: the line under the title, "7 need a reply · 2 unread". The unread part is left out at
+ * 0; until the counts arrive the line keeps its height, so the page doesn't move.
+ */
+function InboxSubtitle({
+  counts,
+  unread,
+}: {
+  counts: AttentionCounts | null;
+  unread: number | null;
+}) {
+  const { t } = useTranslation();
+  if (!counts) return <span aria-hidden="true">{"\u00a0"}</span>;
+  return <span>{inboxSubtitle(counts.needsAttention, unread, t)}</span>;
+}
+
+/**
+ * The card's top row (VAY-2745): Reservations' underlined tabs on the left, search and filters on
+ * the right. Below 1280px the filters take their own row under the tabs.
+ */
+function InboxToolbar(props: {
+  className?: string;
   search: string;
   onSearch: (value: string) => void;
   unreadOnly: boolean;
   channel: InboxChannel | "";
   assignee: string;
   staff: PmsStaffMember[];
-  canReply: boolean;
   onFilter: (key: string, value: string) => void;
-  onNewMessage: () => void;
   attentionState: InboxAttentionState;
   counts: AttentionCounts | null;
   onAttention: (value: InboxAttentionState) => void;
 }) {
   const { t } = useTranslation();
+  const control =
+    "min-h-10 rounded-lg border border-gray-200 bg-white text-base outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 sm:text-sm md:min-h-9";
   return (
-    <div className="border-b border-gray-200">
-      <div className="flex items-center justify-between px-4 pb-3 pt-4">
-        <h1 className="text-xl font-bold text-gray-900">{t("inbox.title")}</h1>
-        {props.canReply && (
-          // In the 280px list (768–1279px) only the "+" shows, so the title keeps its line.
-          <button
-            type="button"
-            onClick={props.onNewMessage}
-            title={t("inbox.newMessage")}
-            className="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2443D6] md:min-h-9 md:max-[1279px]:px-2"
-          >
-            <PlusIcon className="h-4 w-4" aria-hidden="true" />
-            <span className="md:max-[1279px]:sr-only">{t("inbox.newMessage")}</span>
-          </button>
-        )}
-      </div>
+    <div
+      className={cn(
+        "shrink-0 border-b border-gray-200 min-[1280px]:flex min-[1280px]:items-center min-[1280px]:justify-between min-[1280px]:gap-4 min-[1280px]:px-4",
+        props.className,
+      )}
+    >
       {/* VAY-2650: one list with three tabs; counts on Needs reply and Snoozed only (pick D1). */}
       <nav
         aria-label={t("inbox.attentionNavigation")}
-        className="mx-3 flex gap-0.5 rounded-lg bg-gray-100 p-[3px]"
+        className="scrollbar-hide flex items-center gap-1 overflow-x-auto border-b border-gray-200 px-1 min-[1280px]:-ml-3 min-[1280px]:self-end min-[1280px]:border-b-0 min-[1280px]:px-0"
       >
         {INBOX_TABS.map((tab) => {
           const active = props.attentionState === tab.value;
@@ -1977,28 +2031,25 @@ function QueueHeader(props: {
               aria-current={active ? "page" : undefined}
               onClick={() => props.onAttention(tab.value)}
               className={cn(
-                // Each tab as wide as its name and count, so longer languages fit the 280px list.
-                "flex min-h-10 min-w-0 flex-auto items-center justify-center gap-1 rounded-md px-1.5 text-xs font-semibold transition md:min-h-8 md:max-[1279px]:text-[11px]",
-                active ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-900",
+                "relative shrink-0 whitespace-nowrap px-3 py-2.5 text-sm transition-colors",
+                active ? "font-semibold text-gray-900" : "text-gray-400 hover:text-gray-600",
               )}
             >
-              <span className="truncate">{t(tab.labelKey)}</span>
-              {count != null && (
-                <span
-                  className={cn(
-                    "rounded-full px-1.5 text-[11px] font-bold leading-[17px]",
-                    active ? "bg-[#2F52F5] text-white" : "bg-gray-200 text-gray-500",
-                  )}
-                >
-                  {count}
+              {t(tab.labelKey)}
+              {count != null && count > 0 && (
+                <span className={cn("ml-1 text-xs", active ? "text-gray-500" : "text-gray-400")}>
+                  ({count})
                 </span>
+              )}
+              {active && (
+                <span className="absolute -bottom-px left-0 right-0 h-0.5 rounded-full bg-primary-600" />
               )}
             </button>
           );
         })}
       </nav>
-      <div className="space-y-2 px-3 py-3">
-        <label className="relative block">
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 md:px-4 min-[1280px]:flex-nowrap min-[1280px]:px-0 min-[1280px]:py-2">
+        <label className="relative block w-full md:w-64 min-[1280px]:w-56">
           <span className="sr-only">{t("inbox.searchConversations")}</span>
           <MagnifyingGlassIcon className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
           <input
@@ -2006,10 +2057,10 @@ function QueueHeader(props: {
             onChange={(event) => props.onSearch(event.target.value)}
             placeholder={t("inbox.searchConversations")}
             autoComplete="off"
-            className="min-h-10 w-full rounded-md border border-gray-200 bg-white py-2 pl-9 pr-3 text-base outline-none focus:border-[#2F52F5] focus:ring-2 focus:ring-[#2F52F5]/15 sm:text-sm md:min-h-9"
+            className={cn(control, "w-full py-1.5 pl-9 pr-3 placeholder:text-gray-400")}
           />
         </label>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid w-full grid-cols-3 gap-1.5 md:flex md:w-auto md:gap-2">
           <button
             type="button"
             aria-pressed={props.unreadOnly}
@@ -2023,7 +2074,7 @@ function QueueHeader(props: {
             aria-label={t("inbox.channel")}
             value={props.channel}
             onChange={(event) => props.onFilter("channel", event.target.value)}
-            className="min-h-10 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
+            className={cn(control, "min-w-0 px-2 text-gray-600")}
           >
             <option value="">{t("inbox.allChannels")}</option>
             {Object.entries(INBOX_CHANNELS).map(([value, entry]) => (
@@ -2036,7 +2087,7 @@ function QueueHeader(props: {
             aria-label={t("inbox.assignee")}
             value={props.assignee}
             onChange={(event) => props.onFilter("assignee", event.target.value)}
-            className="min-h-10 min-w-0 rounded-md border border-gray-200 bg-white px-2 text-base text-gray-600 outline-none focus:border-[#2F52F5] sm:text-xs md:min-h-9"
+            className={cn(control, "min-w-0 px-2 text-gray-600")}
           >
             <option value="">{t("inbox.anyone")}</option>
             <option value="me">{t("inbox.me")}</option>
@@ -2109,11 +2160,10 @@ const ThreadQueue = function ThreadQueue(
             aria-describedby={`inbox-row-${thread.id}`}
             onClick={() => onOpen(thread.id)}
             className={cn(
-              "relative grid w-full grid-cols-[34px_minmax(0,1fr)] gap-2.5 border-b border-gray-100 px-3.5 py-2.5 text-left outline-none transition hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F52F5]",
-              selected && "bg-[#F5F7FF] hover:bg-[#F5F7FF]",
+              "relative grid w-full grid-cols-[34px_minmax(0,1fr)] gap-2.5 border-b border-gray-100 px-3.5 py-2.5 text-left outline-none transition hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-600",
+              selected && "bg-primary-50 hover:bg-primary-50",
             )}
           >
-            {selected && <span className="absolute inset-y-0 left-0 w-[3px] bg-[#2F52F5]" />}
             <span
               aria-hidden="true"
               className="grid h-[34px] w-[34px] place-items-center rounded-full bg-gray-100 text-xs font-bold text-gray-700"
@@ -2133,20 +2183,20 @@ const ThreadQueue = function ThreadQueue(
                 <span
                   className={cn(
                     "shrink-0 text-[11px]",
-                    unread ? "font-semibold text-[#2F52F5]" : "text-gray-400",
+                    unread ? "font-semibold text-primary-600" : "text-gray-400",
                   )}
                 >
                   {formatInboxTime(thread.activityAt, undefined, locale)}
                 </span>
               </span>
-              {/* Read out after the row's name: the stay, the chip and the preview. */}
+              {/* Read out after the row's name: the stay, the preview and the chip. VAY-2745: the
+                  chip sits beside the preview, so it never cuts off the stay's dates. */}
               <span id={`inbox-row-${thread.id}`} className="contents">
                 <span className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-[11.5px] text-gray-500">
                   <SourceDot thread={thread} />
                   <span className="min-w-0 flex-1 truncate">
                     {inboxStayLabel(thread, locale, t("inbox.stayInquiry"))}
                   </span>
-                  <RowChip thread={thread} today={today} timezone={timezone} />
                 </span>
                 <span className="mt-0.5 flex items-center gap-2">
                   <span
@@ -2163,8 +2213,9 @@ const ThreadQueue = function ThreadQueue(
                       aria-label={t("inbox.hasAttachment")}
                     />
                   )}
+                  <RowChip thread={thread} today={today} timezone={timezone} />
                   {unread && (
-                    <span className="shrink-0 rounded-full bg-[#2F52F5] px-1.5 text-[10px] font-bold leading-4 text-white">
+                    <span className="shrink-0 rounded-full bg-primary-600 px-1.5 text-[10px] font-bold leading-4 text-white">
                       {thread.unreadCount}
                     </span>
                   )}
@@ -2190,7 +2241,7 @@ const ThreadQueue = function ThreadQueue(
 const ForwardedThreadQueue = forwardRef(ThreadQueue);
 
 const CHIP_TONES = {
-  ai: "bg-[#E8EDFF] text-[#2F52F5]",
+  ai: "bg-primary-50 text-primary-600",
   warn: "bg-amber-50 text-amber-800",
   ok: "bg-emerald-50 text-emerald-800",
   grey: "bg-gray-100 text-gray-600",
@@ -2393,7 +2444,7 @@ function ConversationHeader(
           <div className="relative flex w-full min-w-0 items-center gap-1.5 sm:ml-auto sm:w-auto">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto sm:flex-none">
               <div
-                className="relative flex h-10 shrink-0 items-center gap-1 rounded-md border border-gray-200 bg-white px-2 focus-within:border-[#2F52F5] hover:bg-gray-50 md:h-9"
+                className="relative flex h-10 shrink-0 items-center gap-1 rounded-md border border-gray-200 bg-white px-2 focus-within:border-primary-600 hover:bg-gray-50 md:h-9"
                 title={
                   assigned
                     ? t("inbox.assignedTo", { name: assigned.displayName })
@@ -2469,13 +2520,13 @@ function ConversationHeader(
                   title={t("inbox.markDoneShortcut")}
                   disabled={props.mutationBusy === "done"}
                   onClick={props.onDone}
-                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2443D6] disabled:opacity-50 md:min-h-9"
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-md border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 md:min-h-9"
                 >
                   <CheckIcon className="h-4 w-4" aria-hidden="true" />
                   {props.mutationBusy === "done" ? t("inbox.saving") : t("inbox.markDone")}
                   <kbd
                     aria-hidden="true"
-                    className="hidden rounded border border-white/35 bg-white/20 px-1 font-sans text-[10px] leading-[14px] md:inline"
+                    className="hidden rounded border border-gray-200 bg-gray-50 px-1 font-sans text-[10px] leading-[14px] text-gray-500 md:inline"
                   >
                     E
                   </kbd>
@@ -2670,7 +2721,7 @@ function ConversationTimeline(
             type="button"
             disabled={props.earlierLoading}
             onClick={props.onLoadEarlier}
-            className="min-h-11 rounded-md px-3 text-xs font-semibold text-[#2F52F5] hover:bg-blue-50"
+            className="min-h-11 rounded-md px-3 text-xs font-semibold text-primary-600 hover:bg-blue-50"
           >
             {props.earlierLoading ? t("inbox.loading") : t("inbox.loadEarlierMessages")}
           </button>
@@ -2704,7 +2755,7 @@ function ConversationTimeline(
                 <div
                   role="separator"
                   aria-label={t("inbox.unreadMessages")}
-                  className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-wider text-[#2F52F5]"
+                  className="my-4 flex items-center gap-3 text-[10px] font-semibold uppercase tracking-wider text-primary-600"
                 >
                   <span className="h-px flex-1 bg-[#C7D2FE]" />
                   <span>{t("inbox.unread")}</span>
@@ -2772,7 +2823,7 @@ function FoldedMessage({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="mt-1 min-h-8 text-xs font-semibold text-[#2F52F5] hover:underline"
+        className="mt-1 min-h-8 text-xs font-semibold text-primary-600 hover:underline"
       >
         {open ? t("inbox.showLess") : t("inbox.showFullMessage")}
       </button>
@@ -2791,7 +2842,7 @@ function MessageAttachments({ message }: { message: InboxMessage }) {
             href={attachment.accessPath}
             target="_blank"
             rel="noreferrer"
-            className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-700 hover:border-[#2F52F5]"
+            className="flex min-h-11 items-center gap-2 rounded-md border border-gray-200 bg-white px-2.5 text-xs text-gray-700 hover:border-primary-600"
           >
             <PaperClipIcon className="h-4 w-4" />
             <span className="min-w-0 flex-1 truncate">{attachment.filename}</span>
@@ -2847,10 +2898,9 @@ function MessageItem({
       <div className="max-w-[88%] md:max-w-[72%]">
         <div
           className={cn(
-            "rounded-xl border px-3 py-2.5 text-sm leading-6 shadow-sm",
-            outbound
-              ? "border-[#DDE3FF] bg-[#F3F5FF] text-gray-900"
-              : "border-gray-200 bg-white text-gray-900",
+            // VAY-2745: on the white conversation, the guest's messages light grey, the hotel's light blue.
+            "rounded-xl px-3 py-2.5 text-sm leading-6 text-gray-900",
+            outbound ? "bg-primary-50" : "bg-gray-100",
           )}
         >
           <div className="mb-1 flex items-center gap-2 text-[11px] text-gray-500">
@@ -2873,7 +2923,7 @@ function MessageItem({
               type="button"
               disabled={translateBusy}
               onClick={onTranslate}
-              className="mt-2 text-[11px] font-semibold text-[#2F52F5] hover:underline disabled:opacity-50"
+              className="mt-2 text-[11px] font-semibold text-primary-600 hover:underline disabled:opacity-50"
             >
               {translateBusy ? t("inbox.translating") : t("inbox.translate")}
             </button>
@@ -2963,7 +3013,7 @@ function ConciergeBar(props: {
             type="button"
             disabled={props.busy}
             onClick={props.onTakeOver}
-            className="min-h-11 rounded-md bg-[#2F52F5] px-3 text-xs font-semibold text-white hover:bg-[#2442D8] disabled:opacity-50"
+            className="min-h-11 rounded-md bg-primary-600 px-3 text-xs font-semibold text-white hover:bg-primary-700 disabled:opacity-50"
           >
             {t("inbox.takeOver")}
           </button>
@@ -2973,7 +3023,7 @@ function ConciergeBar(props: {
           href={guestUsername ? instagramProfileUrl(guestUsername) : INSTAGRAM_INBOX_URL}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex min-h-11 items-center rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:border-[#2F52F5]"
+          className="inline-flex min-h-11 items-center rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:border-primary-600"
         >
           {t("inbox.openInInstagram")}
         </a>
@@ -3042,7 +3092,7 @@ function ConversationHint(props: {
             type="button"
             disabled={props.busy}
             onClick={props.onUseAiDraft}
-            className={cn(stripButton, "bg-[#2F52F5] text-white hover:bg-[#2443D6]")}
+            className={cn(stripButton, "bg-primary-600 text-white hover:bg-primary-700")}
           >
             {t("inbox.aiDraftUse")}
           </button>
@@ -3262,7 +3312,7 @@ function Composer(props: {
           className={cn(
             "max-h-36 min-h-[56px] w-full resize-y rounded-lg border bg-white px-3 py-2 text-base leading-5 outline-none focus:ring-2 sm:text-sm",
             isReply
-              ? "border-gray-200 focus:border-[#2F52F5] focus:ring-[#2F52F5]/15"
+              ? "border-gray-200 focus:border-primary-600 focus:ring-primary-600/15"
               : "border-amber-300 focus:border-amber-600 focus:ring-amber-200",
           )}
         />
@@ -3316,7 +3366,7 @@ function Composer(props: {
                     setQuickOpen(false);
                     props.onManageQuickReplies();
                   }}
-                  className="mt-1 w-full border-t border-gray-100 px-2.5 py-2 text-left text-xs font-semibold text-[#2F52F5]"
+                  className="mt-1 w-full border-t border-gray-100 px-2.5 py-2 text-left text-xs font-semibold text-primary-600"
                 >
                   {t("inbox.manageQuickReplies")}
                 </button>
@@ -3368,7 +3418,7 @@ function Composer(props: {
         {isReply && (
           <label
             className={cn(
-              "toolButton min-w-11 cursor-pointer justify-center px-2 focus-within:ring-2 focus-within:ring-[#2F52F5]/30 md:min-w-0",
+              "toolButton min-w-11 cursor-pointer justify-center px-2 focus-within:ring-2 focus-within:ring-primary-600/30 md:min-w-0",
               props.uploadName && "cursor-not-allowed opacity-50",
             )}
           >
@@ -3395,7 +3445,7 @@ function Composer(props: {
           onClick={props.onSubmit}
           className={cn(
             "flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-3.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40 md:min-h-9",
-            isReply ? "bg-[#2F52F5] hover:bg-[#2443D6]" : "bg-amber-700 hover:bg-amber-800",
+            isReply ? "bg-primary-600 hover:bg-primary-700" : "bg-amber-700 hover:bg-amber-800",
           )}
         >
           {isReply && <PaperAirplaneIcon className="h-4 w-4" />}
@@ -3609,7 +3659,7 @@ function ConversationContext({
           {reference(context.reference, true)}
           <Link
             href={`/bookings/${encodeURIComponent(context.bookingId)}`}
-            className="mt-2 inline-flex min-h-10 items-center text-xs font-semibold text-[#2F52F5] hover:underline"
+            className="mt-2 inline-flex min-h-10 items-center text-xs font-semibold text-primary-600 hover:underline"
           >
             {t("inbox.openBooking")} →
           </Link>
@@ -3682,7 +3732,7 @@ function ConversationContext({
             {context.stay.status === "confirmed" && (
               <Link
                 href={`/check-in/${encodeURIComponent(context.bookingId)}`}
-                className="inline-flex min-h-11 items-center font-semibold text-[#2F52F5] hover:underline md:min-h-6"
+                className="inline-flex min-h-11 items-center font-semibold text-primary-600 hover:underline md:min-h-6"
               >
                 {t("inbox.editAtCheckIn")}
               </Link>
@@ -3802,7 +3852,7 @@ function QuickReplyManager({
             type="button"
             disabled={!name.trim() || !text.trim() || busy}
             onClick={() => void save()}
-            className="rounded-md bg-[#2F52F5] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+            className="rounded-md bg-primary-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
           >
             {busy
               ? t("inbox.saving")
@@ -3822,7 +3872,7 @@ function QuickReplyManager({
             onClick={() => edit()}
             className={cn(
               "min-h-11 w-full rounded-md px-3 text-left text-sm font-semibold",
-              !editing ? "bg-blue-50 text-[#2F52F5]" : "text-gray-700 hover:bg-gray-50",
+              !editing ? "bg-blue-50 text-primary-600" : "text-gray-700 hover:bg-gray-50",
             )}
           >
             {t("inbox.newQuickReply")}
@@ -3835,7 +3885,7 @@ function QuickReplyManager({
                 className={cn(
                   "min-h-11 min-w-0 flex-1 truncate rounded-md px-3 text-left text-sm",
                   editing?.id === item.id
-                    ? "bg-blue-50 font-semibold text-[#2F52F5]"
+                    ? "bg-blue-50 font-semibold text-primary-600"
                     : "text-gray-700 hover:bg-gray-50",
                 )}
               >
@@ -3859,7 +3909,7 @@ function QuickReplyManager({
             <input
               value={name}
               onChange={(event) => setName(event.target.value)}
-              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base outline-none focus:border-[#2F52F5] sm:text-sm"
+              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base outline-none focus:border-primary-600 sm:text-sm"
             />
           </label>
           <label className="mt-4 block text-xs font-semibold text-gray-700">
@@ -3868,7 +3918,7 @@ function QuickReplyManager({
               rows={8}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base leading-6 outline-none focus:border-[#2F52F5] sm:text-sm"
+              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base leading-6 outline-none focus:border-primary-600 sm:text-sm"
             />
           </label>
           <label className="mt-4 block text-xs font-semibold text-gray-700">
@@ -3877,7 +3927,7 @@ function QuickReplyManager({
               value={variables}
               onChange={(event) => setVariables(event.target.value)}
               placeholder={t("inbox.approvedVariablesPlaceholder")}
-              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base outline-none focus:border-[#2F52F5] sm:text-sm"
+              className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-base outline-none focus:border-primary-600 sm:text-sm"
             />
           </label>
           <p className="mt-2 text-xs text-gray-500">{t("inbox.quickReplyPreviewExplanation")}</p>
@@ -3967,7 +4017,7 @@ function FollowUpDialog({
           value={value}
           min={formatPropertyDateTimeInput(new Date(), timezone) ?? localDateTimeInput(new Date())}
           onChange={(event) => onChange(event.target.value)}
-          className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2.5 text-base outline-none focus:border-[#2F52F5] sm:text-sm"
+          className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2.5 text-base outline-none focus:border-primary-600 sm:text-sm"
         />
       </label>
     </Modal>
@@ -4012,7 +4062,7 @@ function DirectThreadDialog({
             type="button"
             disabled={!value || loading}
             onClick={onSubmit}
-            className="rounded-md bg-[#2F52F5] px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+            className="rounded-md bg-primary-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
           >
             {loading ? t("inbox.opening") : t("inbox.openConversation")}
           </button>
@@ -4039,7 +4089,7 @@ function DirectThreadDialog({
           <select
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-base outline-none focus:border-[#2F52F5] sm:text-sm"
+            className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-base outline-none focus:border-primary-600 sm:text-sm"
           >
             <option value="">{t("inbox.selectBooking")}</option>
             {bookings.map((booking) => (
@@ -4124,9 +4174,9 @@ function ConversationSkeleton() {
         <div className="mt-3 h-3 w-56 rounded bg-gray-100" />
       </div>
       <div className="space-y-4 p-5">
-        <div className="h-24 w-3/5 rounded-xl bg-white" />
-        <div className="ml-auto h-20 w-2/3 rounded-xl bg-blue-50" />
-        <div className="h-28 w-1/2 rounded-xl bg-white" />
+        <div className="h-24 w-3/5 rounded-xl bg-gray-100" />
+        <div className="ml-auto h-20 w-2/3 rounded-xl bg-primary-50" />
+        <div className="h-28 w-1/2 rounded-xl bg-gray-100" />
       </div>
     </div>
   );
@@ -4300,9 +4350,9 @@ function SourceDot({ thread }: { thread: Pick<InboxThread, "channel" | "provider
 
 function filterClass(active: boolean) {
   return cn(
-    "flex min-h-11 items-center justify-center gap-1 rounded-md border px-2 text-xs font-semibold md:min-h-9",
+    "flex min-h-10 items-center justify-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-sm font-medium md:min-h-9",
     active
-      ? "border-[#2F52F5] bg-blue-50 text-[#2F52F5]"
+      ? "border-primary-600 bg-primary-50 text-primary-700"
       : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50",
   );
 }

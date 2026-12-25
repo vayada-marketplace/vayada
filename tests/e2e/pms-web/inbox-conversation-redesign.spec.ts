@@ -250,7 +250,7 @@ for (const viewport of [
 
     // C1: the guest only said thanks after the stay.
     await expect(
-      page.getByText("No reply needed: the guest said thanks and the stay ended on 9 Dec."),
+      page.getByText("No reply needed: the guest said thanks and the stay ended on Dec 9."),
     ).toBeVisible();
 
     // The reply box says where the reply goes; the AI buttons that answer "unavailable" are gone.
@@ -282,8 +282,8 @@ for (const viewport of [
     }
     const stay = panel.getByRole("region", { name: "Stay" });
     await expect(stay).toContainText("Checked out");
-    await expect(stay).toContainText("Sun 6 Dec");
-    await expect(stay).toContainText("Wed 9 Dec");
+    await expect(stay).toContainText("Sun, Dec 6");
+    await expect(stay).toContainText("Wed, Dec 9");
     await expect(stay).toContainText("3 nights");
     await expect(stay).toContainText("2 adults");
     await expect(stay).toContainText("Payment");
