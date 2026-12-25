@@ -15,7 +15,13 @@ const READ_SPACING_MS = 2_000;
 
 type Client = Pick<
   HostNotificationsClient,
-  "load" | "markRead" | "markUnread" | "markDone" | "markAllRead"
+  | "load"
+  | "markRead"
+  | "markUnread"
+  | "markDone"
+  | "markAllRead"
+  | "solveChannelProblem"
+  | "unsolveChannelProblem"
 >;
 
 /** What a mark does to an item (VAY-2591): read, unread (on a done item: no longer done), or done (needs-action
@@ -38,14 +44,21 @@ type Pending = {
   allBefore: string;
 };
 
-/** Red: the channel sync is failing, read or not (it stays red until it is fixed), or a missed payment is
- * unread. */
+/** Red: the channel sync is failing, read or not (it stays red until it is fixed), a channel problem is open
+ * (VAY-2744, the same), or a missed payment is unread. */
 function hasUrgent(feed: HostNotificationFeed): boolean {
   return (
     feed.syncAlert !== null ||
-    feed.items.some((item) => !item.read && item.kind === "payment_not_received")
+    feed.items.some(
+      (item) =>
+        item.kind === "channel_problem" || (!item.read && item.kind === "payment_not_received"),
+    )
   );
 }
+
+/** VAY-2744: an open channel problem counts in the badge, read or not, until it is solved. */
+const counted = (item: HostNotificationFeed["items"][number]) =>
+  !item.read || item.kind === "channel_problem";
 
 /** Applies marks made on this page before the next read confirms them: the rows, the unread counts (which
  * cover all 30 days, beyond the 50 rows) and the badge. */
@@ -71,7 +84,7 @@ export function withMarks(
     const mark = markOf(item.key, item.occurredAt);
     if (mark === "read" || (mark === "done" && item.category !== "needs_action")) {
       if (item.read) return item;
-      count(item.category, -1);
+      if (item.kind !== "channel_problem") count(item.category, -1);
       return { ...item, read: true };
     }
     if (mark === "done") {
@@ -81,7 +94,7 @@ export function withMarks(
     }
     if (mark === "unread") {
       if (!item.read) return item;
-      count(item.category, 1);
+      if (item.kind !== "channel_problem") count(item.category, 1);
       return { ...item, read: false, done: false };
     }
     return item;
@@ -98,7 +111,7 @@ export function withMarks(
   // Mark all covers the 30 days beyond the rows too; what came since is listed first, so the rows decide.
   if (readAll !== null) {
     Object.assign(unread, { all: 0, bookings: 0, needsAction: 0, updates: 0 });
-    for (const item of items) if (!item.read) count(item.category, 1);
+    for (const item of items) if (counted(item)) count(item.category, 1);
     if (syncAlert && !syncAlert.read) count("needs_action", 1);
   }
   for (const key of Object.keys(unread) as (keyof typeof unread)[])
@@ -106,6 +119,25 @@ export function withMarks(
   const next = { ...feed, items, syncAlert, unread };
   // A red badge from an item beyond the 50 rows stays red until the next read.
   const hiddenUrgent = feed.badge === "red" && !hasUrgent(feed) && readAll === null;
+  const badge = hasUrgent(next) ? "red" : unread.all === 0 ? "none" : hiddenUrgent ? "red" : "blue";
+  return { ...next, badge };
+}
+
+/** VAY-2744: a channel problem just solved leaves the feed (the next read confirms it). */
+export function withoutItem(feed: HostNotificationFeed, key: string): HostNotificationFeed {
+  const gone = feed.items.find((item) => item.key === key);
+  if (!gone) return feed;
+  const items = feed.items.filter((item) => item !== gone);
+  const unread = { ...feed.unread };
+  if (counted(gone)) {
+    unread.all = Math.max(0, unread.all - 1);
+    if (gone.category === "bookings") unread.bookings = Math.max(0, unread.bookings - 1);
+    else if (gone.category === "needs_action")
+      unread.needsAction = Math.max(0, unread.needsAction - 1);
+    else unread.updates = Math.max(0, unread.updates - 1);
+  }
+  const next = { ...feed, items, unread };
+  const hiddenUrgent = feed.badge === "red" && !hasUrgent(feed);
   const badge = hasUrgent(next) ? "red" : unread.all === 0 ? "none" : hiddenUrgent ? "red" : "blue";
   return { ...next, badge };
 }
@@ -263,5 +295,38 @@ export function useHostNotifications(hotelId: string | undefined, client: Client
     [client, mark],
   );
 
-  return { feed, status, reload: load, markRead, markUnread, markDone, markAllRead };
+  /** VAY-2744: "Mark as solved" on a channel problem: gone from the bell at once; throws when the API
+   * refused it (the row stays). */
+  const solveChannelProblem = useCallback(
+    async (key: string, alertId: string, confirmed: boolean) => {
+      if (!propertyId) return;
+      await client.solveChannelProblem(propertyId, alertId, confirmed);
+      // A read already on its way may still list it.
+      request.current += 1;
+      setFeed((current) => (current ? withoutItem(current, key) : current));
+    },
+    [client, propertyId],
+  );
+
+  /** Undo of "Mark as solved": the problem comes back with the next read, made now. */
+  const unsolveChannelProblem = useCallback(
+    async (alertId: string) => {
+      if (!propertyId) return;
+      await client.unsolveChannelProblem(propertyId, alertId);
+      await load(true);
+    },
+    [client, load, propertyId],
+  );
+
+  return {
+    feed,
+    status,
+    reload: load,
+    markRead,
+    markUnread,
+    markDone,
+    markAllRead,
+    solveChannelProblem,
+    unsolveChannelProblem,
+  };
 }

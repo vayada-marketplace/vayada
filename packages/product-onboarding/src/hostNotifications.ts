@@ -11,7 +11,8 @@ export type HostNotificationKind =
   | "concierge_handover"
   | "concierge_connection_lost"
   | "concierge_reconnect"
-  | "channel_rate_closed";
+  | "channel_rate_closed"
+  | "channel_problem";
 
 export type HostNotificationCategory = "bookings" | "needs_action" | "updates";
 
@@ -62,6 +63,25 @@ export type HostNotificationConcierge = {
   } | null;
 };
 
+/** An open problem from PMS → Channel manager (VAY-2744): a booking that couldn't be added, one on closed
+ * nights, a channel that refused an update… It stays until someone solves it, a retry fixes it or its stay is
+ * over. */
+export type HostNotificationChannelProblem = {
+  id: string;
+  eventType: string;
+  /** The OTA as Channex names it ("BookingCom", "AirBNB"), when known. */
+  channel: string | null;
+  roomTypeName: string | null;
+  dateFrom: string | null;
+  dateTo: string | null;
+  /** The OTA's own reservation code. */
+  reference: string | null;
+  errorType: string | null;
+  firstOccurredAt: string;
+  /** Whether the person may mark it as solved (whoever may Retry import). */
+  canSolve: boolean;
+};
+
 export type HostNotification = {
   key: string;
   kind: HostNotificationKind;
@@ -81,6 +101,7 @@ export type HostNotification = {
     reasons: ("meals" | "currency" | "guests" | "failed")[];
     canViewDetails: boolean;
   };
+  channelProblem?: HostNotificationChannelProblem;
 };
 
 export type HostNotificationSyncAlert = {
@@ -125,6 +146,7 @@ const KINDS = new Set<string>([
   "concierge_connection_lost",
   "concierge_reconnect",
   "channel_rate_closed",
+  "channel_problem",
 ]);
 const CLOSED_RATE_REASONS = new Set<string>(["meals", "currency", "guests", "failed"]);
 const CATEGORIES = new Set<string>(["bookings", "needs_action", "updates"]);
@@ -170,6 +192,13 @@ function path(propertyId: string, suffix = ""): string {
   return `/api/booking/properties/${propertyId.toLowerCase()}/notifications${suffix}`;
 }
 
+const CHANNEL_PROBLEMS = "?channelProblems=1";
+
+function alertPath(propertyId: string, alertId: string, action: "solve" | "unsolve"): string {
+  if (!uuid(propertyId) || !uuid(alertId)) throw new Error("This problem can't be changed here.");
+  return `/api/pms/properties/${propertyId.toLowerCase()}/channex/alerts/${alertId.toLowerCase()}/${action}`;
+}
+
 function item(v: unknown): v is HostNotification {
   return (
     record(v) &&
@@ -210,9 +239,21 @@ function item(v: unknown): v is HostNotification {
         v.closedRates.reasons.length > 0 &&
         v.closedRates.reasons.every((reason) => CLOSED_RATE_REASONS.has(reason as string)) &&
         typeof v.closedRates.canViewDetails === "boolean")) &&
-    // Concierge's and closed rates' items come with their details.
+    (v.channelProblem === undefined ||
+      (record(v.channelProblem) &&
+        uuid(v.channelProblem.id) &&
+        typeof v.channelProblem.eventType === "string" &&
+        text(v.channelProblem.channel) &&
+        text(v.channelProblem.roomTypeName) &&
+        (v.channelProblem.dateFrom === null || realDay(v.channelProblem.dateFrom)) &&
+        (v.channelProblem.dateTo === null || realDay(v.channelProblem.dateTo)) &&
+        text(v.channelProblem.reference) &&
+        text(v.channelProblem.errorType) &&
+        typeof v.channelProblem.canSolve === "boolean")) &&
+    // Concierge's, closed rates' and channel problems' items come with their details.
     (!String(v.kind).startsWith("concierge_") || v.concierge !== undefined) &&
-    (v.kind !== "channel_rate_closed" || v.closedRates !== undefined)
+    (v.kind !== "channel_rate_closed" || v.closedRates !== undefined) &&
+    (v.kind !== "channel_problem" || v.channelProblem !== undefined)
   );
 }
 
@@ -265,7 +306,8 @@ export function createHostNotificationsClient(http: HostNotificationsHttp) {
   return {
     async load(propertyId: string, signal?: AbortSignal): Promise<HostNotificationFeed> {
       const feed = parseHostNotificationFeed(
-        await http.get<unknown>(path(propertyId), { signal, cache: "no-store" }),
+        // VAY-2744: this bell shows channel problems (an older one isn't sent them).
+        await http.get<unknown>(path(propertyId, CHANNEL_PROBLEMS), { signal, cache: "no-store" }),
       );
       if (!feed) throw new Error("Notifications could not be loaded.");
       return feed;
@@ -287,7 +329,17 @@ export function createHostNotificationsClient(http: HostNotificationsHttp) {
       propertyId: string,
       seen: { before: string; syncAlertKey: string | null },
     ): Promise<void> {
-      await http.post(path(propertyId, "/read-all"), seen, { keepalive: true });
+      await http.post(path(propertyId, `/read-all${CHANNEL_PROBLEMS}`), seen, { keepalive: true });
+    },
+    /** VAY-2744: "Mark as solved" on a channel problem, for the whole team; the same as on PMS → Channel
+     * manager. A booking that couldn't be added needs the hotel's answer first (`confirmed`). It only removes
+     * the message: never the booking, the calendar or anything on Booking.com or Airbnb. */
+    async solveChannelProblem(propertyId: string, alertId: string, confirmed: boolean) {
+      await http.post(alertPath(propertyId, alertId, "solve"), { round: 0, confirmed });
+    },
+    /** Undo of "Mark as solved", for a few minutes after it. */
+    async unsolveChannelProblem(propertyId: string, alertId: string) {
+      await http.post(alertPath(propertyId, alertId, "unsolve"), { round: 0 });
     },
     /** "Retry sync": the same command as PMS → Channel manager → Sync now, once per failing sync.
      * Returns the operations to follow. */

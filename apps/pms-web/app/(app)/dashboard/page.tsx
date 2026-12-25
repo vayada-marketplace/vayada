@@ -16,6 +16,7 @@ import { CheckinSettings, pmsSettingsService, settingsService } from "@/services
 import { DEFAULT_CHECKIN_SETTINGS, withGuestDataFields } from "@/lib/settings/checkinSettings";
 import { guestDataSettingsService } from "@/services/guests";
 import { ArrivalPopup } from "@/components/dashboard/ArrivalPopup";
+import { ChannelProblemsCard } from "@/components/dashboard/ChannelProblemsCard";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { bookingArrivalTime } from "@/lib/checkin/labels";
 import { formatCurrency } from "@/lib/formatCurrency";
@@ -383,6 +384,7 @@ export default function DashboardPage() {
       />
       <PageHeader title={t("dashboard.title")} subtitle={dateLabel} />
       <PmsDashboardSetupCard setup={setupChecklist} />
+      <ChannelProblemsCard />
 
       {/* Stat cards */}
       <div

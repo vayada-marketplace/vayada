@@ -1,4 +1,5 @@
 import type {
+  ChannelManagerProblem,
   ChannelManagerView,
   ChannelSettingUpOffer,
   ChannelSoldOffer,
@@ -45,10 +46,33 @@ export async function getChannelSoldOffers(propertyId: string): Promise<ChannelS
   return Object.assign([...answer.offers], { settingUp: answer.settingUp ?? [] });
 }
 
-/** Marks a problem as seen (account admins only). It doesn't fix it; the problem stays until it's resolved. */
-export function markChannelProblemSeen(propertyId: string, problemId: string) {
+/** VAY-2744: the open problems alone, for the dashboard's card (the Channel manager page's read, without
+ * asking Channex anything). */
+export async function getChannelProblems(propertyId: string, signal?: AbortSignal) {
+  const answer = await pmsOperationsClient.get<{ problems: ChannelManagerProblem[] }>(
+    `${base(propertyId)}/channel-manager/problems`,
+    { ...pmsOperationsRequestOptions, signal },
+  );
+  return answer.problems;
+}
+
+/**
+ * VAY-2744: "Mark as solved" (account admins and Rooms & Rates staff, as Retry import), for the whole hotel:
+ * here, on the dashboard and in the bell. It only removes the message. A booking that couldn't be added needs
+ * the hotel's answer first (`confirmed`).
+ */
+export function solveChannelProblem(propertyId: string, problemId: string, confirmed: boolean) {
   return pmsOperationsClient.post<{ ok: true }>(
-    `${base(propertyId)}/channex/alerts/${encodeURIComponent(problemId)}/acknowledge`,
+    `${base(propertyId)}/channex/alerts/${encodeURIComponent(problemId)}/solve`,
+    { round: 0, confirmed },
+    pmsOperationsRequestOptions,
+  );
+}
+
+/** Undo of "Mark as solved", for a few minutes after it. */
+export function unsolveChannelProblem(propertyId: string, problemId: string) {
+  return pmsOperationsClient.post<{ ok: true }>(
+    `${base(propertyId)}/channex/alerts/${encodeURIComponent(problemId)}/unsolve`,
     { round: 0 },
     pmsOperationsRequestOptions,
   );

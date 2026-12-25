@@ -7,6 +7,7 @@ import {
   ChannelManagerView,
   type SyncNowState,
 } from "@/components/channel-manager/ChannelManagerView";
+import { useProblemSolver } from "@/components/channel-manager/ProblemSolving";
 import {
   ConnectChannels,
   type ChannelActions,
@@ -29,7 +30,6 @@ import { resolveSelectedPmsPropertyId } from "@/services/api/pmsPropertyClient";
 import {
   getChannelManagerView,
   getChannelSyncStatus,
-  markChannelProblemSeen,
   retryChannelProblemImport,
   syncChannelPrices,
   type ChannelManagerView as View,
@@ -151,17 +151,15 @@ function showsSelfServe(state: State) {
 
 /**
  * VAY-2606: the Channel manager, view only. Account admins and staff with the Channel manager permission open it
- * for the hotels they work for; only account admins (pms.operations.manage) can mark a problem as seen.
+ * for the hotels they work for. VAY-2744: account admins and Rooms & Rates staff can mark a problem as solved.
  * VAY-2622: account admins and Rooms & Rates staff (pms.rooms_rates.manage) can Retry import a refused OTA booking.
  * VAY-2625: the same people can press Sync now (prices and availability) where it runs for the hotel.
  */
 export default function ChannelManagerPage() {
   const { t } = useTranslation();
-  const canMarkSeen = useHasPmsPermission("pms.operations.manage");
+  const canManageOperations = useHasPmsPermission("pms.operations.manage");
   const canEditRoomsRates = useHasPmsPermission("pms.rooms_rates.manage");
   const [state, setState] = useState<State>({ kind: "loading" });
-  const [markingSeen, setMarkingSeen] = useState<string | null>(null);
-  const [markSeenFailed, setMarkSeenFailed] = useState(false);
   const [retryingImport, setRetryingImport] = useState<string | null>(null);
   const [retryImportError, setRetryImportError] = useState<string | null>(null);
   const [syncNow, setSyncNow] = useState<SyncNowState>("idle");
@@ -212,20 +210,6 @@ export default function ChannelManagerPage() {
     return () => controller.abort();
   }, [load]);
 
-  const markSeen = async (alertId: string) => {
-    if (state.kind !== "ready") return;
-    setMarkingSeen(alertId);
-    setMarkSeenFailed(false);
-    try {
-      await markChannelProblemSeen(state.propertyId, alertId);
-      await refresh(state.propertyId);
-    } catch {
-      setMarkSeenFailed(true);
-    } finally {
-      setMarkingSeen(null);
-    }
-  };
-
   // VAY-2622: reads the page again without replacing it with an error when that read fails.
   const refresh = useCallback(async (propertyId: string) => {
     try {
@@ -242,6 +226,10 @@ export default function ChannelManagerPage() {
 
   // While a Retry import runs, look again every 10 s until it has finished (a failed look just
   // waits for the next one).
+  // VAY-2744: Mark as solved (with its question and Undo), as Retry import: account admins and Rooms & Rates staff.
+  const canSolve = canManageOperations || canEditRoomsRates;
+  const solver = useProblemSolver(state.kind === "ready" ? state.propertyId : null, refresh);
+
   const importRunning =
     state.kind === "ready" && state.view.problems.some((problem) => problem.recoveryRunning);
   // VAY-2625: a price sync queued or running (Sync now, joined, or scheduled) is followed the same way.
@@ -685,17 +673,13 @@ export default function ChannelManagerPage() {
       topOnly={Boolean(liveChannels) && selfServeScreenOpen}
       hideChannels={Boolean(liveChannels)}
       view={state.view}
-      canMarkSeen={canMarkSeen}
-      markingSeen={markingSeen}
-      markSeenFailed={markSeenFailed}
-      onMarkSeen={(alertId) => void markSeen(alertId)}
-      canRetryImport={canMarkSeen || canEditRoomsRates}
+      canSolve={canSolve}
+      solver={solver}
+      canRetryImport={canSolve}
       retryingImport={retryingImport}
       retryImportError={retryImportError}
       onRetryImport={(alertId, round) => void retryImport(alertId, round)}
-      canSyncNow={
-        (canMarkSeen || canEditRoomsRates) && state.view.sync.prices.syncNowAvailable === true
-      }
+      canSyncNow={canSolve && state.view.sync.prices.syncNowAvailable === true}
       syncNow={syncNow}
       onSyncNow={() => void pressSyncNow()}
     />

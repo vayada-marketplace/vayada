@@ -59,7 +59,11 @@ const TONE: Record<NotificationRow["tone"], { icon: typeof BellIcon; tile: strin
   reconnect: { icon: ArrowPathIcon, tile: "bg-amber-50 text-amber-600" },
   // A live rate closed on Booking.com and Airbnb (VAY-2697).
   rateClosed: { icon: ExclamationTriangleIcon, tile: "bg-amber-50 text-amber-600" },
+  // An open problem from PMS → Channel manager (VAY-2744).
+  channelProblem: { icon: ExclamationTriangleIcon, tile: "bg-red-50 text-red-600" },
 };
+/** How long "Marked as solved · Undo" shows (VAY-2744). */
+export const SOLVED_UNDO_MS = 8_000;
 const AMOUNT_TONE: Record<NotificationRow["amountTone"], string> = {
   green: "text-green-700",
   red: "text-red-700",
@@ -107,6 +111,7 @@ export default function NotificationsBell({
   locale: string;
 }) {
   const { feed, status, markRead, markUnread, markDone, markAllRead } = notifications;
+  const { solveChannelProblem, unsolveChannelProblem } = notifications;
   const { sync, resetSync, retrySync, openChannelManager } = actions;
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<NotificationTab>("all");
@@ -114,6 +119,17 @@ export default function NotificationsBell({
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  // VAY-2744: a channel problem asking its question, being solved, or just solved (with Undo).
+  const [asking, setAsking] = useState<string | null>(null);
+  const [solving, setSolving] = useState<string | null>(null);
+  const [solved, setSolved] = useState<{ alertId: string } | null>(null);
+  const [solveFailed, setSolveFailed] = useState<"solve" | "undo" | null>(null);
+
+  useEffect(() => {
+    if (!solved) return;
+    const timer = window.setTimeout(() => setSolved(null), SOLVED_UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [solved]);
 
   useEffect(() => {
     if (!open) return;
@@ -154,6 +170,35 @@ export default function NotificationsBell({
   const act = (row: NotificationRow, action: NotificationAction) => {
     if (action.kind !== "contact_guest") setOpen(false);
     actions.act(row.key, row.read, action);
+  };
+
+  const solve = async (row: NotificationRow, confirmed: boolean) => {
+    if (!row.solve) return;
+    const { alertId } = row.solve;
+    setSolving(row.key);
+    setSolveFailed(null);
+    try {
+      await solveChannelProblem(row.key, alertId, confirmed);
+      setAsking(null);
+      setSolved({ alertId });
+      // Its row goes: keep the focus in the panel.
+      panel.current?.focus();
+    } catch {
+      setSolveFailed("solve");
+    } finally {
+      setSolving(null);
+    }
+  };
+  const undoSolve = async () => {
+    if (!solved) return;
+    const { alertId } = solved;
+    setSolved(null);
+    setSolveFailed(null);
+    try {
+      await unsolveChannelProblem(alertId);
+    } catch {
+      setSolveFailed("undo");
+    }
   };
 
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -311,6 +356,34 @@ export default function NotificationsBell({
               </p>
             )}
 
+            {solved && (
+              <div
+                role="status"
+                className="mx-4 mb-1 mt-3 flex items-center gap-2.5 rounded-[10px] bg-gray-900 px-3 py-2.5 text-[13px] text-white"
+              >
+                <CheckCircleIcon className="h-[18px] w-[18px] shrink-0 text-green-400" />
+                <span className="flex-1 font-medium">
+                  {t("notifications.channelProblem.solved")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void undoSolve()}
+                  className="font-semibold text-white underline underline-offset-2 hover:text-gray-200"
+                >
+                  {t("notifications.channelProblem.undo")}
+                </button>
+              </div>
+            )}
+            {solveFailed && (
+              <p role="alert" className="mx-4 mb-1 mt-3 text-[13px] text-red-700">
+                {t(
+                  solveFailed === "solve"
+                    ? "notifications.channelProblem.solveFailed"
+                    : "notifications.channelProblem.undoFailed",
+                )}
+              </p>
+            )}
+
             {synced && (tab === "all" || tab === "needs_action") && (
               <div
                 role="status"
@@ -383,7 +456,7 @@ export default function NotificationsBell({
               </div>
             )}
 
-            {feed && nothingAtAll && (
+            {feed && nothingAtAll && !solved && (
               <Empty
                 title={t("notifications.caughtUp.title")}
                 body={t("notifications.caughtUp.body", { hotel: hotelName })}
@@ -419,6 +492,16 @@ export default function NotificationsBell({
                         panel.current?.focus();
                       }}
                       onAction={act}
+                      asking={asking === item.key}
+                      solving={solving === item.key}
+                      onSolve={(row) => {
+                        if (row.solve?.ask) setAsking(row.key);
+                        else void solve(row, false);
+                      }}
+                      onAnswer={(row, yes) => {
+                        if (yes) void solve(row, true);
+                        else setAsking(null);
+                      }}
                     />
                   ))}
                 </ul>
@@ -446,6 +529,10 @@ function Row({
   onMarkUnread,
   onMarkDone,
   onAction,
+  asking,
+  solving,
+  onSolve,
+  onAnswer,
 }: {
   t: Translate;
   row: NotificationRow;
@@ -456,7 +543,13 @@ function Row({
   onMarkUnread: (key: string) => void;
   onMarkDone: (key: string) => void;
   onAction: (row: NotificationRow, action: NotificationAction) => void;
+  asking: boolean;
+  solving: boolean;
+  onSolve: (row: NotificationRow) => void;
+  onAnswer: (row: NotificationRow, yes: boolean) => void;
 }) {
+  // VAY-2744: a channel problem is solved, never "done"; only people who may Retry import solve it.
+  const problem = row.tone === "channelProblem";
   const { icon: Icon, tile } = TONE[row.tone];
   const action = row.action;
   const unread = !row.read;
@@ -537,8 +630,36 @@ function Row({
           {row.detail}
         </p>
         <p className="text-xs text-gray-500">{row.meta}</p>
+        {asking && row.solve?.ask && (
+          <div
+            role="group"
+            aria-label={t(`notifications.channelProblem.ask.${row.solve.ask}`)}
+            className="mt-2 flex flex-col gap-2 rounded-lg border border-gray-200 bg-white p-2.5"
+          >
+            <p className="text-[13px] font-medium text-gray-900">
+              {t(`notifications.channelProblem.ask.${row.solve.ask}`)}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onAnswer(row, true)}
+                disabled={solving}
+                className={`${PRIMARY_BUTTON} disabled:cursor-not-allowed disabled:opacity-50`}
+              >
+                {t("notifications.channelProblem.yesSolved")}
+              </button>
+              <button
+                type="button"
+                onClick={() => onAnswer(row, false)}
+                className={SECONDARY_BUTTON}
+              >
+                {t("notifications.channelProblem.notYet")}
+              </button>
+            </div>
+          </div>
+        )}
         <div
-          className={`mt-2 flex-wrap gap-2 ${action || todo ? "flex" : "hidden [@media(hover:none)]:flex"}`}
+          className={`mt-2 flex-wrap gap-2 ${asking ? "hidden" : action || todo ? "flex" : "hidden [@media(hover:none)]:flex"}`}
         >
           {action && (
             <button
@@ -549,7 +670,19 @@ function Row({
               {label}
             </button>
           )}
-          {todo && (
+          {problem && row.solve && (
+            <button
+              type="button"
+              onClick={() => onSolve(row)}
+              disabled={solving}
+              aria-label={t("notifications.channelProblem.markSolvedNamed", { title: row.title })}
+              className={`${SECONDARY_BUTTON} disabled:cursor-not-allowed disabled:opacity-50`}
+            >
+              <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("notifications.channelProblem.markSolved")}
+            </button>
+          )}
+          {todo && !problem && (
             <button
               type="button"
               onClick={() => onMarkDone(row.key)}

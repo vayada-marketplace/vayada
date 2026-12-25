@@ -13,6 +13,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { useTranslation } from "@/lib/i18n";
+import { SolveButton, SolveQuestion, SolvedMessage, type ProblemSolver } from "./ProblemSolving";
 import type { ChannelManagerView as View } from "@/services/channelManager";
 
 import {
@@ -44,15 +45,13 @@ export type SyncNowState =
 
 /**
  * VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26). The
- * buttons that change anything are "Mark as seen" (account admins) and, VAY-2622, "Retry import" on a refused
- * OTA booking (account admins and Rooms & Rates staff).
+ * buttons that change anything are "Mark as solved" (VAY-2744) and, VAY-2622, "Retry import" on a refused
+ * OTA booking (both: account admins and Rooms & Rates staff).
  */
 export function ChannelManagerView({
   view,
-  canMarkSeen,
-  markingSeen,
-  markSeenFailed,
-  onMarkSeen,
+  canSolve,
+  solver,
   canRetryImport = false,
   retryingImport = null,
   retryImportError = null,
@@ -72,10 +71,9 @@ export function ChannelManagerView({
   /** VAY-2659: the self-serve cards replace "Where your rooms sell". */
   hideChannels?: boolean;
   view: View;
-  canMarkSeen: boolean;
-  markingSeen: string | null;
-  markSeenFailed: boolean;
-  onMarkSeen: (alertId: string) => void;
+  /** VAY-2744: account admins and Rooms & Rates staff may mark a problem as solved. */
+  canSolve: boolean;
+  solver: ProblemSolver;
   canRetryImport?: boolean;
   /** The problem whose Retry import is being sent, if any. */
   retryingImport?: string | null;
@@ -118,13 +116,13 @@ export function ChannelManagerView({
           !top && <NotConnected />
         ) : (
           <>
+            {/* Outside the problems: solving the last one still leaves its Undo. */}
+            <SolvedMessage solver={solver} />
             {problems.length > 0 && (
               <Problems
                 problems={problems}
-                canMarkSeen={canMarkSeen}
-                markingSeen={markingSeen}
-                markSeenFailed={markSeenFailed}
-                onMarkSeen={onMarkSeen}
+                canSolve={canSolve}
+                solver={solver}
                 canRetryImport={canRetryImport}
                 retryingImport={retryingImport}
                 retryImportError={retryImportError}
@@ -639,10 +637,8 @@ function SyncNowAction({
 
 function Problems({
   problems,
-  canMarkSeen,
-  markingSeen,
-  markSeenFailed,
-  onMarkSeen,
+  canSolve,
+  solver,
   canRetryImport,
   retryingImport,
   retryImportError,
@@ -650,10 +646,8 @@ function Problems({
   syncAction,
 }: {
   problems: readonly ProblemCard[];
-  canMarkSeen: boolean;
-  markingSeen: string | null;
-  markSeenFailed: boolean;
-  onMarkSeen: (alertId: string) => void;
+  canSolve: boolean;
+  solver: ProblemSolver;
   canRetryImport: boolean;
   retryingImport: string | null;
   retryImportError: string | null;
@@ -674,85 +668,103 @@ function Problems({
           {t("channelManager.problems.title")}
         </h2>
         <p className="text-xs leading-[18px] text-gray-500">
-          {canMarkSeen ? open : `${open} · ${t("channelManager.problems.adminsMarkSeen")}`}
+          {canSolve ? open : `${open} · ${t("channelManager.problems.adminsMarkSolved")}`}
         </p>
       </div>
-      {markSeenFailed && (
-        <p role="alert" className="text-sm text-red-700">
-          {t("channelManager.problems.markSeenError")}
-        </p>
-      )}
       {retryImportError && (
         <p role="alert" className="text-sm text-red-700">
           {t(retryImportError)}
         </p>
       )}
       {problems.map((problem) => (
-        <article
+        <ProblemRow
           key={problem.key}
-          className={`flex flex-col gap-3 rounded-[10px] p-4 sm:flex-row sm:items-start sm:gap-3.5 ${problem.retrying ? "bg-gray-50" : "bg-amber-50"}`}
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-3.5">
-            <span
-              aria-hidden="true"
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${problem.retrying ? "bg-gray-100" : "bg-amber-100"}`}
-            >
-              {problem.retrying ? (
-                <ArrowPathIcon className="h-4 w-4 text-gray-600" strokeWidth={2} />
-              ) : (
-                <ExclamationTriangleIcon className="h-4 w-4 text-amber-600" strokeWidth={2} />
-              )}
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <h3 className="text-sm font-semibold text-gray-900">{problem.title}</h3>
-              <p className="text-[13px] leading-5 text-gray-700">{problem.body}</p>
-              {problem.meta && (
-                <p className="text-xs leading-[18px] text-gray-500">{problem.meta}</p>
-              )}
-            </div>
-          </div>
-          {problem.syncNow && (
-            <div className="flex shrink-0 items-center pl-[42px] sm:pl-0">{syncAction}</div>
-          )}
-          {(problem.openCalendar || problem.alertId) && (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 pl-[42px] sm:pl-0">
-              {problem.openCalendar && (
-                <Link
-                  href="/calendar"
-                  className="inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3.5 text-[13px] font-semibold leading-4 text-gray-800 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
-                >
-                  {t("channelManager.problems.openCalendar")}
-                </Link>
-              )}
-              {problem.alertId && problem.importRetry && (
-                <ImportRetry
-                  alertId={problem.alertId}
-                  retry={problem.importRetry}
-                  canRetry={canRetryImport}
-                  sending={retryingImport}
-                  onRetry={onRetryImport}
-                />
-              )}
-              {problem.alertId && problem.seen && (
-                <span className="text-xs font-medium text-gray-500">
-                  {t("channelManager.problems.seen")}
-                </span>
-              )}
-              {problem.alertId && !problem.seen && canMarkSeen && (
-                <button
-                  type="button"
-                  onClick={() => onMarkSeen(problem.alertId!)}
-                  disabled={markingSeen !== null}
-                  className="inline-flex h-9 items-center rounded-lg bg-gray-900 px-3.5 text-[13px] font-semibold leading-4 text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {t("channelManager.problems.markSeen")}
-                </button>
-              )}
-            </div>
-          )}
-        </article>
+          problem={problem}
+          canSolve={canSolve}
+          solver={solver}
+          canRetryImport={canRetryImport}
+          retryingImport={retryingImport}
+          onRetryImport={onRetryImport}
+          syncAction={syncAction}
+        />
       ))}
     </section>
+  );
+}
+
+/**
+ * One problem: what happened, then its buttons (Open calendar, Retry import, Mark as solved), side by side from
+ * 640 px and under the text on phones. VAY-2744: the dashboard's card shows the same rows.
+ */
+export function ProblemRow({
+  problem,
+  canSolve,
+  solver,
+  canRetryImport,
+  retryingImport,
+  onRetryImport,
+  syncAction = null,
+}: {
+  problem: ProblemCard;
+  canSolve: boolean;
+  solver: ProblemSolver;
+  canRetryImport: boolean;
+  retryingImport: string | null;
+  onRetryImport: (alertId: string, round: number) => void;
+  syncAction?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const asking = problem.alertId !== null && solver.asking === problem.alertId;
+  return (
+    <article
+      className={`flex flex-col gap-3 rounded-[10px] p-4 ${problem.retrying ? "bg-gray-50" : "bg-amber-50"}`}
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:gap-3.5">
+        <div className="flex min-w-0 flex-1 items-start gap-3.5">
+          <span
+            aria-hidden="true"
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${problem.retrying ? "bg-gray-100" : "bg-amber-100"}`}
+          >
+            {problem.retrying ? (
+              <ArrowPathIcon className="h-4 w-4 text-gray-600" strokeWidth={2} />
+            ) : (
+              <ExclamationTriangleIcon className="h-4 w-4 text-amber-600" strokeWidth={2} />
+            )}
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <h3 className="text-sm font-semibold text-gray-900">{problem.title}</h3>
+            <p className="text-[13px] leading-5 text-gray-700">{problem.body}</p>
+            {problem.meta && <p className="text-xs leading-[18px] text-gray-500">{problem.meta}</p>}
+          </div>
+        </div>
+        {problem.syncNow && (
+          <div className="flex shrink-0 items-center pl-[42px] sm:pl-0">{syncAction}</div>
+        )}
+        {!asking && (problem.openCalendar || problem.alertId) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 pl-[42px] sm:pl-0">
+            {problem.openCalendar && (
+              <Link
+                href="/calendar"
+                className="inline-flex h-9 items-center rounded-lg border border-gray-300 bg-white px-3.5 text-[13px] font-semibold leading-4 text-gray-800 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+              >
+                {t("channelManager.problems.openCalendar")}
+              </Link>
+            )}
+            {problem.alertId && problem.importRetry && (
+              <ImportRetry
+                alertId={problem.alertId}
+                retry={problem.importRetry}
+                canRetry={canRetryImport}
+                sending={retryingImport}
+                onRetry={onRetryImport}
+              />
+            )}
+            {canSolve && <SolveButton card={problem} solver={solver} />}
+          </div>
+        )}
+      </div>
+      <SolveQuestion card={problem} solver={solver} />
+    </article>
   );
 }
 
