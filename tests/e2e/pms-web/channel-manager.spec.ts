@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import {
   mockPmsWebAuthenticatedSession,
   mockPmsWebTargetRoutes,
@@ -9,7 +9,8 @@ import { watchPageHealth } from "../support/pageHealth";
 
 // VAY-2606: the Channel manager, view only (Paper "VAY-2606 Channel manager v1", approved 2026-11-26).
 const viewUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channel-manager`;
-const acknowledgeUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/acknowledge`;
+const solveUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/solve`;
+const unsolveUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/unsolve`;
 const recoverUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/*/recover`;
 const commandsUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/commands`;
 const operationUrl = `**/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/operations/*`;
@@ -147,32 +148,34 @@ test("opens from the menu and shows a connected hotel, view only", async ({ page
     "Open channel settings",
     "Provision",
     "Save markups",
-    "Mark as seen",
+    "Mark as solved",
   ])
     await expect(page.getByRole("button", { name })).toHaveCount(0);
   await assertHealthy();
 });
 
-test("words problems plainly and lets an account admin mark one as seen", async ({
+// VAY-2744: Mark as solved, with the question first for a booking that couldn't be added, then Undo.
+test("words problems plainly and lets an account admin mark one as solved, then undo it", async ({
   page,
 }, testInfo) => {
   const assertHealthy = watchPageHealth(page, testInfo);
   await mockPmsWebAuthenticatedSession(page);
   await mockPmsWebTargetRoutes(page);
-  let seen = false;
+  let solved = false;
   await page.route(viewUrl, (route) =>
-    route.fulfill({
-      json: seen
-        ? { ...withProblems, problems: [{ ...problem, acknowledgedAt: new Date().toISOString() }] }
-        : withProblems,
-    }),
+    route.fulfill({ json: solved ? { ...withProblems, problems: [] } : withProblems }),
   );
-  const acknowledged: string[] = [];
-  await page.route(acknowledgeUrl, (route) => {
-    acknowledged.push(new URL(route.request().url()).pathname);
-    seen = true;
+  const sent: { path: string; body: unknown }[] = [];
+  const record = (to: boolean) => async (route: Route) => {
+    sent.push({
+      path: new URL(route.request().url()).pathname,
+      body: route.request().postDataJSON(),
+    });
+    solved = to;
     return route.fulfill({ json: { ok: true } });
-  });
+  };
+  await page.route(solveUrl, record(true));
+  await page.route(unsolveUrl, record(false));
 
   await page.goto("/channel-manager");
 
@@ -195,11 +198,39 @@ test("words problems plainly and lets an account admin mark one as seen", async 
     "/calendar",
   );
 
-  await problems.getByRole("button", { name: "Mark as seen" }).click();
-  await expect(problems.getByText("Seen", { exact: true })).toBeVisible();
-  await expect(problems.getByRole("button", { name: "Mark as seen" })).toHaveCount(0);
-  expect(acknowledged).toEqual([
-    `/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/${problem.id}/acknowledge`,
+  // The guest isn't in the PMS: the card asks first, and "Not yet" changes nothing.
+  await problems.getByRole("button", { name: "Mark as solved" }).click();
+  const question = problems.getByRole("group", {
+    name: "Has one of the two guests been moved or cancelled?",
+  });
+  await expect(question).toBeVisible();
+  await expect(question.getByRole("button", { name: "Yes, it's solved" })).toBeFocused();
+  await question.getByRole("button", { name: "Not yet" }).click();
+  await expect(question).toHaveCount(0);
+  expect(sent).toEqual([]);
+
+  await problems.getByRole("button", { name: "Mark as solved" }).click();
+  await question.getByRole("button", { name: "Yes, it's solved" }).click();
+  const message = page.getByRole("status").filter({ hasText: "Marked as solved" });
+  await expect(message).toBeVisible();
+  await expect(
+    problems.getByRole("heading", { name: "A booking from Airbnb couldn't be added" }),
+  ).toHaveCount(0);
+  await testInfo.attach("solved", { body: await page.screenshot(), contentType: "image/png" });
+
+  await message.getByRole("button", { name: "Undo" }).click();
+  await expect(
+    problems.getByRole("heading", { name: "A booking from Airbnb couldn't be added" }),
+  ).toBeVisible();
+  expect(sent).toEqual([
+    {
+      path: `/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/${problem.id}/solve`,
+      body: { round: 0, confirmed: true },
+    },
+    {
+      path: `/api/pms/properties/${PMS_WEB_PROPERTY_ID}/channex/alerts/${problem.id}/unsolve`,
+      body: { round: 0 },
+    },
   ]);
   await assertHealthy();
 });
@@ -234,7 +265,8 @@ test("lets Rooms & Rates staff retry a refused booking's import and shows it run
   await problems.getByRole("button", { name: "Retry import" }).click();
   await expect(problems.getByText("Importing again…")).toBeVisible();
   await expect(problems.getByRole("button", { name: "Retry import" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Mark as seen" })).toHaveCount(0);
+  // VAY-2744: whoever may Retry import may also mark it as solved.
+  await expect(problems.getByRole("button", { name: "Mark as solved" })).toBeVisible();
   expect(sent).toEqual([{ round: 0 }]);
   await assertHealthy();
 });
@@ -400,7 +432,7 @@ test("says when Sync now couldn't start, from the failed-prices problem card", a
   expect(presses).toBe(1);
 });
 
-test("shows staff with the Channel manager permission the same page, without Mark as seen", async ({
+test("shows staff with the Channel manager permission the same page, without Mark as solved", async ({
   page,
 }, testInfo) => {
   const assertHealthy = watchPageHealth(page, testInfo);
@@ -409,7 +441,7 @@ test("shows staff with the Channel manager permission the same page, without Mar
   await staff(page, ["pms.channel_manager.read", "pms.reservation.read"]);
   await page.route(viewUrl, (route) => route.fulfill({ json: withProblems }));
   let writes = 0;
-  await page.route(acknowledgeUrl, (route) => {
+  await page.route(solveUrl, (route) => {
     writes += 1;
     return route.abort();
   });
@@ -418,13 +450,15 @@ test("shows staff with the Channel manager permission the same page, without Mar
 
   const problems = page.getByRole("region", { name: "Problems" });
   await expect(
-    problems.getByText("2 open · only account admins can mark them as seen"),
+    problems.getByText(
+      "2 open · only account admins and Rooms & Rates staff can mark them as solved",
+    ),
   ).toBeVisible();
   await expect(
     problems.getByRole("heading", { name: "A booking from Airbnb couldn't be added" }),
   ).toBeVisible();
   await expect(problems.getByRole("link", { name: "Open calendar" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Mark as seen" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Mark as solved" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Channel Manager" })).toBeVisible();
   expect(writes).toBe(0);
   await assertHealthy();

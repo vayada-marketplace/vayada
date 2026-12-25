@@ -8,8 +8,8 @@ import { watchPageHealth } from "../support/pageHealth";
 
 // VAY-2591: the notifications bell and panel in PMS's top bar, the same as Booking Admin's (VAY-2349). The
 // feed is mocked; the panel itself is covered in tests/e2e/booking-admin/notifications.spec.ts.
-const FEED_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications$/;
-const DONE_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/done$/;
+const FEED_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications(\?[^/]*)?$/;
+const DONE_ROUTE = /\/api\/booking\/properties\/[^/]+\/notifications\/done(\?[^/]*)?$/;
 const NOW = new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000 + 12 * 3_600_000);
 const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();
 const booking = {

@@ -719,7 +719,7 @@ export async function mockBookingAdminShellRoutes(
   );
   // The header's notifications bell (VAY-2349): nothing yet. Specs that need a feed route their own.
   await page.route(
-    /\/api\/booking\/properties\/[^/]+\/notifications(\/(read|read-all|unread|done))?$/,
+    /\/api\/booking\/properties\/[^/]+\/notifications(\/(read|read-all|unread|done))?(\?[^/]*)?$/,
     (route) =>
       route.request().method() === "GET"
         ? route.fulfill({
