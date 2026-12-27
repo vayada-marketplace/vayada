@@ -264,6 +264,12 @@ const OAUTH_STATE_MAX_AGE_SECONDS = 10 * 60;
 const DEFAULT_SURFACE: AuthSurface = "platform-admin";
 const EMAIL_SEND_COOLDOWN_MS = 60_000;
 const EMAIL_SEND_COOLDOWN_MESSAGE = "Please wait before requesting another email.";
+/** WorkOS password rules on production (VAY-2747): 10+ characters, strength 3/4, no breached passwords. */
+const PASSWORD_MIN_LENGTH = 10;
+const SIGNUP_PASSWORD_TOO_WEAK_MESSAGE =
+  "This password isn't strong enough. Try several unrelated words or generate a unique password with a password manager.";
+const PASSWORD_TOO_WEAK_MESSAGE =
+  "This password is too easy to guess or appeared in a data leak. Try several unrelated words, or let a password manager create one.";
 const AUTH_HANDOFF_TTL_MS = 60_000;
 const AGREEMENTS_OUTDATED = "agreements_outdated";
 const AGREEMENTS_OUTDATED_MESSAGE =
@@ -465,8 +471,7 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
               ? {
                   state: "auth_failed",
                   code: "password_too_weak",
-                  message:
-                    "This password isn't strong enough. Try several unrelated words or generate a unique password with a password manager.",
+                  message: SIGNUP_PASSWORD_TOO_WEAK_MESSAGE,
                 }
               : {
                   state: "auth_failed",
@@ -1215,7 +1220,7 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         state: "auth_failed",
         message:
           workosErrorDiagnostics(error).code === "password_strength_error"
-            ? "This password isn't strong enough. Try several unrelated words or generate a unique password with a password manager."
+            ? SIGNUP_PASSWORD_TOO_WEAK_MESSAGE
             : "Signup failed. Please check your details and try again.",
       });
     }
@@ -1572,7 +1577,10 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
     try {
       await options.authKitClient.createPasswordReset({ email: parsed.email });
     } catch (error) {
-      request.log.warn({ error }, "WorkOS password reset request failed");
+      request.log.warn(
+        { workos: workosErrorDiagnostics(error) },
+        "WorkOS password reset request failed",
+      );
     }
 
     return reply.send({
@@ -1597,10 +1605,41 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
         token: parsed.token,
         newPassword: parsed.newPassword,
       });
-    } catch {
-      return reply.code(400).send({
-        state: "auth_failed",
-        message: "Invalid or expired reset token. Please request a new password reset link.",
+    } catch (error) {
+      // VAY-2747: WorkOS also refuses weak and breached passwords here. Saying "expired link" for
+      // those sent people to request new links that failed the same way.
+      const failure = classifyPasswordResetError(error);
+      request.log.warn(
+        { workos: workosErrorDiagnostics(error), failure },
+        "WorkOS password reset failed",
+      );
+      if (failure === "password_too_weak") {
+        return reply.code(400).send({
+          state: "auth_failed",
+          code: "password_too_weak",
+          message: PASSWORD_TOO_WEAK_MESSAGE,
+        });
+      }
+      if (failure === "reset_link_invalid") {
+        return reply.code(400).send({
+          state: "auth_failed",
+          code: "reset_link_invalid",
+          message: "This reset link has expired or was already used. Please request a new link.",
+        });
+      }
+      // An unknown refusal is logged above so its code can be added; it is no server error.
+      if (failure === "refused") {
+        return reply.code(400).send({
+          state: "auth_failed",
+          code: "password_reset_unavailable",
+          message: "We couldn't reset your password just now. Please try again in a moment.",
+        });
+      }
+      reply.header("retry-after", "5");
+      return reply.code(503).send({
+        state: "auth_unavailable",
+        code: "password_reset_unavailable",
+        message: "We couldn't reset your password just now. Please try again in a moment.",
       });
     }
 
@@ -3388,10 +3427,13 @@ function parsePasswordResetConfirmBody(
       error: { state: "auth_failed", message: "Reset token and new password are required." },
     };
   }
-  if (newPassword.length < 8) {
+  if (newPassword.length < PASSWORD_MIN_LENGTH) {
     return {
       ok: false,
-      error: { state: "auth_failed", message: "Password must be at least 8 characters long." },
+      error: {
+        state: "auth_failed",
+        message: `Password must be at least ${PASSWORD_MIN_LENGTH} characters long.`,
+      },
     };
   }
   return { ok: true, token, newPassword };
@@ -4482,6 +4524,34 @@ function splitPersonName(name: string): { firstName: string; lastName?: string }
   const [firstName = name, ...rest] = name.split(" ");
   const lastName = rest.join(" ");
   return lastName ? { firstName, lastName } : { firstName };
+}
+
+/**
+ * VAY-2747: why WorkOS refused a password reset. WorkOS doesn't document these codes, so this reads
+ * the code and the HTTP status: a token code or 404 is the link, a password code is the password,
+ * any other refusal or outage is "try again", never "expired". A `password_reset_*` code is about
+ * the link, not the password, so it is never read as "too weak".
+ */
+export function classifyPasswordResetError(
+  error: unknown,
+): "password_too_weak" | "reset_link_invalid" | "refused" | "unavailable" {
+  const { code, errorCodes, status } = workosErrorDiagnostics(error);
+  const codes = [code, ...(errorCodes ?? [])].filter((value): value is string => Boolean(value));
+  if (status === 404 || codes.some((value) => /token|expired|not_found/.test(value))) {
+    return "reset_link_invalid";
+  }
+  if (
+    (status === 400 || status === 422 || status === undefined) &&
+    codes.some(
+      (value) =>
+        !value.startsWith("password_reset") && /password|pwned|breach|strength/.test(value),
+    )
+  ) {
+    return "password_too_weak";
+  }
+  return status !== undefined && status >= 400 && status < 500 && status !== 429
+    ? "refused"
+    : "unavailable";
 }
 
 function isEmailTakenError(error: unknown): boolean {

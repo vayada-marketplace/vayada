@@ -13,7 +13,7 @@ export function workosErrorDiagnostics(error: unknown) {
         .slice(0, 10)
         .map((detail) => safeCode((detail as { code?: unknown } | null)?.code))
         .filter((code): code is string => code !== undefined)
-    : [];
+    : unprocessableRequirementCodes(value);
   return {
     code: safeCode(value.code ?? value.error),
     errorCodes: errorCodes.length > 0 ? errorCodes : undefined,
@@ -29,4 +29,16 @@ export function workosErrorDiagnostics(error: unknown) {
         ? value.requestID
         : undefined,
   };
+}
+
+// The WorkOS SDK's UnprocessableEntityException (422) drops `errors` and lists only their codes in
+// its message, one per tab-indented line (VAY-2747). Only those code lines are read, never the text.
+function unprocessableRequirementCodes(value: Record<string, unknown>): string[] {
+  if (value.name !== "UnprocessableEntityException" || typeof value.message !== "string") return [];
+  if (!value.message.startsWith("The following requirement")) return [];
+  return value.message
+    .split("\n")
+    .slice(1, 11)
+    .map((line) => (line.startsWith("\t") ? safeCode(line.slice(1)) : undefined))
+    .filter((code): code is string => code !== undefined);
 }
