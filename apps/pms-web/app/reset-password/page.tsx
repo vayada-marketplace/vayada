@@ -4,7 +4,11 @@ import { Suspense, useEffect, useState } from "react";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
-import { authService } from "@/services/auth";
+import PasswordChecklist, {
+  passwordMeetsLength,
+  passwordsMatch,
+} from "@vayada/product-onboarding/PasswordChecklist";
+import { confirmPasswordReset } from "@vayada/product-onboarding/passwordReset";
 import { useTranslation } from "@/lib/i18n";
 
 function ResetPasswordContent() {
@@ -17,10 +21,12 @@ function ResetPasswordContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitError, setSubmitError] = useState("");
-  const [passwordError, setPasswordError] = useState("");
-  const [confirmPasswordError, setConfirmPasswordError] = useState("");
+  const [showUnmet, setShowUnmet] = useState(false);
+  const [linkInvalid, setLinkInvalid] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const lengthOk = passwordMeetsLength(password);
+  const matchOk = passwordsMatch(password, confirmPassword);
 
   useEffect(() => {
     if (!isSuccess) return;
@@ -30,28 +36,20 @@ function ResetPasswordContent() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
     setSubmitError("");
-    setPasswordError("");
-    setConfirmPasswordError("");
-
-    if (password.length < 8) {
-      setPasswordError(t("auth.register.passwordMinLength"));
-      return;
-    }
-    if (password !== confirmPassword) {
-      setConfirmPasswordError(t("auth.register.passwordsMismatch"));
+    if (!lengthOk || !matchOk) {
+      setShowUnmet(true);
       return;
     }
 
     setIsSubmitting(true);
-    try {
-      await authService.resetPassword(token, password);
-      setIsSuccess(true);
-    } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("auth.password.resetError"));
-    } finally {
-      setIsSubmitting(false);
-    }
+    const outcome = await confirmPasswordReset(token, password);
+    setIsSubmitting(false);
+    if (outcome === "ok") setIsSuccess(true);
+    else if (outcome === "reset_link_invalid") setLinkInvalid(true);
+    else if (outcome === "password_too_weak") setSubmitError(t("auth.passwordReset.tooWeak"));
+    else setSubmitError(t("auth.passwordReset.unavailable"));
   }
 
   return (
@@ -73,11 +71,13 @@ function ResetPasswordContent() {
               </p>
             </div>
 
-            {!token ? (
+            {(!token || linkInvalid) && !isSuccess ? (
               <div className="space-y-5 text-center">
-                <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
                   <p className="text-sm font-medium text-red-700">
-                    {t("auth.password.invalidToken")}
+                    {linkInvalid
+                      ? t("auth.passwordReset.linkInvalid")
+                      : t("auth.password.invalidToken")}
                   </p>
                 </div>
                 <a
@@ -115,15 +115,16 @@ function ResetPasswordContent() {
                       id="password"
                       type={showPassword ? "text" : "password"}
                       value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value);
-                        if (passwordError) setPasswordError("");
-                      }}
+                      onChange={(event) => setPassword(event.target.value)}
                       required
-                      placeholder={t("auth.register.passwordPlaceholder")}
+                      placeholder={t("auth.passwordRules.placeholder")}
                       autoComplete="new-password"
+                      aria-describedby="password-rules"
+                      aria-invalid={showUnmet && !lengthOk}
                       className={`w-full rounded-lg border px-4 py-2.5 pr-12 text-sm text-gray-900 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary-500 ${
-                        passwordError ? "border-red-300 ring-1 ring-red-300" : "border-gray-300"
+                        showUnmet && !lengthOk
+                          ? "border-red-300 ring-1 ring-red-300"
+                          : "border-gray-300"
                       }`}
                     />
                     <button
@@ -139,7 +140,6 @@ function ResetPasswordContent() {
                       )}
                     </button>
                   </div>
-                  {passwordError && <p className="mt-1 text-sm text-red-600">{passwordError}</p>}
                 </div>
                 <div>
                   <label
@@ -153,15 +153,14 @@ function ResetPasswordContent() {
                       id="confirmPassword"
                       type={showConfirmPassword ? "text" : "password"}
                       value={confirmPassword}
-                      onChange={(event) => {
-                        setConfirmPassword(event.target.value);
-                        if (confirmPasswordError) setConfirmPasswordError("");
-                      }}
+                      onChange={(event) => setConfirmPassword(event.target.value)}
                       required
                       placeholder={t("auth.register.confirmPasswordPlaceholder")}
                       autoComplete="new-password"
+                      aria-describedby="password-rules"
+                      aria-invalid={showUnmet && !matchOk}
                       className={`w-full rounded-lg border px-4 py-2.5 pr-12 text-sm text-gray-900 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary-500 ${
-                        confirmPasswordError
+                        showUnmet && !matchOk
                           ? "border-red-300 ring-1 ring-red-300"
                           : "border-gray-300"
                       }`}
@@ -181,12 +180,23 @@ function ResetPasswordContent() {
                       )}
                     </button>
                   </div>
-                  {confirmPasswordError && (
-                    <p className="mt-1 text-sm text-red-600">{confirmPasswordError}</p>
-                  )}
                 </div>
+                <PasswordChecklist
+                  id="password-rules"
+                  password={password}
+                  confirmPassword={confirmPassword}
+                  showUnmet={showUnmet}
+                  copy={{
+                    minLength: t("auth.passwordRules.minLength"),
+                    match: t("auth.passwordRules.match"),
+                    hardToGuess: t("auth.passwordRules.hardToGuess"),
+                    notLeaked: t("auth.passwordRules.notLeaked"),
+                    met: t("auth.passwordRules.met"),
+                    notMet: t("auth.passwordRules.notMet"),
+                  }}
+                />
                 {submitError && (
-                  <div className="rounded-lg border-2 border-red-300 bg-red-50 p-4">
+                  <div role="alert" className="rounded-lg border-2 border-red-300 bg-red-50 p-4">
                     <p className="text-sm font-semibold text-red-800">{submitError}</p>
                   </div>
                 )}

@@ -15,7 +15,6 @@ export default function CreateUserPage() {
   // Basic user fields
   const [formData, setFormData] = useState({
     email: "",
-    password: "",
     name: "",
     status: "pending" as "pending" | "verified" | "rejected" | "suspended",
     emailVerified: false,
@@ -31,13 +30,8 @@ export default function CreateUserPage() {
   };
 
   const validateForm = (): boolean => {
-    if (!formData.email || !formData.password || !formData.name) {
-      setError("Email, password, and name are required");
-      return false;
-    }
-
-    if (formData.password.length < 8) {
-      setError("Password must be at least 8 characters");
+    if (!formData.email || !formData.name) {
+      setError("Email and name are required");
       return false;
     }
 
@@ -62,7 +56,6 @@ export default function CreateUserPage() {
     try {
       const createdUser = await usersService.createUser({
         email: formData.email,
-        password: formData.password,
         name: formData.name,
         type: "hotel",
         status: formData.status,
@@ -140,18 +133,6 @@ export default function CreateUserPage() {
                     required
                     placeholder="user@example.com"
                   />
-                  <Input
-                    label="Password"
-                    name="password"
-                    type="password"
-                    value={formData.password}
-                    onChange={handleBasicChange}
-                    required
-                    placeholder="Minimum 8 characters"
-                  />
-                  <p className="mt-1 text-xs text-gray-500">
-                    Password must be at least 8 characters
-                  </p>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-2">Status</label>
                     <select

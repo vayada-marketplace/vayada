@@ -461,17 +461,6 @@ export const authService = {
     }
   },
 
-  /**
-   * Reset password using a reset token
-   */
-  resetPassword: async (token: string, newPassword: string): Promise<{ message: string }> => {
-    const response = await authFetch<{ message: string }>("/password/reset/confirm", {
-      method: "POST",
-      body: JSON.stringify({ token, newPassword }),
-    });
-    return response;
-  },
-
   totpStatus: async (): Promise<{ enrolled: boolean }> => {
     return apiClient.get<{ enrolled: boolean }>("/auth/totp/status");
   },

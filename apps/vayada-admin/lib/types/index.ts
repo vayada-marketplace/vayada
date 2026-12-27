@@ -41,7 +41,6 @@ export interface LoginResponse {
 
 export interface CreateUserRequest {
   email: string;
-  password: string;
   name: string;
   type: "hotel";
   status?: "pending" | "verified" | "rejected" | "suspended";

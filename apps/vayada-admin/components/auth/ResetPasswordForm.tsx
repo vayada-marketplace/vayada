@@ -3,22 +3,19 @@
 import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
+import PasswordChecklist, {
+  passwordMeetsLength,
+  passwordsMatch,
+} from "@vayada/product-onboarding/PasswordChecklist";
+import { confirmPasswordReset } from "@vayada/product-onboarding/passwordReset";
 
 interface ResetPasswordFormProps {
-  onSubmit: (token: string, password: string) => Promise<void>;
-  isSubmitting: boolean;
-  submitError: string;
-  onErrorClear: () => void;
   loginHref?: string;
   forgotPasswordHref?: string;
   onSuccess?: () => void;
 }
 
 function ResetPasswordFormInner({
-  onSubmit,
-  isSubmitting,
-  submitError,
-  onErrorClear,
   loginHref = "/login",
   forgotPasswordHref = "/forgot-password",
   onSuccess,
@@ -30,9 +27,12 @@ function ResetPasswordFormInner({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [localErrors, setLocalErrors] = useState<{ password?: string; confirmPassword?: string }>(
-    {},
-  );
+  const [showUnmet, setShowUnmet] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [linkInvalid, setLinkInvalid] = useState(false);
+  const lengthOk = passwordMeetsLength(password);
+  const matchOk = passwordsMatch(password, confirmPassword);
   const [isSuccess, setIsSuccess] = useState(false);
 
   useEffect(() => {
@@ -44,12 +44,14 @@ function ResetPasswordFormInner({
     }
   }, [isSuccess, onSuccess]);
 
-  if (!token) {
+  if ((!token || linkInvalid) && !isSuccess) {
     return (
       <div className="text-center space-y-5">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
           <p className="text-sm text-red-700 font-medium">
-            Invalid or missing reset token. Please request a new password reset link.
+            {linkInvalid
+              ? "This reset link has expired or was already used. Request a new link."
+              : "Invalid or missing reset token. Please request a new password reset link."}
           </p>
         </div>
         <a
@@ -82,34 +84,23 @@ function ResetPasswordFormInner({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newErrors: typeof localErrors = {};
-    onErrorClear();
-
-    if (!password) {
-      newErrors.password = "Password is required";
-    } else if (password.length < 8) {
-      newErrors.password = "Password must be at least 8 characters";
-    }
-
-    if (!confirmPassword) {
-      newErrors.confirmPassword = "Please confirm your password";
-    } else if (password !== confirmPassword) {
-      newErrors.confirmPassword = "Passwords do not match";
-    }
-
-    if (Object.keys(newErrors).length > 0) {
-      setLocalErrors(newErrors);
+    if (isSubmitting) return;
+    setSubmitError("");
+    if (!lengthOk || !matchOk) {
+      setShowUnmet(true);
       return;
     }
 
-    setLocalErrors({});
-
-    try {
-      await onSubmit(token, password);
-      setIsSuccess(true);
-    } catch {
-      // Error handled by parent via submitError prop
-    }
+    setIsSubmitting(true);
+    const outcome = await confirmPasswordReset(token ?? "", password);
+    setIsSubmitting(false);
+    if (outcome === "ok") setIsSuccess(true);
+    else if (outcome === "reset_link_invalid") setLinkInvalid(true);
+    else if (outcome === "password_too_weak")
+      setSubmitError(
+        "This password is too easy to guess or appeared in a data leak. Try several unrelated words, or let a password manager create one.",
+      );
+    else setSubmitError("We couldn't reset your password just now. Please try again in a moment.");
   };
 
   return (
@@ -124,15 +115,15 @@ function ResetPasswordFormInner({
             id="password"
             type={showPassword ? "text" : "password"}
             value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (localErrors.password)
-                setLocalErrors((prev) => ({ ...prev, password: undefined }));
-            }}
+            onChange={(e) => setPassword(e.target.value)}
             required
-            placeholder="At least 8 characters"
+            placeholder="At least 10 characters"
             autoComplete="new-password"
-            className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent pr-12 text-sm text-gray-900"
+            aria-describedby="password-rules"
+            aria-invalid={showUnmet && !lengthOk}
+            className={`w-full px-4 py-2.5 border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent pr-12 text-sm text-gray-900 ${
+              showUnmet && !lengthOk ? "border-red-300 ring-1 ring-red-300" : "border-gray-300"
+            }`}
           />
           <button
             type="button"
@@ -142,9 +133,6 @@ function ResetPasswordFormInner({
             {showPassword ? <EyeSlashIcon className="w-5 h-5" /> : <EyeIcon className="w-5 h-5" />}
           </button>
         </div>
-        {localErrors.password && (
-          <p className="mt-1 text-sm text-red-600">{localErrors.password}</p>
-        )}
       </div>
 
       {/* Confirm Password */}
@@ -157,15 +145,15 @@ function ResetPasswordFormInner({
             id="confirmPassword"
             type={showConfirmPassword ? "text" : "password"}
             value={confirmPassword}
-            onChange={(e) => {
-              setConfirmPassword(e.target.value);
-              if (localErrors.confirmPassword)
-                setLocalErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-            }}
+            onChange={(e) => setConfirmPassword(e.target.value)}
             required
             placeholder="Confirm your password"
             autoComplete="new-password"
-            className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent pr-12 text-sm text-gray-900"
+            aria-describedby="password-rules"
+            aria-invalid={showUnmet && !matchOk}
+            className={`w-full px-4 py-2.5 border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent pr-12 text-sm text-gray-900 ${
+              showUnmet && !matchOk ? "border-red-300 ring-1 ring-red-300" : "border-gray-300"
+            }`}
           />
           <button
             type="button"
@@ -179,14 +167,27 @@ function ResetPasswordFormInner({
             )}
           </button>
         </div>
-        {localErrors.confirmPassword && (
-          <p className="mt-1 text-sm text-red-600">{localErrors.confirmPassword}</p>
-        )}
       </div>
+
+      <PasswordChecklist
+        id="password-rules"
+        password={password}
+        confirmPassword={confirmPassword}
+        showUnmet={showUnmet}
+        copy={{
+          minLength: "At least 10 characters",
+          match: "Both passwords match",
+          hardToGuess:
+            "Hard to guess: use several unrelated words, or let a password manager create one. Avoid names, dates and simple sequences like 12345.",
+          notLeaked: "Not from a known data leak. Passwords that appeared in a leak are refused.",
+          met: "done",
+          notMet: "not yet",
+        }}
+      />
 
       {/* Submit Error */}
       {submitError && (
-        <div className="bg-red-50 border-2 border-red-300 rounded-lg p-4">
+        <div role="alert" className="bg-red-50 border-2 border-red-300 rounded-lg p-4">
           <p className="text-sm text-red-800 font-semibold">{submitError}</p>
         </div>
       )}
