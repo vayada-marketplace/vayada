@@ -2391,8 +2391,24 @@ describe("AuthKit session routes", () => {
     {
       name: "a 422 without a code",
       error: { status: 422 },
-      statusCode: 503,
+      statusCode: 400,
+      body: {
+        state: "auth_failed",
+        code: "password_reset_unavailable",
+        message: "We couldn't reset your password just now. Please try again in a moment.",
+      },
+    },
+    {
+      name: "an unknown password_reset_ code (about the link, not the password)",
+      error: { status: 400, code: "password_reset_already_used" },
+      statusCode: 400,
       body: expect.objectContaining({ code: "password_reset_unavailable" }),
+    },
+    {
+      name: "a rate limit",
+      error: { status: 429, code: "rate_limit_exceeded" },
+      statusCode: 503,
+      body: expect.objectContaining({ state: "auth_unavailable" }),
     },
   ])("answers a WorkOS reset refusal for $name", async ({ error, statusCode, body }) => {
     const warn = vi.fn();

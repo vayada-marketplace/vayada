@@ -1627,6 +1627,14 @@ export const registerAuthSessionRoutes: FastifyPluginAsync<AuthSessionRouteOptio
           message: "This reset link has expired or was already used. Please request a new link.",
         });
       }
+      // An unknown refusal is logged above so its code can be added; it is no server error.
+      if (failure === "refused") {
+        return reply.code(400).send({
+          state: "auth_failed",
+          code: "password_reset_unavailable",
+          message: "We couldn't reset your password just now. Please try again in a moment.",
+        });
+      }
       reply.header("retry-after", "5");
       return reply.code(503).send({
         state: "auth_unavailable",
@@ -4521,11 +4529,12 @@ function splitPersonName(name: string): { firstName: string; lastName?: string }
 /**
  * VAY-2747: why WorkOS refused a password reset. WorkOS doesn't document these codes, so this reads
  * the code and the HTTP status: a token code or 404 is the link, a password code is the password,
- * and anything else (including no code) is "try again", never "expired".
+ * any other refusal or outage is "try again", never "expired". A `password_reset_*` code is about
+ * the link, not the password, so it is never read as "too weak".
  */
 export function classifyPasswordResetError(
   error: unknown,
-): "password_too_weak" | "reset_link_invalid" | "unavailable" {
+): "password_too_weak" | "reset_link_invalid" | "refused" | "unavailable" {
   const { code, errorCodes, status } = workosErrorDiagnostics(error);
   const codes = [code, ...(errorCodes ?? [])].filter((value): value is string => Boolean(value));
   if (status === 404 || codes.some((value) => /token|expired|not_found/.test(value))) {
@@ -4533,11 +4542,16 @@ export function classifyPasswordResetError(
   }
   if (
     (status === 400 || status === 422 || status === undefined) &&
-    codes.some((value) => /password|pwned|breach|strength/.test(value))
+    codes.some(
+      (value) =>
+        !value.startsWith("password_reset") && /password|pwned|breach|strength/.test(value),
+    )
   ) {
     return "password_too_weak";
   }
-  return "unavailable";
+  return status !== undefined && status >= 400 && status < 500 && status !== 429
+    ? "refused"
+    : "unavailable";
 }
 
 function isEmailTakenError(error: unknown): boolean {
