@@ -70,12 +70,11 @@ describe("usersService", () => {
     expect(mocks.get).toHaveBeenCalledWith("/api/identity/admin/users/user-1");
   });
 
-  it("creates a hotel account through the identity command route without the password", async () => {
+  it("creates a hotel account through the identity command route; the user sets a password from the invitation", async () => {
     mocks.post.mockResolvedValue({ userId: "user-2", status: "accepted", commands: [] });
 
     const created = await usersService.createUser({
       email: "new@example.test",
-      password: "secret-password",
       name: "New Hotel",
       type: "hotel",
       status: "pending",

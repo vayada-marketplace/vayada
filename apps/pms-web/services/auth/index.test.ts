@@ -580,26 +580,16 @@ describe("PMS AuthKit session refresh", () => {
     expect(url.searchParams.get("error_return_to")).toBe("https://pms.localhost/signup");
   });
 
-  it("requests and confirms password resets through the AuthKit backend", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: "If an account with that email exists, a password reset link has been sent.",
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: "Password reset successful. Please sign in with your new password.",
-        }),
-      );
+  it("requests password resets through the AuthKit backend", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        message: "If an account with that email exists, a password reset link has been sent.",
+      }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(authService.forgotPassword("owner@example.test")).resolves.toEqual({
       message: "If an account with that email exists, a password reset link has been sent.",
-    });
-    await expect(authService.resetPassword("reset-token", "new-password")).resolves.toEqual({
-      message: "Password reset successful. Please sign in with your new password.",
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
@@ -608,15 +598,6 @@ describe("PMS AuthKit session refresh", () => {
         method: "POST",
         credentials: "include",
         body: JSON.stringify({ email: "owner@example.test" }),
-      }),
-    );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "/auth/password/reset/confirm",
-      expect.objectContaining({
-        method: "POST",
-        credentials: "include",
-        body: JSON.stringify({ token: "reset-token", newPassword: "new-password" }),
       }),
     );
   });

@@ -372,20 +372,17 @@ describe("admin Vayada API authentication", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ message: "Recovery email sent." }))
-      .mockResolvedValueOnce(jsonResponse({ message: "Password reset." }))
       .mockResolvedValueOnce(jsonResponse({ logoutUrl: "/login" }));
     vi.stubGlobal("fetch", fetchMock);
 
     await authService.forgotPassword("admin@example.com");
-    await authService.resetPassword("reset-token", "new-password");
     await authService.logout();
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/auth/password/reset/request",
-      "/auth/password/reset/confirm",
       "/auth/logout",
     ]);
-    expect(fetchMock.mock.calls[2]?.[1]).toEqual(
+    expect(fetchMock.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({
         method: "POST",
         credentials: "include",

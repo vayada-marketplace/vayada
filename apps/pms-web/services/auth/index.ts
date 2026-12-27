@@ -482,27 +482,4 @@ export const authService = {
       };
     }
   },
-
-  resetPassword: async (token: string, newPassword: string): Promise<{ message: string }> => {
-    try {
-      if (!token.trim()) {
-        throw new Error("Invalid reset token. Please request a new password reset link.");
-      }
-      if (newPassword.length < 8) {
-        throw new Error("Password must be at least 8 characters long.");
-      }
-      return await authFetch<{ message: string }>("/password/reset/confirm", {
-        method: "POST",
-        body: JSON.stringify({ token, newPassword }),
-      });
-    } catch (error) {
-      if (error instanceof AuthStateError || error instanceof ApiErrorResponse) {
-        throw new Error(error.message);
-      }
-      if (error instanceof Error) {
-        throw error;
-      }
-      throw new Error("Failed to reset password. Please try again.");
-    }
-  },
 };

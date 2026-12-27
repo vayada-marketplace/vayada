@@ -3,13 +3,16 @@
 import { useState, type FormEvent } from "react";
 import Image from "next/image";
 import { EyeIcon, EyeSlashIcon, LockClosedIcon } from "@heroicons/react/24/outline";
+import PasswordChecklist, {
+  PASSWORD_MIN_LENGTH,
+} from "@vayada/product-onboarding/PasswordChecklist";
 import { useTranslation } from "@/lib/i18n";
 import { AuthStateError, type InvitationPreview } from "@/services/auth";
 
 // The PMS team invitation page (VAY-2274), drawn after the approved Paper boards "VAY-2274 Join
 // invite": the PMS login card with a create-account and a log-in state.
 
-export const INVITE_PASSWORD_MIN_LENGTH = 10;
+export const INVITE_PASSWORD_MIN_LENGTH = PASSWORD_MIN_LENGTH;
 
 export type InviteJoinView =
   | { kind: "loading" }
@@ -250,7 +253,7 @@ function ReadyInvitation({
           value={password}
           onChange={onPasswordChange}
           autoComplete={isNew ? "new-password" : "current-password"}
-          hint={isNew ? t("auth.invite.passwordHint", { count: INVITE_PASSWORD_MIN_LENGTH }) : ""}
+          describedBy={isNew ? "invite-password-rules" : undefined}
           forgotPassword={!isNew}
         />
         {isNew && (
@@ -260,8 +263,24 @@ function ReadyInvitation({
             value={confirmPassword}
             onChange={onConfirmPasswordChange}
             autoComplete="new-password"
-            hint=""
+            describedBy="invite-password-rules"
             forgotPassword={false}
+          />
+        )}
+        {isNew && (
+          <PasswordChecklist
+            id="invite-password-rules"
+            password={password}
+            confirmPassword={confirmPassword}
+            showUnmet={false}
+            copy={{
+              minLength: t("auth.passwordRules.minLength"),
+              match: t("auth.passwordRules.match"),
+              hardToGuess: t("auth.passwordRules.hardToGuess"),
+              notLeaked: t("auth.passwordRules.notLeaked"),
+              met: t("auth.passwordRules.met"),
+              notMet: t("auth.passwordRules.notMet"),
+            }}
           />
         )}
         {error && (
@@ -294,7 +313,7 @@ function PasswordField({
   value,
   onChange,
   autoComplete,
-  hint,
+  describedBy,
   forgotPassword,
 }: {
   id: string;
@@ -302,7 +321,7 @@ function PasswordField({
   value: string;
   onChange: (value: string) => void;
   autoComplete: string;
-  hint: string;
+  describedBy?: string;
   forgotPassword: boolean;
 }) {
   const { t } = useTranslation();
@@ -320,7 +339,7 @@ function PasswordField({
           onChange={(event) => onChange(event.target.value)}
           required
           autoComplete={autoComplete}
-          aria-describedby={hint ? `${id}-hint` : undefined}
+          aria-describedby={describedBy}
           className="w-full rounded-lg border border-gray-300 px-4 py-2.5 pr-12 text-sm text-gray-900 focus:border-transparent focus:outline-none focus:ring-2 focus:ring-primary-500"
         />
         <button
@@ -332,11 +351,6 @@ function PasswordField({
           {visible ? <EyeSlashIcon className="h-5 w-5" /> : <EyeIcon className="h-5 w-5" />}
         </button>
       </div>
-      {hint && (
-        <p id={`${id}-hint`} className="mt-1.5 text-xs text-gray-500">
-          {hint}
-        </p>
-      )}
       {forgotPassword && (
         <div className="mt-2 text-right">
           <a
