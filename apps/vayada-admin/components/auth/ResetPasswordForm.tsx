@@ -44,7 +44,7 @@ function ResetPasswordFormInner({
     }
   }, [isSuccess, onSuccess]);
 
-  if (!token || linkInvalid) {
+  if ((!token || linkInvalid) && !isSuccess) {
     return (
       <div className="text-center space-y-5">
         <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4">
@@ -84,6 +84,7 @@ function ResetPasswordFormInner({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setSubmitError("");
     if (!lengthOk || !matchOk) {
       setShowUnmet(true);
@@ -91,7 +92,7 @@ function ResetPasswordFormInner({
     }
 
     setIsSubmitting(true);
-    const outcome = await confirmPasswordReset(token, password);
+    const outcome = await confirmPasswordReset(token ?? "", password);
     setIsSubmitting(false);
     if (outcome === "ok") setIsSuccess(true);
     else if (outcome === "reset_link_invalid") setLinkInvalid(true);

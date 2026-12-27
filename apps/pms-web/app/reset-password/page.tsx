@@ -36,6 +36,7 @@ function ResetPasswordContent() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
     setSubmitError("");
     if (!lengthOk || !matchOk) {
       setShowUnmet(true);
@@ -70,7 +71,7 @@ function ResetPasswordContent() {
               </p>
             </div>
 
-            {!token || linkInvalid ? (
+            {(!token || linkInvalid) && !isSuccess ? (
               <div className="space-y-5 text-center">
                 <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
                   <p className="text-sm font-medium text-red-700">
