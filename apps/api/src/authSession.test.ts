@@ -2334,14 +2334,78 @@ describe("AuthKit session routes", () => {
     });
   });
 
-  it("returns a controlled error for invalid WorkOS reset tokens", async () => {
+  it.each([
+    {
+      name: "an expired or used link (404)",
+      error: { status: 404 },
+      statusCode: 400,
+      body: {
+        state: "auth_failed",
+        code: "reset_link_invalid",
+        message: "This reset link has expired or was already used. Please request a new link.",
+      },
+    },
+    {
+      name: "a link code on 400",
+      error: { status: 400, code: "password_reset_token_expired" },
+      statusCode: 400,
+      body: expect.objectContaining({ code: "reset_link_invalid" }),
+    },
+    {
+      name: "a weak password (VAY-2747)",
+      error: { status: 422, code: "password_strength_error" },
+      statusCode: 400,
+      body: {
+        state: "auth_failed",
+        code: "password_too_weak",
+        message:
+          "This password is too easy to guess or appeared in a data leak. Try several unrelated words, or let a password manager create one.",
+      },
+    },
+    {
+      name: "a breached password listed in errors",
+      error: { status: 400, code: "invalid_request", errors: [{ code: "password_pwned" }] },
+      statusCode: 400,
+      body: expect.objectContaining({ code: "password_too_weak" }),
+    },
+    {
+      name: "a 422 whose requirements the SDK put in its message",
+      error: Object.assign(new Error(), {
+        name: "UnprocessableEntityException",
+        status: 422,
+        message: "The following requirement must be met:\n\tpassword_strength_error\n",
+      }),
+      statusCode: 400,
+      body: expect.objectContaining({ code: "password_too_weak" }),
+    },
+    {
+      name: "WorkOS down",
+      error: { status: 500 },
+      statusCode: 503,
+      body: {
+        state: "auth_unavailable",
+        code: "password_reset_unavailable",
+        message: "We couldn't reset your password just now. Please try again in a moment.",
+      },
+    },
+    {
+      name: "a 422 without a code",
+      error: { status: 422 },
+      statusCode: 503,
+      body: expect.objectContaining({ code: "password_reset_unavailable" }),
+    },
+  ])("answers a WorkOS reset refusal for $name", async ({ error, statusCode, body }) => {
+    const warn = vi.fn();
     app = buildAuthSessionApp({
       allowedOrigins: ["https://admin.booking.localhost"],
       authKitClient: createAuthKitClient({
         async resetPassword() {
-          throw { status: 404 };
+          throw error;
         },
       }),
+    });
+    app.addHook("onRequest", async (request) => {
+      request.log.warn = warn;
     });
 
     const response = await app.inject({
@@ -2349,16 +2413,39 @@ describe("AuthKit session routes", () => {
       url: "/auth/password/reset/confirm",
       headers: { origin: "https://admin.booking.localhost" },
       payload: {
-        token: "expired-reset-token",
-        newPassword: "new-secure-password",
+        token: "secret-reset-token",
+        newPassword: "secret-new-password",
       },
+    });
+
+    expect(response.statusCode).toBe(statusCode);
+    expect(response.json()).toEqual(body);
+    expect(warn).toHaveBeenCalledWith(expect.anything(), "WorkOS password reset failed");
+    const log = JSON.stringify(warn.mock.calls);
+    expect(log).not.toContain("secret-reset-token");
+    expect(log).not.toContain("secret-new-password");
+  });
+
+  it("refuses a reset password shorter than 10 characters before calling WorkOS", async () => {
+    const resetPassword = vi.fn();
+    app = buildAuthSessionApp({
+      allowedOrigins: ["https://admin.booking.localhost"],
+      authKitClient: createAuthKitClient({ resetPassword }),
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/auth/password/reset/confirm",
+      headers: { origin: "https://admin.booking.localhost" },
+      payload: { token: "password-reset-token", newPassword: "nine-char" },
     });
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
       state: "auth_failed",
-      message: "Invalid or expired reset token. Please request a new password reset link.",
+      message: "Password must be at least 10 characters long.",
     });
+    expect(resetPassword).not.toHaveBeenCalled();
   });
 
   it("completes PMS signup when the WorkOS user webhook arrives before verification", async () => {

@@ -33,4 +33,23 @@ describe("workosErrorDiagnostics", () => {
       "{}",
     );
   });
+  it("reads the requirement codes the SDK folds into a 422 message, and nothing else", () => {
+    const error = Object.assign(new Error(), {
+      name: "UnprocessableEntityException",
+      status: 422,
+      message:
+        "The following requirements must be met:\n\tpassword_too_weak\n\tprivate@example.test\n",
+    });
+    expect(workosErrorDiagnostics(error)).toEqual({
+      code: undefined,
+      errorCodes: ["password_too_weak"],
+      status: 422,
+      requestId: undefined,
+    });
+    expect(
+      workosErrorDiagnostics(
+        Object.assign(new Error("\tsecret_code"), { name: "BadRequestException", status: 400 }),
+      ).errorCodes,
+    ).toBeUndefined();
+  });
 });
