@@ -52,6 +52,7 @@ import {
   type SelfServeRetryRefusal,
   type SelfServeStartRefusal,
 } from "@vayada/domain-pms-channex";
+import { selfServeRunnerCondition } from "./channexSelfServeHotels.js";
 
 // The 409 codes come from the shared contract, so the screens word every one of them.
 export type ChannexSelfServeStartResult =
@@ -126,7 +127,9 @@ export type ChannexSelfServeSetupDependencies = Readonly<{
   pool: Pool;
   readiness: ChannexSelfServeReadinessReader;
   /** The pilot list: a hotel taken off it stops moving (its row stays as it is). */
-  pilotIds: () => readonly string[];
+  pilotIds: () => readonly string[] | null;
+  /** Hotels the runner never moves, also with every hotel open (channexSelfServeHotels.ts). */
+  neverIds?: () => readonly string[];
   /** One Channex GET (the property's currency and cut-off); never a write. */
   channexGet: (path: string) => Promise<unknown>;
   /** Called after a claim became self-serve, so the hotel is owned before the next worker claim. */
@@ -367,13 +370,14 @@ export function createChannexSelfServeSetup(dependencies: ChannexSelfServeSetupD
     /** The pilot hotels whose set-up is running, oldest step first (the runner's work list). */
     async running(limit = 20): Promise<string[]> {
       const pilot = dependencies.pilotIds();
-      if (!pilot.length) return [];
+      if (pilot && !pilot.length) return [];
+      const never = dependencies.neverIds?.() ?? [];
       return (
         await pool.query<{ propertyId: string }>(
           `SELECT property_id::text AS "propertyId" FROM pms.channex_self_serve_setups
-           WHERE status = 'running' AND property_id = ANY($2::uuid[])
+           WHERE status = 'running' AND ${selfServeRunnerCondition(2, 3)}
            ORDER BY step_started_at LIMIT $1`,
-          [limit, pilot],
+          [limit, pilot, never],
         )
       ).rows.map((row) => row.propertyId);
     },

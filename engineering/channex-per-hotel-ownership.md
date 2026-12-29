@@ -215,7 +215,16 @@ The OTA has already confirmed the booking, so a refusal must never be silent (VA
    `PMS_CHANNEX_SELF_SERVE=true` (404 otherwise; a runtime without the PMS calendar readers fails at
    startup), for everyone who reads the Channel manager page. Only hotels on
    `PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS` (the pilot list) are checked; others read
-   `available: false`. It checks what the set-up depends on, read the same way: sellable room types
+   `available: false`. With `PMS_CHANNEX_SELF_SERVE_ALL_OWNERS=true` instead (VAY-2652; the API
+   refuses to start with a list next to it, so the platform change sets one and empties the other)
+   every hotel takes part except the listed owned hotels, the reserved test identities and any
+   hotel with a Channex claim the set-up didn't make (a handover, a staff enable), a Channex
+   connection or an import from the old system; those keep the normal page and never run the ready
+   check. The same check guards Start, Retry and every channel action, Pause included, and the
+   runners skip the never list. Airbnb stays closed for every hotel (`airbnb_not_available_yet`).
+   Rollback: switch self-serve off, close sales, wait for the stop-sell, revoke, revoke the grant.
+   Don't go back to a pilot list while any hotel outside it has a `self_serve` claim: off the list
+   its owner can't pause and a running pause stops moving. It checks what the set-up depends on, read the same way: sellable room types
    (the provisioning query); a real, current published price for each (not the first run's
    placeholder, no moved source, no published room that is no longer active, and a readable
    freshness report: offer creation refuses the others as `owner_unavailable`); inventory ready for

@@ -59,6 +59,8 @@ export type PmsChannexManagementRoutesOptions = {
   selfServe?: Readonly<{
     readiness: ChannexSelfServeReadinessReader;
     propertyIds: readonly string[];
+    /** Whether the hotel may take part (channexSelfServeHotels.ts selfServeAllows); without it, the pilot list. */
+    allows?: (propertyId: string) => Promise<boolean>;
     /** VAY-2656 part 2b: Start, the set-up's status and Retry (screen 2). */
     setup?: {
       get(propertyId: string): Promise<ChannexSelfServeSetup | null>;
@@ -74,6 +76,11 @@ export async function registerPmsChannexManagementRoutes(
   app: FastifyInstance,
   options: PmsChannexManagementRoutesOptions,
 ): Promise<void> {
+  // VAY-2652: the pilot list, or every hotel owner but the ones we own and the reserved test hotels.
+  const selfServeOpenFor = (propertyId: string): Promise<boolean> =>
+    options.selfServe?.allows
+      ? options.selfServe.allows(propertyId)
+      : Promise.resolve(Boolean(options.selfServe?.propertyIds.includes(propertyId.toLowerCase())));
   app.addHook("onClose", async () => {
     await options.repository.close?.();
     await options.commandPort?.close?.();
@@ -267,9 +274,10 @@ export async function registerPmsChannexManagementRoutes(
   );
 
   // VAY-2656 (self-serve part 2, screen 1): the ready check for connecting Booking.com and Airbnb.
-  // Everyone who reads the Channel manager page sees it; only the account owner may start. During the
-  // pilot only pilot hotels are checked (the price check takes the publication's row locks briefly);
-  // the others read `available: false`. Unknown (404) while self-serve set-up is off.
+  // Everyone who reads the Channel manager page sees it; only the account owner may start. Only hotels
+  // that may take part are checked (the price check takes the publication's row locks briefly): the
+  // pilot list, or every hotel but the ones we own and the reserved test hotels; the others read
+  // `available: false`. Unknown (404) while self-serve set-up is off.
   app.get<{ Params: { propertyId: string } }>(
     "/properties/:propertyId/channel-manager/self-serve",
     async (request, reply) => {
@@ -290,7 +298,7 @@ export async function registerPmsChannexManagementRoutes(
       reply.header("Cache-Control", "private, no-store");
       if (!options.selfServe) return reply.code(404).send({ code: "self_serve_unavailable" });
       const owner = await isAccountOwner(request, propertyId, options.propertyAccessRepository);
-      if (!options.selfServe.propertyIds.includes(propertyId.toLowerCase()))
+      if (!(await selfServeOpenFor(propertyId)))
         return { available: false, owner, canStart: false };
       const readiness = await options.selfServe.readiness.read(propertyId);
       if (!readiness) return reply.code(404).send({ code: "property_not_found" });
@@ -343,7 +351,7 @@ export async function registerPmsChannexManagementRoutes(
         );
         if (!options.selfServe?.setup)
           return reply.code(404).send({ code: "self_serve_unavailable" });
-        if (!options.selfServe.propertyIds.includes(propertyId.toLowerCase()))
+        if (!(await selfServeOpenFor(propertyId)))
           return reply.code(409).send({ code: "not_in_pilot" });
         const result =
           action === "start"
@@ -396,7 +404,7 @@ export async function registerPmsChannexManagementRoutes(
       await reply.code(404).send({ code: "self_serve_unavailable" });
       return null;
     }
-    if (action && !options.selfServe!.propertyIds.includes(propertyId.toLowerCase())) {
+    if (action && !(await selfServeOpenFor(propertyId))) {
       await reply.code(409).send({ code: "not_in_pilot" });
       return null;
     }

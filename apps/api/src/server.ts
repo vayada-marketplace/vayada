@@ -243,6 +243,7 @@ import {
   createChannexSelfServeSetup,
 } from "./domains/channexSelfServeSetup.js";
 import { readSelfServeUnplacedBookingAlerts } from "./domains/channexSelfServeBookingsStep.js";
+import { selfServeAllows, type ChannexSelfServeHotels } from "./domains/channexSelfServeHotels.js";
 import { createChannexSelfServeChannelsPort } from "./domains/channexSelfServeChannelsPort.js";
 import { createSelfServePauseStoppedAlert } from "./domains/channexSelfServePauseAlert.js";
 import { createChannexSelfServeChannelClient } from "./integrations/channexSelfServeChannelClient.js";
@@ -1744,12 +1745,24 @@ if (
 const channexSelfServePool = channexSelfServeReadiness
   ? new pg.Pool({ connectionString: targetDatabaseUrl, max: 3, connectionTimeoutMillis: 5_000 })
   : undefined;
+// VAY-2652: the pilot list, or every hotel owner (PMS_CHANNEX_SELF_SERVE_ALL_OWNERS); never the listed
+// owned hotels or the reserved test identities. With every owner a claimed hotel is refused too.
+const channexSelfServeHotels: ChannexSelfServeHotels = {
+  only: config.channexManagement.selfServeAllOwners
+    ? null
+    : (config.channexManagement.selfServePropertyIds ?? []),
+  never: [
+    ...(config.channexManagement.ownedPropertyIds ?? []),
+    ...channexExcludedIds(config.channexManagement.apiBaseUrl),
+  ],
+};
 const channexSelfServeSetup =
   channexSelfServeReadiness && channexSelfServePool
     ? createChannexSelfServeSetup({
         pool: channexSelfServePool,
         readiness: channexSelfServeReadiness,
-        pilotIds: () => config.channexManagement.selfServePropertyIds ?? [],
+        pilotIds: () => channexSelfServeHotels.only,
+        neverIds: () => channexSelfServeHotels.never,
         channexGet: createChannexSelfServeGet(
           config.channexManagement.apiBaseUrl!,
           config.channexManagement.apiKey!,
@@ -1783,7 +1796,8 @@ const channexSelfServeChannels =
   channexSelfServePool && channexSelfServePmsOrigin
     ? createChannexSelfServeChannelsPort({
         pool: channexSelfServePool,
-        pilotIds: () => config.channexManagement.selfServePropertyIds ?? [],
+        pilotIds: () => channexSelfServeHotels.only,
+        neverIds: () => channexSelfServeHotels.never,
         pmsWebOrigin: channexSelfServePmsOrigin,
         channex: createChannexSelfServeChannelClient({
           apiBaseUrl: config.channexManagement.apiBaseUrl!,
@@ -2761,6 +2775,8 @@ const app = buildApp({
           ? {
               readiness: channexSelfServeReadiness,
               propertyIds: config.channexManagement.selfServePropertyIds ?? [],
+              allows: (propertyId: string) =>
+                selfServeAllows(channexSelfServePool!, channexSelfServeHotels, propertyId),
               setup: channexSelfServeSetup,
               channels: channexSelfServeChannels?.port,
             }

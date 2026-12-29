@@ -66,6 +66,7 @@ import {
   selfServeUser,
   type SelfServeRefused,
 } from "./channexSelfServeLease.js";
+import { selfServeRunnerCondition } from "./channexSelfServeHotels.js";
 
 const HOTEL_ID = /^[1-9][0-9]{0,19}$/;
 /** After a create went out, how long Channex gets to show the channel before another create. */
@@ -99,7 +100,9 @@ export type ChannexSelfServeConnectDependencies = Readonly<{
   /** pms-web's origin: Airbnb sends the owner back to its airbnb-return page. */
   pmsWebOrigin: string;
   /** The pilot list: a hotel taken off it stops moving (its row stays as it is). */
-  pilotIds: () => readonly string[];
+  pilotIds: () => readonly string[] | null;
+  /** Hotels the runner never moves, also with every hotel open (channexSelfServeHotels.ts). */
+  neverIds?: () => readonly string[];
   /** Only tests open what's closed. */
   closed?: typeof SELF_SERVE_CONNECT_CLOSED;
 }>;
@@ -678,12 +681,13 @@ export function createChannexSelfServeConnect(dependencies: ChannexSelfServeConn
     /** The pilot hotels with a channel still connecting, longest waiting first. */
     async running(limit = 20): Promise<string[]> {
       const pilot = dependencies.pilotIds();
-      if (!pilot.length) return [];
+      if (pilot && !pilot.length) return [];
+      const never = dependencies.neverIds?.() ?? [];
       const { rows } = await pool.query<{ propertyId: string }>(
         `SELECT property_id::text AS "propertyId" FROM pms.channex_self_serve_channels
-          WHERE phase = 'connecting' AND problem IS NULL AND property_id = ANY($2::uuid[])
+          WHERE phase = 'connecting' AND problem IS NULL AND ${selfServeRunnerCondition(2, 3)}
           GROUP BY property_id ORDER BY min(phase_started_at) LIMIT $1`,
-        [limit, pilot],
+        [limit, pilot, never],
       );
       return rows.map((row) => row.propertyId);
     },

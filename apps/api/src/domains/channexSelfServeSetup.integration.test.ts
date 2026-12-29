@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ChannexSelfServeReadiness } from "./channexSelfServeReadiness.js";
 import { createChannexSelfServeSetup } from "./channexSelfServeSetup.js";
+import { selfServeAllows, type ChannexSelfServeHotels } from "./channexSelfServeHotels.js";
 import { enqueuePmsChannexManagementCommandInTransaction } from "./pmsChannexManagementCommandStore.js";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -169,6 +170,19 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
     expect(await setup.running()).toContain(id);
     pilot.splice(pilot.indexOf(id), 1);
     expect(await setup.running()).not.toContain(id);
+    // VAY-2652: with every owner (no list) it moves the hotel, but never one on the never list.
+    const never: string[] = [];
+    const everyOwner = createChannexSelfServeSetup({
+      pool: db,
+      readiness,
+      pilotIds: () => null,
+      neverIds: () => never,
+      channexGet,
+      ownershipChanged,
+    });
+    expect(await everyOwner.running()).toContain(id);
+    never.push(id);
+    expect(await everyOwner.running()).not.toContain(id);
   });
 
   it("stops when Channex holds the property in another currency", async () => {
@@ -301,6 +315,44 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
         ])
       ).rows[0].claim_state,
     ).toBe("released");
+  });
+
+  it("opens to every owner but hotels we run (VAY-2652)", async () => {
+    const every = { only: null, never: [] as string[] };
+    const allows = (id: string, hotels: ChannexSelfServeHotels = every) =>
+      selfServeAllows(db, hotels, id);
+    // A fresh hotel; the never list and the pilot list still decide first.
+    const { id: fresh } = await hotel();
+    expect(await allows(fresh)).toBe(true);
+    expect(await allows(fresh, { only: null, never: [fresh] })).toBe(false);
+    expect(await allows(fresh, { only: [], never: [] })).toBe(false);
+    // The hotel's own set-up: its enable claim (recorded or not yet), then self-serve.
+    const { id: own } = await hotel();
+    await setup.start(context, own);
+    await enabled(own);
+    expect(await allows(own)).toBe(true);
+    const { id: selfServe } = await hotel();
+    await enabled(selfServe, "self_serve");
+    expect(await allows(selfServe)).toBe(true);
+    // Anything else: a staff enable, a handover, a released claim. (A connection always has a claim.)
+    const { id: staff } = await hotel();
+    await enabled(staff);
+    expect(await allows(staff)).toBe(false);
+    const { id: handover } = await hotel();
+    await enabled(handover, "handover");
+    expect(await allows(handover)).toBe(false);
+    // (A claim alone: a connection next to a released claim breaks later suites' connection updates.)
+    const { id: released } = await hotel();
+    await db.query(
+      `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+       VALUES($1,'channex',$2,'active','self_serve')`,
+      [released, randomUUID()],
+    );
+    await db.query(
+      "UPDATE pms.channel_binding_claims SET claim_state='released',claim_source=claim_source WHERE property_id=$1",
+      [released],
+    );
+    expect(await allows(released)).toBe(false);
   });
 
   it("stops a failed or overdue step with a code, and Retry queues the step's work again", async () => {

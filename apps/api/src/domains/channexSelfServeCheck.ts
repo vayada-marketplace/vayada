@@ -81,6 +81,7 @@ import { lockPublishedPricingRooms } from "./pmsPublishedPricingRooms.js";
 import type { PricingPublicationFreshness } from "./pricingPublicationFreshness.js";
 import { channexConfigurationMatches } from "./replacementPricingOfferOwners.js";
 import { readCurrentPricingSnapshot } from "./replacementPricingSnapshot.js";
+import { selfServeRunnerCondition } from "./channexSelfServeHotels.js";
 
 /** How long a check may take, from its start (or its Retry), before it stops for the owner's Retry. It waits for a
  * booking-feed pull (every 5 minutes) and for the hotel's sync jobs. */
@@ -124,7 +125,9 @@ export type ChannexSelfServeCheckDependencies = Readonly<{
   /** Whether the hotel's published prices are still what it has (readPricingPublicationFreshness). */
   freshness: (propertyId: string) => Promise<PricingPublicationFreshness | null>;
   /** The pilot list: a hotel taken off it stops moving (its check stays as it is). */
-  pilotIds: () => readonly string[];
+  pilotIds: () => readonly string[] | null;
+  /** Hotels the runner never moves, also with every hotel open (channexSelfServeHotels.ts). */
+  neverIds?: () => readonly string[];
   /** The Channel manager's Retry import, as the owner, for the channel's bookings that couldn't be placed
    * (`readSelfServeUnplacedBookingAlerts`): a new check tries them again (the contract's "Check again"). Absent
    * where this API can't import bookings. */
@@ -792,12 +795,13 @@ export function createChannexSelfServeCheck(dependencies: ChannexSelfServeCheckD
     /** The pilot hotels with a check running, longest waiting first. */
     async running(limit = 20): Promise<string[]> {
       const pilot = dependencies.pilotIds();
-      if (!pilot.length) return [];
+      if (pilot && !pilot.length) return [];
+      const never = dependencies.neverIds?.() ?? [];
       const { rows } = await pool.query<{ propertyId: string }>(
         `SELECT property_id::text AS "propertyId" FROM pms.channex_self_serve_channels
-          WHERE phase = 'checking' AND problem IS NULL AND property_id = ANY($2::uuid[])
+          WHERE phase = 'checking' AND problem IS NULL AND ${selfServeRunnerCondition(2, 3)}
           GROUP BY property_id ORDER BY min(phase_started_at) LIMIT $1`,
-        [limit, pilot],
+        [limit, pilot, never],
       );
       return rows.map((row) => row.propertyId);
     },

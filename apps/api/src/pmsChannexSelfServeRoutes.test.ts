@@ -187,6 +187,37 @@ describe("Self-serve set-up routes (VAY-2656)", () => {
     }
   });
 
+  it("asks the hotels check, not the list, when every owner may take part (VAY-2652)", async () => {
+    const allows = vi.fn(async (id: string) => id === propertyId);
+    let harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [],
+      ready,
+      true,
+      undefined,
+      allows,
+    );
+    app = harness.app;
+    let response = await app.inject({ method: "POST", url: start, headers });
+    expect(response.statusCode).toBe(202);
+    expect(harness.setup.start).toHaveBeenCalledTimes(1);
+    expect(allows).toHaveBeenCalledWith(propertyId);
+    await app.close();
+    // A hotel the check refuses (owned, claimed or a reserved test hotel) starts nothing.
+    harness = await testApp(
+      { permissions: OWNER, relationship: "owner" },
+      [propertyId],
+      ready,
+      true,
+      undefined,
+      async () => false,
+    );
+    app = harness.app;
+    response = await app.inject({ method: "POST", url: start, headers });
+    expect([response.statusCode, response.json()]).toEqual([409, { code: "not_in_pilot" }]);
+    expect(harness.setup.start).not.toHaveBeenCalled();
+  });
+
   it("starts nothing off the pilot list, and is unknown while the set-up is off", async () => {
     let harness = await testApp({ permissions: OWNER, relationship: "owner" }, [otherPropertyId]);
     app = harness.app;
@@ -569,6 +600,7 @@ async function testApp(
   readiness: ChannexSelfServeReadiness | null = ready,
   withSetup = true,
   channels?: ChannexSelfServeChannelsPort,
+  allows?: (propertyId: string) => Promise<boolean>,
 ) {
   const read = vi.fn().mockResolvedValue(readiness);
   const setup = {
@@ -647,6 +679,7 @@ async function testApp(
             selfServe: {
               readiness: { read },
               propertyIds: pilot,
+              ...(allows ? { allows } : {}),
               ...(withSetup ? { setup } : {}),
               ...(channels ? { channels } : {}),
             },
