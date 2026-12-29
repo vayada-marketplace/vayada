@@ -30,6 +30,14 @@ import { TEST_HOTEL_IDS } from "./pricingPublicationFreshness.js";
  *   A hotel before go-live is left out, and so are offers the hotel removed or switched off.
  * - offer_create_stuck (VAY-2731): an offer's create in Channex is pending and its first create attempt is over an
  *   hour old. A create the sync never started is `sync_stuck` or the pricing check's `channex_offers`.
+ * The laptop checks moved here (2026-12-29): the Inbox daily check (VAY-2605) and the after-release check:
+ * - feed_stale: a served hotel whose booking-feed pulls run (every 5 minutes) has had no successful pull for over
+ *   an hour. OTA bookings, changes and cancellations don't come in.
+ * - jobs_failed: each Channex job (webhooks and management queues) that failed for good in the last 24 hours, once.
+ *   Full price syncs are left out (the pricing check's `channex_failed`), and so are feed pulls (`feed_stale`).
+ * - replies_late: staff messages to guests (OTA or email) waiting over an hour to be sent.
+ * - replies_failed: each staff message to a guest held or failed in the last 7 days, once.
+ * - self_serve_stuck: a self-serve channel going live, pausing, or running its go-live check for over an hour.
  */
 export type DeliveryCheckKind =
   | "sync_stuck"
@@ -40,7 +48,12 @@ export type DeliveryCheckKind =
   | "drift_more"
   | "drift_fewer"
   | "offers_closed"
-  | "offer_create_stuck";
+  | "offer_create_stuck"
+  | "feed_stale"
+  | "jobs_failed"
+  | "replies_late"
+  | "replies_failed"
+  | "self_serve_stuck";
 
 export type DeliveryCheckResult = MonitoredResult &
   Readonly<{ kind: DeliveryCheckKind; count: number; since?: Date; first?: string }>;
@@ -61,6 +74,26 @@ export type DeliveryProblems = Readonly<{
   >;
   lateEmails: { count: number; since?: Date };
   failedEmails: readonly { id: string; type: string; at: Date }[];
+  /** Served hotels whose booking-feed pulls run, and whether one succeeded in the last hour. */
+  feed: ReadonlyMap<string, { stale: boolean; lastPulled: Date | null }>;
+  failedJobs: readonly { id: string; type: string; at: Date; hotel: string | null }[];
+  lateReplies: { count: number; since?: Date };
+  failedReplies: readonly {
+    id: string;
+    state: string;
+    reason: string | null;
+    at: Date;
+    hotel: string;
+  }[];
+  /** Every self-serve channel; `stuck` when it has moved for over an hour without finishing. */
+  selfServe: readonly {
+    propertyId: string;
+    hotel: string;
+    ota: string;
+    phase: string;
+    stuck: boolean;
+    since: Date;
+  }[];
   names: ReadonlyMap<string, string>;
   /** Parts that couldn't be read this run: unknown, so left out rather than reported as fixed. */
   unread: Readonly<{
@@ -70,6 +103,10 @@ export type DeliveryProblems = Readonly<{
     late: boolean;
     drift: boolean;
     offers: boolean;
+    feed: boolean;
+    jobs: boolean;
+    replies: boolean;
+    selfServe: boolean;
   }>;
 }>;
 
@@ -240,6 +277,61 @@ const FAILED_EMAILS_SQL = `SELECT id::text AS id, job_type AS type, finished_at 
      AND status = 'dead_lettered' AND finished_at > now() - interval '24 hours'
    ORDER BY finished_at`;
 
+/** Served hotels with booking-feed pull jobs (the pull runs only for hotels the target owns; its own prune keeps
+ * 2 days of rows, so a stopped loop still shows). Stale: no pull succeeded in the last hour, and the first pull job
+ * is over an hour old (a hotel just handed over isn't stale yet). */
+const FEED_SQL = `SELECT pull.property_id::text AS "propertyId",
+         NOT coalesce(bool_or(pull.status = 'succeeded' AND pull.finished_at > now() - interval '1 hour'), false)
+           AND min(pull.created_at) < now() - interval '1 hour' AS stale,
+         max(pull.finished_at) FILTER (WHERE pull.status = 'succeeded') AS "lastPulled"
+    FROM platform.jobs pull
+   WHERE pull.queue_name = 'pms.channex.webhooks' AND pull.job_type = 'channex.pull-booking-feed'
+     AND ${SERVED_SQL("pull.property_id")}
+   GROUP BY pull.property_id`;
+
+/** Channex jobs failed for good in the last 24 hours, without full price syncs and feed pulls (reported by their own
+ * kinds) and without test hotels. A job with no hotel (some webhook ingests) counts too. */
+const FAILED_JOBS_SQL = `SELECT job.id::text AS id, job.job_type AS type, job.finished_at AS at,
+         (SELECT hotel.display_name FROM hotel_catalog.properties hotel
+           WHERE hotel.id = job.property_id) AS name, job.property_id::text AS "propertyId"
+    FROM platform.jobs job
+   WHERE job.queue_name IN ('pms.channex.webhooks', 'pms.channex.management')
+     AND job.status = 'dead_lettered' AND job.finished_at > now() - interval '24 hours'
+     AND job.job_type <> 'channex.pull-booking-feed'
+     AND NOT (${PRICE_SYNC_SQL("job")})
+     AND (job.property_id IS NULL OR NOT (job.property_id::text = ANY($1::text[])))
+   ORDER BY job.finished_at`;
+
+/** Staff messages to guests (OTA or email) still waiting to be sent an hour after they were written. The delivery
+ * worker tries 5 times within minutes, so this is a stopped worker or a stuck job. */
+const LATE_REPLIES_SQL = `SELECT count(*)::int AS count, min(message.received_at) AS since
+    FROM pms.messages message
+   WHERE message.direction = 'outbound' AND message.delivery_state IN ('queued', 'retrying')
+     AND message.received_at < now() - interval '1 hour'
+     AND NOT (message.property_id::text = ANY($1::text[]))`;
+
+/** Staff messages to guests held or failed (pmsInboxDelivery.ts), written in the last 7 days. */
+const FAILED_REPLIES_SQL = `SELECT message.id::text AS id, message.delivery_state AS state,
+         message.delivery_reason_code AS reason, message.received_at AS at,
+         message.property_id::text AS "propertyId", hotel.display_name AS name
+    FROM pms.messages message
+    LEFT JOIN hotel_catalog.properties hotel ON hotel.id = message.property_id
+   WHERE message.direction = 'outbound' AND message.delivery_state IN ('held', 'failed')
+     AND message.received_at > now() - interval '7 days'
+     AND NOT (message.property_id::text = ANY($1::text[]))
+   ORDER BY message.received_at`;
+
+/** Every self-serve channel (selfServe.ts phases). Going live and pausing run by themselves; so does a go-live check
+ * without a problem (with one it waits for the hotel's Retry). Connecting waits for Airbnb's sign-in: left out. */
+const SELF_SERVE_SQL = `SELECT channel.property_id::text AS "propertyId", channel.ota, channel.phase,
+         (channel.phase IN ('going_live', 'pausing') OR (channel.phase = 'checking' AND channel.problem IS NULL))
+           AND channel.phase_started_at < now() - interval '1 hour' AS stuck,
+         channel.phase_started_at AS since, hotel.display_name AS name
+    FROM pms.channex_self_serve_channels channel
+    LEFT JOIN hotel_catalog.properties hotel ON hotel.id = channel.property_id
+   WHERE NOT (channel.property_id::text = ANY($1::text[]))
+   ORDER BY channel.property_id, channel.ota`;
+
 /** Each read in its own bounded read-only transaction, the booking-email ones first, so a failing Channex read
  * can't hide them; a failed Channex read leaves that part out of the run (logged by the caller). */
 export async function readDeliveryProblems(
@@ -277,6 +369,34 @@ export async function readDeliveryProblems(
     FAILED_EMAILS_SQL,
     emailParams,
   );
+  const lateReplies = await read<{ count: number; since: Date | null }>(
+    "replies_late",
+    LATE_REPLIES_SQL,
+    [TEST_IDS],
+  );
+  const failedReplies = await read<{
+    id: string;
+    state: string;
+    reason: string | null;
+    at: Date;
+    propertyId: string;
+    name: string | null;
+  }>("replies_failed", FAILED_REPLIES_SQL, [TEST_IDS]);
+  const failedJobs = await read<{
+    id: string;
+    type: string;
+    at: Date;
+    propertyId: string | null;
+    name: string | null;
+  }>("jobs_failed", FAILED_JOBS_SQL, [TEST_IDS]);
+  const selfServe = await read<{
+    propertyId: string;
+    ota: string;
+    phase: string;
+    stuck: boolean;
+    since: Date;
+    name: string | null;
+  }>("self_serve_stuck", SELF_SERVE_SQL, [TEST_IDS]);
   const hotels = await read<{ id: string; name: string | null }>("hotels", HOTELS_SQL, [TEST_IDS]);
   const stuck = hotels
     ? await read<{ propertyId: string; count: number; since: Date }>(
@@ -321,6 +441,15 @@ export async function readDeliveryProblems(
         stuckSince: Date | null;
       }>("offers", OFFERS_SQL, [TEST_IDS])
     : undefined;
+  const feed = hotels
+    ? await read<{ propertyId: string; stale: boolean; lastPulled: Date | null }>(
+        "feed_stale",
+        FEED_SQL,
+        [TEST_IDS],
+      )
+    : undefined;
+  const label = (name: string | null, id: string | null) =>
+    id ? `${name ?? "Hotel"} (${id})` : "No hotel";
   return {
     channexHotels: hotels?.map((row) => row.id) ?? [],
     names: new Map(hotels?.flatMap((row) => (row.name ? [[row.id, row.name] as const] : [])) ?? []),
@@ -340,6 +469,37 @@ export async function readDeliveryProblems(
     ),
     lateEmails: { count: late?.[0]?.count ?? 0, since: late?.[0]?.since ?? undefined },
     failedEmails: failed ?? [],
+    feed: new Map(
+      feed?.map((row) => [row.propertyId, { stale: row.stale, lastPulled: row.lastPulled }]),
+    ),
+    failedJobs:
+      failedJobs?.map((row) => ({
+        id: row.id,
+        type: row.type,
+        at: row.at,
+        hotel: row.propertyId ? label(row.name, row.propertyId) : null,
+      })) ?? [],
+    lateReplies: {
+      count: lateReplies?.[0]?.count ?? 0,
+      since: lateReplies?.[0]?.since ?? undefined,
+    },
+    failedReplies:
+      failedReplies?.map((row) => ({
+        id: row.id,
+        state: row.state,
+        reason: row.reason,
+        at: row.at,
+        hotel: label(row.name, row.propertyId),
+      })) ?? [],
+    selfServe:
+      selfServe?.map((row) => ({
+        propertyId: row.propertyId,
+        hotel: label(row.name, row.propertyId),
+        ota: row.ota,
+        phase: row.phase,
+        stuck: row.stuck,
+        since: row.since,
+      })) ?? [],
     offers: new Map(
       offers?.map((row) => [
         row.propertyId,
@@ -358,6 +518,10 @@ export async function readDeliveryProblems(
       late: !late,
       drift: !drift,
       offers: !offers,
+      feed: !feed,
+      jobs: !failedJobs,
+      replies: !lateReplies,
+      selfServe: !selfServe,
     },
   };
 }
@@ -422,6 +586,17 @@ export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckR
         },
       );
     }
+    const pulls = problems.feed.get(id);
+    if (!unread.feed && pulls) {
+      results.push({
+        key: `${id}:feed_stale`,
+        name,
+        kind: "feed_stale",
+        ok: !pulls.stale,
+        count: pulls.stale ? 1 : 0,
+        since: pulls.lastPulled ?? undefined,
+      });
+    }
     if (!unread.drift) {
       for (const direction of ["more", "fewer"] as const) {
         const open = problems.drift.get(`${id}:${direction}`);
@@ -458,6 +633,50 @@ export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckR
       since: email.at,
     });
   }
+  for (const job of problems.failedJobs) {
+    results.push({
+      key: `channex_job:${job.id}:failed`,
+      name: `${job.hotel ?? "No hotel"}: Channex job ${job.type} (job ${job.id})`,
+      kind: "jobs_failed",
+      ok: false,
+      count: 1,
+      since: job.at,
+    });
+  }
+  if (!unread.replies) {
+    results.push({
+      key: "inbox_replies:late",
+      name: "Inbox replies",
+      kind: "replies_late",
+      ok: problems.lateReplies.count === 0,
+      count: problems.lateReplies.count,
+      since: problems.lateReplies.since,
+    });
+  }
+  for (const reply of problems.failedReplies) {
+    results.push({
+      key: `inbox_reply:${reply.id}:${reply.state}`,
+      name: `${reply.hotel}: Inbox reply (message ${reply.id})`,
+      kind: "replies_failed",
+      ok: false,
+      count: 1,
+      since: reply.at,
+      first: `${reply.state}${reply.reason ? `, ${reply.reason}` : ""}`,
+    });
+  }
+  if (!unread.selfServe) {
+    for (const channel of problems.selfServe) {
+      results.push({
+        key: `self_serve:${channel.propertyId}:${channel.ota}`,
+        name: `${channel.hotel} ${channel.ota === "airbnb" ? "Airbnb" : "Booking.com"}`,
+        kind: "self_serve_stuck",
+        ok: !channel.stuck,
+        count: channel.stuck ? 1 : 0,
+        since: channel.since,
+        first: channel.phase,
+      });
+    }
+  }
   return results;
 }
 
@@ -487,6 +706,16 @@ function problemText(result: DeliveryCheckResult): string {
       return `${result.name}: Channex shows fewer free rooms than the PMS on ${result.count} night(s) from ${result.first}, still wrong at the drift check's next look${utc(result.since)}. Sales are lost, or an OTA booking hasn't come in yet.`;
     case "emails_failed":
       return `${result.name}: failed for good at ${result.since?.toISOString().slice(0, 16)}Z (platform.jobs, status dead_lettered). The guest or hotel didn't get it.`;
+    case "feed_stale":
+      return `${result.name}: no booking-feed pull from Channex has succeeded for over an hour (last ${result.since ? `${result.since.toISOString().slice(0, 16)}Z` : "never"}). OTA bookings, changes and cancellations don't come in. Check the Channex worker log.`;
+    case "jobs_failed":
+      return `${result.name}: failed for good at ${result.since?.toISOString().slice(0, 16)}Z (platform.jobs, status dead_lettered). platform.job_attempts of that job has the error.`;
+    case "replies_late":
+      return `${result.name}: ${result.count} staff message(s) to guests waiting over an hour to be sent${utc(result.since)}. Check next-api's Inbox delivery worker.`;
+    case "replies_failed":
+      return `${result.name}: ${result.first} (written ${result.since?.toISOString().slice(0, 16)}Z). The guest didn't get it: the Inbox shows it to staff; tell the hotel if they haven't seen it.`;
+    case "self_serve_stuck":
+      return `${result.name}: the self-serve channel has been ${result.first} for over an hour${utc(result.since)}. Check the Channex worker log for the channel's step job.`;
   }
 }
 
@@ -500,6 +729,11 @@ const FIXED_TEXT: Record<DeliveryCheckKind, string> = {
   drift_fewer: "Channex no longer shows fewer free rooms than the PMS",
   offers_closed: "every offer is open for sale again",
   offer_create_stuck: "no offer waits to be created any more",
+  feed_stale: "booking-feed pulls succeed again",
+  jobs_failed: "",
+  replies_late: "no staff message to a guest waits over an hour any more",
+  replies_failed: "",
+  self_serve_stuck: "the self-serve channel finished its step",
 };
 
 /** Emails the database alarms' address once when a problem starts and once when it's fixed, per hotel and kind. */
