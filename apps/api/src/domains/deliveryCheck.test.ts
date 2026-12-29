@@ -11,6 +11,8 @@ import type { MonitoringAlertStore } from "./monitoringAlert.js";
 const HOTEL = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const JOB = "33333333-3333-4333-8333-333333333333";
+const OTHER_JOB = "44444444-4444-4444-8444-444444444444";
+const MESSAGE = "55555555-5555-4555-8555-555555555555";
 
 const fine: DeliveryProblems = {
   channexHotels: [HOTEL, OTHER],
@@ -23,7 +25,36 @@ const fine: DeliveryProblems = {
   offers: new Map(),
   lateEmails: { count: 0 },
   failedEmails: [],
-  unread: { sync: false, sends: false, nights: false, late: false, drift: false, offers: false },
+  feed: new Map(),
+  failedJobs: [],
+  lateReplies: { count: 0 },
+  failedReplies: [],
+  selfServe: [],
+  unread: {
+    sync: false,
+    sends: false,
+    nights: false,
+    late: false,
+    drift: false,
+    offers: false,
+    feed: false,
+    jobs: false,
+    replies: false,
+    selfServe: false,
+  },
+};
+
+const allUnread = {
+  sync: true,
+  sends: true,
+  nights: true,
+  late: true,
+  drift: true,
+  offers: true,
+  feed: true,
+  jobs: true,
+  replies: true,
+  selfServe: true,
 };
 
 const memoryStore = (): MonitoringAlertStore & { saved: unknown[] } => {
@@ -56,6 +87,7 @@ describe("deliveryCheckResults", () => {
       `${OTHER}:drift_more`,
       `${OTHER}:drift_fewer`,
       "booking_emails:late",
+      "inbox_replies:late",
     ]);
     const results = deliveryCheckResults(fine);
     expect(results.every((result) => result.ok)).toBe(true);
@@ -102,9 +134,71 @@ describe("deliveryCheckResults", () => {
     const unread = keys({
       ...fine,
       lateEmails: { count: 0, since: now },
-      unread: { sync: true, sends: true, nights: true, late: true, drift: true, offers: true },
+      unread: allUnread,
     });
     expect(unread).toEqual([]);
+  });
+
+  it("checks the feed of hotels whose pulls run, each failed job and reply once, and every self-serve channel", () => {
+    const since = new Date("2026-12-29T08:00:00Z");
+    const results = deliveryCheckResults({
+      ...fine,
+      feed: new Map([
+        [HOTEL, { stale: true, lastPulled: since }],
+        [OTHER, { stale: false, lastPulled: since }],
+      ]),
+      failedJobs: [
+        { id: JOB, type: "channex.ingest-message", at: since, hotel: null },
+        { id: OTHER_JOB, type: "channex.ingest-booking", at: since, hotel: `Tiga (${HOTEL})` },
+      ],
+      lateReplies: { count: 2, since },
+      failedReplies: [
+        {
+          id: MESSAGE,
+          state: "held",
+          reason: "ota_replies_disabled",
+          at: since,
+          hotel: `Tiga (${HOTEL})`,
+        },
+      ],
+      selfServe: [
+        {
+          propertyId: OTHER,
+          hotel: `Hotel (${OTHER})`,
+          ota: "booking_com",
+          phase: "going_live",
+          stuck: true,
+          since,
+        },
+        {
+          propertyId: OTHER,
+          hotel: `Hotel (${OTHER})`,
+          ota: "airbnb",
+          phase: "live",
+          stuck: false,
+          since,
+        },
+      ],
+    });
+    expect(results.map((r) => [r.key, r.ok])).toEqual(
+      expect.arrayContaining([
+        [`${HOTEL}:feed_stale`, false],
+        [`${OTHER}:feed_stale`, true],
+        [`channex_job:${JOB}:failed`, false],
+        [`channex_job:${OTHER_JOB}:failed`, false],
+        ["inbox_replies:late", false],
+        [`inbox_reply:${MESSAGE}`, false],
+        [`self_serve:${OTHER}:booking_com`, false],
+        [`self_serve:${OTHER}:airbnb`, true],
+      ]),
+    );
+    expect(results.find((r) => r.kind === "jobs_failed")?.name).toBe(
+      `No hotel: Channex job channex.ingest-message (job ${JOB})`,
+    );
+    // A hotel without pulls (not owned by the target yet) has no feed entry.
+    expect(
+      keys({ ...fine, feed: new Map([[OTHER, { stale: false, lastPulled: null }]]) }),
+    ).not.toContain(`${HOTEL}:feed_stale`);
   });
 });
 
@@ -147,10 +241,53 @@ describe("createDeliveryCheckAlert", () => {
     expect(second?.text).toContain(`Tiga (${HOTEL}): no price sync waits over an hour any more.`);
     expect(second?.text).not.toContain("Booking email");
 
+    // The laptop checks' kinds: a failed reply emails once with its state and reason.
+    now = new Date("2026-12-18T12:30:00Z");
+    const reply = {
+      id: MESSAGE,
+      state: "failed",
+      reason: "retry_exhausted",
+      at: now,
+      hotel: `Tiga (${HOTEL})`,
+    };
+    expect(
+      await alert(
+        deliveryCheckResults({
+          ...fine,
+          failedEmails: [failed],
+          failedReplies: [reply],
+          feed: new Map([[HOTEL, { stale: true, lastPulled: null }]]),
+        }),
+      ),
+    ).toBe(true);
+    const third = send.mock.calls[2]?.[0];
+    expect(third?.subject).toBe("Vayada: 2 delivery problem(s)");
+    expect(third?.text).toContain(
+      `Tiga (${HOTEL}): Inbox reply (message ${MESSAGE}): failed, retry_exhausted (written 2026-12-18T12:30Z).`,
+    );
+    expect(third?.text).toContain(
+      `Tiga (${HOTEL}): no booking-feed pull from Channex has succeeded for over an hour (last never).`,
+    );
+    now = new Date("2026-12-18T13:45:00Z");
+    expect(
+      await alert(
+        deliveryCheckResults({
+          ...fine,
+          failedEmails: [failed],
+          failedReplies: [reply],
+          feed: new Map([[HOTEL, { stale: false, lastPulled: now }]]),
+        }),
+      ),
+    ).toBe(true);
+    expect(send.mock.calls[3]?.[0]?.text).toContain(
+      `Tiga (${HOTEL}): booking-feed pulls succeed again.`,
+    );
+    expect(send.mock.calls[3]?.[0]?.text).not.toContain("Inbox reply");
+
     // Out of the 24-hour window: nothing more for that email.
     now = new Date("2026-12-19T11:15:00Z");
     expect(await alert(deliveryCheckResults(fine))).toBe(false);
-    expect(store.saved).toHaveLength(3);
+    expect(store.saved).toHaveLength(6);
   });
 });
 
@@ -196,6 +333,48 @@ describe("readDeliveryProblems", () => {
       if (sql.includes("generate_series(0, 364)"))
         return { rows: [{ propertyId: HOTEL, nights: 5 }] };
       if (sql.includes("interval '30 minutes'")) return { rows: [{ count: 0, since: null }] };
+      if (sql.includes("'pms.channex.webhooks', 'pms.channex.management'"))
+        return {
+          rows: [
+            {
+              id: OTHER_JOB,
+              type: "channex.ingest-message",
+              at: since,
+              propertyId: null,
+              name: null,
+            },
+          ],
+        };
+      if (sql.includes("bool_or"))
+        return { rows: [{ propertyId: HOTEL, stale: true, lastPulled: since }] };
+      if (sql.includes("delivery_state IN ('queued', 'retrying')"))
+        return { rows: [{ count: 1, since }] };
+      if (sql.includes("delivery_state IN ('held', 'failed')"))
+        return {
+          rows: [
+            {
+              id: MESSAGE,
+              state: "held",
+              reason: null,
+              at: since,
+              propertyId: HOTEL,
+              name: "Tiga",
+            },
+          ],
+        };
+      if (sql.includes("channex_self_serve_channels"))
+        return {
+          rows: [
+            {
+              propertyId: OTHER,
+              ota: "booking_com",
+              phase: "pausing",
+              stuck: false,
+              since,
+              name: null,
+            },
+          ],
+        };
       if (sql.includes("dead_lettered"))
         return { rows: [{ id: JOB, type: "booking.final_confirmation", at: since }] };
       return { rows: [] };
@@ -203,9 +382,9 @@ describe("readDeliveryProblems", () => {
 
     const problems = await readDeliveryProblems(pool);
 
-    expect(calls.filter((sql) => sql === "BEGIN READ ONLY")).toHaveLength(9);
-    expect(calls.filter((sql) => sql === "COMMIT")).toHaveLength(9);
-    expect(release).toHaveBeenCalledTimes(9);
+    expect(calls.filter((sql) => sql === "BEGIN READ ONLY")).toHaveLength(14);
+    expect(calls.filter((sql) => sql === "COMMIT")).toHaveLength(14);
+    expect(release).toHaveBeenCalledTimes(14);
     expect(problems.channexHotels).toEqual([HOTEL, OTHER]);
     expect([...problems.names]).toEqual([[HOTEL, "Tiga"]]);
     expect(problems.stuckSyncs.get(HOTEL)).toEqual({ count: 1, since });
@@ -223,14 +402,25 @@ describe("readDeliveryProblems", () => {
       stuck: 0,
       stuckSince: null,
     });
-    expect(problems.unread).toEqual({
-      sync: false,
-      sends: false,
-      nights: false,
-      late: false,
-      drift: false,
-      offers: false,
-    });
+    expect(problems.feed.get(HOTEL)).toEqual({ stale: true, lastPulled: since });
+    expect(problems.failedJobs).toEqual([
+      { id: OTHER_JOB, type: "channex.ingest-message", at: since, hotel: null },
+    ]);
+    expect(problems.lateReplies).toEqual({ count: 1, since });
+    expect(problems.failedReplies).toEqual([
+      { id: MESSAGE, state: "held", reason: null, at: since, hotel: `Tiga (${HOTEL})` },
+    ]);
+    expect(problems.selfServe).toEqual([
+      {
+        propertyId: OTHER,
+        hotel: `Hotel (${OTHER})`,
+        ota: "booking_com",
+        phase: "pausing",
+        stuck: false,
+        since,
+      },
+    ]);
+    expect(problems.unread).toEqual(fine.unread);
   });
 
   it("keeps the booking-email reads when the Channex reads fail, and marks those parts unread", async () => {
@@ -248,13 +438,12 @@ describe("readDeliveryProblems", () => {
     expect(calls).toContain("ROLLBACK");
     expect(problems.lateEmails.count).toBe(2);
     expect(problems.unread).toEqual({
-      sync: true,
-      sends: true,
-      nights: true,
+      ...allUnread,
       late: false,
-      drift: true,
-      offers: true,
+      jobs: false,
+      replies: false,
+      selfServe: false,
     });
-    expect(keys(problems)).toEqual(["booking_emails:late"]);
+    expect(keys(problems)).toEqual(["booking_emails:late", "inbox_replies:late"]);
   });
 });
