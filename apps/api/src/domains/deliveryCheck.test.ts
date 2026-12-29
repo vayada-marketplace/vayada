@@ -187,7 +187,7 @@ describe("deliveryCheckResults", () => {
         [`channex_job:${JOB}:failed`, false],
         [`channex_job:${OTHER_JOB}:failed`, false],
         ["inbox_replies:late", false],
-        [`inbox_reply:${MESSAGE}:held`, false],
+        [`inbox_reply:${MESSAGE}`, false],
         [`self_serve:${OTHER}:booking_com`, false],
         [`self_serve:${OTHER}:airbnb`, true],
       ]),

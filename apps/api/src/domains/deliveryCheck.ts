@@ -277,29 +277,41 @@ const FAILED_EMAILS_SQL = `SELECT id::text AS id, job_type AS type, finished_at 
      AND status = 'dead_lettered' AND finished_at > now() - interval '24 hours'
    ORDER BY finished_at`;
 
-/** Served hotels with booking-feed pull jobs (the pull runs only for hotels the target owns; its own prune keeps
- * 2 days of rows, so a stopped loop still shows). Stale: no pull succeeded in the last hour, and the first pull job
- * is over an hour old (a hotel just handed over isn't stale yet). */
-const FEED_SQL = `SELECT pull.property_id::text AS "propertyId",
+/** Served hotels with booking-feed pull jobs on a connected connection (as the pull loop picks them; it prunes its
+ * own rows after 2 days, so a stopped loop still shows). Stale: no pull succeeded in the last hour, the first pull
+ * job is over an hour old (a hotel just handed over isn't stale yet), and the loop still queues pulls for the hotel
+ * (one created in the last 15 minutes) or queues none for any hotel (the loop itself stopped). A hotel the target
+ * stopped pulling on purpose (off its owned list) has neither and isn't stale. */
+const FEED_SQL = `WITH loop AS (
+    SELECT EXISTS (SELECT 1 FROM platform.jobs recent
+      WHERE recent.queue_name = 'pms.channex.webhooks' AND recent.job_type = 'channex.pull-booking-feed'
+        AND recent.created_at > now() - interval '15 minutes') AS queues)
+  SELECT pull.property_id::text AS "propertyId",
          NOT coalesce(bool_or(pull.status = 'succeeded' AND pull.finished_at > now() - interval '1 hour'), false)
-           AND min(pull.created_at) < now() - interval '1 hour' AS stale,
+           AND min(pull.created_at) < now() - interval '1 hour'
+           AND (bool_or(pull.created_at > now() - interval '15 minutes') OR NOT (SELECT queues FROM loop)) AS stale,
          max(pull.finished_at) FILTER (WHERE pull.status = 'succeeded') AS "lastPulled"
     FROM platform.jobs pull
    WHERE pull.queue_name = 'pms.channex.webhooks' AND pull.job_type = 'channex.pull-booking-feed'
      AND ${SERVED_SQL("pull.property_id")}
+     AND EXISTS (SELECT 1 FROM pms.channel_connections pulled
+       WHERE pulled.property_id = pull.property_id AND pulled.provider = 'channex'
+         AND pulled.connection_status = 'connected')
    GROUP BY pull.property_id`;
 
 /** Channex jobs failed for good in the last 24 hours, without full price syncs and feed pulls (reported by their own
  * kinds) and without test hotels. A job with no hotel (some webhook ingests) counts too. */
 const FAILED_JOBS_SQL = `SELECT job.id::text AS id, job.job_type AS type, job.finished_at AS at,
          (SELECT hotel.display_name FROM hotel_catalog.properties hotel
-           WHERE hotel.id = job.property_id) AS name, job.property_id::text AS "propertyId"
+           WHERE hotel.id::text = coalesce(job.property_id::text, job.payload->>'propertyId')) AS name,
+         coalesce(job.property_id::text, job.payload->>'propertyId') AS "propertyId"
     FROM platform.jobs job
    WHERE job.queue_name IN ('pms.channex.webhooks', 'pms.channex.management')
      AND job.status = 'dead_lettered' AND job.finished_at > now() - interval '24 hours'
      AND job.job_type <> 'channex.pull-booking-feed'
-     AND NOT (${PRICE_SYNC_SQL("job")})
-     AND (job.property_id IS NULL OR NOT (job.property_id::text = ANY($1::text[])))
+     AND NOT coalesce((${PRICE_SYNC_SQL("job")}), false)
+     AND NOT (coalesce(job.property_id::text, job.payload->>'propertyId', '') = ANY($1::text[]))
+     AND NOT (lower(coalesce(job.payload->>'providerPropertyId', '')) = ANY($1::text[]))
    ORDER BY job.finished_at`;
 
 /** Staff messages to guests (OTA or email) still waiting to be sent an hour after they were written. The delivery
@@ -321,15 +333,16 @@ const FAILED_REPLIES_SQL = `SELECT message.id::text AS id, message.delivery_stat
      AND NOT (message.property_id::text = ANY($1::text[]))
    ORDER BY message.received_at`;
 
-/** Every self-serve channel (selfServe.ts phases). Going live and pausing run by themselves; so does a go-live check
- * without a problem (with one it waits for the hotel's Retry). Connecting waits for Airbnb's sign-in: left out. */
+/** Every self-serve channel without a problem (selfServe.ts phases). Going live, pausing and the go-live check run by
+ * themselves. A channel with a problem waits for the hotel's Retry and has its own email (a stopped pause): left out,
+ * so it neither alarms nor reads as fixed. Connecting waits for Airbnb's sign-in: never stuck. */
 const SELF_SERVE_SQL = `SELECT channel.property_id::text AS "propertyId", channel.ota, channel.phase,
-         (channel.phase IN ('going_live', 'pausing') OR (channel.phase = 'checking' AND channel.problem IS NULL))
+         channel.phase IN ('going_live', 'pausing', 'checking')
            AND channel.phase_started_at < now() - interval '1 hour' AS stuck,
          channel.phase_started_at AS since, hotel.display_name AS name
     FROM pms.channex_self_serve_channels channel
     LEFT JOIN hotel_catalog.properties hotel ON hotel.id = channel.property_id
-   WHERE NOT (channel.property_id::text = ANY($1::text[]))
+   WHERE channel.problem IS NULL AND NOT (channel.property_id::text = ANY($1::text[]))
    ORDER BY channel.property_id, channel.ota`;
 
 /** Each read in its own bounded read-only transaction, the booking-email ones first, so a failing Channex read
@@ -655,7 +668,7 @@ export function deliveryCheckResults(problems: DeliveryProblems): DeliveryCheckR
   }
   for (const reply of problems.failedReplies) {
     results.push({
-      key: `inbox_reply:${reply.id}:${reply.state}`,
+      key: `inbox_reply:${reply.id}`,
       name: `${reply.hotel}: Inbox reply (message ${reply.id})`,
       kind: "replies_failed",
       ok: false,
