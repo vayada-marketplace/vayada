@@ -341,8 +341,13 @@ describe.skipIf(!url)("VAY-2656 self-serve Channex set-up", () => {
     const { id: handover } = await hotel();
     await enabled(handover, "handover");
     expect(await allows(handover)).toBe(false);
+    // (A claim alone: a connection next to a released claim breaks later suites' connection updates.)
     const { id: released } = await hotel();
-    await enabled(released, "self_serve");
+    await db.query(
+      `INSERT INTO pms.channel_binding_claims(property_id,provider,external_property_id,claim_state,claim_source)
+       VALUES($1,'channex',$2,'active','self_serve')`,
+      [released, randomUUID()],
+    );
     await db.query(
       "UPDATE pms.channel_binding_claims SET claim_state='released',claim_source=claim_source WHERE property_id=$1",
       [released],
