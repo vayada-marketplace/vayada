@@ -252,6 +252,26 @@ describe("api config", () => {
       expect(() =>
         loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS: id }),
       ).toThrow("must not name a listed owned hotel or a reserved staging/test property");
+    // VAY-2652: every hotel owner instead of the pilot list; only with self-serve on and no list.
+    expect(loadConfig(selfServeEnv).channexManagement.selfServeAllOwners).toBe(false);
+    expect(
+      loadConfig({ ...selfServeEnv, PMS_CHANNEX_SELF_SERVE_ALL_OWNERS: "true" }).channexManagement
+        .selfServeAllOwners,
+    ).toBe(true);
+    expect(() =>
+      loadConfig({
+        ...selfServeEnv,
+        PMS_CHANNEX_SELF_SERVE: "false",
+        PMS_CHANNEX_SELF_SERVE_ALL_OWNERS: "true",
+      }),
+    ).toThrow("PMS_CHANNEX_SELF_SERVE_ALL_OWNERS requires PMS_CHANNEX_SELF_SERVE=true");
+    expect(() =>
+      loadConfig({
+        ...selfServeEnv,
+        PMS_CHANNEX_SELF_SERVE_ALL_OWNERS: "true",
+        PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS: pilot,
+      }),
+    ).toThrow("can't both be set");
     // The S1 canary: staging Channex, booking only, no worker, background workers off.
     const canary = loadConfig({
       ...production,

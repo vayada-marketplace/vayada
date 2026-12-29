@@ -114,6 +114,10 @@ export type ChannexManagementConfig = {
   /** VAY-2656: during the pilot only these hotels may start the self-serve set-up (empty: none).
    * Needs PMS_CHANNEX_SELF_SERVE=true; never a listed owned hotel or a reserved test identity. */
   selfServePropertyIds?: readonly string[];
+  /** VAY-2652: every hotel owner may start the self-serve set-up (PMS_CHANNEX_SELF_SERVE_ALL_OWNERS=true)
+   * instead of the pilot list, except the listed owned hotels, claimed hotels and the reserved test
+   * identities (domains/channexSelfServeHotels.ts). Needs PMS_CHANNEX_SELF_SERVE=true and an empty list. */
+  selfServeAllOwners?: boolean;
   /** VAY-2679: hotels that connected themselves send in batches instead of one night per POST. On
    * with ownership from claims under the claimed ARI scope; PMS_CHANNEX_SELF_SERVE_BATCH=false goes
    * back to one night per POST. Taken-over hotels are not affected. */
@@ -1280,6 +1284,13 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
     throw new Error("PMS_CHANNEX_OFFER_AUTO_UPDATE must be off, self_serve or all");
   if (selfServePropertyIds.length && !selfServe)
     throw new Error("PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS requires PMS_CHANNEX_SELF_SERVE=true");
+  const selfServeAllOwners = readBooleanEnv(env, "PMS_CHANNEX_SELF_SERVE_ALL_OWNERS", false);
+  if (selfServeAllOwners && !selfServe)
+    throw new Error("PMS_CHANNEX_SELF_SERVE_ALL_OWNERS requires PMS_CHANNEX_SELF_SERVE=true");
+  if (selfServeAllOwners && selfServePropertyIds.length)
+    throw new Error(
+      "PMS_CHANNEX_SELF_SERVE_ALL_OWNERS and PMS_CHANNEX_SELF_SERVE_PROPERTY_IDS can't both be set",
+    );
   if (
     selfServePropertyIds.some(
       (id) =>
@@ -1453,6 +1464,7 @@ function loadChannexManagementConfig(env: NodeJS.ProcessEnv): ChannexManagementC
           ownership,
           selfServe,
           selfServePropertyIds,
+          selfServeAllOwners,
           selfServeBatch,
           freeRoomsFirst,
           offerAutoUpdate,

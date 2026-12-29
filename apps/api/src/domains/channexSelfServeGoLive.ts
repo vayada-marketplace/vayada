@@ -71,6 +71,7 @@ import {
   planSelfServeMappings,
   type SelfServeMappingsPlan,
 } from "./channexSelfServeMappingsSend.js";
+import { selfServeRunnerCondition } from "./channexSelfServeHotels.js";
 
 /** How long a go live or a pause keeps trying, from the press or Retry, before it stops for the owner's Retry. It
  * waits for a booking-feed pull (every 5 minutes) and for the hotel's price syncs. */
@@ -96,7 +97,9 @@ export type ChannexSelfServeGoLiveDependencies = Readonly<{
     | "stopSalesBookingCom"
   >;
   /** The pilot list: a hotel taken off it stops moving. */
-  pilotIds: () => readonly string[];
+  pilotIds: () => readonly string[] | null;
+  /** Hotels the runner never moves, also with every hotel open (channexSelfServeHotels.ts). */
+  neverIds?: () => readonly string[];
   /** VAY-2712: tells vayada staff that a pause stopped (`createSelfServePauseStoppedAlert`). */
   pauseStopped?: (stopped: SelfServePauseStopped) => Promise<void>;
 }>;
@@ -576,13 +579,14 @@ export function createChannexSelfServeGoLive(dependencies: ChannexSelfServeGoLiv
     /** The pilot hotels with a go live or a pause running, longest waiting first. */
     async running(limit = 20): Promise<string[]> {
       const pilot = dependencies.pilotIds();
-      if (!pilot.length) return [];
+      if (pilot && !pilot.length) return [];
+      const never = dependencies.neverIds?.() ?? [];
       const { rows } = await pool.query<{ propertyId: string }>(
         `SELECT property_id::text AS "propertyId" FROM pms.channex_self_serve_channels
-          WHERE phase IN ('going_live', 'pausing') AND problem IS NULL AND property_id = ANY($2::uuid[])
+          WHERE phase IN ('going_live', 'pausing') AND problem IS NULL AND ${selfServeRunnerCondition(2, 3)}
           -- A pause first: it stops sales.
           GROUP BY property_id ORDER BY bool_or(phase = 'pausing') DESC, min(phase_started_at) LIMIT $1`,
-        [limit, pilot],
+        [limit, pilot, never],
       );
       return rows.map((row) => row.propertyId);
     },
