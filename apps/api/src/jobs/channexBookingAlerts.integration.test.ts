@@ -188,8 +188,8 @@ describe.skipIf(!URL)("Channex booking alerts (PostgreSQL)", () => {
     const open = async () =>
       (await readChannelProblems(db, P, before)).map((problem) => problem.id);
     expect(await open()).toContain(id);
-    // The stay is over: it no longer shows.
-    expect(await readChannelProblems(db, P, new Date("2026-09-04T12:00:00Z"))).not.toContainEqual(
+    // VAY-2749: the stay is over, and it still shows: it is still missing from the PMS.
+    expect(await readChannelProblems(db, P, new Date("2026-09-04T12:00:00Z"))).toContainEqual(
       expect.objectContaining({ id }),
     );
     const posts = calls.filter((call) => call.startsWith("POST")).length;

@@ -218,7 +218,8 @@ async function readRoomNames(pool: Pool, propertyId: string): Promise<Map<string
 
 /**
  * VAY-2744: a problem is open until it resolves, someone marks it as solved (an alert that happens again loses the
- * mark, see channexOperationalAlerts.ts), or its stay is over (the last day before the hotel's today). Closest stay
+ * mark, see channexOperationalAlerts.ts), or its stay is over (the last day before the hotel's today). VAY-2749: a
+ * booking that was never imported stays open after its stay. Closest stay
  * first; problems without dates last, oldest first. listOpenChannexAlerts already reads only these; this keeps the
  * rule and the order in one tested place.
  */
@@ -232,7 +233,8 @@ export function openChannelProblems(
       (alert) =>
         !alert.resolvedAt &&
         !isSolved(alert) &&
-        !(alert.impact.dateTo && alert.impact.dateTo < today),
+        (alert.eventType === "booking_not_imported" ||
+          !(alert.impact.dateTo && alert.impact.dateTo < today)),
     )
     .map((alert): ChannelManagerProblem => {
       const impact = alert.impact;
