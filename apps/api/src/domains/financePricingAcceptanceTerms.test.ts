@@ -101,6 +101,20 @@ it("keeps fixed-plan nominal fees and explicit optional zero/string percentages"
     affiliatePlatformFeePercent: 2.5,
   });
 });
+it.each([
+  ["active", "fixed"],
+  ["trialing", "fixed"],
+  ["canceled", "commission"],
+  ["incomplete", "commission"],
+])(
+  "a Commission plan with a Fixed Fee subscription that is %s is charged as %s (VAY-2748)",
+  async (status, plan) => {
+    entitlement.provider_subscription_status = status;
+    expect((await lockFinancePricingAcceptanceTerms(client, "hotel"))?.billingPlanSnapshot).toBe(
+      plan,
+    );
+  },
+);
 it.each([null, "", "bad", -1, 101, true, [], {}, undefined])(
   "rejects malformed present optional fee %j",
   async (value) => {

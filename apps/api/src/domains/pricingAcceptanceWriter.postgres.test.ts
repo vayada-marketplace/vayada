@@ -592,6 +592,8 @@ describe.skipIf(!url)("pricing acceptance writer card payments (PostgreSQL)", ()
       expect(createPaymentIntent).toHaveBeenCalledWith(
         expect.objectContaining({
           providerAccountRef: "acct_writer_test",
+          // The fixture's hotel is on Fixed Fee: no Vayada fee at Stripe (VAY-2748).
+          applicationFeeAmountMinor: 0,
           captureMethod: "automatic",
           currency: fixture.f.current.quote.stay.currency,
         }),

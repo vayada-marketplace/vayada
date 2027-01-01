@@ -93,10 +93,15 @@ export async function lockFinancePricingAcceptanceTerms(client: PoolClient, slug
     updated > now
   )
     return null;
+  // VAY-2748: a hotel paying a Fixed Fee subscription never owes the plan fee, even if its stored plan
+  // still says Commission (say the webhook that activates Fixed was lost).
+  const paysFixedFee =
+    entitlement.plan_key === "fixed" ||
+    ["trialing", "active"].includes(entitlement.provider_subscription_status);
   // Reuse the existing Finance resolver. Only absent optional fee keys inherit
   // its channel=nominal rate / affiliate=0 rules; malformed present keys fail above.
   const config = toBillingConfig(scope.propertyId, {
-    activePlan: entitlement.plan_key,
+    activePlan: paysFixedFee ? "fixed" : "commission",
     percentageRate: commission.percentage_rate,
     ruleMetadata: commission.rule_metadata,
     updatedAt: new Date(updated),
