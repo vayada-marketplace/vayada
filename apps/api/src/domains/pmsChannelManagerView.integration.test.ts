@@ -736,7 +736,7 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
          FROM pms.channel_connections WHERE id=$6`,
         [
           P,
-          `vay2606-${eventType}-${resolved}-${seenDaysAgo}`,
+          `vay2606-${eventType}-${resolved}-${seenDaysAgo}-${impact["dateFrom"]}`,
           eventType,
           JSON.stringify(impact),
           resolved,
@@ -757,6 +757,12 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
       false,
     );
     await insert("sync_error", { channel: "BookingCom" }, true);
+    // VAY-2749: a booking that was never imported stays listed after its stay.
+    await insert(
+      "booking_not_imported",
+      { channel: "BookingCom", dateFrom: "2026-01-01", dateTo: "2026-01-03" },
+      false,
+    );
     // VAY-2744: marked as solved (or seen, before): off the page, however recent. A stay that is over: off too.
     await insert("sync_warning", { channel: "BookingCom" }, false, 8);
     await insert("rate_error", { channel: "AirBNB" }, false, 1);
@@ -768,6 +774,7 @@ describe.skipIf(!url)("Channel manager view (VAY-2606)", () => {
 
     const { problems } = await readChannelManagerView(db, P);
     expect(problems).toEqual([
+      expect.objectContaining({ eventType: "booking_not_imported", dateTo: "2026-01-03" }),
       {
         id: expect.any(String),
         eventType: "booking_not_imported",

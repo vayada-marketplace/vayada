@@ -239,6 +239,11 @@ describe("guest data for AI apps (VAY-2529)", () => {
   ) => api.get.mockResolvedValue({ ...ownerView, guestData, ...patch });
   const guestSwitch = (view: ReactTestRenderer, kind: string) =>
     view.root.findByProps({ role: "switch", "aria-labelledby": `guest-data-${kind}` });
+  // The card adds the year to "5 Dec" once it is a later year.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 10, 10, 0));
+  });
 
   it("shows the owner four kinds, all off, and turns one on only after the dialog", async () => {
     withGuestData(OFF);

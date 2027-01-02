@@ -400,7 +400,8 @@ export async function listChannexAlerts(
 /**
  * VAY-2744: the property's open alerts on its current binding, for the Channel manager page, the PMS dashboard and
  * the bells: not resolved (nor by a verified recovery), not marked as solved (an alert that happens again loses the
- * mark), and not about a stay that is over (`dateTo` before the hotel's `today`). Closest stay first, at most 100.
+ * mark), and not about a stay that is over (`dateTo` before the hotel's `today`). VAY-2749: a booking that was never
+ * imported stays listed after its stay, as it is still missing from the PMS. Closest stay first, at most 100.
  * Lighter than listChannexAlerts: no occurrence counts, no staging recovery, and solved rows never take the room.
  */
 export async function listOpenChannexAlerts(
@@ -416,7 +417,7 @@ export async function listOpenChannexAlerts(
     COALESCE((SELECT jsonb_agg(jsonb_build_object('status',job.status,'verified',COALESCE(job.job_metadata->'alertRecoveryVerified','false'::jsonb),'attemptsMade',job.attempts_count,'maxAttempts',job.max_attempts,'retryAfter',CASE WHEN job.status='pending' THEN job.run_after END)) FROM platform.jobs job WHERE job.id=ANY(alert.recovery_jobs)), '[]'::jsonb) AS recovery
     FROM pms.channel_operational_alerts alert JOIN pms.channel_connections connection ON connection.id=alert.connection_id AND connection.binding_generation=alert.binding_generation
     WHERE alert.property_id=$1::uuid AND alert.resolved_at IS NULL AND alert.acknowledged_at IS NULL
-      AND (alert.impact->>'dateTo' IS NULL OR alert.impact->>'dateTo' >= $2)
+      AND (alert.event_type='booking_not_imported' OR alert.impact->>'dateTo' IS NULL OR alert.impact->>'dateTo' >= $2)
       AND NOT (cardinality(alert.recovery_jobs)>0 AND alert.last_occurred_at<=alert.recovery_started_at
         AND NOT EXISTS(SELECT 1 FROM unnest(alert.recovery_jobs) AS candidate(job_id)
           LEFT JOIN platform.jobs pending ON pending.id=candidate.job_id
