@@ -505,8 +505,10 @@ it("keeps the step as it is while bank transfer and PayPal are off (VAY-2139)", 
 });
 it("sends the hotel to Booking Engine payment settings for bank transfer and PayPal (VAY-2139)", async () => {
   mocks.manual.mockResolvedValue({ acceptanceEnabled: true, readyMethods: [] });
-  mocks.handoff.mockResolvedValue("https://admin.booking.vayada.com/handoff#code");
-  vi.stubGlobal("window", { location: { assign: mocks.assign } });
+  mocks.handoff.mockResolvedValue("https://next-booking-admin.vayada.com/handoff#code");
+  vi.stubGlobal("window", {
+    location: { assign: mocks.assign, origin: "https://next-booking-admin.vayada.com" },
+  });
   const h = await harness();
   expect(h.text()).toContain("Add your bank details in Booking Engine settings");
   expect(h.text()).toContain("Bank transfer bookings need your manual confirmation");
@@ -531,14 +533,14 @@ it("sends the hotel to Booking Engine payment settings for bank transfer and Pay
       targetSurface: "booking-admin",
     }),
   );
-  expect(mocks.assign).toHaveBeenCalledWith("https://admin.booking.vayada.com/handoff#code");
+  expect(mocks.assign).toHaveBeenCalledWith("https://next-booking-admin.vayada.com/handoff#code");
   // Without a handoff, Booking Engine's own sign-in still lands on this hotel's settings.
   mocks.handoff.mockRejectedValueOnce(new Error("handoff unavailable"));
   await act(async () => {
     await h.button("Open payment settings").props.onClick();
   });
   const fallback = String(mocks.assign.mock.calls.at(-1)![0]);
-  expect(fallback.startsWith("https://admin.booking.vayada.com")).toBe(true);
+  expect(fallback.startsWith("https://next-booking-admin.vayada.com")).toBe(true);
   expect(decodeURIComponent(decodeURIComponent(fallback))).toContain(`property_id=${propertyId}`);
   await act(async () => {
     await h.button("Check again").props.onClick();

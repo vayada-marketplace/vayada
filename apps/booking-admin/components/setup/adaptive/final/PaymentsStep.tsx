@@ -56,9 +56,6 @@ const methods = [
   },
 ] as const;
 /** Bank transfer and PayPal are set up in Booking Engine settings for now (VAY-2139). */
-const BOOKING_ADMIN_URL = (
-  process.env.NEXT_PUBLIC_BOOKING_ADMIN_URL || "https://admin.booking.vayada.com"
-).replace(/\/$/, "");
 const PAYMENT_SETTINGS_PATH = "/settings/payments";
 const MANUAL_OFF: ManualPaymentMethods = { acceptanceEnabled: false, readyMethods: [] };
 const manualLabels = { bank_transfer: "Bank transfer", paypal: "PayPal" } as const;
@@ -317,7 +314,7 @@ export function PaymentsStep(props: AdaptiveSetupStepComponentProps) {
       // Sign in again, then land on this hotel's payment settings.
       window.location.assign(
         crossAppReauthenticationUrl(
-          BOOKING_ADMIN_URL,
+          window.location.origin,
           productHandoffReturnTo(PAYMENT_SETTINGS_PATH, props.propertyId, {
             organizationId: getAuthOrganizationId(),
             workosOrganizationId: getAuthWorkosOrganizationId(),
