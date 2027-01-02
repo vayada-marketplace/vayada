@@ -78,13 +78,21 @@ describe("open channel problems", () => {
   });
 
   it("drops a problem whose stay is over, and keeps one leaving today or without dates", () => {
-    const over = alert({}, { dateFrom: "2026-12-20", dateTo: "2026-12-24" });
+    const over = alert(
+      { eventType: "booking_on_closed_night" },
+      { dateFrom: "2026-12-20", dateTo: "2026-12-24" },
+    );
     const leaving = alert({}, { dateFrom: "2026-12-22", dateTo: today });
     const undated = alert({ eventType: "sync_error" }, { dateFrom: null, dateTo: null });
     expect(openChannelProblems([over, leaving, undated], names, today).map((p) => p.id)).toEqual([
       leaving.id,
       undated.id,
     ]);
+  });
+
+  it("keeps a booking that was never imported after its stay is over (VAY-2749)", () => {
+    const missing = alert({}, { dateFrom: "2026-12-20", dateTo: "2026-12-24" });
+    expect(openChannelProblems([missing], names, today).map((p) => p.id)).toEqual([missing.id]);
   });
 
   it("puts the closest stay first, then problems without dates, oldest first", () => {
