@@ -70,9 +70,7 @@ type SaveMode = "add" | "continue";
 
 const COMMON_AMENITIES = ROOM_AMENITY_GROUPS[0].items.slice(0, 5);
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const BOOKING_ADMIN_BILLING_URL = `${(
-  process.env.NEXT_PUBLIC_BOOKING_ADMIN_URL || "https://admin.booking.vayada.com"
-).replace(/\/$/, "")}/settings?section=billing`;
+const BILLING_SETTINGS_PATH = "/settings?section=billing";
 
 export function RoomAuthoringStep({
   route,
@@ -1133,7 +1131,7 @@ export function RoomAuthoringStep({
                   {photoPlan.plan === "commission" && (
                     <a
                       className="font-semibold text-primary-700 hover:underline"
-                      href={BOOKING_ADMIN_BILLING_URL}
+                      href={BILLING_SETTINGS_PATH}
                     >
                       Upgrade to show up to 15 photos per room and make a stronger first impression.
                     </a>
@@ -1143,7 +1141,7 @@ export function RoomAuthoringStep({
               {photoPlan?.plan === "commission" && !photoLimitReached && (
                 <a
                   className="mt-2 block text-xs font-medium text-primary-700 hover:underline"
-                  href={BOOKING_ADMIN_BILLING_URL}
+                  href={BILLING_SETTINGS_PATH}
                 >
                   Upgrade to show up to 15 photos per room and make a stronger first impression.
                 </a>
