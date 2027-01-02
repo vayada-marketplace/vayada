@@ -53,6 +53,11 @@ import {
   readDeliveryProblems,
 } from "./domains/deliveryCheck.js";
 import {
+  createPlanFeeAlert,
+  createPlanFeeAlertStore,
+  readPlanFeeHotels,
+} from "./domains/planFeeCheck.js";
+import {
   republishPricingAfterCommit,
   republishPricingAfterPaymentChanges,
 } from "./domains/pricingPaymentRepublish.js";
@@ -4156,6 +4161,52 @@ app.addHook("onClose", async () => {
   if (deliveryCheckStart) clearTimeout(deliveryCheckStart);
   await activeDeliveryCheck;
   await deliveryCheckPool?.end();
+});
+
+// VAY-2748: every 15 minutes, read-only: which hotels that can take cards are charged the 5% plan fee. Emails the
+// database alarms' address once per hotel, before its first card payment in practice, so a wrong plan is seen.
+const planFeeCheckPool =
+  config.backgroundWorkersEnabled && config.aiSpendAlertEmail && config.bookingEmailDelivery
+    ? new pg.Pool({
+        connectionString: targetDatabaseUrl,
+        connectionTimeoutMillis: 5_000,
+        statement_timeout: 20_000,
+        max: 1,
+      })
+    : undefined;
+const planFeeAlert =
+  planFeeCheckPool && config.aiSpendAlertEmail && config.bookingEmailDelivery
+    ? createPlanFeeAlert({
+        to: config.aiSpendAlertEmail,
+        delivery: createResendBookingEmailDelivery(config.bookingEmailDelivery),
+        store: createPlanFeeAlertStore(planFeeCheckPool),
+      })
+    : undefined;
+let activePlanFeeCheck: Promise<void> | undefined;
+const runPlanFeeCheck = () => {
+  if (!planFeeCheckPool || !planFeeAlert || activePlanFeeCheck) return;
+  activePlanFeeCheck = readPlanFeeHotels(planFeeCheckPool)
+    .then(planFeeAlert)
+    .then((sent) => {
+      if (sent) app.log.info("Plan fee check alert sent");
+    })
+    // A failed read or send is retried on the next run (nothing is marked as sent before it).
+    .catch((error: unknown) => app.log.warn({ err: error }, "Plan fee check failed"))
+    .finally(() => {
+      activePlanFeeCheck = undefined;
+    });
+};
+const planFeeCheckTimer = planFeeCheckPool
+  ? setInterval(runPlanFeeCheck, 15 * 60 * 1000)
+  : undefined;
+planFeeCheckTimer?.unref();
+const planFeeCheckStart = planFeeCheckPool ? setTimeout(runPlanFeeCheck, 90_000) : undefined;
+planFeeCheckStart?.unref();
+app.addHook("onClose", async () => {
+  if (planFeeCheckTimer) clearInterval(planFeeCheckTimer);
+  if (planFeeCheckStart) clearTimeout(planFeeCheckStart);
+  await activePlanFeeCheck;
+  await planFeeCheckPool?.end();
 });
 
 // VAY-2504: one email a month when vayada's AI spend passes AI_SPEND_ALERT_USD (default $100),
